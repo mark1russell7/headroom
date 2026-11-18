@@ -208,7 +208,7 @@ The command `headroom starts` reads the file, so it needs no daemon:
 - `headroom starts --slow --hours 24` gives the spread of the lag and of the commit time over the span (H199). It also lists each slow step of the writer with its cause.
 - `--json` gives the rows as data.
 
-Each start is one more chance for the bug of the driver, so the fleet cuts the top starters. The line `Start log` of `headroom status` gives the count of the starts and of the adoptions. It also gives the median, the p99 and the longest time from the creation of a new process to its row on the disk. It gives the same values for the time of a commit.
+Each start is one more chance for the bug of the driver, so the user cuts the top starters. The line `Start log` of `headroom status` gives the count of the starts and of the adoptions. It also gives the median, the p99 and the longest time from the creation of a new process to its row on the disk. It gives the same values for the time of a commit.
 
 The writer keeps a histogram of the lag and of the commit time (H199). Each histogram has a relative error of 1 %. The writer adds a row to the table `spreads` at the first commit after each 10 minutes, and at its close. Thus `--slow` merges the rows of the span, and a restart of the daemon loses no part of the spread. A slow step is a commit, a copy of the WAL or a prune that took more than 500 ms. A commit with a lag above 500 ms is a slow step too. Its cause is the largest part of its lag:
 

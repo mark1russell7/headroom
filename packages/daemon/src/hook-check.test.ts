@@ -87,7 +87,7 @@ describe("the read of the installs of the plugin (H194)", () => {
     list({
       "headroom@headroom": [{ scope: "user", installPath: http }],
       "headroom@other": [{ scope: "project", installPath: old }],
-      "fleet@fleet": [{ scope: "user", installPath: join(dir, "nowhere") }],
+      "tools@market": [{ scope: "user", installPath: join(dir, "nowhere") }],
     });
     const installs = readPluginInstalls(dir);
     expect(Array.isArray(installs) && installs.map((each) => each.file)).toEqual([join(http, "hooks", "hooks.json"), join(old, "hooks", "hooks.json")]);
