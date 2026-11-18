@@ -160,14 +160,14 @@ describe("owner records and orphans (H48)", () => {
 
   it("keeps the service and the MCP server of a tree whose top process ended (H185)", () => {
     const kept = new Map([
-      [processKey({ pid: 50, startedAt: T0 }), { owner: "service:fleet-site", ppid: 7, parentCreated: T0 - MIN }],
+      [processKey({ pid: 50, startedAt: T0 }), { owner: "service:tracker-site", ppid: 7, parentCreated: T0 - MIN }],
       [processKey({ pid: 60, startedAt: T0 }), { owner: "mcp:vex", ppid: 8, parentCreated: T0 - MIN }],
       [processKey({ pid: 70, startedAt: T0 }), { owner: "browser", ppid: 9, parentCreated: T0 - MIN }],
     ]);
     const list = [p(4, 0, "System", 0), p(50, 7, "node.exe", T0), p(51, 50, "git.exe", T0), p(60, 8, "node.exe", T0), p(70, 9, "rg.exe", T0)];
     const { ownerOf } = attribute(list, [], undefined, undefined, undefined, kept);
-    expect(ownerOf.get(50)).toBe("service:fleet-site (orphan)");
-    expect(ownerOf.get(51)).toBe("service:fleet-site (orphan)");
+    expect(ownerOf.get(50)).toBe("service:tracker-site (orphan)");
+    expect(ownerOf.get(51)).toBe("service:tracker-site (orphan)");
     expect(ownerOf.get(60)).toBe("mcp:vex (orphan)");
     // The record of a rule does not move to a process with no rule.
     expect(ownerOf.get(70)).toBe("other");

@@ -4,7 +4,7 @@
  * - `headroom starts <pid> [--at <time>] [--json]`: the starts of a pid, each with its program, its command line, its exit,
  *   its parents and the reuse of the pid before it. A crash dump gives the pid and the time.
  * - `headroom starts --top [--hours <n>] [--json]`: the starters with the most starts, by program and by the command line
- *   of the parent. The span is the last hour or the last `n` hours. The fleet cuts the top starters.
+ *   of the parent. The span is the last hour or the last `n` hours. The user cuts the top starters.
  * - `headroom starts --slow [--hours <n>] [--json]` (H199): the spread of the lag and of the commit time over the span,
  *   and each slow step of the writer with its cause. The 1-minute samples of the store tell the state of the system in
  *   the minute of each step.
