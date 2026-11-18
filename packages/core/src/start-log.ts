@@ -35,6 +35,9 @@ import {
 } from "@mark1russell7/rigor-statistics";
 import { migrate, openDatabase, transaction, type Migration } from "@mark1russell7/sqlite";
 import { redactCommand } from "./redact.ts";
+import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
+
+export { START_LOG_SLOW_MS };
 
 /** The time that the log keeps, counted back from its newest row. */
 export const START_LOG_KEEP_MS = 86_400_000;
@@ -57,8 +60,6 @@ const FILETIME_UNIX = 116_444_736_000_000_000n;
  * 1 s after its creation counts as a start: it is a new process.
  */
 export const START_LOG_ADOPT_MS = 1_000;
-/** A step of the writer that takes more time than this, or a commit with a lag above it, gets a row in `slow_steps`. */
-export const START_LOG_SLOW_MS = 500;
 /**
  * The time between two copies of the WAL into the file. The trace writes at most 10 commits a second, of a few pages each.
  * Thus a copy has fewer than 1,000 pages, the point where SQLite copies by default.

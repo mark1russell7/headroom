@@ -22,7 +22,8 @@
  */
 
 import type { Lease } from "./broker.ts";
-import { START_LOG_SLOW_MS, type StartLogStats } from "./start-log.ts";
+import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
+import type { StartLogStats } from "./start-log.ts";
 import type { Owners } from "./resources.ts";
 import { holderOwner, type OwnerStarts, type ProcessStarts } from "./starts.ts";
 import type { OwnerKind, ProcessInfo } from "./types.ts";
