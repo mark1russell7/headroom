@@ -528,13 +528,17 @@ describe.skipIf(process.platform !== "win32")("the start trace of Windows (H188)
       expect(trace.jobs()).toBe(1);
       child.stdin?.write("go\n");
       await new Promise((resolve) => child.stdout?.once("data", resolve));
-      // The reader sends a batch at least each second.
+      // The reader sends a batch at least each second. The wait counts only the cmd.exe processes and their exits. Each cmd.exe
+      // can also start a conhost.exe, and the old wait counted its exit too. On 2026-11-18, the old wait ended at 4 starts of 5.
       const events: TraceEvent[] = [];
-      for (let tries = 0; tries < 40 && events.filter((each) => each.type === "exit").length < 5; tries++) {
+      const cmdStarts = (): Extract<TraceEvent, { type: "start" }>[] =>
+        events.filter((each): each is Extract<TraceEvent, { type: "start" }> => each.type === "start" && each.name?.toLowerCase() === "cmd.exe");
+      const cmdExits = (): number => events.filter((each) => each.type === "exit" && cmdStarts().some((started) => started.pid === each.pid)).length;
+      for (let tries = 0; tries < 40 && (cmdStarts().length < 5 || cmdExits() < 5); tries++) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         events.push(...trace.drain());
       }
-      const starts = events.filter((each): each is Extract<TraceEvent, { type: "start" }> => each.type === "start" && each.name?.toLowerCase() === "cmd.exe");
+      const starts = cmdStarts();
       expect(starts).toHaveLength(5);
       expect(starts.every((each) => each.ppid === child.pid && each.key === key)).toBe(true);
       const exits = events.filter((each): each is Extract<TraceEvent, { type: "exit" }> => each.type === "exit" && starts.some((started) => started.pid === each.pid));
