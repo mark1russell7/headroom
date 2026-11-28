@@ -23,7 +23,7 @@ export const START_BUDGET_FACTOR = 1.25;
 export const START_BUDGET_MIN = 50;
 
 /** The horizon of the rate of the computer: the span of the forecasts of `headroom status`. */
-export const START_HORIZON_MINUTES = 24 * 60;
+export const START_HORIZON_MINUTES: number = 24 * 60;
 
 /** The rungs of the ladder of the start budget, in their order. */
 export const START_RUNGS = ["own", "job", "key", "repo", "kind", "none"] as const;
