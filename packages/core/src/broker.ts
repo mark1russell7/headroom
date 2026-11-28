@@ -68,6 +68,11 @@ export interface LeaseRequest {
    * the unused hold of a long lease. A limit above `loanMaxMs` gets no loan, and the lease waits as usual.
    */
   readonly loanMs?: number | undefined;
+  /**
+   * The stated start budget of the job (H233), from `headroom run --starts N`: the most process starts before a warning.
+   * Without it, the daemon learns the budget from the past runs of the job.
+   */
+  readonly startBudget?: number | undefined;
 }
 
 /**
@@ -158,6 +163,8 @@ export interface Lease {
   readonly folder?: string | undefined;
   /** The time limit of a job that can borrow, in ms (H219), from its request. A lease with no `--loan` has none. */
   readonly loanMs?: number | undefined;
+  /** The stated start budget of the job (H233), from its request. A lease with no `--starts` has none. */
+  readonly startBudget?: number | undefined;
   /**
    * The loan of a granted lease (H219): the borrowed part of each measured id, and the end of the loan. A lease that fits
    * with no loan has none. A returned loan goes away, and an ended lease keeps its loan as a record.
@@ -440,6 +447,7 @@ export class Broker {
     }
     if (request.cpuCap !== undefined && !(Number.isFinite(request.cpuCap) && request.cpuCap > 0)) throw new RangeError("The CPU cap must be a number above 0");
     if (request.loanMs !== undefined && !(Number.isFinite(request.loanMs) && request.loanMs > 0)) throw new RangeError("The time limit of a loan must be a number above 0");
+    if (request.startBudget !== undefined && !(Number.isInteger(request.startBudget) && request.startBudget > 0)) throw new RangeError("The start budget must be a whole number above 0");
     const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence);
     const now = this.#now();
     const lease: Lease = {
@@ -463,6 +471,7 @@ export class Broker {
       ...(request.cpuCap === undefined ? {} : { cpuCap: request.cpuCap }),
       ...(request.folder === undefined ? {} : { folder: request.folder }),
       ...(request.loanMs === undefined ? {} : { loanMs: request.loanMs }),
+      ...(request.startBudget === undefined ? {} : { startBudget: request.startBudget }),
     };
     this.#leases.set(lease.id, lease);
     return lease;

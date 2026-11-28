@@ -21,6 +21,7 @@ import { dynamicUse, netFlows, tcpByOwner } from "./network.ts";
 import { gpuOwners, gpuOwnersText, type GpuAdapter, type GpuRead } from "./gpu.ts";
 import { batteryParts, batteryState, cpuWatts, minutesText, ownersWattsText, powerOwners, systemWatts, type BatteryState } from "./power.ts";
 import type { ServiceHealth, ServiceState } from "./services.ts";
+import { jobsOverBudget, NO_START_BUDGET, startBudgetAlertText, type JobOverBudget, type StartBudget } from "./start-budget.ts";
 import { countText, STARTS_WINDOW_MS, topStartsText, type ProcessStarts } from "./starts.ts";
 import { heatHolds, heatMessage, heatOwners, type ThermalState } from "./thermal.ts";
 import { percentText, sourceText, type TracedStarts } from "./trace.ts";
@@ -123,6 +124,8 @@ export interface Readings {
   readonly leaseCores?: ReadonlyMap<string, number> | undefined;
   /** The memory peak of each granted lease since its grant, in MB, by lease id (H62). The over rule reads it. */
   readonly leasePeaks?: ReadonlyMap<string, number> | undefined;
+  /** The start budget of each granted lease, by lease id (H233). The start budget rule reads it. A lease with no budget has no entry. */
+  readonly leaseStartBudgets?: ReadonlyMap<string, StartBudget> | undefined;
   /** The forecasts of each instance, the nearest first (H32). The forecast rules read them. */
   readonly forecasts?: ReadonlyMap<ResourceId, readonly Forecast[]> | undefined;
   /**
@@ -1367,11 +1370,30 @@ const PROCS: Resource = {
         minHistoryMs: STARTS_WINDOW_MS * 0.95,
         text: churnText,
       },
+      {
+        // H233: a granted job that started more processes than its start budget. The text names the jobs, the most over first.
+        type: "check",
+        alert: "start-budget",
+        alertId: () => "start-budget",
+        instance: "procs",
+        level: ({ readings }) => (leasesOverBudget(readings).length > 0 ? "warning" : null),
+        text: ({ readings }) => {
+          const over = leasesOverBudget(readings);
+          return { subject: over.length === 1 ? (over[0]?.job ?? "job") : "jobs", mb: 0, message: startBudgetAlertText(over) };
+        },
+      },
     ],
   },
   admit: null,
   enforce: null,
 };
+
+/** This function gives the granted leases over their start budget (H233), from the budgets of the readings. */
+function leasesOverBudget(readings: Pick<Readings, "leases" | "leaseStartBudgets">): JobOverBudget[] {
+  const budgets = readings.leaseStartBudgets;
+  if (budgets === undefined || budgets.size === 0) return [];
+  return jobsOverBudget(readings.leases ?? [], (lease) => budgets.get(lease.id) ?? NO_START_BUDGET);
+}
 
 /** This function gives an amount in mWh in Wh, with 2 decimals. */
 const wh = (mwh: number): number => Math.round(mwh / 10) / 100;

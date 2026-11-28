@@ -10,13 +10,19 @@ import {
   jobsOverBudget,
   machineStartRate,
   machineStartRateText,
+  NO_START_BUDGET,
   START_BUDGET_MIN,
   startBudget,
+  startBudgetAlertText,
+  statedStartBudget,
   type StartBudget,
   type StartReads,
 } from "./start-budget.ts";
+import { Engine } from "./engine.ts";
+import type { Sampler } from "./sampler.ts";
 import { startCost } from "./starts.ts";
 import { Store } from "./store.ts";
+import type { ProcessInfo } from "./types.ts";
 
 /** This function gives the reads of a ladder, and records each rung that the ladder read. */
 function reads(runs: Partial<Record<keyof StartReads, number[]>>, read: string[] = []): StartReads {
@@ -180,5 +186,99 @@ describe("Store start totals (H233)", () => {
     expect(store.startTotalsOf("push-2", "someone-else")).toEqual([]);
     expect(store.keyedStarts(key, "key")).toEqual([420, 300]);
     store.close();
+  });
+});
+
+describe("the start budget alert of the engine (H233 step 2)", () => {
+  const process = (pid: number, ppid: number, name: string, startedAt: number): ProcessInfo => ({ pid, ppid, name, privateMb: 1, workingMb: 1, startedAt });
+
+  function engineAt(): { engine: Engine; step: (ms: number, starts: number) => void } {
+    let now = 1_000_000;
+    let sequence = 5000;
+    let list: ProcessInfo[] = [process(4, 0, "System", 0)];
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+      processes: () => list,
+      processSequence: () => sequence,
+      close: () => undefined,
+    };
+    const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere" });
+    engine.tick();
+    return {
+      engine,
+      step: (ms, starts) => {
+        now += ms;
+        sequence += starts;
+        list = [...list, process(100 + list.length, 4, "bash.exe", now - 1000)];
+        engine.tick();
+      },
+    };
+  }
+
+  const startAlert = (engine: Engine) => engine.alerts().active.find((alert) => alert.id.includes("start-budget"));
+
+  it("warns when a job with --starts starts more processes than its stated budget", () => {
+    const { engine, step } = engineAt();
+    const lease = engine.request({ holder: "session-b", job: "git push", amounts: {}, ttlMs: 600_000, startBudget: 100 });
+    // The engine checks the alerts at each read of the processes, so each count comes before the next step.
+    engine.renew(lease.id, 90);
+    step(10_000, 90);
+    expect(startAlert(engine)).toBeUndefined();
+    engine.renew(lease.id, 150);
+    step(10_000, 60);
+    expect(startAlert(engine)?.message).toContain("git push of session-b: 150 starts, budget 100 (from --starts)");
+    expect(engine.status().reboot?.overBudget?.map((each) => each.id)).toEqual([lease.id]);
+    engine.release(lease.id, "the job ended with code 0", null, undefined, { code: 0, signal: null }, 150);
+    step(10_000, 0);
+    expect(startAlert(engine)).toBeUndefined();
+    engine.close();
+  });
+
+  it("learns the budget from the past runs of the job when the run states none", () => {
+    const { engine, step } = engineAt();
+    const first = engine.request({ holder: "session-b", job: "git push", amounts: {}, ttlMs: 600_000 });
+    step(10_000, 80);
+    engine.release(first.id, "the job ended with code 0", null, undefined, { code: 0, signal: null }, 80);
+    const second = engine.request({ holder: "session-b", job: "git push", amounts: {}, ttlMs: 600_000 });
+    engine.renew(second.id, 200);
+    step(10_000, 200);
+    // 1.25 times the 80 starts of the first run.
+    expect(startAlert(engine)?.message).toContain("git push of session-b: 200 starts, budget 100 (from 1 of its runs by this holder)");
+    engine.close();
+  });
+
+  it("gives no alert to a job with no budget: no --starts and no past run", () => {
+    const { engine, step } = engineAt();
+    const lease = engine.request({ holder: "session-b", job: "new job", amounts: {}, ttlMs: 600_000 });
+    engine.renew(lease.id, 5000);
+    step(10_000, 5000);
+    expect(startAlert(engine)).toBeUndefined();
+    engine.close();
+  });
+});
+
+describe("the stated start budget of a lease (H233 step 2)", () => {
+  it("keeps --starts on the lease and in the store, and refuses a wrong value", () => {
+    const store = new Store(":memory:");
+    const engine = new Engine({
+      sampler: { memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }), processes: () => [], close: () => undefined },
+      store,
+      sessionsDir: "/nowhere",
+    });
+    const lease = engine.request({ holder: "h", job: "j", amounts: {}, ttlMs: 600_000, startBudget: 250 });
+    expect(lease.startBudget).toBe(250);
+    engine.release(lease.id, "done", null, undefined, { code: 0, signal: null }, 10);
+    expect(store.endedLeases(0).find((each) => each.id === lease.id)?.startBudget).toBe(250);
+    expect(() => engine.request({ holder: "h", job: "j", amounts: {}, startBudget: 0 })).toThrow(/start budget/);
+    expect(() => engine.request({ holder: "h", job: "j", amounts: {}, startBudget: 2.5 })).toThrow(/start budget/);
+    engine.close();
+  });
+
+  it("writes the stated rung and the alert text", () => {
+    const over = jobsOverBudget([lease({ processes: 300 })], () => statedStartBudget(200));
+    expect(startBudgetAlertText(over)).toBe(
+      "1 job started more processes than its start budget: git push of session-b: 300 starts, budget 200 (from --starts). Each start leaks kernel memory. Batch the work of the job into fewer processes, or give it --starts N.",
+    );
+    expect(NO_START_BUDGET.budget).toBeNull();
   });
 });
