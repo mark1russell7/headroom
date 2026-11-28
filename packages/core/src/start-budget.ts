@@ -5,9 +5,9 @@
  * starts. The cap of H197 holds only the grant of a lease, so one pre-push hook or one print job took most of the growth.
  * This module gives two measures. The next steps of H233 act on them.
  *
- * - The budget of a job: the most starts of its last runs, from the first rung of a ladder with a run, times
- *   `START_BUDGET_FACTOR`. The rungs are the runs of the job by the holder, the runs of the job, the runs of its key, the
- *   runs of its repo, and the runs of its kind (H78). Most jobs have a new name, so the key decides most budgets.
+ * - The budget of a job: the most starts of its last runs, times `START_BUDGET_FACTOR`. The runs come from the first
+ *   rung of a ladder with a run. The first rung is the runs of the job by the holder. Then come all runs of the job,
+ *   then the runs of its key, its repo and its kind (H78). Most jobs have a new name, so the key decides most budgets.
  * - The rate of the computer: the start rate that keeps each kernel pool under its alert level for the horizon. It comes
  *   from the cost of a start in the last hour (H63) and the share of each pool in the growth of that hour.
  */
@@ -121,8 +121,8 @@ export interface MachineStartRate {
 
 /**
  * This function gives the start rate of the computer that keeps each kernel pool under its alert level for the horizon.
- * The cost of one start in a pool is the cost of one start in both pools (H63), times the share of the pool in the growth of
- * the hour. It gives `null` with no cost, no growth, or no pool that grew.
+ * The cost of one start in both pools comes from H63. The cost in one pool is that cost times the share of the pool in
+ * the growth of the hour. It gives `null` with no cost, no growth, or no pool that grew.
  */
 export function machineStartRate(pools: readonly PoolBudget[], cost: StartCost | null, horizonMinutes: number = START_HORIZON_MINUTES): MachineStartRate | null {
   if (cost === null || cost.bytesPerStart === null || cost.minutes <= 0 || horizonMinutes <= 0) return null;
