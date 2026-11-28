@@ -2255,9 +2255,9 @@ export class Engine {
     return { on: true, reason: current.state === "busy" ? `Mark ${busyText(current.busy)}` : "Mark works at the laptop" };
   }
 
+  /**
    * This function gives the slow state of the job of a lease (H233 step 3). A job that started more than 2 times its
    * start budget runs in efficiency mode, with a hard CPU cap. The function gives `null` for each other job.
-   * start budget runs in efficiency mode, with a hard CPU cap. It gives `null` for each other job.
    */
   startSlowOf(lease: Lease): StartSlow | null {
     if (lease.state !== "granted") return null;
