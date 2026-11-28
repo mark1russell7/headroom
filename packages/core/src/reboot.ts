@@ -19,6 +19,7 @@ import type { Lease } from "./broker.ts";
 import { heavyWhy, localClock } from "./conditions.ts";
 import { coresText } from "./cpu.ts";
 import { spanText, type Forecast, type ResourcePoint } from "./forecast.ts";
+import { jobOverBudgetText, machineStartRate, machineStartRateText, type JobOverBudget, type MachineStartRate } from "./start-budget.ts";
 import { startCostText, type StartCost } from "./starts.ts";
 import { gb } from "./units.ts";
 
@@ -452,6 +453,13 @@ export interface RebootBudget {
    * minutes of history or with too few samples of the start rate. A daemon of an older version gives no field.
    */
   readonly startCost?: StartCost | null | undefined;
+  /**
+   * The start rate of the computer that keeps the kernel pools under their alert levels for 24 h (H233), or `null` with no
+   * start cost. A daemon of an older version gives no field.
+   */
+  readonly startRate?: MachineStartRate | null | undefined;
+  /** The granted jobs that started more processes than their start budget (H233). A daemon of an older version gives no field. */
+  readonly overBudget?: readonly JobOverBudget[] | undefined;
 }
 
 /** The inputs of `rebootBudget()`. */
@@ -464,6 +472,7 @@ export interface BudgetInput {
   readonly resumePlan: ResumePlanFile | null;
   readonly autoDrain?: AutoDrainBudget | null | undefined;
   readonly startCost?: StartCost | null | undefined;
+  readonly overBudget?: readonly JobOverBudget[] | undefined;
   readonly clock?: ((at: number) => string) | undefined;
 }
 
@@ -482,6 +491,8 @@ export function rebootBudget(input: BudgetInput): RebootBudget {
     resumePlan,
     autoDrain,
     startCost: input.startCost ?? null,
+    startRate: machineStartRate(pools, input.startCost ?? null),
+    overBudget: input.overBudget ?? [],
   };
 }
 
@@ -521,6 +532,7 @@ export function rebootLines(budget: RebootBudget, clock: (at: number) => string 
   if (auto !== null) lines.push(autoDrainText(auto, clock));
   const cost = budget.startCost ?? null;
   if (cost !== null) lines.push(startCostText(cost));
+  lines.push(...startBudgetLines(budget));
   const windows = budget.windows;
   lines.push(
     windows === null
@@ -537,6 +549,19 @@ export function rebootLines(budget: RebootBudget, clock: (at: number) => string 
       ? "Resume plan: none yet. `headroom resume-plan` writes it, and a drain writes it at its start."
       : `Resume plan: ${plan.path}, written ${spanText(Math.max(0, Math.round((budget.at - plan.at) / 60_000)))} ago (${dayText(plan.at, clock)}). A drain writes it again at its start.`,
   );
+  return lines;
+}
+
+/**
+ * This function gives the lines of the start budget (H233): the rate of the computer, and the jobs over their budget. A daemon
+ * of an older version gives no lines.
+ */
+export function startBudgetLines(budget: RebootBudget): string[] {
+  const lines: string[] = [];
+  const rate = budget.startRate ?? null;
+  if (rate !== null) lines.push(machineStartRateText(rate));
+  const over = budget.overBudget ?? [];
+  if (over.length > 0) lines.push(`Jobs over their start budget: ${over.slice(0, 5).map(jobOverBudgetText).join("; ")}.`);
   return lines;
 }
 

@@ -69,6 +69,7 @@ import {
   localClock,
   nextClock,
   rebootLines,
+  startBudgetLines,
   CPU_AUTO_DEFAULT,
   CPU_RESERVE_DEFAULT,
   MEMORY_RESERVE_DEFAULT_MB,
@@ -395,6 +396,8 @@ function printStatus(status: DaemonStatus): void {
   if (you !== null) console.log(you);
   console.log(`Memory: ${mb(memory.availableMb)} available of ${mb(memory.totalMb)}. Committed ${mb(memory.commitMb)} of ${mb(memory.commitLimitMb)}.`);
   console.log(`Kernel pools: ${mb(memory.kernelNonpagedMb)} non-paged, ${mb(memory.kernelPagedMb)} paged.`);
+  // H233: the start rate that keeps the pools under their alert levels, and the jobs over their start budget.
+  if (status.reboot !== undefined) for (const line of startBudgetLines(status.reboot)) console.log(line);
   const load = status.session;
   if (load) console.log(`Session: ${load.processes} processes${load.userObjects === null ? "" : `, ${load.userObjects} USER and ${load.gdiObjects ?? 0} GDI objects`}.`);
   // H48: the handles of all the processes, and the top 3 processes only when one is above the warning line.

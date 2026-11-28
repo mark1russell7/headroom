@@ -1,0 +1,184 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { Lease } from "./broker.ts";
+import type { JobKey, MemoryPrediction, RunEstimate } from "./predict.ts";
+import { rebootBudget, rebootLines, startBudgetLines, type PoolBudget } from "./reboot.ts";
+import {
+  jobOverBudgetText,
+  jobsOverBudget,
+  machineStartRate,
+  machineStartRateText,
+  START_BUDGET_MIN,
+  startBudget,
+  type StartBudget,
+  type StartReads,
+} from "./start-budget.ts";
+import { startCost } from "./starts.ts";
+import { Store } from "./store.ts";
+
+/** This function gives the reads of a ladder, and records each rung that the ladder read. */
+function reads(runs: Partial<Record<keyof StartReads, number[]>>, read: string[] = []): StartReads {
+  const rung = (name: keyof StartReads) => () => {
+    read.push(name);
+    return runs[name] ?? [];
+  };
+  return { own: rung("own"), job: rung("job"), key: rung("key"), repo: rung("repo"), kind: rung("kind") };
+}
+
+function pool(id: PoolBudget["id"], usedMb: number, alertMb: number, growthMbPerHour: number | null): PoolBudget {
+  return { id, usedMb, alertMb, growthMbPerHour, growthLimitMb: 500, forecast: null };
+}
+
+function lease(fields: Partial<Lease> = {}): Lease {
+  return {
+    id: "l1",
+    holder: "session-b",
+    job: "git push",
+    amounts: { memory: 320 },
+    priority: 0,
+    pid: null,
+    ttlMs: 60_000,
+    state: "granted",
+    requestedAt: 0,
+    grantedAt: 0,
+    endedAt: null,
+    peakMb: null,
+    heartbeatAt: 0,
+    reason: null,
+    ...fields,
+  };
+}
+
+const budget = (value: number | null, rung: StartBudget["rung"] = "key", runs = 12): StartBudget => ({ budget: value, rung, runs, most: value });
+
+describe("startBudget (H233)", () => {
+  it("takes the first rung with a run, and reads no rung after it", () => {
+    const read: string[] = [];
+    const result = startBudget(reads({ job: [80, 120, 100], key: [900] }, read));
+    expect(result).toEqual({ budget: 150, rung: "job", runs: 3, most: 120 });
+    expect(read).toEqual(["own", "job"]);
+  });
+
+  it("goes down to the key when the job has a new name", () => {
+    expect(startBudget(reads({ key: [300, 400] }))).toEqual({ budget: 500, rung: "key", runs: 2, most: 400 });
+  });
+
+  it("gives the 90th percentile at the rung kind, so one outlier of another repo does not set the budget", () => {
+    const kind = [...Array.from({ length: 19 }, (_, index) => 100 + index), 5000];
+    const result = startBudget(reads({ kind }));
+    expect(result.rung).toBe("kind");
+    expect(result.most).toBe(117);
+    expect(result.budget).toBe(147);
+  });
+
+  it("keeps a light job at the lowest budget", () => {
+    expect(startBudget(reads({ own: [3, 5] })).budget).toBe(START_BUDGET_MIN);
+  });
+
+  it("gives no budget with no past run, and leaves out a count that is not a number", () => {
+    expect(startBudget(reads({ own: [Number.NaN, -1] }))).toEqual({ budget: null, rung: "none", runs: 0, most: null });
+  });
+});
+
+describe("jobsOverBudget (H233)", () => {
+  it("lists only the granted leases over their budget, the most over first", () => {
+    const leases = [
+      lease({ id: "push", processes: 421 }),
+      lease({ id: "print", job: "print", processes: 900 }),
+      lease({ id: "small", job: "lint", processes: 40 }),
+      lease({ id: "waiting", job: "test", state: "waiting", processes: 999 }),
+      lease({ id: "no-count", job: "test" }),
+    ];
+    const budgets: Record<string, StartBudget> = { push: budget(60), print: budget(600), small: budget(50), waiting: budget(50), "no-count": budget(50) };
+    const over = jobsOverBudget(leases, (each) => budgets[each.id] ?? budget(null));
+    expect(over.map((each) => each.id)).toEqual(["push", "print"]);
+    expect(jobOverBudgetText(over[0]!)).toBe("git push of session-b: 421 starts, budget 60 (from 12 of the runs of its key)");
+  });
+
+  it("leaves out a lease with no budget", () => {
+    expect(jobsOverBudget([lease({ processes: 5000 })], () => budget(null, "none", 0))).toEqual([]);
+  });
+});
+
+describe("machineStartRate (H233)", () => {
+  // 60 minutes, 66,000 starts, 473 MB of growth: the readings of 11-28 at 22:36 UTC.
+  const cost = startCost(60, 473, 66_000);
+
+  it("gives the start rate that keeps the first pool under its alert level for 24 h", () => {
+    const pools = [pool("pool:nonpaged", 2200, 3072, 473), pool("pool:paged", 2100, 4096, 0)];
+    const rate = machineStartRate(pools, cost);
+    expect(rate).not.toBeNull();
+    // 872 MB of room, at 473 MB for 66,000 starts, gives approximately 121,700 starts in 1,440 minutes.
+    expect(rate!.pool).toBe("pool:nonpaged");
+    expect(rate!.perMinute).toBe(84);
+    expect(rate!.nowPerMinute).toBe(1100);
+    expect(machineStartRateText(rate!)).toBe(
+      "Start budget: at most 84 starts a minute keep the non-paged pool under its alert level for 24 h. The last 60 minutes had 1,100 a minute, 13.1 times the budget.",
+    );
+  });
+
+  it("splits the cost of a start by the share of each pool in the growth", () => {
+    // The paged pool has less room and half of the growth, so it sets the rate.
+    const pools = [pool("pool:nonpaged", 1000, 3072, 200), pool("pool:paged", 3900, 4096, 200)];
+    const rate = machineStartRate(pools, startCost(60, 400, 60_000), 60);
+    expect(rate!.pool).toBe("pool:paged");
+    // 196 MB of room at 200 MB for 60,000 starts gives 58,800 starts in 60 minutes. The rate rounds down.
+    expect(rate!.perMinute).toBeGreaterThanOrEqual(979);
+    expect(rate!.perMinute).toBeLessThanOrEqual(980);
+  });
+
+  it("gives 0 at the alert level", () => {
+    const rate = machineStartRate([pool("pool:nonpaged", 3100, 3072, 100)], cost);
+    expect(rate!.perMinute).toBe(0);
+    expect(machineStartRateText(rate!)).toBe("Start budget: 0. The non-paged pool is at its alert level. The last 60 minutes had 1,100 a minute.");
+  });
+
+  it("gives no rate with no cost, no growth or a fall", () => {
+    const pools = [pool("pool:nonpaged", 2200, 3072, 473)];
+    expect(machineStartRate(pools, null)).toBeNull();
+    expect(machineStartRate(pools, startCost(60, 0, 1000))).toBeNull();
+    expect(machineStartRate([pool("pool:nonpaged", 2200, 3072, -20)], cost)).toBeNull();
+    expect(machineStartRate([pool("pool:nonpaged", 2200, 3072, null)], cost)).toBeNull();
+  });
+});
+
+describe("the start budget on the reboot budget (H233)", () => {
+  const base = { at: 0, windows: null, bootedAt: null, drain: null, resumePlan: null };
+
+  it("writes the rate and the jobs over their budget on the lines of the status and of reboot-plan", () => {
+    const over = jobsOverBudget([lease({ processes: 421 })], () => budget(60));
+    const result = rebootBudget({ ...base, pools: [pool("pool:nonpaged", 2200, 3072, 473)], startCost: startCost(60, 473, 66_000), overBudget: over });
+    const lines = startBudgetLines(result);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe("Jobs over their start budget: git push of session-b: 421 starts, budget 60 (from 12 of the runs of its key).");
+    for (const line of lines) expect(rebootLines(result, () => "00:00")).toContain(line);
+  });
+
+  it("writes no line with no cost and no job over its budget", () => {
+    expect(startBudgetLines(rebootBudget({ ...base, pools: [pool("pool:nonpaged", 2200, 3072, 473)] }))).toEqual([]);
+  });
+});
+
+describe("Store start totals (H233)", () => {
+  const key: JobKey = { kind: "other", repo: "tools", lock: null, filter: null, warm: null, packages: null, command: "git push" };
+  const memory: MemoryPrediction = { mb: 320, rung: "kind", runs: 3, peakMb: 300 };
+  const run: RunEstimate = { ms: 30_000, from: "all", runs: 2 };
+
+  it("reads the starts of the ended runs of a job and of a key, the newest first", () => {
+    const store = new Store(join(mkdtempSync(join(tmpdir(), "headroom-starts-")), "h.db"));
+    const save = (id: string, job: string, processes: number | undefined, endedAt: number | null) => {
+      store.saveLease(lease({ id, job, state: endedAt === null ? "granted" : "released", grantedAt: 1, endedAt, ...(processes === undefined ? {} : { processes }) }));
+      store.saveLeaseKey(id, key, memory, run);
+    };
+    save("a", "push-1", 300, 1000);
+    save("b", "push-2", 420, 2000);
+    save("c", "push-2", undefined, 3000);
+    save("d", "push-2", 999, null);
+    expect(store.startTotalsOf("push-2")).toEqual([420]);
+    expect(store.startTotalsOf("push-2", "someone-else")).toEqual([]);
+    expect(store.keyedStarts(key, "key")).toEqual([420, 300]);
+    store.close();
+  });
+});
