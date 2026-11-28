@@ -33,6 +33,7 @@
  * - `headroom config reap-auto on|off`: the setting of a later automatic reap. In this version it stops no process (H183).
  * - `headroom config start-cap <steps>|off`: the cap on the process starts at the grant of a lease (H197).
  * - `headroom report leases [--days 7] [--json]`: how well the leases ask for the memory of their jobs, with a walk-forward replay of the rule (H78).
+ * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <id>`, `headroom resume-plan`.
  */
 
@@ -123,6 +124,8 @@ import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./canc
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
 import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, type Connection } from "./client.ts";
 import { DEFAULT_PORT, fileLog, serve } from "./daemon.ts";
+import { stableCli } from "./deploy.ts";
+import { DEPLOY_USAGE, deployCommand } from "./deploy-cli.ts";
 import { driversOf } from "./drivers.ts";
 import { mcpCommand } from "./gateway-cli.ts";
 import { diskCommand } from "./disk-cli.ts";
@@ -159,6 +162,10 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom service install [--port ${DEFAULT_PORT}] [--reserve 1024]
   headroom service restart [--now] [--wait 60m] | stop | start | uninstall | status
   headroom service command [<file>]
+  headroom deploy [<ref>] [--checkout <dir>] [--releases <dir>] [--no-fetch] [--no-restart]
+               Installs a commit (default origin/main) in a new folder beside the release that runs, checks that its CLI
+               loads and that it opens copies of the stores, then points the link <checkout>-releases/current to it.
+  headroom deploy --rollback [--no-restart] | --status [--json]
   headroom service restart --when-idle [--cancel]   (the daemon restarts itself when no lease waits)
   headroom mcp list | add | remove | restart | warm | config   (the MCP gateway)
   headroom mcp warm [name...] [--timeout 120s]   (start the MCP servers before the sessions)
@@ -1855,6 +1862,9 @@ async function main(argv: string[]): Promise<number> {
         log: values.log ? fileLog(values.log) : undefined,
       });
     }
+    case "deploy":
+      if (rest.includes("--help")) return (console.log(DEPLOY_USAGE), 0);
+      return deployCommand(rest);
     case "service": {
       const [action, ...args] = rest;
       if (action === "install") {
@@ -1863,7 +1873,7 @@ async function main(argv: string[]): Promise<number> {
       }
       if (action === "command") {
         const file = args[0] ?? join(homedir(), ".local", "bin", "headroom");
-        writeCommandFile(file, join(import.meta.dirname, "cli.ts"));
+        writeCommandFile(file, stableCli(join(import.meta.dirname, "cli.ts")));
         console.log(`headroom: wrote the command file ${file}.`);
         return 0;
       }

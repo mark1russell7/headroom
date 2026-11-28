@@ -974,6 +974,29 @@ headroom: lease 4f7c2a9e for pnpm install, granted on a loan of 400 MB, which en
 headroom: the loan ended at its time limit, and the job does not fit in the free memory with no loan (H219). The client stops the job (exit 75).
 ```
 
+### A deploy beside the release that runs (H234)
+
+Before H234, a deploy was `git pull`, then `pnpm install`, then a restart, all in the checkout that the CLI and the daemon run from. On 2026-11-15 and on 2026-11-28, the pull brought the import of a new package. Each `headroom` command failed until the install ended.
+
+`headroom deploy [<ref>]` does these steps. The default commit is `origin/main`, after a `git fetch`.
+
+1. The release folder: a git worktree of the commit in `<checkout>-releases/<commit>`, on the disk of the checkout and its package store. The worktree is locked, so the worktree cleanup does not touch it.
+2. The install: `pnpm install --frozen-lockfile --prefer-offline` in the release folder.
+3. The load check: `headroom help` of the release loads each module of its CLI.
+4. The store check: the code of the release opens a copy of each store and does its migrations on the copy. The start log gets a copy of its schema with no rows, so the check takes a short time. When the release migrates a store, the deploy keeps a full copy of that store for a rollback.
+5. The switch: the link `<checkout>-releases/current` points to the release. The command files (`~/.local/bin/headroom`, and `headroom.cmd` on Windows) and the service start the CLI through that link. Then the daemon restarts when no lease waits, as `headroom service restart --when-idle` does.
+
+When a step fails, the link does not change, and the CLI of the release that runs keeps working. The old CLI works during the whole deploy, so the deploy can run in a lease of `headroom run`. A deploy keeps the 3 newest releases, the current release and the previous release.
+
+- `headroom deploy --rollback` points the link to the previous release. When the current release migrated a store, the rollback stops the daemon, puts the copy of that store back and starts the daemon. The changes in that store after the deploy are not in the copy.
+- `headroom deploy --status [--json]` gives the link, the previous release and the kept releases.
+- `--no-restart` keeps the daemon on the old code until the next restart.
+
+```text
+headroom: the release folder of 4e092b9a1c3d is D:/git/headroom-releases/4e092b9a1c3d.
+headroom deploy: the step "smoke" failed. The CLI of the release does not load (code 1). The release that runs did not change.
+```
+
 ## The plugin for Claude Code
 
 The plugin `headroom` has a hook for the Bash and PowerShell tools. When a session starts a heavy command (tests, builds, Playwright, Docker builds) and the memory is tight, the hook refuses the command. It gives the session the form under a lease, for example `cd app && headroom run --mem auto -- pnpm test`.
