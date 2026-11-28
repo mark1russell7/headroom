@@ -162,7 +162,7 @@ describe("the start budget on the reboot budget (H233)", () => {
 });
 
 describe("Store start totals (H233)", () => {
-  const key: JobKey = { kind: "other", repo: "fleet", lock: null, filter: null, warm: null, packages: null, command: "git push" };
+  const key: JobKey = { kind: "other", repo: "tools", lock: null, filter: null, warm: null, packages: null, command: "git push" };
   const memory: MemoryPrediction = { mb: 320, rung: "kind", runs: 3, peakMb: 300 };
   const run: RunEstimate = { ms: 30_000, from: "all", runs: 2 };
 
