@@ -34,7 +34,7 @@ function pool(id: PoolBudget["id"], usedMb: number, alertMb: number, growthMbPer
 function lease(fields: Partial<Lease> = {}): Lease {
   return {
     id: "l1",
-    holder: "fleet-97",
+    holder: "session-b",
     job: "git push",
     amounts: { memory: 320 },
     priority: 0,
@@ -94,7 +94,7 @@ describe("jobsOverBudget (H233)", () => {
     const budgets: Record<string, StartBudget> = { push: budget(60), print: budget(600), small: budget(50), waiting: budget(50), "no-count": budget(50) };
     const over = jobsOverBudget(leases, (each) => budgets[each.id] ?? budget(null));
     expect(over.map((each) => each.id)).toEqual(["push", "print"]);
-    expect(jobOverBudgetText(over[0]!)).toBe("git push of fleet-97: 421 starts, budget 60 (from 12 of the runs of its key)");
+    expect(jobOverBudgetText(over[0]!)).toBe("git push of session-b: 421 starts, budget 60 (from 12 of the runs of its key)");
   });
 
   it("leaves out a lease with no budget", () => {
@@ -152,7 +152,7 @@ describe("the start budget on the reboot budget (H233)", () => {
     const result = rebootBudget({ ...base, pools: [pool("pool:nonpaged", 2200, 3072, 473)], startCost: startCost(60, 473, 66_000), overBudget: over });
     const lines = startBudgetLines(result);
     expect(lines).toHaveLength(2);
-    expect(lines[1]).toBe("Jobs over their start budget: git push of fleet-97: 421 starts, budget 60 (from 12 of the runs of its key).");
+    expect(lines[1]).toBe("Jobs over their start budget: git push of session-b: 421 starts, budget 60 (from 12 of the runs of its key).");
     for (const line of lines) expect(rebootLines(result, () => "00:00")).toContain(line);
   });
 

@@ -97,7 +97,7 @@ export function jobsOverBudget(leases: readonly Lease[], budgetOf: (lease: Lease
   return over.sort((a, b) => b.processes / (b.budget.budget ?? 1) - a.processes / (a.budget.budget ?? 1));
 }
 
-/** This function writes a job over its budget: "git push of fleet-97: 421 starts, budget 60 (from 12 runs of its key)". */
+/** This function writes a job over its budget: "git push of session-b: 421 starts, budget 60 (from 12 runs of its key)". */
 export function jobOverBudgetText(over: JobOverBudget): string {
   const { budget } = over;
   const from = budget.rung === "own" ? "its runs by this holder" : budget.rung === "job" ? "the runs of the job" : `the runs of its ${budget.rung}`;
