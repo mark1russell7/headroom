@@ -327,6 +327,7 @@ export {
   rebootAdvice,
   rebootBudget,
   rebootLines,
+  startBudgetLines,
   windowsReboot,
 } from "./reboot.ts";
 export type {
@@ -601,6 +602,18 @@ export {
   topStartsText,
 } from "./starts.ts";
 export type { JobStarts, OwnerStarts, ProcessStarts, RatePoint, StartCost } from "./starts.ts";
+export {
+  jobOverBudgetText,
+  jobsOverBudget,
+  machineStartRate,
+  machineStartRateText,
+  START_BUDGET_FACTOR,
+  START_BUDGET_MIN,
+  START_HORIZON_MINUTES,
+  START_RUNGS,
+  startBudget,
+} from "./start-budget.ts";
+export type { JobOverBudget, MachineStartRate, StartBudget, StartReads, StartRung } from "./start-budget.ts";
 export { isOver, leaseUse, overText } from "./lease-use.ts";
 export type { LeaseUse, OverRules } from "./lease-use.ts";
 export { leaseContainers, leaseMemoryMb } from "./lease-containers.ts";

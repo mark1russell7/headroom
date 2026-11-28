@@ -781,6 +781,14 @@ export class Store {
     return this.#ofJob("l.peak_mb", "l.peak_mb IS NOT NULL", job, holder, limit, repo);
   }
 
+  /**
+   * This function reads the process starts of the last runs of a job that ended, the newest first (H233). With a holder,
+   * only the runs of that holder. With a repo, it leaves out the runs with a key of another repo.
+   */
+  startTotalsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
+    return this.#ofJob("l.processes", "l.processes IS NOT NULL AND l.ended_at IS NOT NULL", job, holder, limit, repo);
+  }
+
   /** This function reads one column of the last runs of a job, the newest first, for `peaksOf` and `runTimesOf`. */
   #ofJob(column: string, ran: string, job: string, holder: string | undefined, limit: number, repo: string | null): number[] {
     const join = repo === null ? "" : "LEFT JOIN lease_keys k ON k.lease_id = l.id";
@@ -847,6 +855,11 @@ export class Store {
    */
   keyedPeaks(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS): number[] {
     return this.#keyed("l.peak_mb", "l.peak_mb IS NOT NULL", key, scope, limit);
+  }
+
+  /** This function reads the process starts of the last runs of a scope of a key that ended, the newest first (H233). */
+  keyedStarts(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS): number[] {
+    return this.#keyed("l.processes", "l.processes IS NOT NULL AND l.ended_at IS NOT NULL", key, scope, limit);
   }
 
   /** This function reads the run times in ms of the last runs of a scope of a key that ended with an exit code (H78). The newest run comes first. */

@@ -276,7 +276,9 @@ describe("rebootBudget and rebootLines (H34)", () => {
     expect(lines[3]).toBe(
       "Process starts: 84,214 in the last 60 minutes. The kernel pools grew 310 MB in that time, 3.8 KB for each start. Fewer starts slow this growth with no reboot.",
     );
-    expect(lines[4]).toBe("Windows: headroom cannot read the reboot state of Windows.");
+    // H233: the start rate that keeps the pools under their alert levels comes after the cost.
+    expect(lines[4]).toMatch(/^Start budget: at most [0-9,]+ starts a minute keep the /);
+    expect(lines[5]).toBe("Windows: headroom cannot read the reboot state of Windows.");
     // A budget with no history gives no line, and a daemon of an older version gives no field.
     const bare = rebootBudget({ at: NOW, pools: pools(), windows: null, bootedAt: null, drain: null, resumePlan: null, clock });
     expect(bare.startCost).toBeNull();

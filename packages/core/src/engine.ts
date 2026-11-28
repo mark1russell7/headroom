@@ -26,6 +26,7 @@ import {
 import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
 import { NO_STARTS, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
+import { jobsOverBudget, startBudget, type StartBudget } from "./start-budget.ts";
 import { checkStartCap, START_CAP_WAIT_START, startCapConflict, type StartCap, type StartCapFacts, type StartCapStatus } from "./start-cap.ts";
 import { largeFileDirs, largeFiles, type LargeFile } from "./disks.ts";
 import { findJobs, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
@@ -1136,6 +1137,21 @@ export class Engine {
     const floor = key === null ? null : this.floorOf(key);
     const memoryMb = floor === null || (memory.mb !== null && memory.mb >= floor.floorMb) ? memory.mb : floor.floorMb;
     return { memoryMb, runs: memory.runs, peakMb: memory.peakMb, rung: memory.rung, ...cpu, ...(floor === null ? {} : { floor }) };
+  }
+
+  /**
+   * This function gives the start budget of a job (H233): the most starts of its past runs, from the first rung of the ladder
+   * with a run. The rungs are the runs of the holder, of the job, of its key, of its repo and of its kind.
+   */
+  startBudgetOf(job: string, holder: string | undefined, key: JobKey | null): StartBudget {
+    const repo = key?.repo ?? null;
+    return startBudget({
+      own: () => (holder === undefined ? [] : this.#store.startTotalsOf(job, holder, PEAK_RUNS, repo)),
+      job: () => this.#store.startTotalsOf(job, undefined, PEAK_RUNS, repo),
+      key: () => (key === null ? [] : this.#store.keyedStarts(key, "key")),
+      repo: () => (key === null ? [] : this.#store.keyedStarts(key, "repo")),
+      kind: () => (key === null ? [] : this.#store.keyedStarts(key, "kind")),
+    });
   }
 
   /** This function gives the memory prediction of a job from the ladder of H78, with the reads of the store. */
@@ -2689,6 +2705,7 @@ export class Engine {
       drain: this.drain(),
       resumePlan: plan,
       startCost: this.#startCost,
+      overBudget: jobsOverBudget(this.#broker.leases(), (lease) => this.startBudgetOf(lease.job, lease.holder, this.#store.leaseKey(lease.id))),
     });
   }
 
