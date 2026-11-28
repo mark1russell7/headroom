@@ -171,3 +171,51 @@ export function startBudgetAlertText(over: readonly JobOverBudget[]): string {
   const head = over.length === 1 ? "1 job started more processes than its start budget" : `${over.length} jobs started more processes than their start budget`;
   return `${head}: ${over.slice(0, 5).map(jobOverBudgetText).join("; ")}. Each start leaks kernel memory. Batch the work of the job into fewer processes, or give it --starts N.`;
 }
+
+/** A job slows down when it starts more processes than this factor times its budget (H233 step 3). */
+export const START_SLOW_FACTOR = 2;
+
+/** The cores of a job in the slow state: a hard CPU cap, so the job starts fewer processes in each minute. */
+export const START_SLOW_CORES = 1;
+
+/**
+ * The state of a job against its start budget. A job in `under` runs as before. A job in `over` gets the alert
+ * `start-budget`. A job in `slow` also runs in efficiency mode with a hard cap of `START_SLOW_CORES`.
+ */
+export type StartState = "under" | "over" | "slow";
+
+/** This function gives the state of a job from the processes that it started and its budget. A job with no budget is `under`. */
+export function startStateOf(processes: number | undefined, budget: StartBudget): StartState {
+  if (processes === undefined || budget.budget === null || processes <= budget.budget) return "under";
+  return processes > START_SLOW_FACTOR * budget.budget ? "slow" : "over";
+}
+
+/** The slow state of a job in the answer of a heartbeat: the cores of its CPU cap and the reason. */
+export interface StartSlow {
+  readonly cores: number;
+  readonly reason: string;
+}
+
+/** This function gives the slow state of a job, or `null` when the job is not in the state `slow`. */
+export function startSlowOf(processes: number | undefined, budget: StartBudget): StartSlow | null {
+  if (startStateOf(processes, budget) !== "slow" || budget.budget === null || processes === undefined) return null;
+  const reason = `the job started ${countText(processes)} processes, more than ${START_SLOW_FACTOR} times its start budget of ${countText(budget.budget)}`;
+  return { cores: START_SLOW_CORES, reason };
+}
+
+/**
+ * The lowest cap that the forecast of the kernel pools can set, in starts a minute. A lower cap holds each heavy job of
+ * the computer. The cap of the forecast is a brake, not a stop.
+ */
+export const START_FORECAST_FLOOR = 1000;
+
+/**
+ * This function gives the start cap of the computer with the forecast of the kernel pools (H233 step 3). The cap is the
+ * cap of the step, or the rate of the forecast when it is lower. The cap of the forecast does not go under
+ * `START_FORECAST_FLOOR`. It gives `null` when the cap of the step is off.
+ */
+export function forecastCap(stepCap: number | null, forecast: number | null, floor: number = START_FORECAST_FLOOR): number | null {
+  if (stepCap === null) return null;
+  if (forecast === null) return stepCap;
+  return Math.min(stepCap, Math.max(floor, forecast));
+}

@@ -43,6 +43,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   belowPeakReason,
+  cpuRateOf,
   createJob,
   createSampler,
   diskLevel,
@@ -448,7 +449,7 @@ function printStatus(status: DaemonStatus): void {
   const heavy = spawnLine(status.leases);
   if (heavy !== null) console.log(heavy);
   // H197: the start cap. A daemon of an older version gives none.
-  const cap = status.startCap === undefined ? null : startCapLine(status.startCap.steps, status.startCap.sinceBootMs, status.startCap.machine, status.startCap.waiting);
+  const cap = status.startCap === undefined ? null : startCapLine(status.startCap.steps, status.startCap.sinceBootMs, status.startCap.machine, status.startCap.waiting, status.startCap.forecast ?? null);
   if (cap !== null) console.log(cap);
   // H24: the network needs two reads of the adapters, so its first status after a start has no rate.
   const usedOf = (id: string): number | null => (status.resources ?? []).find((each) => each.id === id)?.used ?? null;
@@ -574,6 +575,8 @@ interface EcoAnswer {
   readonly on: boolean;
   /** The reason, for example "Mark works at the laptop". A daemon of an older version gives none. */
   readonly reason: string | null;
+  /** The slow state of the job (H233 step 3): the cores of its hard CPU cap and the reason, or `null`. */
+  readonly slow?: { readonly cores: number; readonly reason: string } | null;
 }
 
 /** This function writes the message of a change of the efficiency mode of a job (H30, H33). */
@@ -639,10 +642,27 @@ async function runEnforced(
   const startedAt = Date.now();
   const started = (): number => Math.max(0, (job?.processes() ?? 0) - baseProcesses);
   let eco = false;
+  let slowed = false;
   const heartbeat = (): void => {
     if (job === null || report === undefined) return;
     void report(started()).then((answer) => {
-      if (enforcement.noEco === true || answer === undefined) return;
+      if (answer === undefined) return;
+      // H233 step 3: a job over 2 times its start budget gets a hard CPU cap one time, also with --no-eco. The cap stays
+      // until the job ends.
+      const slow = answer.slow;
+      if (slow !== undefined && slow !== null && !slowed) {
+        slowed = true;
+        // A lower cap of --limit stays.
+        const rate = cpuRateOf(slow.cores, processors);
+        const lower = job.cpu?.mode === "cap" && job.cpu.rate <= rate;
+        const capped = lower || job.capCpu(rate);
+        if (!lower) console.error(
+          capped
+            ? `headroom: ${slow.reason}. The job slows to ${coresText(slow.cores)} until it ends.`
+            : `headroom: ${slow.reason}. Windows refused the CPU cap.`,
+        );
+      }
+      if (enforcement.noEco === true) return;
       const on = answer.on;
       try {
         job.eco(on);
@@ -1107,7 +1127,10 @@ async function run(argv: string[]): Promise<number> {
   // H33: the answer also tells why, for example "Mark works at the laptop".
   const report = (processes: number): Promise<EcoAnswer | undefined> =>
     (connect() ?? latest).call<RenewAnswer>(["resources", "renew"], { id: lease.id, processes }).then(
-      (answer) => (typeof answer.eco === "boolean" ? { on: answer.eco, reason: typeof answer.ecoReason === "string" ? answer.ecoReason : null } : undefined),
+      (answer) =>
+        typeof answer.eco === "boolean"
+          ? { on: answer.eco, reason: typeof answer.ecoReason === "string" ? answer.ecoReason : null, slow: answer.slow ?? null }
+          : undefined,
       () => undefined,
     );
   // H219: while the lease has its loan, the client renews it every 2 seconds. When the daemon ends the loan, the job stops.

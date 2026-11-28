@@ -605,18 +605,24 @@ export type { JobStarts, OwnerStarts, ProcessStarts, RatePoint, StartCost } from
 export {
   jobOverBudgetText,
   jobsOverBudget,
+  forecastCap,
   machineStartRate,
   machineStartRateText,
   NO_START_BUDGET,
   START_BUDGET_FACTOR,
   START_BUDGET_MIN,
+  START_FORECAST_FLOOR,
   START_HORIZON_MINUTES,
   START_RUNGS,
+  START_SLOW_CORES,
+  START_SLOW_FACTOR,
   startBudget,
   startBudgetAlertText,
+  startSlowOf,
+  startStateOf,
   statedStartBudget,
 } from "./start-budget.ts";
-export type { JobOverBudget, MachineStartRate, StartBudget, StartReads, StartRung } from "./start-budget.ts";
+export type { JobOverBudget, MachineStartRate, StartBudget, StartReads, StartRung, StartSlow, StartState } from "./start-budget.ts";
 export { isOver, leaseUse, overText } from "./lease-use.ts";
 export type { LeaseUse, OverRules } from "./lease-use.ts";
 export { leaseContainers, leaseMemoryMb } from "./lease-containers.ts";

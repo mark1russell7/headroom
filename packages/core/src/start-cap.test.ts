@@ -17,6 +17,7 @@ import {
   unseenRate,
   type StartCapFacts,
 } from "./start-cap.ts";
+import { forecastCap, START_FORECAST_FLOOR } from "./start-budget.ts";
 
 const MINUTE = 60_000;
 
@@ -126,7 +127,7 @@ describe("the sum of the start cap at a grant (H197)", () => {
   const fresh = lease("fresh", { state: "granted", requestedAt: 9 * MINUTE, grantedAt: 9 * MINUTE, spawn: spawn("history", 800) });
 
   it("adds the computer, the unseen part of the new leases and the own rate", () => {
-    expect(startCapSum(heavy, [fresh], facts())).toEqual({ cap: 3500, machine: 2_000, unseen: 400, own: 1_200, total: 3_600, slowStart: false });
+    expect(startCapSum(heavy, [fresh], facts())).toEqual({ cap: 3500, machine: 2_000, unseen: 400, own: 1_200, total: 3_600, fromForecast: false, slowStart: false });
     expect(startCapConflict(heavy, [fresh], facts())).toBe(
       `${START_CAP_WAIT_START}: the computer starts 2,000 a minute, new jobs add 400 and this job adds 1,200. The sum of 3,600 is above the cap of 3,500.`,
     );
@@ -259,7 +260,7 @@ describe("the start cap in the engine (H197)", () => {
       state: "waiting",
       reason: `${START_CAP_WAIT_START}: the computer starts 900 a minute and this job adds 600. The sum of 1,500 is above the cap of 1,000.`,
     });
-    expect(engine.status().startCap).toEqual({ steps: [{ afterMs: 0, perMinute: 1000 }], sinceBootMs: 3 * 3_600_000 + 120_000, machine: 900, waiting: 1, prior: 600 });
+    expect(engine.status().startCap).toEqual({ steps: [{ afterMs: 0, perMinute: 1000 }], sinceBootMs: 3 * 3_600_000 + 120_000, machine: 900, waiting: 1, prior: 600, forecast: null, cap: 1000 });
     // The burst stops. Each quiet read takes 75 off the rate of the last 2 minutes.
     reads(6, 0);
     expect(engine.get(e2e.id)?.state).toBe("waiting");
@@ -307,5 +308,36 @@ describe("the start cap in the engine (H197)", () => {
     expect(engine.config().startCap).toEqual([]);
     expect(engine.setConfig({ startCap: null }).startCap).toEqual(START_CAP_DEFAULT);
     engine.close();
+  });
+});
+
+describe("the cap of the forecast of the kernel pools (H233 step 3)", () => {
+  const heavy = lease("heavy", { requestedAt: 9 * MINUTE, spawn: spawn("history", 1_200) });
+
+  it("moves the cap with the forecast, down to the floor, and never above the step", () => {
+    expect(startCapSum(heavy, [], facts({ forecast: null }))?.cap).toBe(3500);
+    expect(startCapSum(heavy, [], facts({ forecast: 9_000 }))).toMatchObject({ cap: 3500, fromForecast: false });
+    expect(startCapSum(heavy, [], facts({ forecast: 2_500 }))).toMatchObject({ cap: 2500, fromForecast: true });
+    expect(startCapSum(heavy, [], facts({ forecast: 84 }))).toMatchObject({ cap: START_FORECAST_FLOOR, fromForecast: true });
+  });
+
+  it("holds a lease that the step cap lets start when the forecast is low", () => {
+    // 2,000 a minute and this job adds 1,200: the sum of 3,200 is under the step cap of 3,500.
+    expect(startCapConflict(heavy, [], facts({ forecast: null }))).toBeNull();
+    expect(startCapConflict(heavy, [], facts({ forecast: 2_500 }))).toBe(
+      `${START_CAP_WAIT_START}: the computer starts 2,000 a minute and this job adds 1,200. The sum of 3,200 is above the cap of 2,500, from the forecast of the kernel pools.`,
+    );
+  });
+
+  it("writes the cap of the forecast on the status line", () => {
+    expect(startCapLine(START_CAP_DEFAULT, 2 * 60 * MINUTE, 2_000, 1, 2_500)).toBe(
+      "Start cap: 2,500 a minute, from the forecast of the kernel pools (the step cap is 3,500). The computer starts 2,000 a minute. 1 lease waits for it.",
+    );
+    expect(startCapLine(START_CAP_DEFAULT, 2 * 60 * MINUTE, 2_000, 0, 9_000)).toBe("Start cap: 3,500 a minute. The computer starts 2,000 a minute.");
+  });
+
+  it("keeps the cap off when the step cap is off", () => {
+    expect(forecastCap(null, 500)).toBeNull();
+    expect(forecastCap(3_500, null)).toBe(3_500);
   });
 });

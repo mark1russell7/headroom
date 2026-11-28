@@ -14,9 +14,12 @@ import {
   START_BUDGET_MIN,
   startBudget,
   startBudgetAlertText,
+  startSlowOf,
+  startStateOf,
   statedStartBudget,
   type StartBudget,
   type StartReads,
+  forecastCap,
 } from "./start-budget.ts";
 import { Engine } from "./engine.ts";
 import type { Sampler } from "./sampler.ts";
@@ -280,5 +283,93 @@ describe("the stated start budget of a lease (H233 step 2)", () => {
       "1 job started more processes than its start budget: git push of session-b: 300 starts, budget 200 (from --starts). Each start leaks kernel memory. Batch the work of the job into fewer processes, or give it --starts N.",
     );
     expect(NO_START_BUDGET.budget).toBeNull();
+  });
+});
+
+describe("the states of a job against its start budget (H233 step 3)", () => {
+  it("gives under, then over past the budget, then slow past 2 times the budget", () => {
+    const stated = statedStartBudget(100);
+    expect(startStateOf(undefined, stated)).toBe("under");
+    expect(startStateOf(100, stated)).toBe("under");
+    expect(startStateOf(101, stated)).toBe("over");
+    expect(startStateOf(200, stated)).toBe("over");
+    expect(startStateOf(201, stated)).toBe("slow");
+    expect(startStateOf(5000, NO_START_BUDGET)).toBe("under");
+    expect(startSlowOf(200, stated)).toBeNull();
+    expect(startSlowOf(201, stated)).toEqual({ cores: 1, reason: "the job started 201 processes, more than 2 times its start budget of 100" });
+  });
+});
+
+describe("the gate of H233 step 3: a job over its budget is warned, then slowed", () => {
+  const process = (pid: number, ppid: number, name: string, startedAt: number): ProcessInfo => ({ pid, ppid, name, privateMb: 1, workingMb: 1, startedAt });
+
+  /** An engine whose non-paged pool and process count the test sets at each step. */
+  function engineAt(): { engine: Engine; step: (ms: number, starts: number, nonpagedMb?: number) => void } {
+    let now = 1_000_000;
+    let sequence = 5000;
+    let nonpaged = 1000;
+    let list: ProcessInfo[] = [process(4, 0, "System", 0)];
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: nonpaged }),
+      processes: () => list,
+      processSequence: () => sequence,
+      close: () => undefined,
+    };
+    const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere" });
+    engine.tick();
+    return {
+      engine,
+      step: (ms, starts, nonpagedMb) => {
+        now += ms;
+        sequence += starts;
+        if (nonpagedMb !== undefined) nonpaged = nonpagedMb;
+        list = [...list, process(100 + list.length, 4, "bash.exe", now - 1000)];
+        engine.tick();
+      },
+    };
+  }
+
+  const startAlert = (engine: Engine) => engine.alerts().active.find((alert) => alert.id.includes("start-budget"));
+
+  it("runs at full speed under the budget, warns over it, and slows the job past 2 times the budget", () => {
+    const { engine, step } = engineAt();
+    const lease = engine.request({ holder: "session-b", job: "git push", amounts: {}, ttlMs: 600_000, startBudget: 100 });
+    const under = engine.renew(lease.id, 90)!;
+    step(10_000, 90);
+    expect(startAlert(engine)).toBeUndefined();
+    expect(engine.startSlowOf(under)).toBeNull();
+    expect(engine.ecoOf(under).on).toBe(false);
+
+    const over = engine.renew(lease.id, 150)!;
+    step(10_000, 60);
+    expect(startAlert(engine)?.message).toContain("150 starts, budget 100");
+    expect(engine.startSlowOf(over)).toBeNull();
+    expect(engine.ecoOf(over).on).toBe(false);
+
+    const slow = engine.renew(lease.id, 250)!;
+    step(10_000, 100);
+    expect(startAlert(engine)?.message).toContain("250 starts, budget 100");
+    expect(engine.startSlowOf(slow)).toEqual({ cores: 1, reason: "the job started 250 processes, more than 2 times its start budget of 100" });
+    expect(engine.ecoOf(slow)).toEqual({ on: true, reason: "the job started 250 processes, more than 2 times its start budget of 100" });
+
+    engine.release(lease.id, "the job ended with code 0", null, undefined, { code: 0, signal: null }, 250);
+    expect(engine.startSlowOf(engine.status().leases.find((each) => each.id === lease.id) ?? slow)).toBeNull();
+    engine.close();
+  });
+
+  it("moves the start cap of the computer with the forecast of the kernel pools", () => {
+    const { engine, step } = engineAt();
+    // One hour of 1,000 starts a minute while the non-paged pool grows 0.5 MB a minute: the cost of a start is known.
+    for (let minute = 1; minute <= 61; minute++) step(60_000, 1000, 1000 + minute / 2);
+    const first = engine.status().startCap;
+    expect(first?.forecast).not.toBeNull();
+    expect(first?.cap).toBe(forecastCap(3500, first?.forecast ?? null));
+    expect(first?.cap).toBeLessThan(3500);
+    // The pool jumps near its alert level: less room gives a lower forecast and a lower cap.
+    step(60_000, 1000, 2900);
+    const second = engine.status().startCap;
+    expect(second?.forecast ?? Infinity).toBeLessThan(first?.forecast ?? 0);
+    expect(second?.cap ?? Infinity).toBeLessThan(first?.cap ?? 0);
+    engine.close();
   });
 });

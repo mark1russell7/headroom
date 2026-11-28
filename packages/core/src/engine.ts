@@ -26,8 +26,8 @@ import {
 import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
 import { NO_STARTS, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
-import { jobsOverBudget, NO_START_BUDGET, startBudget, statedStartBudget, type StartBudget } from "./start-budget.ts";
-import { checkStartCap, START_CAP_WAIT_START, startCapConflict, type StartCap, type StartCapFacts, type StartCapStatus } from "./start-cap.ts";
+import { forecastCap, jobsOverBudget, machineStartRate, NO_START_BUDGET, startBudget, startSlowOf, statedStartBudget, type StartBudget, type StartSlow } from "./start-budget.ts";
+import { capAt, checkStartCap, START_CAP_WAIT_START, startCapConflict, type StartCap, type StartCapFacts, type StartCapStatus } from "./start-cap.ts";
 import { largeFileDirs, largeFiles, type LargeFile } from "./disks.ts";
 import { findJobs, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
 import { availableParallelism, homedir } from "node:os";
@@ -2247,10 +2247,21 @@ export class Engine {
    * mode. While Mark is present or busy, each heavy job does, unless it has `--ignore-presence`.
    */
   ecoOf(lease: Lease): EcoState {
+    const slow = this.startSlowOf(lease);
+    if (slow !== null) return { on: true, reason: slow.reason };
     if (this.powerStatus().eco) return { on: true, reason: "the laptop runs on battery" };
     const current = this.#presence.current;
     if (current === null || !presenceEco(lease, current, this.#policy)) return { on: false, reason: null };
     return { on: true, reason: current.state === "busy" ? `Mark ${busyText(current.busy)}` : "Mark works at the laptop" };
+  }
+
+   * This function gives the slow state of the job of a lease (H233 step 3). A job that started more than 2 times its
+   * start budget runs in efficiency mode, with a hard CPU cap. The function gives `null` for each other job.
+   * start budget runs in efficiency mode, with a hard CPU cap. It gives `null` for each other job.
+   */
+  startSlowOf(lease: Lease): StartSlow | null {
+    if (lease.state !== "granted") return null;
+    return startSlowOf(lease.processes, this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET);
   }
 
   /** This function gives the CPU reserve for Mark at this time (H23, H33): larger while Mark is present, 0 while Mark is away. */
@@ -2408,7 +2419,21 @@ export class Engine {
       heavyLimit: spawnHeavy,
       windowMs: RECENT_STARTS_MS,
       progressMs: HEAD_WAIT_DEFAULT_MS,
+      forecast: this.#forecastRate(),
     };
+  }
+
+  /**
+   * This function gives the start rate that keeps each kernel pool under its alert level for the horizon (H233 step 3).
+   * It gives `null` with no cost of a start or no growth of a pool.
+   */
+  #forecastRate(): number | null {
+    const rules = this.#alertRules;
+    const pools: PoolBudget[] = [
+      { id: "pool:nonpaged", usedMb: this.#memory.kernelNonpagedMb, alertMb: rules.poolMb, growthMbPerHour: this.#poolGrowth.nonpaged, growthLimitMb: rules.poolGrowthMb, forecast: null },
+      { id: "pool:paged", usedMb: this.#memory.kernelPagedMb, alertMb: rules.pagedMb, growthMbPerHour: this.#poolGrowth.paged, growthLimitMb: rules.pagedGrowthMb, forecast: null },
+    ];
+    return machineStartRate(pools, this.#startCost)?.perMinute ?? null;
   }
 
   /**
@@ -2426,7 +2451,9 @@ export class Engine {
   #startCapStatus(): StartCapStatus {
     const facts = this.#startCapFacts();
     const waiting = this.#broker.leases().filter((lease) => lease.state === "waiting" && lease.reason?.startsWith(START_CAP_WAIT_START) === true).length;
-    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting, prior: Math.round(facts.prior) };
+    const forecast = facts.forecast ?? null;
+    const cap = forecastCap(capAt(facts.cap, facts.sinceBootMs), forecast);
+    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting, prior: Math.round(facts.prior), forecast, cap };
   }
 
   /**
