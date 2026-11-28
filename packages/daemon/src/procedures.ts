@@ -81,6 +81,13 @@ const LeaseInput = z.object({
     .describe(
       "The time limit of a loan in ms, with --loan (H219). A job that does not fit can borrow the unused hold of a long lease. At the time limit, the loan returns, or the lease ends.",
     ),
+  startBudget: z
+    .number()
+    .int()
+    .positive()
+    .max(10_000_000)
+    .optional()
+    .describe("The start budget of the job, with --starts N (H233): the most process starts before a warning. Without it, the daemon learns the budget from the past runs."),
 });
 type LeaseInput = z.infer<typeof LeaseInput>;
 
@@ -451,6 +458,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
         folder: input.folder,
         belowPeak: input.belowPeak,
         loanMs: input.loanMs,
+        startBudget: input.startBudget,
       }),
     )
     .build() as AnyProcedure;

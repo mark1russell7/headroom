@@ -25,8 +25,8 @@ export const START_BUDGET_MIN = 50;
 /** The horizon of the rate of the computer: the span of the forecasts of `headroom status`. */
 export const START_HORIZON_MINUTES: number = 24 * 60;
 
-/** The rungs of the ladder of the start budget, in their order. */
-export const START_RUNGS = ["own", "job", "key", "repo", "kind", "none"] as const;
+/** The rungs of the ladder of the start budget, in their order. The rung `stated` is the budget of `--starts N`. */
+export const START_RUNGS = ["stated", "own", "job", "key", "repo", "kind", "none"] as const;
 
 /** A rung of the ladder of the start budget. */
 export type StartRung = (typeof START_RUNGS)[number];
@@ -100,8 +100,10 @@ export function jobsOverBudget(leases: readonly Lease[], budgetOf: (lease: Lease
 /** This function writes a job over its budget: "git push of session-b: 421 starts, budget 60 (from 12 runs of its key)". */
 export function jobOverBudgetText(over: JobOverBudget): string {
   const { budget } = over;
+  const head = `${over.job} of ${over.holder}: ${countText(over.processes)} starts, budget ${countText(budget.budget ?? 0)}`;
+  if (budget.rung === "stated") return `${head} (from --starts)`;
   const from = budget.rung === "own" ? "its runs by this holder" : budget.rung === "job" ? "the runs of the job" : `the runs of its ${budget.rung}`;
-  return `${over.job} of ${over.holder}: ${countText(over.processes)} starts, budget ${countText(budget.budget ?? 0)} (from ${budget.runs} of ${from})`;
+  return `${head} (from ${budget.runs} of ${from})`;
 }
 
 /** The start rate of the computer that keeps the kernel pools under their alert levels for the horizon. */
@@ -150,4 +152,22 @@ export function machineStartRateText(rate: MachineStartRate): string {
     : `Start budget: at most ${countText(rate.perMinute)} starts a minute keep the ${pool} pool under its alert level for ${hours}.`;
   const times = rate.perMinute > 0 && rate.nowPerMinute > rate.perMinute ? `, ${(rate.nowPerMinute / rate.perMinute).toFixed(1)} times the budget` : "";
   return `${head} The last ${rate.windowMinutes} minutes had ${countText(rate.nowPerMinute)} a minute${times}.`;
+}
+
+/** The budget of a job with no budget: no stated `--starts` and no past run. */
+export const NO_START_BUDGET: StartBudget = Object.freeze({ budget: null, rung: "none", runs: 0, most: null });
+
+/** This function gives the budget that a stated `--starts N` gives (H233). The stated budget comes before the ladder. */
+export function statedStartBudget(starts: number): StartBudget {
+  return { budget: starts, rung: "stated", runs: 0, most: null };
+}
+
+/**
+ * This function writes the alert of the jobs over their start budget (H233), for example "1 job started more processes than
+ * its start budget: git push of fleet-97: 421 starts, budget 60 (from 12 of the runs of its key). Each start leaks kernel
+ * memory. Batch the work of the job into fewer processes, or give it --starts N."
+ */
+export function startBudgetAlertText(over: readonly JobOverBudget[]): string {
+  const head = over.length === 1 ? "1 job started more processes than its start budget" : `${over.length} jobs started more processes than their start budget`;
+  return `${head}: ${over.slice(0, 5).map(jobOverBudgetText).join("; ")}. Each start leaks kernel memory. Batch the work of the job into fewer processes, or give it --starts N.`;
 }

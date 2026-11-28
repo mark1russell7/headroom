@@ -135,7 +135,7 @@ import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
-import { RUN_OPTIONS, RUN_WAIT_DEFAULT } from "./run-options.ts";
+import { RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
 import { LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
@@ -166,7 +166,7 @@ const HELP = `headroom: the memory and job broker of this computer
                [--priority 0] [--wait 30m] [--limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
                [--battery-ok] [--during-drain] [--ignore-presence] [--below-peak reason] [--loan 60s]
-               [--detach] -- <command> [args...]
+               [--starts N] [--detach] -- <command> [args...]
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
@@ -178,6 +178,8 @@ const HELP = `headroom: the memory and job broker of this computer
                It needs --mem, and the job cannot use more memory than its lease. The longest loan is 2m.
                At the end of the loan, the loan returns when the job fits. Else the client stops the job (exit 75).
                --cpu auto: the peak cores of the last runs of the job, as --mem auto does for memory.
+               --starts 200: the start budget of the job. Without it, the budget is 1.25 times the most starts of the
+               past runs of the job, its key, its repository or its kind. A job over its budget gets a warning.
                The leases do not take the last ${CPU_RESERVE_DEFAULT} cores: headroom config cpu-reserve changes them.
                On battery, the job runs in efficiency mode (EcoQoS). --no-eco: not.
                --log file: the output of the job also goes to the end of the file.
@@ -563,6 +565,8 @@ interface Enforcement extends LimitOptions {
   readonly noEco?: boolean | undefined;
   /** True for a detached client (H56): the programs of the job open no window. */
   readonly hidden?: boolean | undefined;
+  /** The stated start budget of the job (H233), from `--starts N`. The end line tells a job that started more processes. */
+  readonly startBudget?: number | null | undefined;
 }
 
 /** The efficiency mode of a job from the answer of a heartbeat (H30), with its reason (H33). */
@@ -678,6 +682,10 @@ async function runEnforced(
   console.error(
     `headroom: the job used at most ${mb(peakMb)}${of}. It started ${processes} ${processes === 1 ? "process" : "processes"}, and used ${coresText(cpuMs / ranMs)} on average.`,
   );
+  const budget = enforcement.startBudget ?? null;
+  if (budget !== null && processes > budget) {
+    console.error(`headroom: the job started more processes than its start budget of ${budget} (--starts). Each start leaks kernel memory.`);
+  }
   if (job.limitMb !== null && job.peakMb() >= job.limitMb * 0.97) {
     console.error(`headroom: the job reached its memory limit. Ask for a larger lease, for example --mem ${Math.ceil((enforcement.leaseMb ?? 0) * 1.5 / 1024)}g.`);
   }
@@ -872,6 +880,12 @@ async function run(argv: string[]): Promise<number> {
     console.error(`headroom: ${loan.error}`);
     return 2;
   }
+  // H233: the stated start budget. A wrong value stops the run here.
+  const starts = startsOption(values.starts);
+  if (starts !== null && typeof starts === "object") {
+    console.error(`headroom: ${starts.error}`);
+    return 2;
+  }
   const loanMs = loan;
   if (loanMs !== null && !detachedClient) {
     const note = loanLimitNote(loanMs);
@@ -976,6 +990,7 @@ async function run(argv: string[]): Promise<number> {
     limit,
     leaseMb: amounts["memory"] ?? null,
     leaseCores,
+    startBudget: starts,
     noEco: values["no-eco"] === true,
     hidden: detachedClient,
     // H219: a job on a loan gets the memory limit of --limit.
@@ -999,6 +1014,7 @@ async function run(argv: string[]): Promise<number> {
     ...(key === null ? {} : { key }),
     ...(belowPeak === null ? {} : { belowPeak }),
     ...(loanMs === null ? {} : { loanMs }),
+    ...(starts === null ? {} : { startBudget: starts }),
     // H62: a container of a compose project in this folder can count for the lease.
     folder: process.cwd(),
   };

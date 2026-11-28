@@ -607,11 +607,14 @@ export {
   jobsOverBudget,
   machineStartRate,
   machineStartRateText,
+  NO_START_BUDGET,
   START_BUDGET_FACTOR,
   START_BUDGET_MIN,
   START_HORIZON_MINUTES,
   START_RUNGS,
   startBudget,
+  startBudgetAlertText,
+  statedStartBudget,
 } from "./start-budget.ts";
 export type { JobOverBudget, MachineStartRate, StartBudget, StartReads, StartRung } from "./start-budget.ts";
 export { isOver, leaseUse, overText } from "./lease-use.ts";

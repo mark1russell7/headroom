@@ -168,6 +168,10 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     addMissingColumns(db, "leases", { loan_ms: "INTEGER", loan: "TEXT" });
   },
+  // H233: the stated start budget of a lease, from `headroom run --starts N`.
+  (db) => {
+    addMissingColumns(db, "leases", { start_budget: "INTEGER" });
+  },
 ];
 
 /** The table of the refusals of the gate of long native paths (H203). Step 6 of the schema makes it. */
@@ -646,8 +650,8 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
@@ -664,7 +668,7 @@ export class Store {
         lease.conditions === undefined ? null : JSON.stringify(lease.conditions), lease.conditionsMetAt ?? null,
         lease.unmet === undefined ? null : JSON.stringify(lease.unmet), lease.cpuCap ?? null, lease.peakCores ?? null, lease.peakGpuMb ?? null,
         lease.cancelledBy ?? null, lease.folder ?? null,
-        lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan),
+        lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
       );
   }
 
@@ -1502,6 +1506,7 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["cancelled_by"] === null || row["cancelled_by"] === undefined ? {} : { cancelledBy: String(row["cancelled_by"]) }),
     ...(row["folder"] === null || row["folder"] === undefined ? {} : { folder: String(row["folder"]) }),
     ...(row["loan_ms"] === null || row["loan_ms"] === undefined ? {} : { loanMs: Number(row["loan_ms"]) }),
+    ...(row["start_budget"] === null || row["start_budget"] === undefined ? {} : { startBudget: Number(row["start_budget"]) }),
     ...(row["loan"] === null || row["loan"] === undefined ? {} : { loan: JSON.parse(String(row["loan"])) as Loan }),
   };
 }

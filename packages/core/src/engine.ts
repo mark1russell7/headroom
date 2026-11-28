@@ -26,7 +26,7 @@ import {
 import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
 import { NO_STARTS, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
-import { jobsOverBudget, startBudget, type StartBudget } from "./start-budget.ts";
+import { jobsOverBudget, NO_START_BUDGET, startBudget, statedStartBudget, type StartBudget } from "./start-budget.ts";
 import { checkStartCap, START_CAP_WAIT_START, startCapConflict, type StartCap, type StartCapFacts, type StartCapStatus } from "./start-cap.ts";
 import { largeFileDirs, largeFiles, type LargeFile } from "./disks.ts";
 import { findJobs, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
@@ -545,6 +545,8 @@ export class Engine {
   readonly #runTimes = new Map<string, { readonly at: number; readonly ms: number | null }>();
   /** H78: the key of each lease, or `null` for a lease with no key. */
   readonly #keys = new Map<string, JobKey | null>();
+  /** The start budget of each granted lease (H233), read from the store one time at its first use. */
+  readonly #startBudgets = new Map<string, StartBudget>();
   readonly #now: () => number;
   #reserveMb: number;
   readonly #processEveryMs: number;
@@ -1995,6 +1997,8 @@ export class Engine {
         // H62: the over rule compares the memory peak of each granted lease with its stated memory.
         leasePeaks: this.#leasePeaks(),
         leaseContainers: this.#leaseContainers(this.#broker.leases()),
+        // H233: the start budget rule compares the starts of each granted lease with its budget.
+        leaseStartBudgets: this.#leaseStartBudgets(),
       },
       this.#alertRules,
     );
@@ -2023,6 +2027,28 @@ export class Engine {
   }
 
   /** This function gives the memory peak of each granted lease since its grant, by lease id (H62). */
+  /**
+   * This function gives the start budget of each granted lease (H233): the stated `--starts N`, else the budget from the
+   * past runs. The budget of a lease does not change while it runs, so the engine reads the store one time for each lease.
+   */
+  #leaseStartBudgets(): Map<string, StartBudget> {
+    const budgets = new Map<string, StartBudget>();
+    const granted = new Set<string>();
+    for (const lease of this.#broker.leases()) {
+      if (lease.state !== "granted") continue;
+      granted.add(lease.id);
+      let budget = this.#startBudgets.get(lease.id);
+      if (budget === undefined) {
+        budget = lease.startBudget === undefined ? this.startBudgetOf(lease.job, lease.holder, this.#store.leaseKey(lease.id)) : statedStartBudget(lease.startBudget);
+        this.#startBudgets.set(lease.id, budget);
+      }
+      if (budget.budget !== null) budgets.set(lease.id, budget);
+    }
+    // A lease that ended leaves the cache.
+    for (const id of [...this.#startBudgets.keys()]) if (!granted.has(id)) this.#startBudgets.delete(id);
+    return budgets;
+  }
+
   #leasePeaks(): Map<string, number> {
     const peaks = new Map<string, number>();
     for (const lease of this.#broker.leases()) {
@@ -2705,7 +2731,7 @@ export class Engine {
       drain: this.drain(),
       resumePlan: plan,
       startCost: this.#startCost,
-      overBudget: jobsOverBudget(this.#broker.leases(), (lease) => this.startBudgetOf(lease.job, lease.holder, this.#store.leaseKey(lease.id))),
+      overBudget: jobsOverBudget(this.#broker.leases(), (lease) => this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET),
     });
   }
 

@@ -51,6 +51,7 @@
  */
 
 import type { Lease } from "./broker.ts";
+import type { StartBudget } from "./start-budget.ts";
 import type { TrailPoint, TreeUse } from "./cpu.ts";
 import type { Forecast } from "./forecast.ts";
 import { dockerAlerts, type DockerStatus } from "./docker.ts";
@@ -95,7 +96,8 @@ export type AlertKind =
   | "docker"
   | "worktree"
   | "reap"
-  | "over";
+  | "over"
+  | "start-budget";
 
 /** The level of an alert. Only some kinds set it. */
 export type AlertSeverity = "warning" | "critical";
@@ -421,6 +423,8 @@ export interface AlertInput {
   readonly leasePeaks?: ReadonlyMap<string, number> | undefined;
   /** The containers of each granted lease (H62). The over rule counts their memory in the use of a lease. */
   readonly leaseContainers?: LeaseContainers | undefined;
+  /** The start budget of each granted lease, by lease id (H233). The start budget rule reads it. */
+  readonly leaseStartBudgets?: ReadonlyMap<string, StartBudget> | undefined;
 }
 
 const NO_MEMORY: SystemMemory = { totalMb: 0, availableMb: 0, commitMb: 0, commitLimitMb: 0, kernelPagedMb: 0, kernelNonpagedMb: 0 };
@@ -432,7 +436,7 @@ function readingsOf(
   input: Pick<
     AlertInput,
     | "memory" | "processes" | "load" | "disks" | "writes" | "reads" | "readers" | "tcp" | "services" | "starts" | "battery" | "meters" | "gpu" | "cores" | "at" | "processors"
-    | "trails" | "trees" | "leaseCores" | "forecasts" | "thermal" | "handles" | "leasePeaks" | "leaseContainers"
+    | "trails" | "trees" | "leaseCores" | "forecasts" | "thermal" | "handles" | "leasePeaks" | "leaseContainers" | "leaseStartBudgets"
   > & {
     readonly leases?: readonly Lease[] | undefined;
   },
@@ -442,7 +446,7 @@ function readingsOf(
     processors: input.processors ?? 0, pools: {}, granted: {}, writes: input.writes, reads: input.reads, readers: input.readers, tcp: input.tcp, services: input.services, starts: input.starts,
     battery: input.battery, meters: input.meters, gpu: input.gpu, cores: input.cores, leases: input.leases?.filter((lease) => lease.state === "granted"),
     trails: input.trails, trees: input.trees, leaseCores: input.leaseCores, forecasts: input.forecasts, thermal: input.thermal, handles: input.handles,
-    leasePeaks: input.leasePeaks, leaseContainers: input.leaseContainers,
+    leasePeaks: input.leasePeaks, leaseContainers: input.leaseContainers, leaseStartBudgets: input.leaseStartBudgets,
   };
 }
 

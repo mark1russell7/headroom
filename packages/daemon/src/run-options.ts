@@ -33,7 +33,20 @@ export const RUN_OPTIONS = {
   "below-peak": { type: "string" },
   // H219: the time limit of a loan of the unused hold of a long lease.
   loan: { type: "string" },
+  // H233: the stated start budget of the job.
+  starts: { type: "string" },
 } as const;
+
+/**
+ * This function reads `--starts N` (H233): a whole number above 0. It gives `null` without the option, and an error text for
+ * a wrong value.
+ */
+export function startsOption(value: string | undefined): number | null | { readonly error: string } {
+  if (value === undefined) return null;
+  const starts = Number(value.trim().replaceAll(",", "").replaceAll("_", ""));
+  if (!Number.isInteger(starts) || starts <= 0 || starts > 10_000_000) return { error: `--starts needs a whole number of process starts above 0, for example --starts 200, not "${value}".` };
+  return starts;
+}
 
 /** The longest wait of `headroom run` for its grant when the run gives no `--wait`. */
 export const RUN_WAIT_DEFAULT = "30m";
