@@ -164,7 +164,7 @@ export function statedStartBudget(starts: number): StartBudget {
 
 /**
  * This function writes the alert of the jobs over their start budget (H233), for example "1 job started more processes than
- * its start budget: git push of fleet-97: 421 starts, budget 60 (from 12 of the runs of its key). Each start leaks kernel
+ * its start budget: git push of session-b: 421 starts, budget 60 (from 12 of the runs of its key). Each start leaks kernel
  * memory. Batch the work of the job into fewer processes, or give it --starts N."
  */
 export function startBudgetAlertText(over: readonly JobOverBudget[]): string {

@@ -219,14 +219,14 @@ describe("the start budget alert of the engine (H233 step 2)", () => {
 
   it("warns when a job with --starts starts more processes than its stated budget", () => {
     const { engine, step } = engineAt();
-    const lease = engine.request({ holder: "fleet-97", job: "git push", amounts: {}, ttlMs: 600_000, startBudget: 100 });
+    const lease = engine.request({ holder: "session-b", job: "git push", amounts: {}, ttlMs: 600_000, startBudget: 100 });
     // The engine checks the alerts at each read of the processes, so each count comes before the next step.
     engine.renew(lease.id, 90);
     step(10_000, 90);
     expect(startAlert(engine)).toBeUndefined();
     engine.renew(lease.id, 150);
     step(10_000, 60);
-    expect(startAlert(engine)?.message).toContain("git push of fleet-97: 150 starts, budget 100 (from --starts)");
+    expect(startAlert(engine)?.message).toContain("git push of session-b: 150 starts, budget 100 (from --starts)");
     expect(engine.status().reboot?.overBudget?.map((each) => each.id)).toEqual([lease.id]);
     engine.release(lease.id, "the job ended with code 0", null, undefined, { code: 0, signal: null }, 150);
     step(10_000, 0);
@@ -236,20 +236,20 @@ describe("the start budget alert of the engine (H233 step 2)", () => {
 
   it("learns the budget from the past runs of the job when the run states none", () => {
     const { engine, step } = engineAt();
-    const first = engine.request({ holder: "fleet-97", job: "git push", amounts: {}, ttlMs: 600_000 });
+    const first = engine.request({ holder: "session-b", job: "git push", amounts: {}, ttlMs: 600_000 });
     step(10_000, 80);
     engine.release(first.id, "the job ended with code 0", null, undefined, { code: 0, signal: null }, 80);
-    const second = engine.request({ holder: "fleet-97", job: "git push", amounts: {}, ttlMs: 600_000 });
+    const second = engine.request({ holder: "session-b", job: "git push", amounts: {}, ttlMs: 600_000 });
     engine.renew(second.id, 200);
     step(10_000, 200);
     // 1.25 times the 80 starts of the first run.
-    expect(startAlert(engine)?.message).toContain("git push of fleet-97: 200 starts, budget 100 (from 1 of its runs by this holder)");
+    expect(startAlert(engine)?.message).toContain("git push of session-b: 200 starts, budget 100 (from 1 of its runs by this holder)");
     engine.close();
   });
 
   it("gives no alert to a job with no budget: no --starts and no past run", () => {
     const { engine, step } = engineAt();
-    const lease = engine.request({ holder: "fleet-97", job: "new job", amounts: {}, ttlMs: 600_000 });
+    const lease = engine.request({ holder: "session-b", job: "new job", amounts: {}, ttlMs: 600_000 });
     engine.renew(lease.id, 5000);
     step(10_000, 5000);
     expect(startAlert(engine)).toBeUndefined();
@@ -277,7 +277,7 @@ describe("the stated start budget of a lease (H233 step 2)", () => {
   it("writes the stated rung and the alert text", () => {
     const over = jobsOverBudget([lease({ processes: 300 })], () => statedStartBudget(200));
     expect(startBudgetAlertText(over)).toBe(
-      "1 job started more processes than its start budget: git push of fleet-97: 300 starts, budget 200 (from --starts). Each start leaks kernel memory. Batch the work of the job into fewer processes, or give it --starts N.",
+      "1 job started more processes than its start budget: git push of session-b: 300 starts, budget 200 (from --starts). Each start leaks kernel memory. Batch the work of the job into fewer processes, or give it --starts N.",
     );
     expect(NO_START_BUDGET.budget).toBeNull();
   });
