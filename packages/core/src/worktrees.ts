@@ -1049,7 +1049,8 @@ export function freeSpace(roots: readonly string[], runner: WorktreeRunner): Rec
  * This function cleans the worktrees of a scan:
  *
  * - `active`: no action.
- * - `keep`: it deletes only the `node_modules` folders. The owner decides about the rest.
+ * - `keep`: it deletes only the `node_modules` folders. The owner decides about the rest. A locked tree keeps its
+ *   `node_modules` folders too, because a program can run from it (for example a release of `headroom deploy`).
  * - `removable`: `removeWorktree`, which examines the tree again first.
  * - `broken`: `git worktree prune` in its main checkout.
  * - An orphan: no action at any time.
@@ -1127,6 +1128,7 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
       continue;
     }
     if (tree.state === "keep") {
+      if (tree.locked) continue;
       const folders = findNodeModules(tree.path, options.runner);
       if (folders.length === 0) continue;
       if (options.dryRun) {

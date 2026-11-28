@@ -52,3 +52,25 @@ export function writeCommandFile(file: string, cli: string): void {
   writeFileSync(part, commandFile(cli), { mode: 0o755 });
   renameSync(part, file);
 }
+
+/**
+ * This function gives the text of the `headroom.cmd` file, the command of `cmd.exe` and PowerShell on Windows. These shells do not
+ * read the command file of `commandFile`.
+ */
+export function commandCmdFile(cli: string): string {
+  return ["@echo off", "rem headroom: the memory and job broker of this computer. `headroom service command` writes this file.", `node --title=headroom-cli "${cli.replaceAll("/", "\\")}" %*`, ""].join("\r\n");
+}
+
+/**
+ * This function writes the command files in one step each: the file of the POSIX shells, and on Windows also `<file>.cmd`. It gives
+ * the files that it wrote.
+ */
+export function writeCommandFiles(file: string, cli: string, platform: NodeJS.Platform = process.platform): string[] {
+  writeCommandFile(file, cli);
+  if (platform !== "win32") return [file];
+  const cmd = `${file}.cmd`;
+  const part = `${cmd}.${process.pid}.part`;
+  writeFileSync(part, commandCmdFile(cli));
+  renameSync(part, cmd);
+  return [file, cmd];
+}

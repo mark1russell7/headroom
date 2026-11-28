@@ -658,6 +658,18 @@ describe("cleanWorktrees", () => {
     expect(fake.forced()).toBe(false);
   });
 
+  it("keeps the node_modules of a locked tree, because a program can run from it (H234)", async () => {
+    const fake = new Fake().repo("app", [{ path: `${ROOT}/app-releases/abc`, locked: true }]);
+    fake.add(`${ROOT}/app-releases/abc/node_modules/x.js`);
+    const scan = await scanWorktrees(options(fake));
+    expect(scan.trees.find((tree) => tree.path === `${ROOT}/app-releases/abc`)?.state).toBe("keep");
+    for (const dryRun of [true, false]) {
+      const result = await cleanWorktrees(scan, { runner: fake, dryRun, platform: "linux", pauseMs: 0 });
+      expect(result.actions.filter((action) => action.path === `${ROOT}/app-releases/abc`)).toEqual([]);
+    }
+    expect(fake.exists(`${ROOT}/app-releases/abc/node_modules/x.js`)).toBe(true);
+  });
+
   it("never touches an orphan", async () => {
     const fake = build();
     const scan = await scanWorktrees(options(fake));
