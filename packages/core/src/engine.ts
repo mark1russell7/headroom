@@ -1140,8 +1140,8 @@ export class Engine {
   }
 
   /**
-   * This function gives the start budget of a job (H233): the most starts of its past runs, from the first rung of the ladder
-   * with a run. The rungs are the runs of the holder, of the job, of its key, of its repo and of its kind.
+   * This function gives the start budget of a job (H233): the most starts of its past runs. The runs come from the first
+   * rung of the ladder with a run. The rungs are the runs of the holder, of the job, of its key, of its repo and of its kind.
    */
   startBudgetOf(job: string, holder: string | undefined, key: JobKey | null): StartBudget {
     const repo = key?.repo ?? null;
