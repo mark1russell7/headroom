@@ -165,6 +165,11 @@ export interface Job {
    */
   eco(on: boolean): number;
   /**
+   * This function sets a hard CPU cap on the job while it runs (H233 step 3), as a CPU rate from 1 to 10000. It gives
+   * false when Windows refuses the cap. Then the job runs as before.
+   */
+  capCpu(rate: number): boolean;
+  /**
    * This function closes the job: Windows stops each process that is still in it, the current process too.
    * The holder does not need it. The job closes when the current process exits.
    */
@@ -219,6 +224,15 @@ export function createWindowsJob(limits: JobLimits = {}): Job {
     },
     pids,
     eco: (on) => tracker.update(on, pids().filter((pid) => pid !== process.pid), setEfficiency),
+    capCpu: (rate) => {
+      if (!open) return false;
+      try {
+        applyCpuControl(BINDING, handle, { mode: "cap", rate: Math.min(10_000, Math.max(1, Math.round(rate))) });
+        return true;
+      } catch {
+        return false;
+      }
+    },
     peakMb: () => {
       const out = {} as ExtendedLimit;
       if (!open || queryInformation(handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, out, extendedSize, null) === 0) return 0;

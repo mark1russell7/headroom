@@ -99,6 +99,26 @@ function sessionStart(data: Record<string, unknown>): number | undefined {
   return fileTimeMs(BigInt(raw));
 }
 
+/** This function tells if two starts are the same start. An unknown start matches each start. */
+export function sameStart(a: number | undefined, b: number | undefined): boolean {
+  return a === undefined || b === undefined || Math.abs(a - b) <= 1;
+}
+
+/**
+ * This function gives the session files whose process runs (H205). The process with the ID of the file must have the start
+ * of the file. A session that ends in a crash or a bugcheck keeps its file, and after the next boot another process can
+ * get its ID. On 2026-11-18 the main process of VS Code got the ID of the file of a session. Then the session got the 87
+ * processes of VS Code. A file with no start, or a process with no start, matches each process with its ID.
+ */
+export function liveSessions(sessions: readonly SessionInfo[], processes: readonly Pick<ProcessInfo, "pid" | "startedAt">[]): SessionInfo[] {
+  const byPid = new Map(processes.map((info) => [info.pid, info]));
+  // A file with no process in the read is kept: its session can start after the read. No process gets its owner.
+  return sessions.filter((session) => {
+    const info = byPid.get(session.pid);
+    return info === undefined || sameStart(info.startedAt, session.startedAt);
+  });
+}
+
 /** This function gives the name of a program in lower case, with no `.exe`. */
 export function programName(name: string): string {
   return name.toLowerCase().replace(/\.exe$/, "");
@@ -107,10 +127,16 @@ export function programName(name: string): string {
 /**
  * This function tells if a process can be the parent of another process. The parent must start at or before the child.
  * A parent that started later is a new process with the ID of the real parent, which ended (H29).
- * Without a start, the link counts.
+ *
+ * A process has no start in a read when it started after the read of the starts, or ended before it (H212). Thus a parent
+ * with no start is not the parent of a child with a start, because the child is older. Only when the two processes have no
+ * start, the link counts. On 2026-11-19, a new process of a session got the ID of the parent of `wininit.exe` between the
+ * two reads. The old rule gave the session 251 processes of Windows.
  */
 export function isParent(parent: ProcessInfo, child: ProcessInfo): boolean {
-  return parent.pid !== child.pid && (parent.startedAt === undefined || child.startedAt === undefined || parent.startedAt <= child.startedAt);
+  if (parent.pid === child.pid) return false;
+  if (parent.startedAt === undefined) return child.startedAt === undefined;
+  return child.startedAt === undefined || parent.startedAt <= child.startedAt;
 }
 
 /**
@@ -128,11 +154,23 @@ export interface ParentRecord {
 }
 
 /**
- * This function tells if a live process is the parent of a record (H182). The parent must have the ID and the start of the
- * record. When the read has no start of the live process, the function cannot compare, so the link counts.
+ * This function tells if a live process is the parent of a record with the start of its parent (H182). The parent must have
+ * the ID and the start of the record. A live process with no start is a new process (H212). The recorded parent ran at the
+ * first read with a start, so it has a start in each read while it runs.
  */
 function isRecordedParent(parent: ProcessInfo, record: ParentRecord): boolean {
-  return parent.pid === record.ppid && (parent.startedAt === undefined || Math.round(parent.startedAt) === record.parentCreated);
+  return parent.pid === record.ppid && parent.startedAt !== undefined && Math.round(parent.startedAt) === record.parentCreated;
+}
+
+/**
+ * This function tells if a record shows an orphan at its first read (H212). The record has a start, a parent ID and the
+ * parent start 0. A record with a start gets the start of its parent at its first read when the parent counts. A parent with
+ * no start does not count for a child with a start (`isParent()`). Thus no session, server or service was above the process
+ * in a read, and a true record names no starter and no session. A record with no start gives `false`, because the reads
+ * have no starts to compare.
+ */
+export function orphanAtFirstRead(record: Partial<ParentRecord> & { readonly created?: number | undefined }): boolean {
+  return (record.created ?? 0) > 0 && (record.ppid ?? 0) > 0 && record.parentCreated === 0;
 }
 
 /**
@@ -231,6 +269,8 @@ export interface KeptOwner extends Partial<ParentRecord> {
   readonly session?: string | null | undefined;
   /** The ID of that session (H182), or `null`. */
   readonly sessionId?: string | null | undefined;
+  /** The start of the process (H212), in ms since the epoch, rounded, or 0 when the read had no start. */
+  readonly created?: number | undefined;
 }
 
 /** This function gives the parent facts of a kept record (H182), or `undefined` when the record has none. */
@@ -264,6 +304,12 @@ export interface Attribution {
    * orphan from its kept record. A process with no session is absent.
    */
   readonly sessionOf: ReadonlyMap<number, SessionRef>;
+  /**
+   * The processes below an orphan whose record names a false starter or a false session (H212), by process ID. The value
+   * is the session of that record, or `null`. `OwnerRecords.observe()` writes the plain owner into the record of the
+   * orphan, and removes that session from the records below it.
+   */
+  readonly refused: ReadonlyMap<number, string | null>;
 }
 
 /** The longest title that becomes the name of a service. */
@@ -352,6 +398,9 @@ export function unattributedRow(unattributed: number | null | undefined, mbText:
  *
  * The search also compares the start of each parent with the start in its record (H182). The session of each process
  * comes from the same search: the session file of the ancestor, or the kept record of an orphan.
+ *
+ * Only the files of `liveSessions()` give an owner (H205). The process with the ID of a file must have the start of the
+ * file.
  */
 export function attribute(
   processes: readonly ProcessInfo[],
@@ -362,12 +411,14 @@ export function attribute(
   kept: ReadonlyMap<string, KeptOwner> = new Map(),
 ): Attribution {
   const byPid = new Map(processes.map((info) => [info.pid, info]));
-  const sessionByPid = new Map(sessions.map((session) => [session.pid, session]));
+  // H205: a session file whose ID is in use by another process gives no owner.
+  const sessionByPid = new Map(liveSessions(sessions, processes).map((session) => [session.pid, session]));
   const ruleOf = new Map<string, OwnerRule>();
   for (const rule of rules) for (const name of rule.names) ruleOf.set(name, rule);
 
   const ownerOf = new Map<number, string>();
   const sessionOf = new Map<number, SessionRef>();
+  const refused = new Map<number, string | null>();
   const kindOf = new Map<string, OwnerKind>();
   for (const info of processes) {
     let owner: { name: string; kind: OwnerKind } | null = null;
@@ -400,7 +451,12 @@ export function attribute(
       // H48: an orphan keeps the owner of its record. The kind is `other`, because no live session or server holds it.
       // H185: only an owner that started the tree (a session, an MCP server or a service) wins over the rules.
       const record = kept.get(processKey(top));
-      const orphan = record !== undefined && isOrphan(top, byPid, parentRecordOf(record)) ? record : undefined;
+      const found = record !== undefined && isOrphan(top, byPid, parentRecordOf(record)) ? record : undefined;
+      // H212: the record of an orphan since its first read names no starter and no session. A record that names one got
+      // it from a false parent, so the tree takes its plain owner, with no session.
+      const wrong = found !== undefined && orphanAtFirstRead(found) && (isStarter(found.owner) || typeof found.session === "string");
+      if (wrong) refused.set(info.pid, found.session ?? null);
+      const orphan = wrong ? undefined : found;
       const remembered = orphan?.owner;
       owner = remembered !== undefined && isStarter(remembered) && remembered !== plain.name ? { name: `${remembered}${ORPHAN_LABEL}`, kind: "other" } : plain;
       // H182: an orphan also keeps the session of its record.
@@ -423,7 +479,7 @@ export function attribute(
   const owners: OwnerUsage[] = [...sums].map(([owner, sum]) => ({ owner, kind: kindOf.get(owner) ?? "other", ...round(sum) }));
   if (memory) owners.push(...kernelOwners(memory));
   owners.sort((a, b) => b.privateMb - a.privateMb);
-  return { owners, ownerOf, sessionOf };
+  return { owners, ownerOf, sessionOf, refused };
 }
 
 function round(sum: { privateMb: number; workingMb: number; processes: number }): { privateMb: number; workingMb: number; processes: number } {
@@ -454,23 +510,38 @@ export function treeMb(pid: number, processes: readonly ProcessInfo[]): number {
  */
 const CONTAINER_CLIENTS: ReadonlySet<string> = new Set(["docker", "docker-compose", "com.docker.cli", "podman", "nerdctl", "kubectl"]);
 
+/** The job tree of a process: the private memory of the process and its descendants, and the mark of a container client. */
+export interface JobTree {
+  /** The private memory of the tree in MB. */
+  readonly mb: number;
+  /** True when a process of the tree starts containers. Then the memory of the tree does not hold the memory of the job. */
+  readonly client: boolean;
+}
+
+/** This function gives the job tree of a process (H187, H62), or `null` when the process is not in the read. */
+export function jobTree(pid: number, processes: readonly ProcessInfo[]): JobTree | null {
+  const root = processes.find((info) => info.pid === pid);
+  if (root === undefined) return null;
+  const children = childrenOf(processes);
+  const seen = new Set<number>();
+  const stack = [root];
+  let client = false;
+  while (stack.length > 0 && !client) {
+    const at = stack.pop();
+    if (at === undefined || seen.has(at.pid)) continue;
+    seen.add(at.pid);
+    if (CONTAINER_CLIENTS.has(programName(at.name))) client = true;
+    stack.push(...(children.get(at.pid) ?? []));
+  }
+  return { mb: treeMb(pid, processes), client };
+}
+
 /**
  * This function gives the private memory, in MB, of the job of a process: the process and all of its descendants (H187).
  * It gives `null` when the processes do not measure the job. Then the process is not in the read, or a process of the
  * tree starts containers.
  */
 export function jobTreeMb(pid: number, processes: readonly ProcessInfo[]): number | null {
-  const root = processes.find((info) => info.pid === pid);
-  if (root === undefined) return null;
-  const children = childrenOf(processes);
-  const seen = new Set<number>();
-  const stack = [root];
-  while (stack.length > 0) {
-    const at = stack.pop();
-    if (at === undefined || seen.has(at.pid)) continue;
-    seen.add(at.pid);
-    if (CONTAINER_CLIENTS.has(programName(at.name))) return null;
-    stack.push(...(children.get(at.pid) ?? []));
-  }
-  return treeMb(pid, processes);
+  const tree = jobTree(pid, processes);
+  return tree === null || tree.client ? null : tree.mb;
 }

@@ -33,6 +33,7 @@
  * - `headroom config reap-auto on|off`: the setting of a later automatic reap. In this version it stops no process (H183).
  * - `headroom config start-cap <steps>|off`: the cap on the process starts at the grant of a lease (H197).
  * - `headroom report leases [--days 7] [--json]`: how well the leases ask for the memory of their jobs, with a walk-forward replay of the rule (H78).
+ * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
  * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <id>`, `headroom resume-plan`.
  */
@@ -43,6 +44,8 @@ import { availableParallelism, homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  belowPeakReason,
+  cpuRateOf,
   createJob,
   createSampler,
   diskLevel,
@@ -64,11 +67,13 @@ import {
   drainHeavyWhy,
   BATTERY_FLOOR_DEFAULT,
   coresText,
+  drainCancelLines,
   drainLine,
   localClock,
   nextClock,
   rebootLines,
   readResourceSamples,
+  startBudgetLines,
   CPU_AUTO_DEFAULT,
   CPU_RESERVE_DEFAULT,
   MEMORY_RESERVE_DEFAULT_MB,
@@ -118,8 +123,11 @@ import {
   type TcpPorts,
 } from "@headroom/core";
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
-import { answers, connect, connectTo, isNetworkError, isRestartError, type Connection } from "./client.ts";
+import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
+import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, type Connection } from "./client.ts";
 import { DEFAULT_PORT, fileLog, serve } from "./daemon.ts";
+import { stableCli } from "./deploy.ts";
+import { DEPLOY_USAGE, deployCommand } from "./deploy-cli.ts";
 import { driversOf } from "./drivers.ts";
 import { mcpCommand } from "./gateway-cli.ts";
 import { diskCommand } from "./disk-cli.ts";
@@ -128,23 +136,27 @@ import { GPU_USAGE, gpuCommand } from "./gpu-cli.ts";
 import { SLOW_SAMPLE_IDS, STARTS_USAGE, startsCommand } from "./starts-cli.ts";
 import { HISTORY_USAGE, historyWindow, MEMORY_USAGE, memoryCommand, WINDOW_OPTIONS } from "./history-cli.ts";
 import { DOCKER_USAGE, dockerCommand } from "./docker-cli.ts";
+import { PEAKS_USAGE, peaksCommand } from "./peaks-cli.ts";
 import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.ts";
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
+import { RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
+import { LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
 import { SHELL_WATCH_MS, shellWatch, writeCommandFile } from "./shell-gone.ts";
 import { windowsCommand } from "./winshell.ts";
 import { worktreeCommand } from "./worktree-cli.ts";
-import type { DaemonStatus, RenewAnswer } from "./procedures.ts";
+import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
 import { autoSlots, BROWSER_SLOT } from "./slots.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
+import { runRefusal } from "./native-paths.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
-import { leaseRow, problemLines, rolesFileLine, SET_ROLES_FILE, usageFileLine } from "./status-lines.ts";
+import { leaseRow, leaseUseText, problemLines, rolesFileLine, SET_ROLES_FILE, usageFileLine } from "./status-lines.ts";
 import * as service from "./service.ts";
 
 const HELP = `headroom: the memory and job broker of this computer
@@ -153,6 +165,10 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom service install [--port ${DEFAULT_PORT}] [--reserve 1024]
   headroom service restart [--now] [--wait 60m] | stop | start | uninstall | status
   headroom service command [<file>]
+  headroom deploy [<ref>] [--checkout <dir>] [--releases <dir>] [--no-fetch] [--no-restart]
+               Installs a commit (default origin/main) in a new folder beside the release that runs, checks that its CLI
+               loads and that it opens copies of the stores, then points the link <checkout>-releases/current to it.
+  headroom deploy --rollback [--no-restart] | --status [--json]
   headroom service restart --when-idle [--cancel]   (the daemon restarts itself when no lease waits)
   headroom mcp list | add | remove | restart | warm | config   (the MCP gateway)
   headroom mcp warm [name...] [--timeout 120s]   (start the MCP servers before the sessions)
@@ -160,13 +176,21 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom run [--mem 2g|auto] [--cpu 2|auto] [--disk 5g|D:=5g]... [--slot docker]... [--holder name] [--job name]
                [--priority 0] [--wait 30m] [--limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
-               [--battery-ok] [--during-drain] [--ignore-presence] [--detach] -- <command> [args...]
+               [--battery-ok] [--during-drain] [--ignore-presence] [--below-peak reason] [--loan 60s]
+               [--starts N] [--detach] -- <command> [args...]
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
                (kind, repository, lockfile and package), its repository, a fit on the count of packages, its kind.
                With no run: ${AUTO_DEFAULT_MB} MB, and the line says "no read". headroom report leases gives the measures.
+               The floor of a command is the peak of its last run times 1.1. A lower --mem gets a refusal (exit 75),
+               and --mem auto gives at least the floor. --below-peak "<reason>": start below the floor, and keep the reason.
+               --loan 60s: a short job that does not fit can borrow the unused hold of a long lease, for 60s at most.
+               It needs --mem, and the job cannot use more memory than its lease. The longest loan is 2m.
+               At the end of the loan, the loan returns when the job fits. Else the client stops the job (exit 75).
                --cpu auto: the peak cores of the last runs of the job, as --mem auto does for memory.
+               --starts 200: the start budget of the job. Without it, the budget is 1.25 times the most starts of the
+               past runs of the job, its key, its repository or its kind. A job over its budget gets a warning.
                The leases do not take the last ${CPU_RESERVE_DEFAULT} cores: headroom config cpu-reserve changes them.
                On battery, the job runs in efficiency mode (EcoQoS). --no-eco: not.
                --log file: the output of the job also goes to the end of the file.
@@ -254,6 +278,9 @@ const HELP = `headroom: the memory and job broker of this computer
                A pid of a crash dump gives its program and its parents. --top ranks the starters.
                --slow gives the spread of the lag and each slow step of the log with its cause.
   ${DOCKER_USAGE}                  (each container: its owner, memory and cores; the VM and the disk use)
+  ${PEAKS_USAGE}
+               The memory peaks of each process and container of 512 MB or more, by minute, kept 7 days.
+               Each holder gives its largest minute, its owner and its lease. --key: the minutes of one holder.
   headroom disk report [--drive C:] [--deep] [--json]
                What uses the space: the temp folders, the caches, the disk images, node_modules and more.
                It saves the report to ~/.headroom/disk-report.json. --deep: the largest folders, 3 minutes.
@@ -283,6 +310,10 @@ const HELP = `headroom: the memory and job broker of this computer
                A walk-forward replay compares the rule of before H78 with the ladder. It reads the store only.
   headroom pool <name> <capacity>
   headroom release <id>
+  ${FITS_USAGE}
+               Tell if a lease of these amounts starts at the next tick: a dry tick of the broker (H220), so no lease is made.
+               It counts the free room, the waiting leases of a higher rank, the conflicts and the hold of a long first request.
+               Exit 0: it starts. Exit 1: it waits. Exit 3: no read (the daemon does not answer), so a gate does not pass.
   ${CANCEL_USAGE}
                Take a waiting job off the queue: it does not start, and its headroom run exits with code 75.
                <id>: the lease id or its first 8 characters. --job: more than one match cancels none, unless --all.
@@ -382,6 +413,8 @@ function printStatus(status: DaemonStatus): void {
   if (you !== null) console.log(you);
   console.log(`Memory: ${mb(memory.availableMb)} available of ${mb(memory.totalMb)}. Committed ${mb(memory.commitMb)} of ${mb(memory.commitLimitMb)}.`);
   console.log(`Kernel pools: ${mb(memory.kernelNonpagedMb)} non-paged, ${mb(memory.kernelPagedMb)} paged.`);
+  // H233: the start rate that keeps the pools under their alert levels, and the jobs over their start budget.
+  if (status.reboot !== undefined) for (const line of startBudgetLines(status.reboot)) console.log(line);
   const load = status.session;
   if (load) console.log(`Session: ${load.processes} processes${load.userObjects === null ? "" : `, ${load.userObjects} USER and ${load.gdiObjects ?? 0} GDI objects`}.`);
   // H48: the handles of all the processes, and the top 3 processes only when one is above the warning line.
@@ -430,7 +463,7 @@ function printStatus(status: DaemonStatus): void {
   const heavy = spawnLine(status.leases);
   if (heavy !== null) console.log(heavy);
   // H197: the start cap. A daemon of an older version gives none.
-  const cap = status.startCap === undefined ? null : startCapLine(status.startCap.steps, status.startCap.sinceBootMs, status.startCap.machine, status.startCap.waiting);
+  const cap = status.startCap === undefined ? null : startCapLine(status.startCap.steps, status.startCap.sinceBootMs, status.startCap.machine, status.startCap.waiting, status.startCap.forecast ?? null);
   if (cap !== null) console.log(cap);
   // H24: the network needs two reads of the adapters, so its first status after a start has no rate.
   const usedOf = (id: string): number | null => (status.resources ?? []).find((each) => each.id === id)?.used ?? null;
@@ -451,7 +484,9 @@ function printStatus(status: DaemonStatus): void {
   for (const lease of status.leases) {
     const amounts = Object.entries(lease.amounts).map(([name, amount]) => `${name} ${amountText(name, amount)}`).join(", ");
     // H36: the GPU memory of the job and its peak.
-    console.log(leaseRow(lease, amounts, leaseGpuText(lease, status.gpu)));
+    // H62: the memory use of a granted lease against its stated memory.
+    const use = leaseUseText(status.leaseUse?.find((each) => each.id === lease.id));
+    console.log(leaseRow(lease, amounts, leaseGpuText(lease, status.gpu), use));
   }
   console.log("\nMemory by owner (private, then in RAM now):");
   for (const owner of status.owners.slice(0, 14)) {
@@ -478,7 +513,13 @@ const LOG_DRAIN_MS = 2000;
  * A hidden command also writes through pipes, and this process copies them to its own output, the log of the detached client.
  * The log handle of the client can append only, and the programs of Git Bash (sh, bash, sed) write nothing to such a handle.
  */
-function runCommand(command: readonly string[], env: Readonly<Record<string, string>> = {}, log: string | null = null, hidden: boolean = false): Promise<CommandEnd> {
+function runCommand(
+  command: readonly string[],
+  env: Readonly<Record<string, string>> = {},
+  log: string | null = null,
+  hidden: boolean = false,
+  stop?: AbortSignal,
+): Promise<CommandEnd> {
   return new Promise((resolve) => {
     const [file, ...args] = command;
     if (!file) return resolve({ code: 2, exit: { code: null, signal: null } });
@@ -490,10 +531,17 @@ function runCommand(command: readonly string[], env: Readonly<Record<string, str
     // On Windows, a program starts directly. A .cmd file, such as npm, starts in cmd with each argument escaped.
     const win = process.platform === "win32" ? windowsCommand(command, { env: options.env }) : null;
     const child = win === null ? spawn(file, args, options) : spawn(win.file, win.args, { ...options, windowsVerbatimArguments: win.verbatim });
+    // H219: the end of a loan stops the command. The job object stops the processes that the command started.
+    const halt = (): void => {
+      child.kill();
+    };
+    if (stop?.aborted === true) halt();
+    else stop?.addEventListener("abort", halt, { once: true });
     let done = false;
     const finish = (end: CommandEnd): void => {
       if (done) return;
       done = true;
+      stop?.removeEventListener("abort", halt);
       if (sink === null || sink.closed) return resolve(end);
       sink.once("close", () => resolve(end));
       sink.end();
@@ -532,6 +580,8 @@ interface Enforcement extends LimitOptions {
   readonly noEco?: boolean | undefined;
   /** True for a detached client (H56): the programs of the job open no window. */
   readonly hidden?: boolean | undefined;
+  /** The stated start budget of the job (H233), from `--starts N`. The end line tells a job that started more processes. */
+  readonly startBudget?: number | null | undefined;
 }
 
 /** The efficiency mode of a job from the answer of a heartbeat (H30), with its reason (H33). */
@@ -539,6 +589,8 @@ interface EcoAnswer {
   readonly on: boolean;
   /** The reason, for example "Mark works at the laptop". A daemon of an older version gives none. */
   readonly reason: string | null;
+  /** The slow state of the job (H233 step 3): the cores of its hard CPU cap and the reason, or `null`. */
+  readonly slow?: { readonly cores: number; readonly reason: string } | null;
 }
 
 /** This function writes the message of a change of the efficiency mode of a job (H30, H33). */
@@ -568,6 +620,8 @@ interface EnforcedEnd extends CommandEnd {
  * includes this process, so the count of the job starts after it. The answer of `report` tells if the job runs in efficiency
  * mode (H30), and why. On battery, or for a heavy job while Mark is at the laptop (H33), the processes of the job go into
  * EcoQoS, unless --no-eco. The first report comes after 3 seconds.
+ *
+ * When `stop` aborts, the function stops each process of the job, but not this process (H219). The end of a loan does so.
  */
 async function runEnforced(
   command: readonly string[],
@@ -575,6 +629,7 @@ async function runEnforced(
   env: Readonly<Record<string, string>> = {},
   log: string | null = null,
   report?: (processes: number) => Promise<EcoAnswer | undefined>,
+  stop?: AbortSignal,
 ): Promise<EnforcedEnd> {
   let held: Job | null = null;
   const processors = availableParallelism();
@@ -601,10 +656,27 @@ async function runEnforced(
   const startedAt = Date.now();
   const started = (): number => Math.max(0, (job?.processes() ?? 0) - baseProcesses);
   let eco = false;
+  let slowed = false;
   const heartbeat = (): void => {
     if (job === null || report === undefined) return;
     void report(started()).then((answer) => {
-      if (enforcement.noEco === true || answer === undefined) return;
+      if (answer === undefined) return;
+      // H233 step 3: a job over 2 times its start budget gets a hard CPU cap one time, also with --no-eco. The cap stays
+      // until the job ends.
+      const slow = answer.slow;
+      if (slow !== undefined && slow !== null && !slowed) {
+        slowed = true;
+        // A lower cap of --limit stays.
+        const rate = cpuRateOf(slow.cores, processors);
+        const lower = job.cpu?.mode === "cap" && job.cpu.rate <= rate;
+        const capped = lower || job.capCpu(rate);
+        if (!lower) console.error(
+          capped
+            ? `headroom: ${slow.reason}. The job slows to ${coresText(slow.cores)} until it ends.`
+            : `headroom: ${slow.reason}. Windows refused the CPU cap.`,
+        );
+      }
+      if (enforcement.noEco === true) return;
       const on = answer.on;
       try {
         job.eco(on);
@@ -620,10 +692,16 @@ async function runEnforced(
   // The timers do not keep this process alive.
   timer?.unref();
   first?.unref();
+  // H219: the processes of the job object, except this process. Without a job object, the stop of the command is the stop.
+  const halt = (): void => {
+    stopJobProcesses(job?.pids() ?? [], process.pid, (pid) => process.kill(pid));
+  };
+  stop?.addEventListener("abort", halt, { once: true });
   let end: CommandEnd;
   try {
-    end = await runCommand(command, env, log, enforcement.hidden === true);
+    end = await runCommand(command, env, log, enforcement.hidden === true, stop);
   } finally {
+    stop?.removeEventListener("abort", halt);
     if (timer !== null) clearInterval(timer);
     if (first !== null) clearTimeout(first);
   }
@@ -638,6 +716,10 @@ async function runEnforced(
   console.error(
     `headroom: the job used at most ${mb(peakMb)}${of}. It started ${processes} ${processes === 1 ? "process" : "processes"}, and used ${coresText(cpuMs / ranMs)} on average.`,
   );
+  const budget = enforcement.startBudget ?? null;
+  if (budget !== null && processes > budget) {
+    console.error(`headroom: the job started more processes than its start budget of ${budget} (--starts). Each start leaks kernel memory.`);
+  }
   if (job.limitMb !== null && job.peakMb() >= job.limitMb * 0.97) {
     console.error(`headroom: the job reached its memory limit. Ask for a larger lease, for example --mem ${Math.ceil((enforcement.leaseMb ?? 0) * 1.5 / 1024)}g.`);
   }
@@ -667,7 +749,10 @@ function leaseLine(lease: Lease): string {
   const until = /^waits until ([^(:]+)/.exec(lease.reason ?? "")?.[1]?.trim();
   const waitsFor = spawnWait ?? /^waits for ([^:]+):/.exec(lease.reason ?? "")?.[1];
   const queued = until !== undefined ? ` until ${until}` : waitsFor === undefined ? "" : ` for ${waitsFor}`;
-  const state = lease.state === "granted" ? "granted" : lease.state === "waiting" ? `queued${queued}` : lease.state;
+  // H219: a lease on a loan names its loan, for example "granted on a loan of 400 MB, which ends in 10 s".
+  const loan = loanText(lease, Date.now());
+  const granted = loan === null ? "granted" : `granted ${loan}`;
+  const state = lease.state === "granted" ? granted : lease.state === "waiting" ? `queued${queued}` : lease.state;
   return `headroom: lease ${lease.id.slice(0, 8)} for ${lease.job}, ${state}.`;
 }
 
@@ -693,7 +778,7 @@ async function afterPlannedRestart(): Promise<Connection | null> {
 /** The wait of an adopted job for a daemon: the wait of the job (`--wait`, 30 minutes by default). */
 async function adoptedDaemon(wait: string | undefined): Promise<Connection | null> {
   console.error("headroom: the daemon does not answer. The job of the queue waits for a daemon, and it does not run without its lease.");
-  return waitForDaemon(Date.now() + parseTime(wait ?? "30m"), async () => {
+  return waitForDaemon(Date.now() + parseTime(wait ?? RUN_WAIT_DEFAULT), async () => {
     const discovery = readDiscovery();
     return discovery && (await answers(discovery)) ? connectTo(discovery) : null;
   });
@@ -743,33 +828,8 @@ async function run(argv: string[]): Promise<number> {
     args: argv,
     allowPositionals: true,
     tokens: true,
-    options: {
-      mem: { type: "string" },
-      cpu: { type: "string" },
-      slot: { type: "string", multiple: true },
-      holder: { type: "string" },
-      job: { type: "string" },
-      priority: { type: "string" },
-      wait: { type: "string" },
-      disk: { type: "string", multiple: true },
-      limit: { type: "boolean" },
-      keep: { type: "boolean" },
-      "keep-temp": { type: "boolean" },
-      "no-auto-slot": { type: "boolean" },
-      "force-disk": { type: "boolean" },
-      "no-eco": { type: "boolean" },
-      log: { type: "string" },
-      "spawn-heavy": { type: "boolean" },
-      "no-spawn-heavy": { type: "boolean" },
-      when: { type: "string", multiple: true },
-      timing: { type: "boolean" },
-      "battery-ok": { type: "boolean" },
-      "during-drain": { type: "boolean" },
-      "ignore-presence": { type: "boolean" },
-      detach: { type: "boolean" },
-      "detached-client": { type: "boolean" },
-      adopt: { type: "string" },
-    },
+    // H208: the guard of foreground runs in the hook reads a run with the same table.
+    options: RUN_OPTIONS,
   });
   if (positionals.length === 0) {
     console.error("headroom run needs a command after --. Example: headroom run --mem 2g -- pnpm test");
@@ -810,6 +870,20 @@ async function run(argv: string[]): Promise<number> {
   }
   const log = opened?.path ?? null;
   const sink = detachedClient ? null : log;
+  // H215: the reason to start below the floor of the command. An option with no text is a mistake, so the run stops here.
+  const belowPeak = belowPeakReason(values["below-peak"]);
+  if (values["below-peak"] !== undefined && belowPeak === null) {
+    console.error('headroom: --below-peak needs a reason, for example --below-peak "a smaller input than the last run".');
+    return 2;
+  }
+  // H215: a refusal of the floor names the peak of the last run of the command. The job does not start.
+  const floorRefused = (error: Error): number => {
+    const line = `headroom: ${error.message}`;
+    console.error(line);
+    if (sink !== null) appendFileSync(sink, `${line}
+`);
+    return NOT_STARTED;
+  };
   const amounts: Record<string, number> = {};
   if (values.mem && values.mem !== "auto") amounts["memory"] = parseMemory(values.mem);
   if (values.cpu && values.cpu !== "auto") {
@@ -834,6 +908,23 @@ async function run(argv: string[]): Promise<number> {
     return 2;
   }
   const keep = values.keep === true;
+  // H219: the time limit of a loan. A wrong value stops the run here.
+  const loan = loanOption(values.loan, { mem: values.mem, keep });
+  if (loan !== null && typeof loan === "object") {
+    console.error(`headroom: ${loan.error}`);
+    return 2;
+  }
+  // H233: the stated start budget. A wrong value stops the run here.
+  const starts = startsOption(values.starts);
+  if (starts !== null && typeof starts === "object") {
+    console.error(`headroom: ${starts.error}`);
+    return 2;
+  }
+  const loanMs = loan;
+  if (loanMs !== null && !detachedClient) {
+    const note = loanLimitNote(loanMs);
+    if (note !== null) console.error(note);
+  }
   for (const value of values.disk ?? []) {
     try {
       parseDisk(value);
@@ -866,6 +957,21 @@ async function run(argv: string[]): Promise<number> {
   if (detach && log !== null && adopt !== undefined) return startDetached(log);
 
   let connection = connect() ?? (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait));
+  // H203: a command that runs node in a folder with a native image path over the limit does not start, with no lease.
+  // The daemon keeps the cache of the walks. With no daemon, or a daemon of an older version, this process walks the folders.
+  // The holder goes with the check, so a refusal goes in the log of refusals under its name. The lease uses it too.
+  const asked = connection;
+  let holderValue: string | undefined;
+  const holderNow = async (): Promise<string> => (holderValue ??= values.holder ?? (await holderOf()));
+  const refusal = await runRefusal(
+    positionals,
+    process.cwd(),
+    asked === null ? null : async (input) => asked.call<NativeAnswer>(["resources", "native"], { ...input, holder: await holderNow() }),
+  );
+  if (refusal !== null) {
+    console.error(refusal);
+    return NOT_STARTED;
+  }
   if (detach && log !== null && !connection) return startDetached(log);
   // A job of the daemon queue never runs without its lease (deferred.ts handOff).
   if (!connection && adopt !== undefined) {
@@ -888,7 +994,7 @@ async function run(argv: string[]): Promise<number> {
     return 2;
   }
   Object.assign(amounts, disks);
-  const holder = values.holder ?? (await holderOf());
+  const holder = await holderNow();
   // H78: the typed key of the job, from the command and the files of its folder. The daemon matches its fields. Each
   // lease with a key writes it to the store, so a later job with a new name finds the runs of the same key.
   const key = keyOfRun(positionals, process.cwd());
@@ -913,7 +1019,17 @@ async function run(argv: string[]): Promise<number> {
   }
   const limit = values.limit === true;
   const leaseCores = amounts["cpu"] ?? null;
-  const enforcement: Enforcement = { keep, limit, leaseMb: amounts["memory"] ?? null, leaseCores, noEco: values["no-eco"] === true, hidden: detachedClient };
+  const enforcement: Enforcement = {
+    keep,
+    limit,
+    leaseMb: amounts["memory"] ?? null,
+    leaseCores,
+    startBudget: starts,
+    noEco: values["no-eco"] === true,
+    hidden: detachedClient,
+    // H219: a job on a loan gets the memory limit of --limit.
+    loan: loanMs !== null,
+  };
   const request = {
     holder,
     job,
@@ -930,6 +1046,11 @@ async function run(argv: string[]): Promise<number> {
     // H23: the status names the capped jobs. The job object of this process holds the cap.
     ...(limit && leaseCores !== null && !keep ? { cpuCap: leaseCores } : {}),
     ...(key === null ? {} : { key }),
+    ...(belowPeak === null ? {} : { belowPeak }),
+    ...(loanMs === null ? {} : { loanMs }),
+    ...(starts === null ? {} : { startBudget: starts }),
+    // H62: a container of a compose project in this folder can count for the lease.
+    folder: process.cwd(),
   };
   // H64: a detached job that waits is a row of the daemon, with no process. A daemon of an older version has no such
   // procedure, and a refused request has its reason in the log, so the client then waits in the queue as before.
@@ -938,11 +1059,14 @@ async function run(argv: string[]): Promise<number> {
     const args = ["--holder", holder, "--log", log, ...argv.filter((_, index) => !detachAt.has(index))];
     const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
     const deferred = await connection
-      .call<Lease>(["resources", "defer"], { ...withoutProcess, log, start: { args, cwd: process.cwd(), env, waitMs: parseTime(values.wait ?? "30m") } })
+      .call<Lease>(["resources", "defer"], { ...withoutProcess, log, start: { args, cwd: process.cwd(), env, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT) } })
       .catch((error: unknown) => {
+        // H215: a refusal of the floor ends the run here. A detached client gets the same refusal, so it does not start.
+        if (isPeakFloorRefusal(error)) return error;
         appendFileSync(log, `headroom: the daemon did not take the queue of this job, so its client waits: ${error instanceof Error ? error.message : String(error)}\n`);
         return null;
       });
+    if (deferred instanceof Error) return floorRefused(deferred);
     if (deferred === null) return startDetached(log);
     const { line, code } = detachedLine(job, log, { kind: "lease", lease: deferred.id });
     console.log(line);
@@ -954,6 +1078,7 @@ async function run(argv: string[]): Promise<number> {
   try {
     first = await askLease(connection);
   } catch (error) {
+    if (isPeakFloorRefusal(error)) return floorRefused(error);
     if (!isRestartError(error)) throw error;
     // The daemon can stop for a planned restart between the discovery and the request.
     const next = (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait));
@@ -990,7 +1115,7 @@ async function run(argv: string[]): Promise<number> {
   }
   // H64: the client of a shell gives up its place when that shell ends. A detached job has no shell on purpose.
   const shellGone = detachedClient || adopt !== undefined ? (): boolean => false : shellWatch(process.env);
-  const { lease, connection: latest } = await waitForGrant(connection, first, Date.now() + parseTime(values.wait ?? "30m"), shellGone);
+  const { lease, connection: latest } = await waitForGrant(connection, first, Date.now() + parseTime(values.wait ?? RUN_WAIT_DEFAULT), shellGone);
   if ((lease.state === "waiting" || lease.state === "granted") && shellGone()) {
     await latest.call(["resources", "release"], { id: lease.id, reason: "the shell of the job ended" });
     console.error(`headroom: the shell of ${job} ended. Nothing ran.`);
@@ -1016,12 +1141,29 @@ async function run(argv: string[]): Promise<number> {
   // H33: the answer also tells why, for example "Mark works at the laptop".
   const report = (processes: number): Promise<EcoAnswer | undefined> =>
     (connect() ?? latest).call<RenewAnswer>(["resources", "renew"], { id: lease.id, processes }).then(
-      (answer) => (typeof answer.eco === "boolean" ? { on: answer.eco, reason: typeof answer.ecoReason === "string" ? answer.ecoReason : null } : undefined),
+      (answer) =>
+        typeof answer.eco === "boolean"
+          ? { on: answer.eco, reason: typeof answer.ecoReason === "string" ? answer.ecoReason : null, slow: answer.slow ?? null }
+          : undefined,
       () => undefined,
     );
+  // H219: while the lease has its loan, the client renews it every 2 seconds. When the daemon ends the loan, the job stops.
+  const loanStop = new AbortController();
+  let loanEnd: string | null = null;
+  const unwatch = watchLoan(lease, {
+    renew: () => (connect() ?? latest).call<Lease>(["resources", "renew"], { id: lease.id }),
+    onEnd: (reason) => {
+      loanEnd = reason;
+      console.error(`headroom: ${reason}. The client stops the job (exit ${LOAN_ENDED_CODE}).`);
+      loanStop.abort();
+    },
+    onReturn: () => console.error("headroom: the loan of the job returned, because the job fits in the free room. The job continues."),
+  });
   try {
-    result = await runEnforced(positionals, enforcement, temp?.env ?? {}, sink, report);
+    // H62: a compose file can give its containers the label `headroom.lease` from this variable.
+    result = await runEnforced(positionals, enforcement, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id }, sink, report, loanStop.signal);
   } finally {
+    unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);
   }
   const { code, exit, peakMb, processes, cpuMs } = result;
@@ -1046,7 +1188,8 @@ async function run(argv: string[]): Promise<number> {
   } catch {
     // The daemon ends the lease anyway when this process exits. It reads the end record first.
   }
-  return code;
+  // H219: a job that the end of its loan stopped did not finish, so the run exits as a run that waited too long.
+  return loanEnd === null ? code : LOAN_ENDED_CODE;
 }
 
 async function showAlerts(json: boolean): Promise<number> {
@@ -1691,6 +1834,11 @@ async function drainCommand(argv: string[]): Promise<number> {
       console.log(`The automatic drain of ${whenText(drain.at, now)} is cancelled. The waiting jobs start when they fit.`);
       if (level > 0) console.log(`The automatic rule starts no new drain until the kernel pools fall under ${mb(level - AUTO_DRAIN_MARGIN_MB)}, or until a reboot.`);
     } else console.log(`The drain for the reboot at ${whenText(drain.at, now)} is cancelled. The waiting jobs start when they fit.`);
+    // H63: the current level of the pools and the cost of a process start. A daemon older than the reboot budget gives no lines.
+    if (drain !== null) {
+      const reboot = (await connection.call<DaemonStatus>(["resources", "status"], {})).reboot;
+      if (reboot !== undefined) for (const line of drainCancelLines(reboot)) console.log(line);
+    }
     return 0;
   }
   if (drain === null) {
@@ -1721,6 +1869,9 @@ async function main(argv: string[]): Promise<number> {
         log: values.log ? fileLog(values.log) : undefined,
       });
     }
+    case "deploy":
+      if (rest.includes("--help")) return (console.log(DEPLOY_USAGE), 0);
+      return deployCommand(rest);
     case "service": {
       const [action, ...args] = rest;
       if (action === "install") {
@@ -1729,7 +1880,7 @@ async function main(argv: string[]): Promise<number> {
       }
       if (action === "command") {
         const file = args[0] ?? join(homedir(), ".local", "bin", "headroom");
-        writeCommandFile(file, join(import.meta.dirname, "cli.ts"));
+        writeCommandFile(file, stableCli(join(import.meta.dirname, "cli.ts")));
         console.log(`headroom: wrote the command file ${file}.`);
         return 0;
       }
@@ -1843,6 +1994,8 @@ Usage: ${HISTORY_USAGE}`), 2);
       printStatus(await connection.call<Status>(["resources", "pool"], { name, capacity: Number(capacity) }));
       return 0;
     }
+    case "fits":
+      return fitsCommand(rest, connect());
     case "cancel":
       // The caller of the cancel: its session, else "cli".
       return cancelCommand(rest, connect(), (await sessionHolder()) ?? "cli");
@@ -1875,6 +2028,8 @@ Usage: ${HISTORY_USAGE}`), 2);
       });
     case "docker":
       return dockerCommand(rest, connect());
+    case "peaks":
+      return peaksCommand(rest, connect());
     case "disk":
       return diskCommand(rest, connect());
     case "worktree":

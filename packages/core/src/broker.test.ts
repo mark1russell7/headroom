@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_ALERT_RULES, type AlertRules } from "./alerts.ts";
-import { Broker, NO_REJOIN_REASON, RECORDED_END_NOTE, type Capacity, type Lease } from "./broker.ts";
+import { Broker, LOAN_END_START, NO_REJOIN_REASON, RECORDED_END_NOTE, type Capacity, type Lease, type LeaseRequest, type LeaseState } from "./broker.ts";
 import type { LeaseEnd } from "./ends.ts";
 import { rooms } from "./resources.ts";
 
 function setup(
-  options: { alive?: Set<number>; used?: number; use?: (lease: Lease) => number | null; runMs?: Record<string, number>; longRunMs?: number; ends?: Map<string, LeaseEnd> } = {},
+  options: {
+    alive?: Set<number>;
+    used?: number;
+    use?: (lease: Lease) => number | null;
+    runMs?: Record<string, number>;
+    runLeft?: (lease: Lease, elapsedMs: number) => number | null;
+    longRunMs?: number;
+    ends?: Map<string, LeaseEnd>;
+    reserveMb?: number;
+    loanMaxMs?: number;
+  } = {},
 ) {
   let now = 1_000_000;
   let next = 0;
@@ -15,13 +25,15 @@ function setup(
     isAlive: (pid) => options.alive?.has(pid) ?? true,
     used: (lease, id) => (id === "memory" ? (options.use === undefined ? (options.used ?? 0) : options.use(lease)) : null),
     longRunMs: options.longRunMs ?? 1_800_000,
-    reserveMb: 1000,
+    reserveMb: options.reserveMb ?? 1000,
     agingMs: 60_000,
     headWaitMs: 600_000,
     runMs: (lease) => options.runMs?.[lease.job] ?? null,
     backfillMs: 600_000,
+    ...(options.runLeft === undefined ? {} : { runLeftMs: options.runLeft }),
     defaultTtlMs: 300_000,
     endOf: (lease) => options.ends?.get(lease.id) ?? null,
+    ...(options.loanMaxMs === undefined ? {} : { loanMaxMs: options.loanMaxMs }),
   });
   return { broker, advance: (ms: number) => (now += ms) };
 }
@@ -171,13 +183,78 @@ describe("Broker", () => {
     });
   });
 
+  describe("the predicted start of the first request (H225)", () => {
+    const MIN = 60_000;
+
+    /**
+     * The queue of 2026-11-25 14:57Z: a server held 1024 MB for 46 hours, with an expected run of 0 min from the runs of
+     * its repo. A first request of 3008 MB waited 69 minutes, and small jobs of 1 to 3 min waited behind it.
+     */
+    function queueOf(runLeft?: (lease: Lease, elapsedMs: number) => number | null) {
+      const { broker, advance } = setup({
+        runMs: { "assistant serve": 0, "al-check": 2 * MIN },
+        use: (lease) => (lease.job === "assistant serve" ? 1024 : 0),
+        ...(runLeft === undefined ? {} : { runLeft }),
+      });
+      const server = broker.request({ holder: "assistant", job: "assistant serve", amounts: { memory: 1024 }, pid: 5 });
+      broker.tick(cap(8000));
+      advance(46 * 60 * MIN);
+      const head = broker.request({ holder: "planner", job: "print", amounts: { memory: 3008 }, pid: 8 });
+      broker.tick(cap(3100));
+      advance(700_000);
+      const small = broker.request({ holder: "alerts", job: "al-check", amounts: { memory: 1088 } });
+      broker.tick(cap(3100));
+      return { broker, server, head, small };
+    }
+
+    it("lets the small jobs of 2026-11-25 go first: the server ran longer than each known run, so it has no expected end", () => {
+      const { broker, server, head, small } = queueOf(() => null);
+      expect(broker.get(server.id)?.state).toBe("granted");
+      expect(broker.get(head.id)?.state).toBe("waiting");
+      expect(broker.get(small.id)?.state).toBe("granted");
+    });
+
+    it("keeps the jam of 2026-11-25 without the time left of an overdue job, as before H225", () => {
+      const { broker, head, small } = queueOf();
+      expect(broker.get(head.id)?.state).toBe("waiting");
+      expect(broker.get(small.id)).toMatchObject({ state: "waiting", reason: "waits for the first request (print): its run of 2 min would delay that request" });
+    });
+
+    it("takes the end of an overdue job from the time that the longer runs had left", () => {
+      const run = (left: number) => {
+        const { broker, advance } = setup({ runMs: { build: 5 * MIN, short: 1 * MIN }, runLeft: () => left });
+        broker.request({ holder: "graph", job: "build", amounts: { memory: 5000 }, pid: 7 });
+        broker.tick(cap(8000));
+        const gate = broker.request({ holder: "assistant", job: "gate", amounts: { memory: 6000 }, pid: 8 });
+        broker.tick(cap(8000));
+        advance(700_000);
+        const short = broker.request({ holder: "lag", job: "short", amounts: { memory: 1500 } });
+        broker.tick(cap(8000));
+        expect(broker.get(gate.id)?.state).toBe("waiting");
+        return broker.get(short.id);
+      };
+      // The build is 6.7 min past its expected run of 5 min. With 30 s left, the first request starts before `short` ends.
+      expect(run(30_000)).toMatchObject({ state: "waiting", reason: "waits for the first request (gate): its run of 1 min would delay that request" });
+      // With 5 min left, `short` ends 4 min before the expected start of the first request.
+      expect(run(5 * MIN)?.state).toBe("granted");
+    });
+
+    it("starts the first request at the end of the server, after the small job that went first", () => {
+      const { broker, server, head, small } = queueOf(() => null);
+      broker.release(server.id);
+      broker.release(small.id);
+      broker.tick(cap(4100));
+      expect(broker.get(head.id)?.state).toBe("granted");
+    });
+  });
+
   describe("the hold of a long lease and the cap of the first request (H187)", () => {
     const MIN = 60_000;
 
     it("holds the measured peak of a lease after 30 minutes of measures, so the queue of 2026-11-13 moves", () => {
       // 2026-11-13 04:43Z: a server held 1024 MB for days and used 32 MB. The first request of 3500 MB was 923 MB short.
-      const { broker, advance } = setup({ use: (lease) => (lease.job === "jarvis serve" ? 32 : 0) });
-      const server = broker.request({ holder: "jarvis", job: "jarvis serve", amounts: { memory: 1024 }, pid: 5 });
+      const { broker, advance } = setup({ use: (lease) => (lease.job === "assistant serve" ? 32 : 0) });
+      const server = broker.request({ holder: "assistant", job: "assistant serve", amounts: { memory: 1024 }, pid: 5 });
       broker.tick(cap(8000));
       expect(broker.get(server.id)?.state).toBe("granted");
       const gate = broker.request({ holder: "assistant", job: "gate", amounts: { memory: 3500 }, pid: 8 });
@@ -214,7 +291,7 @@ describe("Broker", () => {
     it("keeps the amount of a lease that the read does not measure, and of a lease after a restart until 30 minutes of new measures", () => {
       const { broker, advance } = setup({ use: (lease) => (lease.job === "stack" ? null : 32) });
       broker.request({ holder: "graph", job: "stack", amounts: { memory: 1000 }, pid: 5 });
-      const server = broker.request({ holder: "jarvis", job: "serve", amounts: { memory: 1000 }, pid: 6 });
+      const server = broker.request({ holder: "assistant", job: "serve", amounts: { memory: 1000 }, pid: 6 });
       broker.tick(cap(8000));
       broker.tick(cap(8000));
       advance(31 * MIN);
@@ -563,5 +640,243 @@ describe("Broker cancel and the leases of a restart", () => {
     alive.delete(11);
     broker.tick(cap(1000));
     expect(broker.get("back")).toMatchObject({ state: "expired", reason: "the process exited" });
+  });
+});
+
+describe("the loan of the unused hold of a long lease (H219)", () => {
+  const MIN = 60_000;
+  /** The capacity of the laptop of 2026-11-21: 28262 MB of memory, with the available memory of the sample. */
+  const at = (availableMb: number): Capacity => ({ totalMb: 28_262, availableMb, pools: {} });
+  /** The time of the first tick of the fixture after its 31 minutes of measures. */
+  const T = 1_000_000 + 31 * MIN;
+
+  /**
+   * The fixture of 2026-11-21 19:00Z. The lease of the long service ran for more than 30 minutes, with a measured peak of 1700
+   * MB. It uses 625 MB now, so it holds 1700 x 1.25 = 2125 MB, and 1500 MB of its hold stays unused. The reserve is 2048 MB.
+   */
+  function service(options: { longRunMs?: number; young?: boolean } = {}) {
+    const use = new Map<string, number>([["long service", 1700]]);
+    const longRunMs = options.longRunMs ?? 30 * MIN;
+    const { broker, advance } = setup({ use: (lease) => use.get(lease.job) ?? 0, reserveMb: 2048, longRunMs });
+    const serve = broker.request({ holder: "service", job: "long service", amounts: { memory: 2048 }, pid: 5 });
+    broker.tick(at(8000));
+    // The measures of a lease start at the first tick after its grant.
+    broker.tick(at(8000));
+    use.set("long service", 625);
+    advance(options.young === true ? longRunMs - MIN : longRunMs + MIN);
+    broker.tick(at(8000));
+    expect(broker.get(serve.id)?.state).toBe("granted");
+    return { broker, advance, use, serve };
+  }
+
+  const install = { holder: "fleet", job: "pnpm install", amounts: { memory: 400 }, pid: 9 };
+
+  it("grants a 400 MB install with --loan 10s at its first tick, with 3000 and with 3600 MB available, and the same install with no loan waits", () => {
+    for (const [availableMb, borrowed] of [
+      [3000, 400],
+      [3600, 348],
+    ] as const) {
+      const { broker, advance } = service();
+      // The free room: the available memory, less the reserve of 2048, less the unused 1500 of the hold of the long service.
+      expect(broker.free(at(availableMb))["memory"]).toBe(availableMb - 2048 - 1500);
+      const plain = broker.request(install);
+      const loan = broker.request({ ...install, job: "pnpm install --loan", loanMs: 10_000 });
+      advance(2000);
+      broker.tick(at(availableMb));
+      expect(broker.get(plain.id)).toMatchObject({ state: "waiting", reason: `waits for memory: needs 400, ${Math.max(0, availableMb - 3548)} free` });
+      expect(broker.get(loan.id)).toMatchObject({ state: "granted", grantedAt: T + 2000, reason: null, loanMs: 10_000 });
+      // The loan is the part above the free room: all 400 MB with 3000 available, and 400 - 52 with 3600 available.
+      expect(broker.get(loan.id)?.loan).toEqual({ amounts: { memory: borrowed }, until: T + 12_000 });
+    }
+  });
+
+  it("lends the same room only once: two loans of 400 MB fit, and a third waits", () => {
+    const { broker, advance } = service();
+    // 3000 - 2048 - 1500 = -548 free, and 1500 to lend: 952 for the loans.
+    const first = broker.request({ ...install, loanMs: 10_000 });
+    broker.tick(at(3000));
+    advance(2000);
+    const second = broker.request({ ...install, job: "pnpm install 2", loanMs: 10_000 });
+    broker.tick(at(3000));
+    advance(2000);
+    const third = broker.request({ ...install, job: "pnpm install 3", loanMs: 10_000 });
+    broker.tick(at(3000));
+    expect([first, second].map((each) => broker.get(each.id)?.state)).toEqual(["granted", "granted"]);
+    expect(broker.get(third.id)).toMatchObject({ state: "waiting", reason: "waits for memory: needs 400, 0 free" });
+    expect(broker.get(third.id)?.loan).toBeUndefined();
+    // Two loans in one tick take the same room only once too.
+    const again = service();
+    const both = [1, 2, 3].map((n) => again.broker.request({ ...install, job: `pnpm install ${n}`, loanMs: 10_000 }));
+    again.broker.tick(at(3000));
+    expect(both.map((each) => again.broker.get(each.id)?.state)).toEqual(["granted", "granted", "waiting"]);
+  });
+
+  it("gets no loan from a young lease, from a lease on a loan, or with a time limit above loanMaxMs", () => {
+    const young = service({ young: true });
+    const fromYoung = young.broker.request({ ...install, loanMs: 10_000 });
+    young.broker.tick(at(3600));
+    expect(young.broker.get(fromYoung.id)?.state).toBe("waiting");
+
+    const slow = service();
+    const tooLong = slow.broker.request({ ...install, loanMs: 600_000 });
+    slow.broker.tick(at(3600));
+    expect(slow.broker.get(tooLong.id)).toMatchObject({ state: "waiting", reason: "waits for memory: needs 400, 52 free" });
+
+    // A long run of 5 seconds, so a lease on a loan gets its measured hold during its loan of 60 seconds.
+    const { broker, advance, use } = service({ longRunMs: 5000 });
+    const borrower = broker.request({ ...install, loanMs: 60_000 });
+    broker.tick(at(3000));
+    expect(broker.get(borrower.id)?.loan?.amounts).toEqual({ memory: 400 });
+    use.set("pnpm install", 300);
+    broker.tick(at(3000));
+    use.set("pnpm install", 100);
+    advance(6000);
+    broker.tick(at(3000));
+    // The borrower holds 300 x 1.25 = 375 and uses 100. Its unused 275 is not lent: 952 - 275 = 677 for a loan, less than 800.
+    const big = broker.request({ ...install, job: "pnpm install big", amounts: { memory: 800 }, loanMs: 10_000 });
+    broker.tick(at(3000));
+    expect(broker.get(big.id)?.state).toBe("waiting");
+    expect(broker.get(borrower.id)?.state).toBe("granted");
+  });
+
+  it("never lends the reserve: with 2300 MB available and a reserve of 2048, a loan of 400 MB waits", () => {
+    const { broker } = service();
+    // -1248 free and 1500 to lend: 252 for a loan.
+    const loan = broker.request({ ...install, loanMs: 10_000 });
+    broker.tick(at(2300));
+    expect(broker.get(loan.id)).toMatchObject({ state: "waiting", reason: "waits for memory: needs 400, 0 free" });
+  });
+
+  it("ends a loan early when the service grows and the available memory falls under the reserve", () => {
+    const { broker, advance, use } = service();
+    const loan = broker.request({ ...install, loanMs: 10_000 });
+    broker.tick(at(3000));
+    expect(broker.get(loan.id)?.state).toBe("granted");
+    advance(2000);
+    use.set("long service", 2125);
+    broker.tick(at(1900));
+    expect(broker.get(loan.id)).toMatchObject({
+      state: "expired",
+      endedAt: T + 2000,
+      reason: `${LOAN_END_START} early: the free memory fell under its reserve, so the long leases take their room back (H219)`,
+    });
+    // The ended lease keeps its loan as a record.
+    expect(broker.get(loan.id)?.loan?.amounts).toEqual({ memory: 400 });
+  });
+
+  it("ends the lease at the time limit of its loan when the job does not fit with no loan", () => {
+    const { broker, advance } = service();
+    const loan = broker.request({ ...install, loanMs: 10_000 });
+    broker.tick(at(3000));
+    advance(9999);
+    broker.tick(at(3000));
+    expect(broker.get(loan.id)?.state).toBe("granted");
+    advance(1);
+    const waits = broker.request({ holder: "lag", job: "test", amounts: { memory: 300 } });
+    broker.tick(at(3000));
+    expect(broker.get(loan.id)).toMatchObject({
+      state: "expired",
+      endedAt: T + 10_000,
+      reason: `${LOAN_END_START} at its time limit, and the job does not fit in the free memory with no loan (H219)`,
+    });
+    // The ended loan gives its room back in the same tick: -948 + 400 = -548 free, so the waiting job still waits.
+    expect(broker.get(waits.id)).toMatchObject({ state: "waiting", reason: "waits for memory: needs 300, 0 free" });
+  });
+
+  it("returns the loan at its time limit when the job fits with no loan, and the lease stays granted", () => {
+    const { broker, advance, serve } = service();
+    const loan = broker.request({ ...install, loanMs: 10_000 });
+    broker.tick(at(3000));
+    advance(5000);
+    broker.release(serve.id);
+    broker.tick(at(3000));
+    // Before its time limit, the lease keeps its loan.
+    expect(broker.get(loan.id)?.loan).toEqual({ amounts: { memory: 400 }, until: T + 10_000 });
+    advance(5000);
+    const changed = broker.tick(at(3000));
+    expect(changed.map((each) => each.id)).toContain(loan.id);
+    expect(broker.get(loan.id)).toMatchObject({ state: "granted", loanMs: 10_000 });
+    expect(broker.get(loan.id)?.loan).toBeUndefined();
+    advance(60_000);
+    broker.tick(at(3000));
+    expect(broker.get(loan.id)?.state).toBe("granted");
+  });
+
+  it("refuses a time limit of a loan that is not a number above 0", () => {
+    const { broker } = setup();
+    expect(() => broker.request({ ...install, loanMs: 0 })).toThrow(RangeError);
+    expect(() => broker.request({ ...install, loanMs: Number.NaN })).toThrow(RangeError);
+  });
+
+  describe("the dry tick (H220)", () => {
+    const MIN = 60_000;
+    type Setup = ReturnType<typeof setup>;
+    type Case = { name: string; build: (s: Setup) => void; ask: LeaseRequest; capacity: Capacity; state: LeaseState };
+
+    // Each case builds the same state on two brokers: one answers `fits`, the other makes the request and ticks.
+    const cases: Case[] = [
+      { name: "free room", build: () => {}, ask: { holder: "site", job: "install", amounts: { memory: 750 } }, capacity: cap(4800), state: "granted" },
+      { name: "no room", build: () => {}, ask: { holder: "site", job: "install", amounts: { memory: 4000 } }, capacity: cap(4800), state: "waiting" },
+      {
+        name: "a waiting lease of a higher rank",
+        build: ({ broker, advance }) => {
+          broker.request({ holder: "a", job: "high", amounts: { memory: 3000 }, priority: 1, pid: 7 });
+          advance(1000);
+        },
+        ask: { holder: "site", job: "install", amounts: { memory: 3000 } },
+        capacity: cap(4500),
+        state: "waiting",
+      },
+      {
+        name: "the hold of a long first request (H178)",
+        build: ({ broker, advance }) => {
+          broker.request({ holder: "vex", job: "test", amounts: { memory: 500 }, pid: 7 });
+          broker.tick(cap(4800));
+          broker.request({ holder: "assistant", job: "gate", amounts: { memory: 4000 }, pid: 8 });
+          broker.tick(cap(4800));
+          advance(700_000);
+        },
+        // The cap of H187 is the 4000 of `gate` less the 3200 MB that are free: 800 MB. So 900 waits.
+        ask: { holder: "lag", job: "slow", amounts: { memory: 900 } },
+        capacity: cap(4800),
+        state: "waiting",
+      },
+      {
+        name: "a short job in the hold of a long first request (H178)",
+        build: ({ broker, advance }) => {
+          broker.request({ holder: "vex", job: "test", amounts: { memory: 500 }, pid: 7 });
+          broker.tick(cap(4800));
+          broker.request({ holder: "assistant", job: "gate", amounts: { memory: 4000 }, pid: 8 });
+          broker.tick(cap(4800));
+          advance(700_000);
+        },
+        ask: { holder: "lag", job: "quick", amounts: { memory: 100 } },
+        capacity: cap(4800),
+        state: "granted",
+      },
+      { name: "more than the computer has", build: () => {}, ask: { holder: "site", job: "huge", amounts: { memory: 64_000 } }, capacity: cap(4800), state: "cancelled" },
+    ];
+
+    for (const c of cases) {
+      it(`gives the answer of a real tick: ${c.name}`, () => {
+        const options = { runMs: { quick: 5 * MIN, slow: 20 * MIN } };
+        const dry = setup(options);
+        const real = setup(options);
+        c.build(dry);
+        c.build(real);
+        const before = JSON.stringify(dry.broker.leases());
+
+        const answer = dry.broker.fits(c.ask, c.capacity);
+        const lease = real.broker.request(c.ask);
+        real.broker.tick(c.capacity);
+        const after = real.broker.get(lease.id);
+
+        expect(after?.state).toBe(c.state);
+        expect(answer).toEqual({ fits: c.state === "granted", loan: false, reason: c.state === "granted" ? null : (after?.reason ?? null), state: c.state });
+        // The dry tick changes no lease, and it takes no id: the next request gets the id that the real broker gave.
+        expect(JSON.stringify(dry.broker.leases())).toBe(before);
+        expect(dry.broker.request(c.ask).id).toBe(lease.id);
+      });
+    }
   });
 });

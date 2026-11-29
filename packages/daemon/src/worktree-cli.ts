@@ -14,7 +14,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { canonicalHash } from "@mark1russell7/rigor-generators";
 import {
@@ -27,6 +27,7 @@ import {
   isInside,
   nodeRunner,
   pathKey,
+  recordedMain,
   removeWorktree,
   samePath,
   scanWorktrees,
@@ -48,7 +49,7 @@ import {
 import { gitRootOf } from "./disk-report.ts";
 import { walk } from "./disk-walk.ts";
 import { parseMemory, parseTime } from "./parse.ts";
-import { headroomHome, worktreeLogPath, worktreePlanPath, worktreeSummaryPath } from "./paths.ts";
+import { headroomHome, worktreeLogPath, worktreePlanPath, worktreeRemovalsPath, worktreeSummaryPath } from "./paths.ts";
 
 export const WORKTREE_USAGE =
   "headroom worktree list [--root <folder>]... [--idle 24h] [--git-gap 0ms] [--sizes] [--json] | clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--git-gap 0ms] [--root <folder>]... [--json] | remove <path> [--root <folder>]...";
@@ -371,11 +372,18 @@ async function cleanCommand(argv: readonly string[], runner: WorktreeRunner, out
   return result.actions.some((action) => !action.ok) ? 1 : 0;
 }
 
-/** This function gives the main checkout of a worktree from `git rev-parse --git-common-dir`, or `null`. */
-async function mainOf(path: string, runner: WorktreeRunner): Promise<string | null> {
-  const result = await runner.git(["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  const common = result.stdout.trim();
-  return result.code === 0 && common !== "" ? dirname(common) : null;
+/**
+ * This function gives the main checkout of a worktree, or `null`. For a folder with a `.git` entry, it asks
+ * `git rev-parse --git-common-dir`. git fails on a tree whose git folder is gone (H235). A folder with no `.git` has no
+ * answer. Then the entry of the folder in the record of the removals gives the main checkout.
+ */
+async function mainOf(path: string, runner: WorktreeRunner, record: string): Promise<string | null> {
+  if (runner.stat(join(path, ".git")) !== null) {
+    const result = await runner.git(["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const common = result.stdout.trim();
+    if (result.code === 0 && common !== "") return dirname(common);
+  }
+  return recordedMain(path, record, runner);
 }
 
 /** This function gives the output of `headroom worktree remove <path>`, and its exit code: 0 when the tree is gone, else 1. */
@@ -391,14 +399,15 @@ async function removeCommand(argv: readonly string[], runner: WorktreeRunner, ou
     output.err(`headroom worktree remove: the current folder is in ${path}. Windows cannot delete a folder in use. Start the command from a different folder.`);
     return 1;
   }
-  const main = existsSync(path) ? await mainOf(path, runner) : null;
+  const record = worktreeRemovalsPath();
+  const main = existsSync(path) ? await mainOf(path, runner, record) : null;
   if (main === null) {
     output.err(`headroom worktree remove: ${path} is not a git worktree. Nothing changed.`);
     return 1;
   }
   const before = freeSpace(args.roots, runner);
   const mains = [...findMains(args.roots, runner), main];
-  const result = await removeWorktree(path, { roots: args.roots, mains, runner, main });
+  const result = await removeWorktree(path, { roots: args.roots, mains, runner, main, record });
   if (result.refused !== null) {
     output.err(`headroom worktree remove: refused. ${result.refused} Nothing changed.`);
     return 1;

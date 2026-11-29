@@ -6,13 +6,15 @@
 
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { createSampler, DockerReader, Engine, ServiceMonitor, Store, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
-import { defineModule, hostPolicy, ProcedureRegistry, registerModules } from "@procedures/client";
+import { uptime as systemUptime } from "node:os";
+import { createSampler, DockerReader, Engine, ServiceMonitor, Store, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
+import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
 import { answers } from "./client.ts";
 import { CLIENT_TITLE, DeferredStarts, launchClient } from "./deferred.ts";
 import { dashboardFace } from "./dashboard.ts";
+import { openEarlyListener } from "./early-listener.ts";
 import { hookCheck } from "./hook-check.ts";
 import { hookFace } from "./hook-face.ts";
 import { McpGateway } from "./gateway.ts";
@@ -20,9 +22,12 @@ import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
 import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDir, readDiscovery, readPlannedStop, removeDiscovery, startLogPath } from "./paths.ts";
-import { diskProcedures, gatewayProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
+import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
+import { LinkGate } from "./link-gate.ts";
+import { daemonVersion, startTelemetry, withTraceIds } from "./telemetry.ts";
+import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
 import { IdleRestart } from "./restart.ts";
-import { writeStartsBeforeStop } from "./starts-cli.ts";
+import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
 import { defaultRoots, readWorktreePlan, readWorktreeRecord, worktreeRulesKey } from "./worktree-cli.ts";
 import { launchClean, WorktreeSchedule } from "./worktree-schedule.ts";
@@ -38,6 +43,30 @@ const SWEEP_EVERY_MS = 10 * 60_000;
 
 /** The time between two checks of the schedule of the worktree cleanup (H175). The first check comes after this time too. */
 const WORKTREE_CHECK_MS = 5 * 60_000;
+
+/**
+ * This function gives the registry of the daemon: the procedures of the daemon and `procedure.manifest`. The manifest lists
+ * each procedure that the policy of the host exposes, with its schemas and effects. A procedures server reads it, and
+ * forwards each call of a daemon procedure to the daemon over HTTP (`peerModule` of `@procedures/client`). The manifest
+ * only reads the registry.
+ */
+export function daemonRegistry(procedures: readonly AnyProcedure[]): ProcedureRegistry {
+  const registry = new ProcedureRegistry();
+  registerModules(registry, [
+    defineModule("@headroom/daemon", [...procedures]),
+    defineModule("@headroom/manifest", withEffects(REGISTRY_READ_EFFECTS, [manifestProcedure])),
+  ]);
+  return registry;
+}
+
+/**
+ * This function gives the policy of the host of the daemon: the token, and a span for each procedure call. The span continues
+ * the trace of the `traceparent` of the caller, and the handler runs in it. With no context of OpenTelemetry, the interceptor
+ * makes no span of the API.
+ */
+export function daemonPolicy(token: string): HostPolicy {
+  return hostPolicy({ token, interceptors: [tracingInterceptor({ onSpan: () => undefined })] });
+}
 
 /** This function adds faces to the options of the host, and puts each of them on each listener of the host (H194). */
 export function withFaces(base: ProcedureHostOptions, faces: Readonly<Record<string, HostFaceFactory>>): ProcedureHostOptions {
@@ -64,7 +93,8 @@ export interface ServeOptions {
 /** This function runs the daemon until a signal stops it. It gives the exit code. */
 export async function serve(options: ServeOptions = {}): Promise<number> {
   const startedAt = Date.now();
-  const log = options.log ?? ((line: string) => console.log(line));
+  // Each line in a span (a procedure call or a call of the hook) has the trace ids of the span.
+  const log = withTraceIds(options.log ?? ((line: string) => console.log(line)));
   mkdirSync(headroomHome(), { recursive: true });
   const running = readDiscovery();
   if (running && running.pid !== process.pid && (await answers(running))) {
@@ -78,11 +108,19 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const unclean = running && running.pid !== process.pid && running.pid !== planned ? running.pid : null;
   if (planned !== null && running?.pid === planned) log(`The planned restart stopped the daemon before this one (process ${planned}).`);
   process.title = DAEMON_TITLE;
+  // H206: the port answers before the store, the sampler and the engine open. On 2026-11-18, the work before the bind took
+  // 15 minutes after a bugcheck, and each hook call of each session got a refused connection.
+  const port = options.port ?? DEFAULT_PORT;
+  const host = "127.0.0.1";
+  const early = await openEarlyListener({ port, host });
+  const earlyAt = process.uptime();
+  // The time from the boot of the computer to the bind: a hook call before it gets a refused connection.
+  const earlyAfterBoot = systemUptime();
+  if (early instanceof Error) log(`The early listener did not bind ${host}:${port}: ${early.message}. The port answers when the daemon runs.`);
 
   const store = new Store(databasePath());
   const gateway = new McpGateway({ specs: () => store.mcpServers(), log });
   // H27: Docker, the URLs of the setting health, the MCP servers of the gateway and the hook (H194), every 30 seconds.
-  const port = options.port ?? DEFAULT_PORT;
   // H194: the check of the hook compares the port of the hook of each install of the plugin with the port of this daemon.
   const hook = hookCheck({ port });
   const monitor = new ServiceMonitor({ checks: () => serviceChecks(store.config().health, gateway.list(), undefined, [hook]) });
@@ -120,13 +158,6 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       message: `The daemon before this one (process ${unclean}) stopped without a clean stop${after}. Another process can have stopped it.`,
     });
     log(`The daemon before this one (process ${unclean}) stopped without a clean stop.`);
-    // H193: a bugcheck is an unclean stop. The starts of its last 2 minutes stay in a file after the 24 hours of the log.
-    try {
-      const kept = writeStartsBeforeStop(startLogPath(), headroomHome(), startedAt);
-      if (kept !== null) log(`The ${kept.starts} starts of the 2 minutes before the stop are in ${kept.file}.`);
-    } catch (error) {
-      log(`The starts before the stop were not kept: ${error instanceof Error ? error.message : String(error)}`);
-    }
   }
   // `headroom service restart --when-idle`: the daemon waits for an idle queue, and then it restarts itself.
   let stopSelf = (): void => undefined;
@@ -149,29 +180,62 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // H64: a detached job that waits is a row here, with no process. The client starts at the grant.
   const service = serviceCommand();
   const deferred = new DeferredStarts({ leases: engine, launch: launchClient(service.node, service.cli, CLIENT_TITLE) });
-  const registry = new ProcedureRegistry();
-  registerModules(registry, [
-    defineModule("@headroom/daemon", [
-      ...resourceProcedures(engine, () => idle.pending(), deferred),
-      ...gatewayProcedures(engine, gateway),
-      ...serviceProcedures(idle),
-      ...diskProcedures(() => readSummary(diskReportPath())),
-    ]),
+  // H203: one cache of the native images of the folders, for the hook and for `headroom run`.
+  const nativeImages = new NativeImages();
+  // The gate of links between checkouts (H223) keeps its cache of links for the life of the daemon.
+  const linkGate = new LinkGate();
+  // H203: each refusal is a row of the store with its session, so the score of the gate tells a refusal from no command.
+  const refusalLog = { record: (entry: NativeRefusalInput) => engine.recordNativeRefusal(entry), counts: (from: number, to: number) => engine.nativeRefusalCounts(from, to) };
+  const registry = daemonRegistry([
+    ...resourceProcedures(engine, () => idle.pending(), deferred),
+    ...nativeProcedures(nativeImages, refusalLog),
+    ...gatewayProcedures(engine, gateway),
+    ...serviceProcedures(idle),
+    ...diskProcedures(() => readSummary(diskReportPath())),
   ]);
 
-  const host = "127.0.0.1";
   const token = randomBytes(32).toString("hex");
   const base = peerHostOptions(
-    { id: `headroom-${process.pid}`, transports: [{ type: "http", port, host, basePath: "/api" }], registry, policy: hostPolicy({ token }) },
+    { id: `headroom-${process.pid}`, transports: [{ type: "http", port, host, basePath: "/api" }], registry, policy: daemonPolicy(token) },
     "headroom",
   );
   // The MCP gateway, the dashboard and the hook (H194) are faces on the same listener as the procedures: /mcp/<name>, / and
   // /hooks/pre-tool-use next to /api.
+  const engineAt = process.uptime();
+  let closedAt: number | null = null;
+  if (!(early instanceof Error)) {
+    await early.close();
+    closedAt = process.uptime();
+    if (early.answered() > 0) log(`The early listener answered ${early.answered()} hook calls with no decision.`);
+  }
   const started = await runProcedureHost({
     name: "headroom",
     mode: options.mode ?? "foreground",
-    host: withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({ status: () => engine.status() }) }),
+    host: withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
+        status: () => engine.status(),
+        native: async (command, cwd, sessionId) => {
+          const long = await nativeLongPath(nativeImages, { command, cwd, budgetMs: HOOK_MEASURE_BUDGET_MS });
+          if (long === null) return null;
+          const refusal = longPathRefusal(long);
+          let session = "a session that headroom does not know";
+          try {
+            session = engine.recordNativeRefusal(refusalRow(long, "hook", { sessionId })).session ?? session;
+          } catch {
+            // The store is not writable. The refusal goes on, and the line of the log still counts it.
+          }
+          log(`The hook refused a command of ${session} for a long native path (H203): ${refusal.slice(0, 400)}`);
+          return refusal;
+        },
+        links: async (command, cwd) => {
+          const refusal = await linkGate.refusal(command, cwd);
+          if (refusal !== null) log(`The hook refused a command for a link between checkouts (H223): ${refusal.slice(0, 400)}`);
+          return refusal;
+        },
+      }),
+    }),
     log,
+    // The context of the traces, with the resource of the daemon. No span leaves the process. The last stop phase stops it.
+    telemetry: () => startTelemetry({ version: daemonVersion() }),
   });
   if (started.life.state !== "running") {
     log("headroom did not start:");
@@ -183,6 +247,23 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
 
   announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);
+  const seconds = (value: number): string => `${value.toFixed(1)} s`;
+  log(
+    `The start took ${seconds(process.uptime())} from the start of the process: the early listener at ${early instanceof Error ? "no bind" : seconds(earlyAt)}, the engine at ${seconds(engineAt)}, the close of the early listener at ${closedAt === null ? "no close" : seconds(closedAt)}.`,
+  );
+  log(
+    `The process started ${seconds(earlyAfterBoot - earlyAt)} after the boot of the computer. ${early instanceof Error ? "The early listener did not bind the port." : `The early listener bound the port ${seconds(earlyAfterBoot)} after the boot.`}`,
+  );
+  if (unclean !== null) {
+    // H193: a bugcheck is an unclean stop. The starts of its last 2 minutes stay in a file after the 24 hours of the log. H206:
+    // a worker thread reads them after the bind, so the hook and the procedures answer during the read.
+    keepStartsBeforeStop({ path: startLogPath(), folder: headroomHome(), before: startedAt }).then(
+      (kept) => {
+        if (kept !== null) log(`The ${kept.starts} starts of the 2 minutes before the stop are in ${kept.file}.`);
+      },
+      (error: unknown) => log(`The starts before the stop were not kept: ${error instanceof Error ? error.message : String(error)}`),
+    );
+  }
   stopSelf = () => void started.life.shutdown("the restart for an idle queue", { code: 0 });
   const tick = (): void => {
     try {
