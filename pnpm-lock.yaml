@@ -212,8 +212,8 @@ importers:
         specifier: ^0.7.0
         version: 0.7.4
       '@mark1russell7/text':
-        specifier: ^0.0.21
-        version: 0.0.21
+        specifier: ^0.0.27
+        version: 0.0.27
       koffi:
         specifier: ^3.3.3
         version: 3.3.8
@@ -240,8 +240,8 @@ importers:
         specifier: workspace:*
         version: link:../core
       '@mark1russell7/files':
-        specifier: ^0.0.8
-        version: 0.0.8
+        specifier: ^0.0.9
+        version: 0.0.9
       '@mark1russell7/otel-ts':
         specifier: ^0.10.0
         version: 0.10.0(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))(zone.js@0.16.3)
@@ -252,8 +252,8 @@ importers:
         specifier: ^0.2.9
         version: 0.2.19
       '@mark1russell7/text':
-        specifier: ^0.0.21
-        version: 0.0.21
+        specifier: ^0.0.27
+        version: 0.0.27
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.1
         version: 1.32.2(zod@4.6.7)
@@ -307,15 +307,15 @@ importers:
         specifier: workspace:*
         version: link:../core
       '@mark1russell7/text':
-        specifier: ^0.0.21
-        version: 0.0.21
+        specifier: ^0.0.27
+        version: 0.0.27
     devDependencies:
       '@mark1russell7/cue':
         specifier: github:mark1russell7/cue#d4fc4d708b2cfeae91e194b18466455ccad875b7
         version: https://codeload.github.com/mark1russell7/cue/tar.gz/d4fc4d708b2cfeae91e194b18466455ccad875b7
       '@mark1russell7/site-pages':
         specifier: ^0.8.0
-        version: 0.8.8
+        version: 0.8.9
       '@types/node':
         specifier: ^26.6.4
         version: 26.6.6
@@ -799,8 +799,8 @@ packages:
     resolution: {integrity: sha512-3oKnBCxZi5ChjRmxP3lMFsWTRZuhHvt8I7ZHIr2UmgPQR5VrY/qJDKF6k9m8IqFq4958m0Z1+8BDa0SqXe/Ymw==}
     engines: {node: '>=22'}
 
-  '@mark1russell7/files@0.0.8':
-    resolution: {integrity: sha512-buuW544CdVJxxWQUb3fsTC7SxgbxGR9z8yw+KofMWm8x8Rms4bT003bOpk95Ue8wzGvzQfp9vDhuJ/cbzzfaBw==}
+  '@mark1russell7/files@0.0.9':
+    resolution: {integrity: sha512-oW5FtKnNhK9DrpraHSkeFr2XQkGFOihc2smAkoyrFbee8gJUgObmv6DxYSvq1fn8HRjFrbBQl710PrUWLdyojQ==}
     engines: {node: '>=22'}
 
   '@mark1russell7/optional@1.5.0':
@@ -923,8 +923,8 @@ packages:
       zod:
         optional: true
 
-  '@mark1russell7/site-pages@0.8.8':
-    resolution: {integrity: sha512-08GVIxJmzOmcPoq6dw9q1xR3tB3VRh0fzyJGyFGeMJqQlyWQLQOp2GWmoskCSEekXsrTkxrGTWuZGQ1JgQg02Q==}
+  '@mark1russell7/site-pages@0.8.9':
+    resolution: {integrity: sha512-QvZd4wAei5HzGOwQ2/NVC+COboucAdIqX5qx5q7hip3rlNt+ZP1hkKC1dlrAu4aLckZ6kEvv8aiABSWzTrxWsA==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -949,6 +949,10 @@ packages:
 
   '@mark1russell7/text@0.0.21':
     resolution: {integrity: sha512-Y0ZNBrHHeIo9LPJc0dWJrhjQUoK+PQHgotitEaJo3J6xppYPIBqJ0AXQBHjzpdoL7xUWYCqriFNe+WA/4S15KQ==}
+    engines: {node: '>=22.12'}
+
+  '@mark1russell7/text@0.0.27':
+    resolution: {integrity: sha512-eHG+8jEF0tIgmTtPSawLCLJJLwPOtaI+3g8FnTDTU0LITCfzl0fiDcqcmqDvvK4qVWZNkLrFosYc/w9TWTB6iA==}
     engines: {node: '>=22.12'}
 
   '@mark1russell7/text@0.0.6':
@@ -2660,7 +2664,7 @@ snapshots:
 
   '@mark1russell7/files@0.0.2': {}
 
-  '@mark1russell7/files@0.0.8': {}
+  '@mark1russell7/files@0.0.9': {}
 
   '@mark1russell7/optional@1.5.0': {}
 
@@ -2740,7 +2744,7 @@ snapshots:
       ws: 8.23.0
       zod: 4.6.7
 
-  '@mark1russell7/site-pages@0.8.8':
+  '@mark1russell7/site-pages@0.8.9':
     dependencies:
       '@mark1russell7/rigor-statistics': 0.2.19
 
@@ -2757,6 +2761,8 @@ snapshots:
   '@mark1russell7/text@0.0.20': {}
 
   '@mark1russell7/text@0.0.21': {}
+
+  '@mark1russell7/text@0.0.27': {}
 
   '@mark1russell7/text@0.0.6': {}
 
