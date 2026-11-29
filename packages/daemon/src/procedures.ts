@@ -2,10 +2,11 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { DEFAULT_ALERT_RULES, JOB_KINDS, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type History, type JobState, type JobUsage, type Lease, type Peer, type PoolTags, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, JOB_KINDS, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
+import { longPathRefusal, nativeLongPath, refusalRow, type NativeImages } from "./native-paths.ts";
 import type { IdleRestart, IdleRestartState, PendingRestart } from "./restart.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
@@ -59,8 +60,42 @@ const LeaseInput = z.object({
     .optional()
     .describe("The hard cap of the job in cores, with --cpu N --limit (H23). The client sets it on the job object, and the status names the capped jobs."),
   key: JobKeyInput.nullable().optional(),
+  folder: z
+    .string()
+    .min(1)
+    .max(4000)
+    .optional()
+    .describe("The full path of the folder of the job (H62). A container of a compose project in this folder can count for the lease."),
+  belowPeak: z
+    .string()
+    .min(1)
+    .max(BELOW_PEAK_REASON_MAX)
+    .optional()
+    .describe("The reason to start below the floor of the command (H215): the peak of its last run times 1.1. Without it, a lease below the floor gets a refusal."),
+  loanMs: z
+    .number()
+    .int()
+    .positive()
+    .max(86_400_000)
+    .optional()
+    .describe(
+      "The time limit of a loan in ms, with --loan (H219). A job that does not fit can borrow the unused hold of a long lease. At the time limit, the loan returns, or the lease ends.",
+    ),
+  startBudget: z
+    .number()
+    .int()
+    .positive()
+    .max(10_000_000)
+    .optional()
+    .describe("The start budget of the job, with --starts N (H233): the most process starts before a warning. Without it, the daemon learns the budget from the past runs."),
 });
 type LeaseInput = z.infer<typeof LeaseInput>;
+
+const FitsInput = LeaseInput.pick({ amounts: true, priority: true, spawnHeavy: true, when: true, timing: true, batteryOk: true, duringDrain: true, ignorePresence: true, loanMs: true }).extend({
+  holder: LeaseInput.shape.holder.optional().describe(`The holder of the lease to test (default: ${FITS_DEFAULT})`),
+  job: LeaseInput.shape.job.optional().describe(`The job of the lease to test. Its past runs give its expected run time (default: ${FITS_DEFAULT}, with no runs).`),
+});
+type FitsInput = z.infer<typeof FitsInput>;
 
 const DeferInput = LeaseInput.omit({ pid: true, ttlMs: true }).extend({
   log: z.string().min(1).max(1000).describe("The absolute path of the log file of the job"),
@@ -293,6 +328,16 @@ const HistoryInput = z.object({
 });
 type HistoryInput = z.infer<typeof HistoryInput>;
 
+const PeaksInput = z.object({
+  minutes: z.number().int().positive().max(10_080).default(60).describe("The length of the window in minutes (default: 60)"),
+  minMb: z.number().nonnegative().default(0).describe("The least peak in MB of a minute that counts (default: 0, each kept minute)"),
+  lease: z.string().min(1).max(200).optional().describe("Only the minutes of this lease ID"),
+  limit: z.number().int().positive().max(500).default(30).describe("The most holders in the answer (default: 30)"),
+  kind: z.enum(["process", "container"]).default("process").describe("The kind of the holder of the key: process or container"),
+  key: z.string().min(1).max(200).optional().describe("The key of one holder, for example 4120:1763491200000. The answer then also gives its minutes."),
+});
+type PeaksInput = z.infer<typeof PeaksInput>;
+
 const PoolInput = z.object({
   name: z.string().min(1).max(64).refine((name) => name !== "memory", "The memory is measured, not configured").describe("The name of the pool"),
   capacity: z.number().describe("The capacity. A capacity below 0 removes the pool, and then its capacity is 1."),
@@ -352,6 +397,11 @@ export interface RenewAnswer extends Lease {
   readonly eco: boolean;
   /** The reason of the efficiency mode, for example "Mark works at the laptop", or `null` (H33). A daemon of an older version does not give it. */
   readonly ecoReason?: string | null | undefined;
+  /**
+   * The slow state of the job (H233 step 3): the cores of its hard CPU cap and the reason, or `null`. A job that started
+   * more than 2 times its start budget gets it. A daemon of an older version does not give it.
+   */
+  readonly slow?: StartSlow | null | undefined;
 }
 
 /** The status of the daemon: the status of the engine, and the restart that waits for an idle queue. */
@@ -410,6 +460,38 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
         ignorePresence: input.ignorePresence,
         cpuCap: input.cpuCap,
         key: input.key,
+        folder: input.folder,
+        belowPeak: input.belowPeak,
+        loanMs: input.loanMs,
+        startBudget: input.startBudget,
+      }),
+    )
+    .build() as AnyProcedure;
+
+  const fits = createProcedure()
+    .path(["resources", "fits"])
+    .input(zodAdapter<FitsInput>(FitsInput))
+    .output(anything<Fits>())
+    .meta({
+      description:
+        "Tell if a lease of these amounts and this priority starts at the next tick, else why it waits (H220). It is a dry tick: no lease is made. It counts the queue and the hold of a long first request (H178).",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: FitsInput): Promise<Fits> =>
+      engine.fits({
+        holder: input.holder ?? FITS_DEFAULT,
+        job: input.job ?? FITS_DEFAULT,
+        amounts: input.amounts,
+        priority: input.priority,
+        spawnHeavy: input.spawnHeavy,
+        when: input.when,
+        timing: input.timing,
+        batteryOk: input.batteryOk,
+        duringDrain: input.duringDrain,
+        ignorePresence: input.ignorePresence,
+        loanMs: input.loanMs,
       }),
     )
     .build() as AnyProcedure;
@@ -520,7 +602,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (input: RenewInput): Promise<RenewAnswer> => {
       const lease = found(engine.renew(input.id, input.processes), input.id);
       const eco = engine.ecoOf(lease);
-      return { ...lease, eco: eco.on, ecoReason: eco.reason };
+      return { ...lease, eco: eco.on, ecoReason: eco.reason, slow: engine.startSlowOf(lease) };
     })
     .build() as AnyProcedure;
 
@@ -535,6 +617,21 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       effects: { reads: ["headroom"], writes: [], destructive: false },
     })
     .handler(async (input: HistoryInput): Promise<History> => engine.history(Date.now() - input.minutes * 60_000, input.step * 60_000))
+    .build() as AnyProcedure;
+
+  const peaks = createProcedure()
+    .path(["resources", "peaks"])
+    .input(zodAdapter<PeaksInput>(PeaksInput))
+    .output(anything<PeaksAnswer>())
+    .meta({
+      description: "Give the memory peaks of the large processes and containers of the last minutes, the largest first (H62)",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: PeaksInput): Promise<PeaksAnswer> =>
+      engine.peaks(Date.now() - input.minutes * 60_000, { minMb: input.minMb, lease: input.lease, limit: input.limit, kind: input.kind, key: input.key }),
+    )
     .build() as AnyProcedure;
 
   const pool = createProcedure()
@@ -763,7 +860,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<ReapEntry[]> => engine.reapLog())
     .build() as AnyProcedure;
 
-  return [status, lease, defer, adopt, wait, release, cancel, job, renew, history, pool, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog];
+  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog];
 }
 
 const RestartWhenIdleInput = z.object({
@@ -808,6 +905,99 @@ export function diskProcedures(summary: () => ReportSummary | null): AnyProcedur
     .build() as AnyProcedure;
 
   return [report];
+}
+
+const NativeInput = z.object({
+  command: z.string().min(1).max(200_000).describe("The command line, for example pnpm test"),
+  cwd: z.string().min(1).max(4000).describe("The absolute folder where the command starts"),
+  budgetMs: z.number().int().min(0).max(600_000).optional().describe("The longest wait for a walk of the native images in ms. Default: no limit."),
+  holder: z
+    .string()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("The holder of the command of headroom run. With a holder, a refusal goes in the log of refusals under its name."),
+});
+type NativeInput = z.infer<typeof NativeInput>;
+
+const RefusalsInput = z.object({
+  from: z.number().int().min(0).optional().describe("The start of the range in ms since the epoch. Default: 7 days before the end."),
+  to: z.number().int().min(0).optional().describe("The end of the range in ms since the epoch. Default: now."),
+});
+type RefusalsInput = z.infer<typeof RefusalsInput>;
+
+/** The answer of `resources native`: the refusal of the command for a long native path, or `null` (H203). */
+export interface NativeAnswer {
+  readonly refusal: string | null;
+  readonly limit: number;
+}
+
+/** The answer of `resources refusals`: the refusals of the gate of long native paths for each session and source (H203). */
+export interface RefusalsAnswer {
+  readonly from: number;
+  readonly to: number;
+  readonly counts: readonly NativeRefusalCount[];
+}
+
+/** The log of the refusals of long native paths (H203): the engine writes and counts the rows. */
+export interface RefusalLog {
+  record(entry: NativeRefusalInput): unknown;
+  counts(from: number, to: number): readonly NativeRefusalCount[];
+}
+
+/** The default range of `resources refusals`: 7 days, the range of the score of the gate. */
+export const REFUSALS_RANGE_MS: number = 7 * 86_400_000;
+
+/**
+ * This function gives the procedures of the gate of long native paths (H203). The daemon keeps the cache of the walks.
+ * With a log, each refusal of `headroom run` (a call with a holder) is a row of the log, and `resources refusals` counts them.
+ */
+export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: () => number = Date.now): AnyProcedure[] {
+  const native = createProcedure()
+    .path(["resources", "native"])
+    .input(zodAdapter<NativeInput>(NativeInput))
+    .output(anything<NativeAnswer>())
+    .meta({
+      description:
+        "Check a command for a native image path over the limit (H203): a command that runs node in a folder whose longest .node, .exe or .dll has an NT path over 240 characters gets a refusal.",
+      args: ["command", "cwd"],
+      output: "json",
+      effects: { reads: ["files"], writes: log === undefined ? [] : ["headroom"], destructive: false },
+    })
+    .handler(async (input: NativeInput): Promise<NativeAnswer> => {
+      const long = await nativeLongPath(images, input);
+      if (long !== null && input.holder !== undefined && log !== undefined) {
+        // A failed write of the log does not change the answer: the command still gets its refusal.
+        try {
+          log.record(refusalRow(long, "run", { session: input.holder }));
+        } catch {
+          // The store is not writable. The refusal goes on.
+        }
+      }
+      return { refusal: long === null ? null : longPathRefusal(long), limit: images.limit };
+    })
+    .build() as AnyProcedure;
+  if (log === undefined) return [native];
+
+  const refusals = createProcedure()
+    .path(["resources", "refusals"])
+    .input(zodAdapter<RefusalsInput>(RefusalsInput))
+    .output(anything<RefusalsAnswer>())
+    .meta({
+      description:
+        "Count the refusals of the gate of long native paths (H203) for each session and source (hook or run) in a range. Default: the last 7 days.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: RefusalsInput): Promise<RefusalsAnswer> => {
+      const to = input.to ?? now();
+      const from = input.from ?? to - REFUSALS_RANGE_MS;
+      return { from, to, counts: log.counts(from, to) };
+    })
+    .build() as AnyProcedure;
+
+  return [native, refusals];
 }
 
 /** This function gives the usage of a release with only the fields that have a value. */

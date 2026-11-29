@@ -37,18 +37,33 @@ export {
   classifyWorktree,
   cleanDue,
   cleanWorktrees,
+  deleteFailureSteps,
   findMains,
   findNodeModules,
   freedLine,
   freeSpace,
+  halfRemovedRefusal,
+  inboundRefusal,
+  installLinkRefusal,
   isInside,
   keepAlert,
+  LINK_CACHE_MS,
+  LinkCache,
+  linkRefusal,
+  linksInto,
+  MODULE_FOLDER_DEPTH,
+  moduleFolders,
+  moduleLinks,
   nodeRunner,
   parsePorcelain,
   pathKey,
+  readRemovals,
+  recordedMain,
   refusal,
+  removeLinksFirst,
   removeNodeModules,
   removeWorktree,
+  repoCheckouts,
   samePath,
   scanWorktrees,
   summarize,
@@ -72,10 +87,17 @@ export type {
   CleanReason,
   CleanStop,
   FolderMeasure,
+  ModuleFolder,
+  ModuleLink,
+  NodeModulesResult,
   Orphan,
   PorcelainEntry,
+  RemovalEntry,
+  RemoveOptions,
   RemoveResult,
+  RepoCheckouts,
   RepoCounts,
+  SafetyContext,
   Worktree,
   WorktreeCountState,
   WorktreeRunner,
@@ -83,9 +105,9 @@ export type {
   WorktreeState,
   WorktreeSummary,
 } from "./worktrees.ts";
-export { Broker, isActive, NO_REJOIN_REASON, processIsAlive, RECORDED_END_NOTE } from "./broker.ts";
+export { Broker, DRY_TICK_ID, FITS_DEFAULT, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, processIsAlive, RECORDED_END_NOTE } from "./broker.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
-export type { BrokerOptions, Capacity, JobExit, Lease, LeaseMeasures, LeaseRequest, LeaseState } from "./broker.ts";
+export type { BrokerOptions, Capacity, Fits, JobExit, Lease, LeaseMeasures, LeaseRequest, LeaseState, Loan } from "./broker.ts";
 export {
   averageRate,
   BROWSER_SLOT,
@@ -184,15 +206,19 @@ export {
   PEAK_RULE,
   PEAK_RUNS,
   predictMemory,
+  predictRunLeftMs,
   predictRunMs,
   RUN_SOURCES,
   RUNGS,
 } from "./predict.ts";
-export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
-export { keyedLeases, readResourceSamples } from "./store.ts";
-export type { KeyedLease, KeyScope, LeaseKeyRow } from "./store.ts";
+export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
+export { keyedLeases, NO_FLOOR, readResourceSamples } from "./store.ts";
+export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow } from "./store.ts";
+export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
+export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
 export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
-export type { AmountMeasures, ChosenRule, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
+export { replayFloor } from "./replay.ts";
+export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
 export { Engine } from "./engine.ts";
 export type {
   Alerts,
@@ -212,13 +238,13 @@ export type {
   Status,
   Suggestion,
 } from "./engine.ts";
-export { attribute, baseOwner, childrenOf, DEFAULT_RULES, fileTimeMs, isOrphan, isParent, jobTreeMb, ORPHAN_LABEL, orphanName, parentOf, parentRecordOf, processKey, programName, readSessions, sessionsDir, treeMb, unattributedMb, unattributedRow } from "./owners.ts";
+export { attribute, baseOwner, childrenOf, DEFAULT_RULES, fileTimeMs, isOrphan, isParent, jobTree, jobTreeMb, ORPHAN_LABEL, orphanName, parentOf, parentRecordOf, liveSessions, processKey, programName, readSessions, sameStart, sessionsDir, treeMb, unattributedMb, unattributedRow } from "./owners.ts";
 export { COMMAND_CUT, COMMAND_HEAD, COMMAND_MAX, commandText, isOrphanOwner, keepEnds, OwnerRecords, ownerText, RECORD_AFTER_MS, RECORDS_MAX, shortCommand } from "./orphans.ts";
 export type { ProcessRecord, RecordChanges } from "./orphans.ts";
 export { gainAt, gainPerMinute, HANDLE_HOLDERS_SHOWN, HandleTracker, handleStatus, handlesLines, handlesText, HANDLES_FLOOR, HANDLES_TRAIL_MS } from "./handles.ts";
 export type { HandleHolder, HandleStatus } from "./handles.ts";
-export type { Attribution, KeptOwner, OwnerRule, ParentRecord, SessionRef } from "./owners.ts";
-export { isLoopback, mergeRoles, parseRoleFile, parseRoles, PEER_MAX_DEPTH, PeerError, PeerResolver, RoleBook, roleOf, sameStart, startedFirst } from "./peer.ts";
+export type { Attribution, JobTree, KeptOwner, OwnerRule, ParentRecord, SessionRef } from "./owners.ts";
+export { isLoopback, mergeRoles, parseRoleFile, parseRoles, PEER_MAX_DEPTH, PeerError, PeerResolver, RoleBook, roleOf, startedFirst } from "./peer.ts";
 export {
   isReader,
   isSessionProgram,
@@ -295,6 +321,7 @@ export {
   drainHolds,
   drainLine,
   drainName,
+  drainCancelLines,
   drainReason,
   drainStatus,
   drainWait,
@@ -307,6 +334,7 @@ export {
   rebootAdvice,
   rebootBudget,
   rebootLines,
+  startBudgetLines,
   windowsReboot,
 } from "./reboot.ts";
 export type {
@@ -341,6 +369,7 @@ export {
   measure,
   reserveOf,
   RESOURCES,
+  leaseUses,
   resourceOf,
   roomOf,
   rooms,
@@ -444,11 +473,14 @@ export {
   dockerStatus,
   memoryBytes,
   normalPath,
+  LEASE_LABEL,
   parseContainers,
   parseDf,
   parseStats,
   parseVersion,
   pathForms,
+  pathFormsCache,
+  upMinMs,
   roleFolders,
   roleOfFolder,
   splitCores,
@@ -561,8 +593,49 @@ export {
 } from "./services.ts";
 export type { ServiceCheck, ServiceHealth, ServiceMonitorOptions, ServiceProbe, ServiceState, ServiceType } from "./services.ts";
 export type { Sampler } from "./sampler.ts";
-export { countText, isNewProcess, NO_STARTS, ownerStartsText, StartTracker, RECENT_STARTS_MS, startsLine, STARTS_WINDOW_MS, topStartsText } from "./starts.ts";
-export type { JobStarts, OwnerStarts, ProcessStarts } from "./starts.ts";
+export {
+  countText,
+  isNewProcess,
+  NO_STARTS,
+  ownerStartsText,
+  RATE_STEP_MAX_MS,
+  StartTracker,
+  RECENT_STARTS_MS,
+  startCost,
+  startCostText,
+  startsFromRates,
+  startsLine,
+  STARTS_WINDOW_MS,
+  topStartsText,
+} from "./starts.ts";
+export type { JobStarts, OwnerStarts, ProcessStarts, RatePoint, StartCost } from "./starts.ts";
+export {
+  jobOverBudgetText,
+  jobsOverBudget,
+  forecastCap,
+  machineStartRate,
+  machineStartRateText,
+  NO_START_BUDGET,
+  START_BUDGET_FACTOR,
+  START_BUDGET_MIN,
+  START_FORECAST_FLOOR,
+  START_HORIZON_MINUTES,
+  START_RUNGS,
+  START_SLOW_CORES,
+  START_SLOW_FACTOR,
+  startBudget,
+  startBudgetAlertText,
+  startSlowOf,
+  startStateOf,
+  statedStartBudget,
+} from "./start-budget.ts";
+export type { JobOverBudget, MachineStartRate, StartBudget, StartReads, StartRung, StartSlow, StartState } from "./start-budget.ts";
+export { isOver, leaseUse, overText } from "./lease-use.ts";
+export type { LeaseUse, OverRules } from "./lease-use.ts";
+export { leaseContainers, leaseMemoryMb } from "./lease-containers.ts";
+export type { LeaseContainerFrom, LeaseContainers, LeaseContainerUse, LeasedContainer } from "./lease-containers.ts";
+export { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker } from "./memory-peaks.ts";
+export type { MemoryPeak, PeakContainer, PeakKind, PeakPoint, PeaksAnswer, PeakSummary } from "./memory-peaks.ts";
 export {
   COVER_AFTER_MS,
   COVERS_PER_READ,
@@ -587,6 +660,7 @@ export {
 export type { CoverInput, StartSource, StartTrace, StartTraceOptions, TraceBatch, TraceContext, TraceCover, TraceCoverOptions, TracedStarts, TraceEvent, TraceRoot } from "./trace.ts";
 export {
   filetimeMs,
+  lastStartBefore,
   msFiletime,
   openStartLog,
   parentsOf,
@@ -595,6 +669,7 @@ export {
   slowStepsBetween,
   spreadOf,
   START_LOG_CHECKPOINT_EVERY_MS,
+  START_LOG_EXIT_SPAN_MS,
   START_LOG_KEEP_MS,
   START_LOG_PRUNE_EVERY_MS,
   START_LOG_SLOW_MS,
@@ -627,7 +702,7 @@ export type {
 } from "./start-log.ts";
 export {
   MEMORY_RESERVE_DEFAULT_MB, AWAY_AFTER_MIN_MS, PRESENCE_TIME_MAX_MS, Store } from "./store.ts";
-export type { Config, MemoryRow, OwnerRow, PoolTagSnapshot, ReaderRow, ResourceRow, Sleep } from "./store.ts";
+export type { Config, MemoryRow, NativeRefusalCount, NativeRefusalEntry, NativeRefusalInput, OwnerRow, PoolTagSnapshot, ReaderRow, ResourceRow, Sleep, StoreSyncs } from "./store.ts";
 export {
   checkJobTemp,
   folderSizeMb,

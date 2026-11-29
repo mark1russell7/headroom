@@ -10,13 +10,14 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { processIsAlive, startOutsideJob, waitsForRoom, type Lease, type Status } from "@headroom/core";
 import { answers, connect, connectTo, isNetworkError } from "./client.ts";
 import { killTree } from "./gateway.ts";
 import { headroomHome, logPath, readDiscovery, takePlannedStop, writePlannedStop } from "./paths.ts";
+import { stableCli } from "./deploy.ts";
 import type { DaemonStatus } from "./procedures.ts";
 import type { IdleRestartState, PendingRestart } from "./restart.ts";
 import { escapeAttribute as xml } from "@mark1russell7/text";
@@ -39,9 +40,127 @@ export interface ServiceCommand {
   readonly args: readonly string[];
 }
 
-/** This function gives the command of the service: this Node and this CLI, with the arguments of `serve`. */
-export function serviceCommand(serveArgs: readonly string[] = []): ServiceCommand {
-  return { node: process.execPath, nodeOptions: [`--title=${DAEMON_TITLE}`], cli: join(import.meta.dirname, "cli.ts"), args: ["serve", "--background", "--log", logPath(), ...serveArgs] };
+/**
+ * This function gives the command of the service: this Node and a CLI, with the arguments of `serve`. The default CLI
+ * is this CLI. A CLI of the current release of `headroom deploy` gives its path through the link `current`, so the
+ * next deploy changes only the link.
+ */
+export function serviceCommand(serveArgs: readonly string[] = [], cli: string = stableCli(join(import.meta.dirname, "cli.ts"))): ServiceCommand {
+  return { node: process.execPath, nodeOptions: [`--title=${DAEMON_TITLE}`], cli, args: ["serve", "--background", "--log", logPath(), ...serveArgs] };
+}
+
+/**
+ * This function splits a Windows command line into its arguments, by the rules of `CommandLineToArgvW`: it is the
+ * inverse of {@link windowsArg}.
+ */
+export function windowsArgs(line: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let quoted = false;
+  let started = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index] ?? "";
+    if (char === "\\") {
+      let slashes = 0;
+      while (line[index] === "\\") {
+        slashes += 1;
+        index += 1;
+      }
+      if (line[index] === '"') {
+        current += "\\".repeat(Math.floor(slashes / 2));
+        if (slashes % 2 === 1) current += '"';
+        else quoted = !quoted;
+      } else {
+        current += "\\".repeat(slashes);
+        index -= 1;
+      }
+      started = true;
+    } else if (char === '"') {
+      quoted = !quoted;
+      started = true;
+    } else if (/\s/.test(char) && !quoted) {
+      if (started) args.push(current);
+      current = "";
+      started = false;
+    } else {
+      current += char;
+      started = true;
+    }
+  }
+  if (started) args.push(current);
+  return args;
+}
+
+/** This function splits the `ExecStart` line of a systemd unit into its arguments: it is the inverse of {@link systemdArg}. */
+export function systemdArgs(line: string): string[] {
+  const args: string[] = [];
+  const pattern = /"((?:[^"\\]|\\.)*)"|(\S+)/g;
+  for (const match of line.matchAll(pattern)) {
+    const value = match[1] === undefined ? (match[2] ?? "") : match[1].replace(/\\(.)/g, "$1");
+    args.push(value.replace(/%%/g, "%"));
+  }
+  return args;
+}
+
+/** This function gives the text of an XML file of Task Scheduler, which is UTF-16 with a byte order mark, or UTF-8. */
+function readTaskFile(file: string): string {
+  const bytes = readFileSync(file);
+  return bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.subarray(2).toString("utf16le") : bytes.toString("utf8");
+}
+
+/** This function reverses the escapes of an XML text. */
+function unxml(text: string): string {
+  return text.replace(/&(lt|gt|quot|apos|amp);/g, (_, name: string) => ({ lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" })[name] ?? "");
+}
+
+/**
+ * This function gives the arguments after the CLI in the command of a service definition, or `null` when the
+ * definition has no CLI. Thus a new CLI path keeps the options of the install, for example `--port`.
+ */
+export function argsAfterCli(args: readonly string[]): string[] | null {
+  const index = args.findIndex((arg) => arg.endsWith("cli.ts"));
+  return index < 0 ? null : args.slice(index + 1);
+}
+
+/** This function gives the arguments of the registered service after its CLI, or `null` when no definition is found. */
+export function registeredArgs(): string[] | null {
+  try {
+    if (process.platform === "win32") {
+      const text = readTaskFile(join(headroomHome(), "service.xml"));
+      const match = /<Arguments>([\s\S]*?)<\/Arguments>/.exec(text);
+      return match?.[1] === undefined ? null : argsAfterCli(windowsArgs(unxml(match[1])));
+    }
+    if (process.platform === "linux") {
+      const match = /^ExecStart=(.*)$/m.exec(readFileSync(unitPath(), "utf8"));
+      return match?.[1] === undefined ? null : argsAfterCli(systemdArgs(match[1]));
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * This function registers the service again with another CLI, and keeps the arguments of the definition. It does not
+ * start or stop the daemon: the next start uses the new CLI. With no registered service, it changes nothing.
+ */
+export function pointTo(cli: string): { readonly code: number; readonly out: string } {
+  const args = registeredArgs();
+  if (args === null) return { code: 0, out: "headroom: no service definition is registered, so only the command file changed." };
+  const command: ServiceCommand = { ...serviceCommand([], cli), args };
+  if (process.platform === "win32") {
+    const file = join(headroomHome(), "service.xml");
+    writeFileSync(file, Buffer.from(`\ufeff${windowsTaskXml(command, windowsUser())}`, "utf16le"));
+    const created = exec("schtasks", ["/Create", "/TN", SERVICE_NAME, "/XML", file, "/F"], true);
+    return created.code === 0 ? { code: 0, out: `headroom: the task "${SERVICE_NAME}" starts ${cli}.` } : created;
+  }
+  if (process.platform === "linux") {
+    if (!existsSync(unitPath())) return { code: 0, out: "headroom: no unit is registered." };
+    writeFileSync(unitPath(), systemdUnit(command));
+    const reloaded = exec("systemctl", ["--user", "daemon-reload"], true);
+    return reloaded.code === 0 ? { code: 0, out: `headroom: the unit starts ${cli}.` } : reloaded;
+  }
+  return { code: 0, out: "" };
 }
 
 /**

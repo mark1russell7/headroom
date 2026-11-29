@@ -4,7 +4,7 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, HEAD_WAIT_DEFAULT_MS, isActive, type Capacity, type JobExit, type Lease, type LeaseRequest } from "./broker.ts";
+import { Broker, HEAD_WAIT_DEFAULT_MS, isActive, type Capacity, type Fits, type JobExit, type Lease, type LeaseRequest } from "./broker.ts";
 import { conditionWait, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
 import { isAbsolute } from "node:path";
 import { CounterTracker, type OwnerCores, type OwnerReads, type OwnerWrites, type ProcessReads } from "./counters.ts";
@@ -14,6 +14,8 @@ import {
   ContainerOwners,
   dockerShares,
   dockerStatus,
+  pathForms,
+  pathFormsCache,
   splitCores,
   splitOwners,
   type DockerContainerStatus,
@@ -21,13 +23,16 @@ import {
   type DockerShare,
   type DockerStatus,
 } from "./docker.ts";
-import { NO_STARTS, RECENT_STARTS_MS, StartTracker, type ProcessStarts } from "./starts.ts";
-import { checkStartCap, START_CAP_WAIT_START, startCapConflict, type StartCap, type StartCapFacts, type StartCapStatus } from "./start-cap.ts";
+import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
+import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
+import { NO_STARTS, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
+import { forecastCap, jobsOverBudget, machineStartRate, NO_START_BUDGET, startBudget, startSlowOf, statedStartBudget, type StartBudget, type StartSlow } from "./start-budget.ts";
+import { capAt, checkStartCap, START_CAP_WAIT_START, startCapConflict, type StartCap, type StartCapFacts, type StartCapStatus } from "./start-cap.ts";
 import { largeFileDirs, largeFiles, type LargeFile } from "./disks.ts";
 import { findJobs, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
-import { availableParallelism } from "node:os";
+import { availableParallelism, homedir } from "node:os";
 import { listeningPorts, tcpSummary, type TcpPorts, type TcpSummary } from "./network.ts";
-import { attribute, isOrphan, processKey, readSessions, sessionsDir, treeMb, unattributedMb, type SessionRef } from "./owners.ts";
+import { attribute, isOrphan, liveSessions, processKey, readSessions, sameStart, sessionsDir, treeMb, unattributedMb, type SessionRef } from "./owners.ts";
 import { OwnerRecords } from "./orphans.ts";
 import {
   hostsKept,
@@ -49,7 +54,7 @@ import {
   type ShadowView,
 } from "./reap.ts";
 import { HandleTracker, handleStatus, type HandleStatus } from "./handles.ts";
-import { PeerResolver, RoleBook, sameStart, type Peer, type PeerInput } from "./peer.ts";
+import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
 import {
   DISK_HINT,
@@ -60,6 +65,7 @@ import {
   resourceOf,
   rooms,
   withKinds,
+  leaseUses,
   type JobUsage,
   type Measurement,
   type Owners,
@@ -103,17 +109,19 @@ import {
   type ResumePlanFile,
   type WindowsReboot,
 } from "./reboot.ts";
+import { decideFloor, peakFloor, PeakFloorError, type PeakFloor } from "./peak-floor.ts";
 import { redactCommand, redactKey } from "./redact.ts";
 import { MB, type Sampler } from "./sampler.ts";
 import { checkHealth, type ServiceHealth } from "./services.ts";
 import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, startsSumConflict, windowRate, type SpawnClass } from "./spawn.ts";
-import { PEAK_RUNS, predictMemory, predictRunMs, type JobKey, type MemoryPrediction, type PeakReads, type Rung, type RunEstimate } from "./predict.ts";
-import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store } from "./store.ts";
+import { PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
+import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreSyncs, type LeaseFloor } from "./store.ts";
 import { checkJobTemp, sweepJobTemp } from "./temp.ts";
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
 import { heatOwners, ThermalTracker, type ThermalRead, type ThermalStatus } from "./thermal.ts";
 import { TraceBook, traceCovers, traceKindsText, withTrace, type StartTrace } from "./trace.ts";
 import { diskSize } from "./units.ts";
+import type { LeaseUse } from "./lease-use.ts";
 import {
   MEMORY,
   type BatteryRead,
@@ -147,6 +155,8 @@ export interface EngineOptions {
   readonly recordEveryMs?: number | undefined;
   /** The time that the store keeps the samples and the ended leases. The default is 7 days. */
   readonly retentionMs?: number | undefined;
+  /** The least private memory in MB of a process or a container that the minute peaks keep (H62 part 5). The default is 512 MB. */
+  readonly peakMinMb?: number | undefined;
   /** The folder of the Claude Code session files. */
   readonly sessionsDir?: string | undefined;
   /** This function gives the process of each server of the MCP gateway, with the name of the server. */
@@ -253,6 +263,11 @@ export interface Status {
    */
   readonly startCap?: StartCapStatus;
   /**
+   * The use of each granted lease with a memory amount against its stated memory (H62). Each row has the use at the last
+   * read, the peak since the grant and the over flag. A daemon of an older version gives none.
+   */
+  readonly leaseUse?: readonly LeaseUse[];
+  /**
    * The power state (H30): the power source, the power mode, the lid and the efficiency mode of the jobs. It also has the
    * power request that keeps the computer awake, and the last sleep. The battery and the power are entries of `resources`.
    */
@@ -289,6 +304,8 @@ export interface Status {
    * when the Docker engine does not answer.
    */
   readonly docker: DockerStatus | null;
+  /** The cost of the synced writes of the store since the start of the daemon (H204): each change of the state of a lease. */
+  readonly syncs: StoreSyncs;
 }
 
 /** A change of the settings. A field that is absent stays as it is, and `null` removes the setting. */
@@ -350,7 +367,8 @@ export interface ConfigChange {
 function redactRequest(request: LeaseRequest): LeaseRequest {
   const job = redactCommand(request.job);
   const key = request.key === undefined || request.key === null ? request.key : redactKey(request.key);
-  return job === request.job && key === request.key ? request : { ...request, job, key };
+  const belowPeak = request.belowPeak === undefined ? undefined : redactCommand(request.belowPeak);
+  return job === request.job && key === request.key && belowPeak === request.belowPeak ? request : { ...request, job, key, belowPeak };
 }
 
 /** This function gives the presence rules from the settings (H33). */
@@ -380,6 +398,11 @@ export interface Suggestion {
   readonly peakMb: number | null;
   /** The rung of the ladder that gave the amount (H78). A daemon of an older version gives none. */
   readonly rung?: Rung | undefined;
+  /**
+   * The floor of the signature of the job (H215), when the last run of the same command has a peak. `memoryMb` is at
+   * least `floor.floorMb`. A daemon of an older version gives none.
+   */
+  readonly floor?: PeakFloor | undefined;
   /** The cores of `--cpu auto` (H23), or `null` when no run of the job has peak cores. */
   readonly cores: number | null;
   /** The number of runs that the cores use. */
@@ -522,6 +545,8 @@ export class Engine {
   readonly #runTimes = new Map<string, { readonly at: number; readonly ms: number | null }>();
   /** H78: the key of each lease, or `null` for a lease with no key. */
   readonly #keys = new Map<string, JobKey | null>();
+  /** The start budget of each granted lease (H233), read from the store one time at its first use. */
+  readonly #startBudgets = new Map<string, StartBudget>();
   readonly #now: () => number;
   #reserveMb: number;
   readonly #processEveryMs: number;
@@ -532,6 +557,9 @@ export class Engine {
   readonly #bootedAt: number;
   readonly #recordEveryMs: number;
   readonly #retentionMs: number;
+  /** H62 part 5: the memory peaks of the large processes and containers in the minute. */
+  readonly #peaks: PeakTracker;
+  readonly #peakMinMb: number;
   readonly #sessionsDir: string;
   readonly #startLogPath: string | null;
   readonly #leaseEndsDir: string | null;
@@ -659,6 +687,8 @@ export class Engine {
   readonly #resumePlan: () => ResumePlanFile | null;
   /** The growth of each kernel pool over the last hour, in MB, from the last check of the alerts (H34). */
   #poolGrowth: { readonly nonpaged: number | null; readonly paged: number | null } = { nonpaged: null, paged: null };
+  /** The growth of the two pools against the process starts of the same hour (H63), or `null`. */
+  #startCost: StartCost | null = null;
   /** The last read of the reboot keys of the registry, and its time (H34). */
   #windowsReboot: { readonly at: number; readonly value: WindowsReboot | null } | null = null;
   /** The level of the automatic drain in MB from the settings, or 0 for off (H34). */
@@ -692,6 +722,10 @@ export class Engine {
   /** The source of the reads of the Docker engine (H38), the owners of the containers, and the last read with its owners. */
   readonly #dockerSource: () => DockerRead | undefined;
   readonly #containerOwners = new ContainerOwners();
+  /** The normal forms of the folders of the leases and of the compose projects (H62). */
+  readonly #pathForms = pathFormsCache();
+  /** The folders that are too wide for the folder rule of the containers: the home folder (H62). */
+  readonly #wideFolders = pathForms(homedir());
   #dockerFacts: { readonly read: DockerRead; readonly containers: readonly DockerContainerStatus[]; readonly shares: readonly DockerShare[] } | null = null;
   /** The Docker resource of the status, from the last read of the processes (H38). */
   #docker: DockerStatus | null = null;
@@ -705,6 +739,8 @@ export class Engine {
     this.#processEveryMs = options.processEveryMs ?? 10_000;
     this.#recordEveryMs = options.recordEveryMs ?? 60_000;
     this.#retentionMs = options.retentionMs ?? 7 * 24 * 3_600_000;
+    this.#peakMinMb = options.peakMinMb ?? PEAK_MIN_MB;
+    this.#peaks = new PeakTracker(this.#peakMinMb, PEAK_LIMIT);
     this.#sessionsDir = options.sessionsDir ?? sessionsDir();
     this.#startLogPath = options.startLogPath ?? null;
     this.#leaseEndsDir = options.leaseEndsDir ?? null;
@@ -733,6 +769,8 @@ export class Engine {
       conflict: spawnConflict,
       // H178: the expected run time of a job, for the reservation of a first request after its long wait.
       runMs: (lease) => this.#runMs(lease),
+      // H225: the time that an overdue job has left, from the runs that were longer. A server has no expected end.
+      runLeftMs: (lease, elapsedMs) => this.#runLeftMs(lease, elapsedMs),
       // H47: beside a browser test, the sum of the start rates of the other leases stays at or below the limit.
       // H197: the starts of the computer, the unseen part of the new leases and this lease stay at or under the start cap.
       groupConflict: (lease, granted, before) =>
@@ -893,8 +931,16 @@ export class Engine {
       gpu: this.#gpu,
       leases,
       docker: this.#docker,
+      // H62: the memory of a lease counts its containers.
+      leaseContainers: this.#leaseContainers(leases),
     };
     return this.#readings;
+  }
+
+  /** This function gives the containers of each granted lease from the last read of Docker and of the processes (H62). */
+  #leaseContainers(leases: readonly Lease[]): LeaseContainers | undefined {
+    const docker = this.#docker;
+    return docker === null ? undefined : leaseContainers(docker.containers, leases, this.#processes, docker.at, this.#pathForms, this.#wideFolders);
   }
 
   /**
@@ -930,14 +976,15 @@ export class Engine {
       this.#processesAt = now;
       this.#previous = this.#processes;
       this.#processes = this.#sampler.processes();
-      this.#sessions = readSessions(this.#sessionsDir);
+      // H205: a session file whose ID is in use by another process is not a session: not an owner, not kept out of a reap.
+      this.#sessions = liveSessions(readSessions(this.#sessionsDir), this.#processes);
       this.#rememberSessions();
       // H48: an orphan gets the owner of its record, with the label `(orphan)`.
       // H182: the records also keep the parent, its start and the session of each process.
-      const { owners, ownerOf, sessionOf } = attribute(this.#processes, this.#sessions, this.#memory, undefined, this.#servers(), this.#records.byKey());
+      const { owners, ownerOf, sessionOf, refused } = attribute(this.#processes, this.#sessions, this.#memory, undefined, this.#servers(), this.#records.byKey());
       // H186: a record keeps the command line with a mark in place of each secret. The redaction comes before the cut of a
       // long line, so a cut cannot keep a part of a secret.
-      this.#store.saveProcessOwners(this.#records.observe(now, this.#processes, ownerOf, (pid) => this.#commandLine(pid), sessionOf));
+      this.#store.saveProcessOwners(this.#records.observe(now, this.#processes, ownerOf, (pid) => this.#commandLine(pid), sessionOf, refused));
       this.#handles.read(now, this.#processes);
       // H183: the shadow log of the automatic reap rule. No rule stops a process in this version.
       const shadow = this.#shadow.sample(now, this.#processes, (info) => this.#records.get(info), (pid) => this.#sampler.stdoutKind?.(pid) ?? "unknown");
@@ -964,6 +1011,9 @@ export class Engine {
       this.#cores = docker === null ? cores : splitCores(cores, docker.shares);
       this.#docker =
         docker === null ? null : dockerStatus({ ...docker, processes: this.#processes, owners: this.#owners, cores: this.#cores, rolesState: this.#roles.state });
+      // H62 part 5: the minute keeps the peak of each large process and container, with its owner and its lease.
+      this.#peaks.observeProcesses(this.#processes, ownerOf, this.#ownership.leaseOf, (info) => this.#records.get(info)?.command ?? null);
+      if (this.#docker !== null) this.#peaks.observeContainers(this.#docker.containers, this.#leaseContainers(this.#broker.leases())?.leaseOf);
       this.#leaseCores = new Map([...this.#counters.groupCores(now, LEASE_GROUP)].map(([group, cores]) => [group.slice(LEASE_GROUP.length), cores]));
       this.#recordPeakCores();
       this.#startTracker.read(now, this.#processes, this.#ownership, this.#sampler.processSequence?.(), this.#broker.leases());
@@ -1010,6 +1060,7 @@ export class Engine {
       const minute = this.#closeMinute(now);
       this.#readers = this.#counters.closeReaders();
       this.#store.saveSample(now, this.#memory, this.#owners, this.#load, this.#measurements, minute.written, minute.read, this.#readers);
+      this.#store.saveMemoryPeaks(now, this.#peaks.close());
       this.#recordTrends(now);
     }
     if (now - this.#prunedAt >= 3_600_000) {
@@ -1025,16 +1076,34 @@ export class Engine {
    * A request with a key writes the key and the predictions of its lease to the store (H78). First, the name of the job
    * and the command of the key get a mark in place of each secret (H186). Thus the lease, the store and each later read
    * hold only the redacted text.
+   *
+   * H215: a request with a key and a stated memory below the floor of its signature gets a `PeakFloorError`, and no lease.
+   * The floor is the peak of the last run of the same command times 1.1. With a reason (`belowPeak`), the lease starts,
+   * and the key row keeps the reason.
    */
   request(input: LeaseRequest): Lease {
     const request = redactRequest(input);
+    const key = request.key === undefined || request.key === null ? null : request.key;
+    const decision = decideFloor(request.amounts["memory"], key === null ? null : this.floorOf(key), request.belowPeak);
+    if (decision.kind === "refuse") throw new PeakFloorError(decision.statedMb, decision.floor);
     this.#readPresence(this.#clock());
     const lease = this.#broker.request(request, this.spawnClass(request.job, request.holder, request.spawnHeavy));
     this.#persist([lease]);
     // H78: the key and the predictions of the lease come before the first tick, so its expected run time uses the key.
-    if (request.key !== undefined && request.key !== null) this.#saveKey(lease, request.key);
+    if (key !== null) this.#saveKey(lease, key, { floorMb: decision.floor?.floorMb ?? null, belowPeak: decision.kind === "below" ? decision.reason : null });
     this.#persist(this.#broker.tick(this.capacity()));
     return this.#broker.get(lease.id) ?? lease;
+  }
+
+  /**
+   * This function tells what the next tick does with a request at this time (H220). It makes no lease, and it writes
+   * nothing to the store. As in `request()`, the presence comes first, and the past runs of the job give its spawn class.
+   * The job and the holder also give its expected run time, so the hold of a long first request counts it (H178).
+   */
+  fits(input: LeaseRequest): Fits {
+    const request = redactRequest(input);
+    this.#readPresence(this.#clock());
+    return this.#broker.fits(request, this.capacity(), this.spawnClass(request.job, request.holder, request.spawnHeavy));
   }
 
   /**
@@ -1066,7 +1135,25 @@ export class Engine {
     const cores = suggestCores(corePeaks, this.#leasableCores());
     const cpu = { cores, coreRuns: cores === null ? 0 : corePeaks.length, peakCores: cores === null ? null : Math.max(...corePeaks) };
     const memory = this.predictMemory(job, holder, key);
-    return { memoryMb: memory.mb, runs: memory.runs, peakMb: memory.peakMb, rung: memory.rung, ...cpu };
+    // H215: the amount of --mem auto is at least the floor of the signature, so the lease of --mem auto passes the floor.
+    const floor = key === null ? null : this.floorOf(key);
+    const memoryMb = floor === null || (memory.mb !== null && memory.mb >= floor.floorMb) ? memory.mb : floor.floorMb;
+    return { memoryMb, runs: memory.runs, peakMb: memory.peakMb, rung: memory.rung, ...cpu, ...(floor === null ? {} : { floor }) };
+  }
+
+  /**
+   * This function gives the start budget of a job (H233): the most starts of its past runs. The runs come from the first
+   * rung of the ladder with a run. The rungs are the runs of the holder, of the job, of its key, of its repo and of its kind.
+   */
+  startBudgetOf(job: string, holder: string | undefined, key: JobKey | null): StartBudget {
+    const repo = key?.repo ?? null;
+    return startBudget({
+      own: () => (holder === undefined ? [] : this.#store.startTotalsOf(job, holder, PEAK_RUNS, repo)),
+      job: () => this.#store.startTotalsOf(job, undefined, PEAK_RUNS, repo),
+      key: () => (key === null ? [] : this.#store.keyedStarts(key, "key")),
+      repo: () => (key === null ? [] : this.#store.keyedStarts(key, "repo")),
+      kind: () => (key === null ? [] : this.#store.keyedStarts(key, "kind")),
+    });
   }
 
   /** This function gives the memory prediction of a job from the ladder of H78, with the reads of the store. */
@@ -1102,15 +1189,28 @@ export class Engine {
    * Most jobs have a new name. Thus the key and then the base rate of its class give the run time of a new job.
    */
   runEstimate(job: string, holder: string, amounts: Lease["amounts"], key: JobKey | null = null): RunEstimate {
+    return predictRunMs(this.#runReads(job, holder, amounts, key));
+  }
+
+  /**
+   * This function gives the expected time that a job has left at the age `elapsedMs`, after it ran past its expected run
+   * time (H225). It uses the sources of `runEstimate`, and only the runs that were longer than the age.
+   */
+  runLeftEstimate(job: string, holder: string, amounts: Lease["amounts"], elapsedMs: number, key: JobKey | null = null): RunLeftEstimate {
+    return predictRunLeftMs(this.#runReads(job, holder, amounts, key), elapsedMs);
+  }
+
+  /** This function gives the reads of the run-time ladder of a job (H178, H184, H78). */
+  #runReads(job: string, holder: string, amounts: Lease["amounts"], key: JobKey | null): RunReads {
     const repo = key?.repo ?? null;
-    return predictRunMs({
+    return {
       own: () => this.#store.runTimesOf(job, holder, PEAK_RUNS, repo),
       job: () => this.#store.runTimesOf(job, undefined, PEAK_RUNS, repo),
       key: () => (key === null || key.repo === null ? [] : this.#store.keyedRunTimes(key, "key")),
       repo: () => (key === null || key.repo === null ? [] : this.#store.keyedRunTimes(key, "repo")),
       size: () => this.#store.runTimesOfSize(amounts["memory"] ?? 0),
       all: () => this.#store.runTimesOfSize(),
-    });
+    };
   }
 
   /** This function gives the expected run time of the job of a lease in ms, from `runEstimate`. The engine keeps each value for one minute. */
@@ -1121,6 +1221,22 @@ export class Engine {
     const kept = this.#runTimes.get(key);
     if (kept !== undefined && now - kept.at < RUN_TIME_KEEP_MS) return kept.ms;
     const ms = this.runEstimate(lease.job, lease.holder, lease.amounts, jobKey).ms;
+    if (this.#runTimes.size >= 500) for (const [k, v] of this.#runTimes) if (now - v.at >= RUN_TIME_KEEP_MS) this.#runTimes.delete(k);
+    this.#runTimes.set(key, { at: now, ms });
+    return ms;
+  }
+
+  /**
+   * This function gives the time in ms that the overdue job of a lease has left, from `runLeftEstimate` (H225). The engine
+   * keeps each value for one minute of the age of the lease, in the store of `#runMs`.
+   */
+  #runLeftMs(lease: Lease, elapsedMs: number): number | null {
+    const jobKey = this.#keyOf(lease.id);
+    const key = JSON.stringify(["left", lease.id, Math.floor(elapsedMs / RUN_TIME_KEEP_MS)]);
+    const now = this.#now();
+    const kept = this.#runTimes.get(key);
+    if (kept !== undefined && now - kept.at < RUN_TIME_KEEP_MS) return kept.ms;
+    const ms = this.runLeftEstimate(lease.job, lease.holder, lease.amounts, elapsedMs, jobKey).ms;
     if (this.#runTimes.size >= 500) for (const [k, v] of this.#runTimes) if (now - v.at >= RUN_TIME_KEEP_MS) this.#runTimes.delete(k);
     this.#runTimes.set(key, { at: now, ms });
     return ms;
@@ -1150,11 +1266,20 @@ export class Engine {
    * This function writes the key of a new lease and the predictions at its request (H78): the memory and the run time.
    * `headroom report leases` compares them with the peak and the run time at the end.
    */
-  #saveKey(lease: Lease, key: JobKey): void {
+  #saveKey(lease: Lease, key: JobKey, floor: LeaseFloor): void {
     const memory = this.predictMemory(lease.job, lease.holder, key);
     const run = this.runEstimate(lease.job, lease.holder, lease.amounts, key);
-    this.#store.saveLeaseKey(lease.id, key, memory, run);
+    this.#store.saveLeaseKey(lease.id, key, memory, run, floor);
     this.#rememberKey(lease.id, key);
+  }
+
+  /**
+   * This function gives the floor of the signature of a key (H215). The floor is the peak of the last run of the same
+   * command times 1.1, rounded up. It gives `null` when no run of the signature has a peak. The store has the redacted key (H186), so
+   * the read redacts the key first.
+   */
+  floorOf(rawKey: JobKey): PeakFloor | null {
+    return peakFloor(this.#store.lastCommandRun(redactKey(rawKey)));
   }
 
   /** This function gives the command line of a process with a mark in place of each secret (H186), or `null` with no read. */
@@ -1439,6 +1564,22 @@ export class Engine {
     return this.#store.reapLog();
   }
 
+  /**
+   * This function writes one refusal of the gate of long native paths (H203), and gives the row. A refusal with no name of a
+   * session gets the name of the session file with its session ID. The name comes from the last read of the session files.
+   */
+  recordNativeRefusal(entry: NativeRefusalInput): NativeRefusalEntry {
+    const named = entry.session ?? (entry.sessionId === null ? undefined : this.#sessions.find((session) => session.sessionId === entry.sessionId)?.name);
+    const row: NativeRefusalEntry = { ...entry, at: entry.at ?? this.#now(), session: named ?? null };
+    this.#store.saveNativeRefusal(row);
+    return row;
+  }
+
+  /** This function counts the refusals of long native paths (H203) at or after `from` and before `to`, for each session and source. */
+  nativeRefusalCounts(from: number, to: number): NativeRefusalCount[] {
+    return this.#store.nativeRefusalCounts(from, to);
+  }
+
   /** This function gives the settings, for example the temp root of the jobs. */
   config(): Config {
     return this.#store.config();
@@ -1605,6 +1746,16 @@ export class Engine {
       free: this.#broker.free(capacity),
       pools: { ...capacity.pools },
       leases: this.#broker.leases().filter(isActive),
+      // H62: the use of each granted lease against its stated memory, with the same rule as the over alert.
+      leaseUse: leaseUses(
+        {
+          leases: this.#broker.leases().filter((lease) => lease.state === "granted"),
+          processes: this.#processes,
+          leasePeaks: this.#leasePeaks(),
+          leaseContainers: this.#readings?.leaseContainers,
+        },
+        this.#alertRules,
+      ),
       owners: this.#owners,
       unattributedMb: this.#unattributedMb,
       sessions: this.#sessions,
@@ -1625,6 +1776,7 @@ export class Engine {
       gpu: gpuStatus(this.#gpu, this.#ownership, new Map(this.#processes.map((info) => [info.pid, info.name]))),
       handles: handleStatus(this.#processes, this.#ownership.ownerOf, (info) => this.#records.get(info), this.#alertRules.handlesWarn),
       docker: this.#docker,
+      syncs: this.#store.syncs(),
       self: {
         pid: process.pid,
         privateMb: Math.round(this.#processes.find((info) => info.pid === process.pid)?.privateMb ?? 0),
@@ -1644,6 +1796,19 @@ export class Engine {
       resources,
       sleeps: this.#store.sleepsSince(since),
     };
+  }
+
+  /**
+   * This function gives the memory peaks since a time (H62 part 5): each large process and container with its largest
+   * minute. `key` with `kind` also gives the minutes of one holder.
+   */
+  peaks(
+    since: number,
+    options: { readonly minMb?: number; readonly lease?: string | undefined; readonly limit?: number; readonly kind?: PeakKind; readonly key?: string | undefined } = {},
+  ): PeaksAnswer {
+    const peaks = this.#store.peaksSince(since, { minMb: options.minMb ?? 0, lease: options.lease, limit: options.limit ?? 50 });
+    const trail = options.key === undefined ? undefined : this.#store.peakTrail(options.kind ?? "process", options.key, since);
+    return { minMb: this.#peakMinMb, limit: PEAK_LIMIT, peaks, ...(trail === undefined ? {} : { trail }) };
   }
 
   /** This function calls the listener with the leases that change. It gives a function that removes the listener. */
@@ -1799,6 +1964,15 @@ export class Engine {
       nonpaged: poolHourAgoMb === undefined ? null : Math.round(this.#memory.kernelNonpagedMb - poolHourAgoMb),
       paged: pagedHourAgoMb === undefined ? null : Math.round(this.#memory.kernelPagedMb - pagedHourAgoMb),
     };
+    // H63: the growth of the two pools against the process starts of the same window. The starts come from the samples of
+    // the instance `procs`, one each minute. The read starts one step early, so the first step of the window counts.
+    this.#startCost = null;
+    if (hourOld) {
+      const rates = this.#store.resourceSince("procs", first.at - RATE_STEP_MAX_MS).map((row): RatePoint => [row.at, row.used]);
+      const starts = startsFromRates(rates, first.at, now);
+      const growthMb = this.#memory.kernelNonpagedMb + this.#memory.kernelPagedMb - first.kernelNonpagedMb - first.kernelPagedMb;
+      if (starts !== null) this.#startCost = startCost((now - first.at) / 60_000, growthMb, starts);
+    }
     const disks: DiskInput[] = this.#disks.map((disk) => {
       const { droppedMb, windowMinutes } = this.#diskWindow(disk.mount);
       return { ...disk, droppedMb, windowMinutes };
@@ -1820,6 +1994,11 @@ export class Engine {
         recordOf: (info) => this.#records.get(info),
         // H38: the Docker alerts read the last disk read of the engine.
         docker: this.#docker,
+        // H62: the over rule compares the memory peak of each granted lease with its stated memory.
+        leasePeaks: this.#leasePeaks(),
+        leaseContainers: this.#leaseContainers(this.#broker.leases()),
+        // H233: the start budget rule compares the starts of each granted lease with its budget.
+        leaseStartBudgets: this.#leaseStartBudgets(),
       },
       this.#alertRules,
     );
@@ -1845,6 +2024,38 @@ export class Engine {
       this.#ended = [{ ...alert, endedAt: now }, ...this.#ended].slice(0, 50);
     }
     for (const alert of found) this.#alerts.set(alert.id, { ...alert, since: this.#alerts.get(alert.id)?.since ?? now });
+  }
+
+  /** This function gives the memory peak of each granted lease since its grant, by lease id (H62). */
+  /**
+   * This function gives the start budget of each granted lease (H233): the stated `--starts N`, else the budget from the
+   * past runs. The budget of a lease does not change while it runs, so the engine reads the store one time for each lease.
+   */
+  #leaseStartBudgets(): Map<string, StartBudget> {
+    const budgets = new Map<string, StartBudget>();
+    const granted = new Set<string>();
+    for (const lease of this.#broker.leases()) {
+      if (lease.state !== "granted") continue;
+      granted.add(lease.id);
+      let budget = this.#startBudgets.get(lease.id);
+      if (budget === undefined) {
+        budget = lease.startBudget === undefined ? this.startBudgetOf(lease.job, lease.holder, this.#store.leaseKey(lease.id)) : statedStartBudget(lease.startBudget);
+        this.#startBudgets.set(lease.id, budget);
+      }
+      if (budget.budget !== null) budgets.set(lease.id, budget);
+    }
+    // A lease that ended leaves the cache.
+    for (const id of [...this.#startBudgets.keys()]) if (!granted.has(id)) this.#startBudgets.delete(id);
+    return budgets;
+  }
+
+  #leasePeaks(): Map<string, number> {
+    const peaks = new Map<string, number>();
+    for (const lease of this.#broker.leases()) {
+      const peak = lease.state === "granted" ? this.#broker.peakOf(lease.id, "memory") : null;
+      if (peak !== null) peaks.set(lease.id, peak);
+    }
+    return peaks;
   }
 
   /**
@@ -2036,10 +2247,21 @@ export class Engine {
    * mode. While Mark is present or busy, each heavy job does, unless it has `--ignore-presence`.
    */
   ecoOf(lease: Lease): EcoState {
+    const slow = this.startSlowOf(lease);
+    if (slow !== null) return { on: true, reason: slow.reason };
     if (this.powerStatus().eco) return { on: true, reason: "the laptop runs on battery" };
     const current = this.#presence.current;
     if (current === null || !presenceEco(lease, current, this.#policy)) return { on: false, reason: null };
     return { on: true, reason: current.state === "busy" ? `Mark ${busyText(current.busy)}` : "Mark works at the laptop" };
+  }
+
+  /**
+   * This function gives the slow state of the job of a lease (H233 step 3). A job that started more than 2 times its
+   * start budget runs in efficiency mode, with a hard CPU cap. The function gives `null` for each other job.
+   */
+  startSlowOf(lease: Lease): StartSlow | null {
+    if (lease.state !== "granted") return null;
+    return startSlowOf(lease.processes, this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET);
   }
 
   /** This function gives the CPU reserve for Mark at this time (H23, H33): larger while Mark is present, 0 while Mark is away. */
@@ -2197,7 +2419,21 @@ export class Engine {
       heavyLimit: spawnHeavy,
       windowMs: RECENT_STARTS_MS,
       progressMs: HEAD_WAIT_DEFAULT_MS,
+      forecast: this.#forecastRate(),
     };
+  }
+
+  /**
+   * This function gives the start rate that keeps each kernel pool under its alert level for the horizon (H233 step 3).
+   * It gives `null` with no cost of a start or no growth of a pool.
+   */
+  #forecastRate(): number | null {
+    const rules = this.#alertRules;
+    const pools: PoolBudget[] = [
+      { id: "pool:nonpaged", usedMb: this.#memory.kernelNonpagedMb, alertMb: rules.poolMb, growthMbPerHour: this.#poolGrowth.nonpaged, growthLimitMb: rules.poolGrowthMb, forecast: null },
+      { id: "pool:paged", usedMb: this.#memory.kernelPagedMb, alertMb: rules.pagedMb, growthMbPerHour: this.#poolGrowth.paged, growthLimitMb: rules.pagedGrowthMb, forecast: null },
+    ];
+    return machineStartRate(pools, this.#startCost)?.perMinute ?? null;
   }
 
   /**
@@ -2215,7 +2451,9 @@ export class Engine {
   #startCapStatus(): StartCapStatus {
     const facts = this.#startCapFacts();
     const waiting = this.#broker.leases().filter((lease) => lease.state === "waiting" && lease.reason?.startsWith(START_CAP_WAIT_START) === true).length;
-    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting, prior: Math.round(facts.prior) };
+    const forecast = facts.forecast ?? null;
+    const cap = forecastCap(capAt(facts.cap, facts.sinceBootMs), forecast);
+    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting, prior: Math.round(facts.prior), forecast, cap };
   }
 
   /**
@@ -2519,6 +2757,8 @@ export class Engine {
       bootedAt: this.#bootedAt > 0 ? this.#bootedAt : null,
       drain: this.drain(),
       resumePlan: plan,
+      startCost: this.#startCost,
+      overBudget: jobsOverBudget(this.#broker.leases(), (lease) => this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET),
     });
   }
 
@@ -2604,7 +2844,8 @@ export class Engine {
    */
   #notice(changed: readonly Lease[]): void {
     const now = this.#now();
-    const cut = changed.filter((lease) => lease.state === "expired" && lease.pid !== null);
+    // H219: a lease whose loan ended did not stop without a release. The broker ended it, and its client stops the job.
+    const cut = changed.filter((lease) => lease.state === "expired" && lease.pid !== null && lease.loan === undefined);
     if (cut.length === 0) return;
     this.#cut = [...this.#cut.filter((entry) => now - entry.at <= STOP_WINDOW_MS), ...cut.map((lease) => ({ at: now, lease }))];
     if (this.#cut.length < 2) return;

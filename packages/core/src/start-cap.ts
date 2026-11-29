@@ -20,6 +20,7 @@
  */
 
 import type { Lease } from "./broker.ts";
+import { forecastCap } from "./start-budget.ts";
 import { countText } from "./starts.ts";
 
 /** One step of the cap: from `afterMs` after the boot, at most `perMinute` process starts in one minute. */
@@ -152,6 +153,11 @@ export interface StartCapFacts {
   readonly windowMs: number;
   /** After this wait, a lease stops counting its own rate (the head wait of H178). */
   readonly progressMs: number;
+  /**
+   * The start rate that keeps the kernel pools under their alert levels for the horizon (H233 step 3), or `null` with no
+   * forecast. A lower rate lowers the cap, to `START_FORECAST_FLOOR` at the lowest.
+   */
+  readonly forecast?: number | null | undefined;
 }
 
 /**
@@ -164,6 +170,10 @@ export interface StartCapStatus {
   readonly machine: number | null;
   readonly waiting: number;
   readonly prior: number;
+  /** The rate of the forecast of the kernel pools (H233 step 3), or `null` with no forecast. */
+  readonly forecast: number | null;
+  /** The cap at this time: the cap of the step, or the cap of the forecast when it is lower. `null` when the cap is off. */
+  readonly cap: number | null;
 }
 
 /** The start of the reason of a lease that waits for the cap. */
@@ -177,6 +187,8 @@ export interface StartCapSum {
   /** The own rate that the sum counts: 0 after the head wait. */
   readonly own: number;
   readonly total: number;
+  /** True when the forecast of the kernel pools sets the cap (H233 step 3). */
+  readonly fromForecast: boolean;
   /** True in a step before the last step. */
   readonly slowStart: boolean;
 }
@@ -186,8 +198,9 @@ export interface StartCapSum {
  * the computer, and for a light job.
  */
 export function startCapSum(lease: Lease, granted: readonly Lease[], facts: StartCapFacts): StartCapSum | null {
-  const cap = capAt(facts.cap, facts.sinceBootMs);
-  if (cap === null || facts.machine === null) return null;
+  const stepCap = capAt(facts.cap, facts.sinceBootMs);
+  const cap = forecastCap(stepCap, facts.forecast ?? null);
+  if (cap === null || stepCap === null || facts.machine === null) return null;
   const rate = (each: Lease): number => expectedRate(each, facts.prior, facts.heavyLimit);
   const expected = rate(lease);
   if (expected <= cap * START_CAP_LIGHT_SHARE) return null;
@@ -199,8 +212,9 @@ export function startCapSum(lease: Lease, granted: readonly Lease[], facts: Star
     rate,
   );
   const last = facts.cap.at(-1);
-  const slowStart = last !== undefined && facts.sinceBootMs < last.afterMs;
-  return { cap, machine: facts.machine, unseen, own, total: facts.machine + unseen + own, slowStart };
+  const fromForecast = cap < stepCap;
+  const slowStart = !fromForecast && last !== undefined && facts.sinceBootMs < last.afterMs;
+  return { cap, machine: facts.machine, unseen, own, total: facts.machine + unseen + own, fromForecast, slowStart };
 }
 
 /**
@@ -217,18 +231,23 @@ export function startCapConflict(lease: Lease, granted: readonly Lease[], facts:
   const last = parts.pop() as string;
   const start = parts.length === 0 ? last : `${parts.join(", ")} and ${last}`;
   const slow = sum.slowStart ? ` in the slow start, ${Math.floor(facts.sinceBootMs / MINUTE_MS)} minutes after the boot` : "";
-  return `${START_CAP_WAIT_START}: ${start}. The sum of ${countText(Math.round(sum.total))} is above the cap of ${countText(sum.cap)}${slow}.`;
+  const forecast = sum.fromForecast ? ", from the forecast of the kernel pools" : "";
+  return `${START_CAP_WAIT_START}: ${start}. The sum of ${countText(Math.round(sum.total))} is above the cap of ${countText(sum.cap)}${slow}${forecast}.`;
 }
 
 /**
  * This function gives the line of `headroom status` for the cap, for example "Start cap: 3,500 a minute. The computer
  * starts 2,246 a minute. 2 leases wait for it.". It gives `null` when the cap is off.
  */
-export function startCapLine(cap: StartCap, sinceBootMs: number, machine: number | null, waiting: number): string | null {
-  const value = capAt(cap, sinceBootMs);
-  if (value === null) return null;
+export function startCapLine(cap: StartCap, sinceBootMs: number, machine: number | null, waiting: number, forecast: number | null = null): string | null {
+  const stepCap = capAt(cap, sinceBootMs);
+  const value = forecastCap(stepCap, forecast);
+  if (value === null || stepCap === null) return null;
   const last = cap.at(-1) as StartCapStep;
-  const slow = sinceBootMs < last.afterMs ? ` in the slow start, ${countText(last.perMinute)} from ${Math.ceil(last.afterMs / MINUTE_MS)} minutes after the boot` : "";
+  const fromForecast = value < stepCap;
+  const slow = fromForecast
+    ? `, from the forecast of the kernel pools (the step cap is ${countText(stepCap)})`
+    : sinceBootMs < last.afterMs ? ` in the slow start, ${countText(last.perMinute)} from ${Math.ceil(last.afterMs / MINUTE_MS)} minutes after the boot` : "";
   const now = machine === null ? " The computer has no read of its starts yet." : ` The computer starts ${countText(machine)} a minute.`;
   const wait = waiting === 0 ? "" : ` ${countText(waiting)} ${waiting === 1 ? "lease waits" : "leases wait"} for it.`;
   return `Start cap: ${countText(value)} a minute${slow}.${now}${wait}`;

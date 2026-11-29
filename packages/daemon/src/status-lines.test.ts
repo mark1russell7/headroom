@@ -1,6 +1,6 @@
 import { Engine, NO_USAGE_FILE_WAIT, Store, type Sampler } from "@headroom/core";
 import { describe, expect, it } from "vitest";
-import { leaseRow, problemLines, rolesFileLine, usageFileLine } from "./status-lines.ts";
+import { leaseRow, leaseUseText, problemLines, rolesFileLine, usageFileLine } from "./status-lines.ts";
 
 const sampler: Sampler = {
   memory: () => ({ totalMb: 28_000, availableMb: 20_000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
@@ -49,5 +49,48 @@ describe("the lines of the settings with no default (H57)", () => {
   it("gives the path of a stored setting", () => {
     expect(usageFileLine("/nowhere/usage.json")).toContain("/nowhere/usage.json");
     expect(rolesFileLine("/nowhere/roles.json")).toContain("/nowhere/roles.json");
+  });
+});
+
+describe("the memory use of a lease in `headroom status` (H62)", () => {
+  const use = { id: "l1", holder: "shop", job: "share-stack", statedMb: 500, usedMb: 1200, peakMb: 3300, times: 6.6, over: true };
+
+  it("gives the use, the peak and the over flag", () => {
+    expect(leaseUseText(use)).toBe("uses 1.2 GB, peak 3.2 GB, over: 6.6 times its amount");
+    expect(leaseUseText({ ...use, peakMb: 1300, times: 2.6, over: false })).toBe("uses 1.2 GB, peak 1.3 GB");
+    expect(leaseUseText({ ...use, usedMb: null })).toBe("no measure now, peak 3.2 GB, over: 6.6 times its amount");
+    expect(leaseUseText({ ...use, usedMb: null, peakMb: null, times: null, over: false })).toBeNull();
+    // H62 part 2: the containers of a compose job count in its use.
+    expect(leaseUseText({ ...use, containers: ["share-mongo-1"] })).toBe("uses 1.2 GB with 1 container, peak 3.2 GB, over: 6.6 times its amount");
+    expect(leaseUseText({ ...use, containers: ["a", "b"] })).toBe("uses 1.2 GB with 2 containers, peak 3.2 GB, over: 6.6 times its amount");
+    expect(leaseUseText(undefined)).toBeNull();
+  });
+
+  it("puts the use after the amounts in the row", () => {
+    const engine = engineOf();
+    try {
+      const job = engine.request({ holder: "shop", job: "share-stack", amounts: { memory: 500 }, ttlMs: 60_000 });
+      const row = leaseRow(job, "memory 500 MB", null, leaseUseText(use));
+      expect(row).toContain("memory 500 MB  uses 1.2 GB, peak 3.2 GB, over: 6.6 times its amount");
+      expect(leaseRow(job, "memory 500 MB", null)).not.toContain("uses");
+    } finally {
+      engine.close();
+    }
+  });
+});
+
+describe("the loan of a lease in `headroom status` (H219)", () => {
+  it("shows the amounts of the loan and the time to its end, and shows nothing for a lease with no loan", () => {
+    const engine = engineOf();
+    try {
+      const job = engine.request({ holder: "fleet", job: "pnpm install", amounts: { memory: 400 }, ttlMs: 60_000, loanMs: 10_000 });
+      expect(job.state).toBe("granted");
+      // The job fits in the free room, so it gets no loan.
+      expect(leaseRow(job, "400 MB", null, null, 1_000_000)).not.toContain("loan");
+      const borrowed = { ...job, loan: { amounts: { memory: 348 }, until: 1_010_000 } };
+      expect(leaseRow(borrowed, "400 MB", null, null, 1_002_000)).toContain("400 MB  on a loan of 348 MB, which ends in 8 s");
+    } finally {
+      engine.close();
+    }
   });
 });

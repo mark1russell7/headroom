@@ -3,7 +3,7 @@
  * The daemon gives it on `POST /hooks/pre-tool-use` (`hook-face.ts`). The plugin calls that route as an HTTP hook, so a
  * tool call starts no process for the hook (H194). This file is the one copy of the rating.
  *
- * - A heavy command (tests, builds, Playwright, Docker builds, recursive pnpm) that does not run under
+ * - A heavy command (tests, builds, Playwright, container builds and starts, recursive pnpm) that does not run under
  *   `headroom run` goes on only when the memory has room for it.
  * - When the memory is tight, the hook refuses the command and tells the session the form under a
  *   lease: `headroom run --mem auto -- <command>`. The session sends that form, and the permission
@@ -15,9 +15,17 @@
  *   `cat`, `echo`) is not heavy, whatever its arguments say.
  * - The body of a here-document is text when its program only writes text (`cat > a.md <<'EOF'`, `gh pr create
  *   --body-file -`) and the shell does not run a part of it. A body that a shell reads (`bash <<'EOF'`) stays in the rating.
+ * - A `headroom run` waits for its grant in the foreground of a tool call (H208). While a lease waits for memory, the hook
+ *   refuses a run with no `--detach` whose `--wait` is not shorter than the timeout of the call. At the timeout, Claude
+ *   Code moves the call to the background, and the stop of idle background shells ends the job with no exit code.
  *
  * The functions are pure: the face gives the status of the engine, and the rating reads no file and no network.
  */
+
+import { parseArgs } from "node:util";
+import { elapsedText } from "@headroom/core";
+import { parseTime } from "./parse.ts";
+import { RUN_OPTIONS, RUN_WAIT_DEFAULT } from "./run-options.ts";
 
 /** The status of the daemon that the rating reads: the free memory and the leases. */
 export interface Status {
@@ -25,21 +33,58 @@ export interface Status {
   readonly leases?: readonly { readonly state: string; readonly reason?: string | null }[];
 }
 
-/** The commands that need a lease: the test runners, the builds, the browsers and the container builds. */
+/**
+ * The commands that need a lease: the test runners, the builds, the browsers, and the container builds and starts. A
+ * container start needs room first (H62): on 2026-11-05, a job started a container that held 3.0 GB. The runners that
+ * start under their own name are in `RUNNERS`, because the rating reads them as words, not as text (H221).
+ */
 export const HEAVY: RegExp[] = [
   /\b(?:pnpm|npm|yarn|bun)\s+(?:-[\w-]+\s+)*(?:run\s+)?(?:test|tests|build|e2e|typecheck|check|coverage)\b/,
   /\b(?:pnpm|npm|yarn)\s+(?:-r|--recursive|-ws|--workspaces)\b/,
-  /\bvitest\b(?!\s+--version)/,
-  /\bjest\b/,
   /\bplaywright\s+test\b/,
   /\btsc\s+(?:-b|--build)\b/,
   /\bturbo\s+run\b/,
   /\bnx\s+(?:run-many|affected)\b/,
-  /\bdocker\s+(?:build|buildx\s+build|compose\s+(?:up|build))\b/,
+  // The options before the verb, for example `--context x` or `-f a.yml`, do not hide it. A file `up.yml` is not the verb `up`.
+  // An option starts with a word character after its hyphens, so the regex reads each option in one way only: no backtrack grows.
+  /\b(?:docker|podman|nerdctl)(?:\s+--?\w[\w-]*(?:[=\s]+(?!-)\S+)?)*\s+(?:build|buildx\s+build|(?:container\s+)?(?:run|start|restart)|compose(?:\s+--?\w[\w-]*(?:[=\s]+(?!-)\S+)?)*\s+(?:up|build|start|run|restart))(?![\w.-])/,
+  /\b(?:docker|podman)-compose(?:\s+--?\w[\w-]*(?:[=\s]+(?!-)\S+)?)*\s+(?:up|build|start|run|restart)(?![\w.-])/,
   /\bcargo\s+(?:build|test)\b/,
   /\bgo\s+test\b/,
-  /\bpytest\b/,
 ];
+
+/**
+ * The test runners that start under their own name (H221). A word names a runner when its last segment is the runner.
+ * Thus `node_modules/.bin/vitest`, `vitest.cmd`, `npx vitest@3.2.4` and `python -m pytest` are heavy. A file of the
+ * runner is not the runner: `git show rev:packages/x/vitest.config.ts` is light. On 2026-11-21, the text match of
+ * `vitest` made three such commands heavy.
+ */
+export const RUNNERS: ReadonlySet<string> = new Set(["vitest", "jest", "pytest"]);
+
+/** The ends of a word that are not a part of its name: quotes, brackets, a backquote and the `$(` of a substitution. */
+const WORD_ENDS = /^["'`$(]+|["'`)]+$/g;
+
+/**
+ * This function gives the runner that a word names, or `null`. It takes the last segment of the word after a folder, a
+ * revision (`rev:path`) or an option value (`--runner=jest`). Then it removes a version (`@3.2.4`) and the extension of
+ * a program or a script (`.cmd`, `.mjs`).
+ */
+export function runnerOf(word: string): string | null {
+  const name = (word.replace(WORD_ENDS, "").split(/[\\/:=]/).pop() ?? "")
+    .replace(/@[^@]*$/, "")
+    .replace(/\.(?:exe|cmd|bat|ps1|js|mjs|cjs)$/i, "")
+    .toLowerCase();
+  return RUNNERS.has(name) ? name : null;
+}
+
+/** This function tells if a text starts a test runner. A runner with `--version` as its next word is light. */
+function startsRunner(text: string): boolean {
+  const words = text.split(/\s+/);
+  return words.some((word, at) => runnerOf(word) !== null && words[at + 1] !== "--version");
+}
+
+/** A command line with `headroom run` in its text. The rating of a heavy command leaves such a line to the guard of runs. */
+const HEADROOM_RUN = /\bheadroom(?:\.cmd)?\s+run\b/;
 
 /** Below this amount free for a lease, in MB, the hook asks for a lease. */
 export const TIGHT_MB = 4096;
@@ -48,7 +93,7 @@ export const TIGHT_MB = 4096;
 const READERS: ReadonlySet<string> = new Set(["grep", "rg", "sed", "cat", "echo", "head", "tail", "ls", "select-string", "get-content"]);
 
 /** The shells that run their argument as a command, with the option that tells them to do this. */
-const SHELLS: ReadonlyMap<string, RegExp> = new Map([
+export const SHELLS: ReadonlyMap<string, RegExp> = new Map([
   ["bash", /^-[A-Za-z]*c$/],
   ["sh", /^-[A-Za-z]*c$/],
   ["powershell", /^-c(?:ommand)?$/i],
@@ -398,7 +443,17 @@ function isHeavyPart(part: Part): boolean {
   const words = wordsOf(part);
   if (readsText(words)) return false;
   const text = runsArgument(words) ? part.raw : part.text;
-  return HEAVY.some((pattern) => pattern.test(text));
+  return HEAVY.some((pattern) => pattern.test(text)) || startsRunner(text);
+}
+
+/**
+ * This function gives the words of each part of a line that runs a program (H203). A comment and the body of a here-document
+ * of text are not parts. A quoted string is one word, without its quotes.
+ */
+export function commandWords(command: string): string[][] {
+  return partsOf(command)
+    .filter((part) => part.text.trim() !== "")
+    .map(wordsOf);
 }
 
 /** This function tells if a command line has a heavy part. */
@@ -426,17 +481,116 @@ export function leased(command: string): string {
 
 /** This function makes the decision for one command. It gives the reason to refuse the command, or `null` to let it go on. */
 export function decide(command: string, status: Status | null): string | null {
-  if (!command || /\bheadroom(?:\.cmd)?\s+run\b/.test(command)) return null;
+  if (!command || HEADROOM_RUN.test(command)) return null;
   if (!isHeavy(command)) return null;
   if (!status) return null;
   const free = Math.max(0, Math.round(status.free?.memory ?? 0));
-  // Only a lease that waits for memory counts. A lease that waits for a slot, for example the browser, does not stop other jobs.
-  const waiting = (status.leases ?? []).filter((lease) => lease.state === "waiting" && /^waits for memory\b/.test(lease.reason ?? "")).length;
+  const waiting = waitingForMemory(status);
   if (free >= TIGHT_MB && waiting === 0) return null;
   const why = waiting > 0 ? `${waiting} job${waiting === 1 ? "" : "s"} already wait for memory` : `only ${free} MB is free for a lease`;
   return (
     `headroom: this is a heavy command, and ${why}. Run it under a lease, so it waits for room and does not push ` +
     `other sessions out of memory. Send it again as: ${leased(command)}`
+  );
+}
+
+/**
+ * This function counts the leases that wait for memory. A lease that waits for a slot, for example the browser, does not
+ * stop other jobs, so it does not count.
+ */
+function waitingForMemory(status: Status): number {
+  return (status.leases ?? []).filter((lease) => lease.state === "waiting" && /^waits for memory\b/.test(lease.reason ?? "")).length;
+}
+
+/** The timeout of a call of the Bash or PowerShell tool of Claude Code when the call gives none, in ms. */
+export const CALL_TIMEOUT_DEFAULT_MS = 120_000;
+
+/** The longest timeout of a call of the Bash or PowerShell tool of Claude Code, in ms. */
+export const CALL_TIMEOUT_MAX_MS = 600_000;
+
+/** The limits of one tool call that the guard of foreground runs reads (H208). */
+export interface ToolCall {
+  /** The timeout of the call, in ms. At this time, Claude Code moves the call to the background. */
+  readonly timeoutMs: number;
+  /** This value is true when the call starts in the background (`run_in_background`). */
+  readonly background: boolean;
+}
+
+/**
+ * This function reads the limits of a tool call from its input: `timeout` and `run_in_background`. A timeout that is not a
+ * positive number gives the default, and a timeout above the largest value gives the largest value.
+ */
+export function toolCallOf(input: { readonly timeout?: unknown; readonly run_in_background?: unknown } | null | undefined): ToolCall {
+  const timeout = input?.timeout;
+  const valid = typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0;
+  return { timeoutMs: valid ? Math.min(timeout, CALL_TIMEOUT_MAX_MS) : CALL_TIMEOUT_DEFAULT_MS, background: input?.run_in_background === true };
+}
+
+/** One `headroom run` of a command line, with its options before `--` (H208). */
+export interface RunPart {
+  /** This value is true when the run returns at once and the job continues as a detached process (`--detach`). */
+  readonly detach: boolean;
+  /** The longest wait of the run for its grant, in ms (`--wait`, 30 minutes by default). */
+  readonly waitMs: number;
+  /** The name of the job (`--job`), or `null`. */
+  readonly job: string | null;
+}
+
+/**
+ * This function gives each `headroom run` of a command line, with the options that the command line tool reads (H208). The
+ * function reads the options with the table of the tool, so an option after `--` is an argument of the command. The list
+ * has no run that the tool refuses at once: an unknown option, no command, `--detach` with no `--job` or a wrong `--wait`.
+ * Such a run does not wait for a grant.
+ */
+export function runParts(command: string): RunPart[] {
+  if (!HEADROOM_RUN.test(command)) return [];
+  const runs: RunPart[] = [];
+  for (const words of commandWords(command)) {
+    // The call operator of PowerShell: `& headroom run ...`.
+    const at = words[0] === "&" ? 1 : 0;
+    if (programName(words[at] ?? "") !== "headroom" || words[at + 1] !== "run") continue;
+    try {
+      const { values, positionals } = parseArgs({ args: words.slice(at + 2), options: RUN_OPTIONS, allowPositionals: true });
+      const detach = values.detach === true;
+      if (positionals.length === 0 || (detach && values.job === undefined)) continue;
+      runs.push({ detach, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT), job: values.job ?? null });
+    } catch {
+      // The tool refuses this run before it asks for a lease, so the run does not wait.
+    }
+  }
+  return runs;
+}
+
+/**
+ * This function guards a `headroom run` that waits for its grant in the foreground of a tool call (H208). At the timeout of
+ * the call, Claude Code moves the call to the background. There, the stop of idle background shells ends the job with no
+ * exit code. Thus while a lease waits for memory, the function refuses a run with no `--detach` whose `--wait` is not shorter
+ * than the timeout. A call that starts in the background has no time in the foreground, so each wait counts. The function
+ * reads the status only for such a run. It gives the reason to refuse the command, or `null` to let it go on.
+ */
+export function foregroundRunReason(command: string, call: ToolCall, status: () => Status | null): string | null {
+  const risky = runParts(command).filter((run) => !run.detach && (call.background || run.waitMs >= call.timeoutMs));
+  const first = risky[0];
+  if (first === undefined) return null;
+  const read = status();
+  if (!read) return null;
+  const waiting = waitingForMemory(read);
+  if (waiting === 0) return null;
+  const jobs = waiting === 1 ? "1 job already waits for memory" : `${waiting} jobs already wait for memory`;
+  const name = first.job ?? "<name>";
+  const form = command.replace(HEADROOM_RUN, (run) => `${run} --detach${first.job === null ? " --job <name>" : ""}`);
+  const detached = `Send it as a detached job: ${form}. Then "headroom job ${name}" gives its state.`;
+  if (call.background) {
+    return (
+      `headroom: ${jobs}, and this tool call starts in the background. There, the stop of idle background shells ends ` +
+      `a job that waits, with no exit code. ${detached}`
+    );
+  }
+  return (
+    `headroom: ${jobs}. This headroom run waits up to ${elapsedText(first.waitMs)} for its grant, and the tool call ends at ` +
+    `${elapsedText(call.timeoutMs)}. At that time, Claude Code moves the call to the background, and the stop of idle ` +
+    `background shells ends the job with no exit code. ${detached} Or give a --wait shorter than the timeout of the call, ` +
+    `for example --wait 8m with a timeout of 600000.`
   );
 }
 
@@ -446,15 +600,22 @@ export type HookOutput =
   | Record<string, never>;
 
 /**
- * This function gives the answer of the hook for one PreToolUse event. A light command goes on at once. The function
- * reads the status only for a heavy command, because the status of the engine costs more than the rating.
+ * This function gives the answer of the hook for one PreToolUse event. A light command goes on at once. The status of the
+ * engine costs more than the rating. Thus the function reads it only for a heavy command, or for a `headroom run` that
+ * waits in the foreground (H208).
  */
 export function hookOutput(event: unknown, status: () => Status | null): HookOutput {
   // The same reading of the command as the old process hook: a value that is not a string becomes its text.
-  const input = (event as { tool_input?: { command?: unknown } } | null)?.tool_input;
+  const input = (event as { tool_input?: { command?: unknown; timeout?: unknown; run_in_background?: unknown } } | null)?.tool_input;
   const command = String(input?.command ?? "");
-  if (!isHeavy(command) || /\bheadroom(?:\.cmd)?\s+run\b/.test(command)) return {};
+  const run = foregroundRunReason(command, toolCallOf(input), status);
+  if (run) return denied(run);
+  if (!isHeavy(command) || HEADROOM_RUN.test(command)) return {};
   const reason = decide(command, status());
-  if (!reason) return {};
+  return reason ? denied(reason) : {};
+}
+
+/** This function gives the answer of the hook that refuses a tool call, with the reason that the session reads. */
+export function denied(reason: string): HookOutput {
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
 }

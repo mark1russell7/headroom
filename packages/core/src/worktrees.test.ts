@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -7,14 +8,25 @@ import {
   classifyWorktree,
   cleanDue,
   cleanWorktrees,
+  deleteFailureSteps,
   findNodeModules,
+  installLinkRefusal,
   keepAlert,
+  LinkCache,
+  linksInto,
+  moduleFolders,
+  moduleLinks,
   nodeRunner,
   parsePorcelain,
   pathKey,
   trimEndSlashes,
+  readRemovals,
   refusal,
+  removeLinksFirst,
+  removeNodeModules,
   removeWorktree,
+  repoCheckouts,
+  samePath,
   scanWorktrees,
   summarize,
   worktreeRulesSource,
@@ -34,6 +46,8 @@ interface Node {
   kind: EntryKind;
   mtimeMs: number;
   text?: string;
+  /** The target of a link. A link with no target cannot be read. */
+  target?: string;
 }
 
 interface Tree {
@@ -56,6 +70,11 @@ class Fake implements WorktreeRunner {
   readonly removed: string[] = [];
   readonly order: string[] = [];
   removeMode: RemoveMode = "ok";
+  /** The error that the next removeTree throws. Before it throws, it deletes nothing, or only the `.git` file with `treeDropsGit`. */
+  treeError: Error | null = null;
+  treeDropsGit = false;
+  /** The texts that writeText wrote, in their order. */
+  readonly writes: string[] = [];
 
   add(path: string, kind: EntryKind = "file", mtimeMs = OLD, text?: string): this {
     const parts = key(path).split("/");
@@ -67,6 +86,13 @@ class Fake implements WorktreeRunner {
     return this;
   }
 
+  /** This function adds a link with its target, as a junction or a symbolic link. `null` makes a link that cannot be read. */
+  link(path: string, target: string | null): this {
+    this.add(path, "link");
+    if (target !== null) (this.nodes.get(key(path)) as Node).target = target;
+    return this;
+  }
+
   /** This function adds a main checkout with its linked trees. Each linked tree gets a `.git` file and a git folder. */
   repo(name: string, trees: Tree[] = []): this {
     const main = `${ROOT}/${name}`;
@@ -75,6 +101,7 @@ class Fake implements WorktreeRunner {
     for (const tree of trees) {
       const id = tree.path.split("/").pop() as string;
       this.add(`${main}/.git/worktrees/${id}/HEAD`).add(`${main}/.git/worktrees/${id}/index`);
+      this.add(`${main}/.git/worktrees/${id}/gitdir`, "file", OLD, `${tree.path}/.git\n`).add(`${main}/.git/worktrees/${id}/commondir`, "file", OLD, "../..\n");
       if (tree.prunable !== true) this.add(`${tree.path}/.git`, "file", OLD, `gitdir: ${main}/.git/worktrees/${id}\n`).add(`${tree.path}/src/a.ts`);
     }
     return this;
@@ -101,11 +128,31 @@ class Fake implements WorktreeRunner {
     return this.nodes.get(key(path))?.text ?? null;
   }
 
+  readLink(path: string): string | null {
+    const node = this.nodes.get(key(path));
+    return node?.kind === "link" ? (node.target ?? null) : null;
+  }
+
   remove(path: string): void {
     const base = key(path);
     this.removed.push(base);
     this.order.push(`rm ${base}`);
     for (const each of [...this.nodes.keys()]) if (each === base || each.startsWith(`${base}/`)) this.nodes.delete(each);
+  }
+
+  removeTree(path: string): void {
+    if (this.treeError !== null) {
+      const error = this.treeError;
+      this.treeError = null;
+      if (this.treeDropsGit) this.nodes.delete(`${key(path)}/.git`);
+      throw error;
+    }
+    this.remove(path);
+  }
+
+  writeText(path: string, text: string): void {
+    this.writes.push(text);
+    this.add(path, "file", OLD, text);
   }
 
   freeMb(): number {
@@ -143,6 +190,9 @@ class Fake implements WorktreeRunner {
       this.order.push(`git remove ${target}`);
       if (this.removeMode === "refuse") return { code: 128, stdout: "", stderr: `fatal: '${target}' contains modified or untracked files, use --force to delete it` };
       this.trees.set(at, (this.trees.get(at) ?? []).filter((tree) => key(tree.path) !== target));
+      // git deletes the git folder of the tree, also when the delete of the tree fails partway.
+      const admin = `${at}/.git/worktrees/${target.split("/").pop() as string}`;
+      for (const each of [...this.nodes.keys()]) if (each === admin || each.startsWith(`${admin}/`)) this.nodes.delete(each);
       if (this.removeMode === "partial") {
         this.nodes.delete(`${target}/src/a.ts`);
         return { code: 255, stdout: "", stderr: `error: failed to delete '${target}': Directory not empty` };
@@ -312,7 +362,9 @@ describe("refusal", () => {
 describe("removeWorktree", () => {
   const tree = `${ROOT}/app-wt/t`;
   const make = (): Fake => new Fake().repo("app", [{ path: tree, branch: "t" }]);
-  const remove = (fake: Fake, path = tree) => removeWorktree(path, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main: `${ROOT}/app`, platform: "linux" });
+  const record = "/r/state/removals.json";
+  const remove = (fake: Fake, path = tree, main = `${ROOT}/app`) => removeWorktree(path, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main, platform: "linux", record });
+  const entries = (fake: Fake): string[] => readRemovals(record, fake).map((entry) => key(entry.path));
   const changed = (fake: Fake): boolean => fake.removed.length > 0 || fake.order.length > 0;
 
   it("refuses a tree with changes, and changes nothing", async () => {
@@ -366,6 +418,9 @@ describe("removeWorktree", () => {
     expect(fake.order.slice(0, 4).every((step) => step.startsWith("rm ") && step.endsWith("/node_modules"))).toBe(true);
     expect(fake.exists(tree)).toBe(false);
     expect(fake.forced()).toBe(false);
+    // The entry was there during the removal, and it went after the delete that worked.
+    expect(fake.writes.map((text) => (JSON.parse(text) as unknown[]).length)).toEqual([1, 0]);
+    expect(entries(fake)).toEqual([]);
   });
 
   it("stops when git fails and still lists the tree, and keeps the folder", async () => {
@@ -377,6 +432,7 @@ describe("removeWorktree", () => {
     expect(fake.exists(`${tree}/src/a.ts`)).toBe(true);
     expect(fake.removed.some((path) => path === key(tree))).toBe(false);
     expect(fake.forced()).toBe(false);
+    expect(entries(fake)).toEqual([]);
   });
 
   it("deletes the rest of the folder when git fails partway after it unregisters the tree", async () => {
@@ -390,12 +446,311 @@ describe("removeWorktree", () => {
     expect(fake.exists(tree)).toBe(false);
   });
 
+  it("finishes in a second run a tree whose first delete failed after git unregistered it, from the entry of the first run (H235)", async () => {
+    const fake = make();
+    fake.removeMode = "partial";
+    fake.treeError = Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${tree}'`), { code: "EBUSY" });
+    const first = await remove(fake);
+    expect(first).toMatchObject({ ok: false, refused: null });
+    expect(first.steps.join(" ")).toMatch(/Could not delete the rest of the folder \(EBUSY\)/);
+    expect(first.steps.join(" ")).toMatch(new RegExp(`Run headroom worktree remove ${tree} again`));
+    expect(fake.exists(`${tree}/.git`)).toBe(true);
+    expect(fake.exists(`${ROOT}/app/.git/worktrees/t`)).toBe(false);
+    expect((fake.trees.get(key(`${ROOT}/app`)) ?? []).some((each) => key(each.path) === key(tree))).toBe(false);
+    expect(entries(fake)).toEqual([key(tree)]);
+    const dry = await removeWorktree(tree, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main: `${ROOT}/app`, platform: "linux", dryRun: true, record });
+    expect(dry).toMatchObject({ ok: true, refused: null });
+    expect(fake.exists(`${tree}/.git`)).toBe(true);
+    expect(entries(fake)).toEqual([key(tree)]);
+    const second = await remove(fake);
+    expect(second).toMatchObject({ ok: true, refused: null });
+    expect(second.steps.join(" ")).toMatch(/stopped partway/);
+    expect(fake.exists(tree)).toBe(false);
+    expect(entries(fake)).toEqual([]);
+    expect(fake.order.filter((step) => step.startsWith("git remove"))).toHaveLength(1);
+    expect(fake.forced()).toBe(false);
+    expect(fake.gitCalls.some((call) => call.includes("branch"))).toBe(false);
+  });
+
+  it("refuses the same half-removed tree when the first run wrote no entry, and changes nothing (H235)", async () => {
+    const fake = make();
+    fake.removeMode = "partial";
+    fake.treeError = Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+    const first = await removeWorktree(tree, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main: `${ROOT}/app`, platform: "linux" });
+    expect(first.ok).toBe(false);
+    expect(fake.writes).toEqual([]);
+    const removedBefore = fake.removed.length;
+    const second = await remove(fake);
+    expect(second.refused).toMatch(/does not list .* headroom did not start a removal of this tree/);
+    expect(fake.removed.length).toBe(removedBefore);
+    expect(fake.exists(`${tree}/.git`)).toBe(true);
+  });
+
+  it("finishes a tree whose first delete stopped at the folder itself, with no .git file left (H235)", async () => {
+    const fake = make();
+    fake.removeMode = "partial";
+    fake.add(`${tree}/packages/one/b.ts`);
+    fake.treeDropsGit = true;
+    fake.treeError = Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${tree}'`), { code: "EBUSY" });
+    expect((await remove(fake)).ok).toBe(false);
+    expect(fake.exists(`${tree}/.git`)).toBe(false);
+    expect(fake.exists(`${tree}/packages/one/b.ts`)).toBe(true);
+    expect(entries(fake)).toEqual([key(tree)]);
+    const second = await remove(fake);
+    expect(second).toMatchObject({ ok: true, refused: null });
+    expect(fake.exists(tree)).toBe(false);
+    expect(entries(fake)).toEqual([]);
+  });
+
+  it("refuses an unlisted path with no entry, an entry of another main, a git folder that exists or a git folder elsewhere (H235)", async () => {
+    const fake = make();
+    fake.add(`${ROOT}/app-wt/unknown/src/a.ts`);
+    fake.add(`${ROOT}/app-wt/ghost/.git`, "file", OLD, `gitdir: ${ROOT}/app/.git/worktrees/ghost\n`).add(`${ROOT}/app/.git/worktrees/ghost/HEAD`);
+    fake.add(`${ROOT}/app-wt/other/.git`, "file", OLD, `gitdir: ${ROOT}/lib/.git/worktrees/other\n`);
+    fake.add(`${ROOT}/app-wt/up/.git`, "file", OLD, `gitdir: ${ROOT}/app/.git/worktrees/../up\n`);
+    fake.add(`${ROOT}/lib/.git`, "dir");
+    fake.trees.set(key(`${ROOT}/lib`), [{ path: `${ROOT}/lib`, branch: "main" }]);
+    const entry = (name: string, main = `${ROOT}/app`): { path: string; main: string; at: string } => ({ path: `${ROOT}/app-wt/${name}`, main, at: new Date(NOW).toISOString() });
+    fake.add(record, "file", OLD, JSON.stringify([entry("ghost"), entry("other"), entry("up"), entry("elsewhere", `${ROOT}/lib`)]));
+    fake.add(`${ROOT}/app-wt/elsewhere/src/a.ts`);
+    const reason = async (path: string, main?: string): Promise<string> => (await remove(fake, path, main)).refused ?? "";
+    expect(await reason(`${ROOT}/app-wt/unknown`)).toMatch(/does not list .* headroom did not start a removal of this tree/);
+    expect(await reason(`${ROOT}/app-wt/elsewhere`)).toMatch(/headroom did not start a removal of this tree/);
+    expect(await reason(`${ROOT}/app-wt/ghost`)).toMatch(/does not list .* still exists/);
+    expect(await reason(`${ROOT}/app-wt/other`)).toMatch(/does not list .* is not in/);
+    expect(await reason(`${ROOT}/app-wt/up`)).toMatch(/does not list .* is not in/);
+    expect(changed(fake)).toBe(false);
+    expect(fake.writes).toEqual([]);
+    expect(fake.exists(`${ROOT}/app-wt/unknown/src/a.ts`) && fake.exists(`${ROOT}/app-wt/ghost/.git`) && fake.exists(`${ROOT}/app-wt/elsewhere/src/a.ts`)).toBe(true);
+  });
+
+  it("drops an old entry when git lists a tree at that path again", async () => {
+    const fake = make();
+    fake.add(record, "file", OLD, JSON.stringify([{ path: tree, main: `${ROOT}/app`, at: new Date(OLD).toISOString() }]));
+    fake.dirty.add(tree);
+    expect((await remove(fake)).refused).toMatch(/changes that are not committed/);
+    expect(entries(fake)).toEqual([]);
+    expect(fake.removed).toEqual([]);
+  });
+
+  it("names the probable cause of EBUSY and EPERM on Windows, and gives the next command", () => {
+    const busy = Object.assign(new Error("EPERM: operation not permitted, rmdir 'D:\\git\\app-wt\\t'"), { code: "EPERM" });
+    const windows = deleteFailureSteps("D:/git/app-wt/t", busy, "win32").join(" ");
+    expect(windows).toMatch(/\(EPERM\)/);
+    expect(windows).toMatch(/working folder in the tree/);
+    expect(windows).toMatch(/After that process ends, run headroom worktree remove D:\/git\/app-wt\/t again/);
+    expect(deleteFailureSteps("/r/git/app-wt/t", busy, "linux").join(" ")).not.toMatch(/working folder/);
+  });
+
   it("changes nothing in a dry run", async () => {
     const fake = make();
     fake.add(`${tree}/node_modules/x.js`);
     const result = await removeWorktree(tree, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main: `${ROOT}/app`, platform: "linux", dryRun: true });
     expect(result.ok).toBe(true);
     expect(changed(fake)).toBe(false);
+  });
+});
+
+describe("links into a tree (H223)", () => {
+  const main = `${ROOT}/app`;
+  const tree = `${ROOT}/app-wt/t`;
+  const other = `${ROOT}/app-wt/o`;
+  const make = (): Fake => new Fake().repo("app", [{ path: tree, branch: "t" }, { path: other, branch: "o" }]);
+  const context = (fake: Fake) => ({ roots: [ROOT], mains: [main], runner: fake, main, platform: "linux" as const });
+  const slashes = (text: string | null | undefined): string => (text ?? "").replace(/\\/g, "/");
+  const vitest = `${tree}/node_modules/.pnpm/vitest@4/node_modules/vitest`;
+
+  it("finds the checkouts of a repository from the files of git, from the main checkout and from inside a tree", () => {
+    const fake = make();
+    for (const from of [main, tree, `${tree}/src`]) expect(repoCheckouts(from, fake)?.checkouts.map(key)).toEqual([main, tree, other]);
+    const found = repoCheckouts(`${tree}/src`, fake);
+    expect([key(found?.top ?? ""), key(found?.main ?? "")]).toEqual([tree, main]);
+    expect(repoCheckouts("/r/elsewhere/x", fake)).toBeNull();
+  });
+
+  it("holds the removal while a link of the main checkout points into the tree, names the link, and changes nothing", async () => {
+    const fake = make();
+    fake.link(`${main}/node_modules/vitest`, vitest);
+    fake.link(`${main}/node_modules/@scope/core`, `${tree}/packages/core`);
+    fake.add(`${vitest}/index.js`);
+    const result = await removeWorktree(tree, context(fake));
+    expect(result.ok).toBe(false);
+    expect(slashes(result.refused)).toContain(`The link ${main}/node_modules/vitest in the checkout ${main} points to ${vitest}. A delete of ${tree} breaks it.`);
+    expect(result.refused).toMatch(/1 other link also points/);
+    expect(result.refused).toMatch(/Run the install of/);
+    expect(fake.order).toEqual([]);
+    expect(fake.removed).toEqual([]);
+    expect(fake.exists(`${vitest}/index.js`)).toBe(true);
+  });
+
+  it("holds a dry run and the delete of the node_modules of the tree the same way", async () => {
+    const fake = make();
+    fake.link(`${main}/node_modules/vitest`, vitest);
+    fake.add(`${vitest}/index.js`);
+    expect((await removeWorktree(tree, { ...context(fake), dryRun: true })).refused).toMatch(/points to/);
+    const modules = await removeNodeModules(tree, context(fake));
+    expect(modules.refused).toMatch(/points to/);
+    expect(modules.removed).toEqual([]);
+    expect(fake.exists(`${vitest}/index.js`)).toBe(true);
+  });
+
+  it("lets the removal go on when the links of the other checkouts point into their own folders or elsewhere", async () => {
+    const fake = make();
+    fake.link(`${main}/node_modules/vitest`, `${main}/node_modules/.pnpm/vitest@4/node_modules/vitest`);
+    fake.link(`${tree}/node_modules/vitest`, vitest);
+    fake.link(`${other}/node_modules`, `${main}/node_modules`);
+    const result = await removeWorktree(tree, context(fake));
+    expect(result.ok).toBe(true);
+    expect(result.steps.join(" ")).toMatch(/No link of another checkout points into the tree/);
+    expect(fake.exists(tree)).toBe(false);
+  });
+
+  it("holds on a link that it cannot read, and on a node_modules of another checkout that is a link into the tree", async () => {
+    const unreadable = make();
+    unreadable.link(`${main}/node_modules/odd`, null);
+    expect((await removeWorktree(tree, context(unreadable))).refused).toMatch(/cannot read the link/);
+    const junction = make();
+    junction.link(`${other}/node_modules`, `${tree}/node_modules`);
+    const refused = (await removeWorktree(tree, context(junction))).refused;
+    expect(slashes(refused)).toContain(`The link ${other}/node_modules in the checkout ${other} points to ${tree}/node_modules.`);
+    expect(refused).toMatch(/Remove only the link/);
+    expect(junction.order).toEqual([]);
+  });
+
+  it("skips the tree in the cleanup while a link points into it, and removes the other tree", async () => {
+    const fake = make();
+    fake.link(`${main}/node_modules/vitest`, vitest);
+    const scan = await scanWorktrees(options(fake));
+    const result = await cleanWorktrees(scan, { runner: fake, dryRun: false, platform: "linux", pauseMs: 0 });
+    const held = result.actions.find((action) => key(action.path) === tree);
+    expect(held).toMatchObject({ action: "skip" });
+    expect(held?.detail).toMatch(/points to/);
+    expect(fake.exists(tree)).toBe(true);
+    expect(fake.exists(other)).toBe(false);
+  });
+
+  it("skips the delete of the node_modules of a keep tree while a link points into it, also in a dry run", async () => {
+    for (const dryRun of [true, false]) {
+      const fake = make();
+      fake.dirty.add(tree);
+      fake.add(`${vitest}/index.js`);
+      fake.link(`${main}/node_modules/vitest`, vitest);
+      const scan = await scanWorktrees(options(fake));
+      const result = await cleanWorktrees(scan, { runner: fake, dryRun, platform: "linux", pauseMs: 0 });
+      const held = result.actions.find((action) => key(action.path) === tree);
+      expect(held).toMatchObject({ action: "skip" });
+      expect(held?.detail).toMatch(/points to/);
+      expect(fake.exists(`${vitest}/index.js`)).toBe(true);
+    }
+  });
+
+  it("does not count the links inside the deleted folder or the links of its own checkout", () => {
+    const links = [
+      { checkout: tree, link: `${tree}/packages/a/node_modules/b`, target: `${tree}/node_modules/.pnpm/b` },
+      { checkout: main, link: `${main}/node_modules/b`, target: `${tree}/node_modules/.pnpm/b` },
+      { checkout: main, link: `${main}/node_modules/c`, target: `${main}/node_modules/.pnpm/c` },
+    ];
+    expect(linksInto(`${tree}/node_modules`, links, tree, "linux").map((link) => link.link)).toEqual([`${main}/node_modules/b`]);
+    expect(linksInto(`${ROOT}/app-wt`, links, null, "linux").map((link) => link.link)).toEqual([`${main}/node_modules/b`]);
+  });
+
+  it("finds node_modules two folders deep and in the packages of the workspace, and skips a nested checkout", () => {
+    const fake = new Fake().repo("app");
+    fake.add(`${main}/pnpm-workspace.yaml`, "file", OLD, "packages:\n  - \"packages/*\"\n  - 'apps/*/libs/*'\n  - '!**/test/**'\nonlyBuiltDependencies:\n  - esbuild\n");
+    fake.add(`${main}/node_modules/.pnpm/a/index.js`);
+    fake.add(`${main}/packages/one/node_modules/b/index.js`);
+    fake.add(`${main}/apps/web/libs/ui/node_modules/c/index.js`);
+    fake.link(`${main}/packages/two/node_modules`, `${ROOT}/elsewhere/node_modules`);
+    fake.add(`${main}/nested/.git`, "file", OLD, "gitdir: x\n").add(`${main}/nested/node_modules/d.js`);
+    fake.add(`${main}/a/b/c/node_modules/e.js`);
+    expect(moduleFolders(main, fake).map((folder) => `${key(folder.path)} ${folder.kind}`).sort()).toEqual(
+      [`${main}/apps/web/libs/ui/node_modules dir`, `${main}/node_modules dir`, `${main}/packages/one/node_modules dir`, `${main}/packages/two/node_modules link`].sort(),
+    );
+  });
+
+  it("reads the links at the top of node_modules and in its scopes, and not in .pnpm or .bin", () => {
+    const fake = new Fake().repo("app");
+    fake.link(`${main}/node_modules/a`, "/t/a");
+    fake.link(`${main}/node_modules/@s/b`, "/t/b");
+    fake.link(`${main}/node_modules/.pnpm/x/node_modules/y`, "/t/y");
+    fake.link(`${main}/node_modules/.bin/z`, "/t/z");
+    fake.add(`${main}/node_modules/plain/index.js`);
+    expect(moduleLinks(main, fake).map((link) => `${key(link.link)} ${link.target}`).sort()).toEqual([`${main}/node_modules/@s/b /t/b`, `${main}/node_modules/a /t/a`]);
+  });
+
+  it("refuses an install whose node_modules, or its .pnpm store, is a link into another checkout, and names the link", () => {
+    const shared = make();
+    shared.link(`${tree}/node_modules`, `${main}/node_modules`);
+    const refused = slashes(installLinkRefusal(tree, shared, "linux"));
+    expect(refused).toContain(`The folder ${tree}/node_modules is a link to ${main}/node_modules, in the checkout ${main}.`);
+    expect(refused).toContain(`A delete of ${tree} breaks them.`);
+    expect(refused).toMatch(/Remove only the link/);
+    expect(slashes(installLinkRefusal(`${tree}/packages/a`, shared, "linux"))).toContain(`${tree}/node_modules is a link`);
+    const store = make();
+    store.add(`${tree}/node_modules/.modules.yaml`).link(`${tree}/node_modules/.pnpm`, `${main}/node_modules/.pnpm`);
+    expect(slashes(installLinkRefusal(tree, store, "linux"))).toContain(`The folder ${tree}/node_modules/.pnpm is a link to`);
+    const workspace = make();
+    workspace.add(`${tree}/pnpm-workspace.yaml`, "file", OLD, "packages:\n  - packages/*\n").link(`${tree}/packages/a/node_modules`, `${main}/packages/a/node_modules`);
+    expect(slashes(installLinkRefusal(tree, workspace, "linux"))).toContain(`${tree}/packages/a/node_modules is a link`);
+    const unreadable = make();
+    unreadable.link(`${tree}/node_modules`, null);
+    expect(installLinkRefusal(tree, unreadable, "linux")).toMatch(/cannot read the link/);
+  });
+
+  it("lets an install go on when its node_modules are folders, or links into its own checkout or outside each checkout", () => {
+    const fake = make();
+    fake.add(`${main}/node_modules/.pnpm/a/index.js`);
+    fake.link(`${tree}/node_modules`, `${tree}/.cache/node_modules`);
+    fake.link(`${other}/node_modules`, "/r/cache/node_modules");
+    expect(installLinkRefusal(main, fake, "linux")).toBeNull();
+    expect(installLinkRefusal(tree, fake, "linux")).toBeNull();
+    expect(installLinkRefusal(other, fake, "linux")).toBeNull();
+    expect(installLinkRefusal("/r/elsewhere", fake, "linux")).toBeNull();
+  });
+
+  it("keeps the links of a checkout until a node_modules or scope folder changes, or the entry gets old", () => {
+    const fake = make();
+    fake.link(`${main}/node_modules/a`, "/t/a").link(`${main}/node_modules/@s/b`, "/t/b");
+    let reads = 0;
+    const read = fake.readLink.bind(fake);
+    fake.readLink = (path: string): string | null => {
+      reads += 1;
+      return read(path);
+    };
+    let now = NOW;
+    const cache = new LinkCache(fake, () => now, 1_000);
+    expect(cache.cached(main)).toBeNull();
+    expect(cache.links(main)).toHaveLength(2);
+    expect(cache.links(main)).toHaveLength(2);
+    expect(reads).toBe(2);
+    (fake.nodes.get(key(`${main}/node_modules/@s`)) as { mtimeMs: number }).mtimeMs = FRESH;
+    cache.links(main);
+    expect(reads).toBe(4);
+    (fake.nodes.get(key(`${main}/node_modules`)) as { mtimeMs: number }).mtimeMs = FRESH + 1;
+    cache.links(main);
+    expect(reads).toBe(6);
+    now += 1_001;
+    expect(cache.cached(main)).toBeNull();
+    cache.links(main);
+    expect(reads).toBe(8);
+  });
+
+  it("reads the target of a real junction or symbolic link, also when the target is gone", () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-link-")));
+    try {
+      const target = join(base, "store", "pkg");
+      mkdirSync(target, { recursive: true });
+      const link = join(base, "pkg");
+      symlinkSync(target, link, "junction");
+      const runner = nodeRunner();
+      expect(runner.entries(base)?.find((entry) => entry.name === "pkg")?.kind).toBe("link");
+      expect(samePath(runner.readLink(link) ?? "", target)).toBe(true);
+      rmSync(target, { recursive: true });
+      expect(samePath(runner.readLink(link) ?? "", target)).toBe(true);
+      expect(runner.readLink(base)).toBeNull();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 
@@ -430,6 +785,18 @@ describe("cleanWorktrees", () => {
     expect(fake.order.filter((step) => step.startsWith("prune"))).toHaveLength(1);
     expect(result.actions.find((action) => action.path === "/elsewhere/app-x")?.action).toBe("skip");
     expect(fake.forced()).toBe(false);
+  });
+
+  it("keeps the node_modules of a locked tree, because a program can run from it (H234)", async () => {
+    const fake = new Fake().repo("app", [{ path: `${ROOT}/app-releases/abc`, locked: true }]);
+    fake.add(`${ROOT}/app-releases/abc/node_modules/x.js`);
+    const scan = await scanWorktrees(options(fake));
+    expect(scan.trees.find((tree) => tree.path === `${ROOT}/app-releases/abc`)?.state).toBe("keep");
+    for (const dryRun of [true, false]) {
+      const result = await cleanWorktrees(scan, { runner: fake, dryRun, platform: "linux", pauseMs: 0 });
+      expect(result.actions.filter((action) => action.path === `${ROOT}/app-releases/abc`)).toEqual([]);
+    }
+    expect(fake.exists(`${ROOT}/app-releases/abc/node_modules/x.js`)).toBe(true);
   });
 
   it("never touches an orphan", async () => {
@@ -583,6 +950,114 @@ describe.skipIf(!hasGit)("a real git repository", () => {
     expect(existsSync(join(dirty, "a.txt"))).toBe(true);
     expect(git(app, "branch", "--list", "clean").trim()).toMatch(/clean/);
   });
+
+  /** This function makes a repository "tools" in a new root, with a clean linked tree "half" and a record file. */
+  const repoWithTree = (name: string): { root: string; app: string; tree: string; record: string } => {
+    const root = join(base, name, "git");
+    mkdirSync(root, { recursive: true });
+    git(base, "init", "-q", "--bare", "-b", "main", join(name, "origin.git"));
+    git(base, "clone", "-q", join(base, name, "origin.git"), join(root, "tools"));
+    const app = join(root, "tools");
+    writeFileSync(join(app, ".gitignore"), "node_modules\n");
+    mkdirSync(join(app, "packages", "one", "src"), { recursive: true });
+    writeFileSync(join(app, "packages", "one", "src", "b.ts"), "");
+    writeFileSync(join(app, "a.txt"), "a\n");
+    git(app, "add", ".");
+    git(app, "commit", "-q", "-m", "first");
+    git(app, "push", "-q", "origin", "HEAD:main");
+    const tree = join(root, "tools-wt", "half");
+    git(app, "worktree", "add", "-q", "-b", "half", tree);
+    return { root, app, tree, record: join(base, name, "removals.json") };
+  };
+
+  /** This function makes a guard folder outside the tree, and gives its files. */
+  const guardFolder = (path: string): string[] => {
+    const files = [join(path, "a.txt"), join(path, "deep", "b.txt")];
+    mkdirSync(join(path, "deep"), { recursive: true });
+    for (const file of files) writeFileSync(file, "guard\n");
+    return files;
+  };
+
+  it("deletes a tree links first, and keeps each file of a folder that a junction in the tree points to (H235)", () => {
+    const tree = join(base, "links", "tree");
+    mkdirSync(join(tree, "packages", "one"), { recursive: true });
+    const files = guardFolder(join(base, "links", "guard"));
+    symlinkSync(join(base, "links", "guard"), join(tree, "node_modules"), "junction");
+    symlinkSync(join(base, "links", "guard", "deep"), join(tree, "packages", "one", "node_modules"), "junction");
+    writeFileSync(join(tree, "packages", "one", "c.ts"), "");
+    removeLinksFirst(tree);
+    expect(existsSync(tree)).toBe(false);
+    expect(files.every((file) => existsSync(file))).toBe(true);
+    expect(() => removeLinksFirst(tree)).not.toThrow();
+  });
+
+  it("finishes in a second run a tree with junctions to a guard folder, and keeps each guard file and the branch (H235)", async () => {
+    const { root, app, tree, record } = repoWithTree("finish");
+    const files = guardFolder(join(base, "finish", "guard"));
+    symlinkSync(join(base, "finish", "guard"), join(tree, "node_modules"), "junction");
+    symlinkSync(join(base, "finish", "guard", "deep"), join(tree, "packages", "one", "node_modules"), "junction");
+    const real = nodeRunner({ env });
+    // The first run: git unregisters the tree and fails partway, and the delete of the rest fails one time.
+    let fail = true;
+    const first: WorktreeRunner = {
+      ...real,
+      git: async (args) => {
+        if (!args.includes("remove")) return real.git(args);
+        rmSync(join(app, ".git", "worktrees", "half"), { recursive: true });
+        return { code: 255, stdout: "", stderr: `error: failed to delete '${tree}': Directory not empty` };
+      },
+      removeTree: (path) => {
+        if (fail) {
+          fail = false;
+          throw Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${path}'`), { code: "EBUSY" });
+        }
+        real.removeTree(path);
+      },
+    };
+    const before = await removeWorktree(tree, { roots: [root], mains: [app], runner: first, main: app, record });
+    expect(before).toMatchObject({ ok: false, refused: null });
+    expect(git(app, "worktree", "list", "--porcelain")).not.toMatch(/half/);
+    expect(readRemovals(record, real).map((entry) => pathKey(entry.path))).toEqual([pathKey(tree)]);
+    const result = await removeWorktree(tree, { roots: [root], mains: [app], runner: real, main: app, record });
+    expect(result).toMatchObject({ ok: true, refused: null });
+    expect(result.steps.join(" ")).toMatch(/stopped partway/);
+    expect(existsSync(tree)).toBe(false);
+    expect(files.every((file) => existsSync(file))).toBe(true);
+    expect(readRemovals(record, real)).toEqual([]);
+    expect(git(app, "branch", "--list", "half").trim()).toMatch(/half/);
+  });
+
+  it.skipIf(process.platform !== "win32")(
+    "names the cause when a child process has its working folder in the tree or at its top, and a second run finishes (H235)",
+    { timeout: 120_000 },
+    async () => {
+      for (const where of [join("packages", "one"), "."]) {
+        const { root, app, tree, record } = repoWithTree(where === "." ? "busy-top" : "busy-inner");
+        const runner = nodeRunner({ env });
+        const context = { roots: [root], mains: [app], runner, main: app, record };
+        const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: join(tree, where), stdio: "ignore", windowsHide: true });
+        const exited = once(child, "exit");
+        try {
+          await once(child, "spawn");
+          const result = await removeWorktree(tree, context);
+          expect(result).toMatchObject({ ok: false, refused: null });
+          const text = result.steps.join(" ");
+          expect(text).toMatch(/\((EBUSY|EPERM)\)/);
+          expect(text).toMatch(/a process has its working folder in the tree/);
+          expect(text).toMatch(/After that process ends, run headroom worktree remove .* again/);
+          expect(existsSync(tree)).toBe(true);
+          expect(readRemovals(record, runner)).toHaveLength(1);
+        } finally {
+          child.kill();
+          await exited;
+        }
+        const again = await removeWorktree(tree, context);
+        expect(again).toMatchObject({ ok: true, refused: null });
+        expect(existsSync(tree)).toBe(false);
+        expect(readRemovals(record, runner)).toEqual([]);
+      }
+    },
+  );
 });
 
 describe("trimEndSlashes", () => {

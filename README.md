@@ -44,9 +44,10 @@ headroom run --slot docker --mem 1g -- docker compose up -d mongo
 
 - The expected run time of a job is the 90th percentile of its last 20 runs with an exit code. The runs of the same holder come first. A job with no such run has no expected run time.
 - When the ends of the granted leases give the first lease its room, the broker knows its expected start. A later lease goes first when its expected run ends before that start. It also goes first when it fits in the room that the first lease does not need.
+- A granted lease can run past its expected run time (H225). Then it ends after the time that the longer runs of its source had left at the same age. A lease that ran longer than each of these runs, for example a server, has no expected end. Thus its room does not give the first lease a start.
 - When no end of a granted lease gives the first lease its room, other processes hold that room, and the start is not known. Then a later lease goes first when its expected run is at most 10 minutes. Thus the first lease starts at most 10 minutes after the room comes back.
 - In that case, a later lease with a longer run also goes first when the leases that went first stay in a cap (H187). The cap is the room that the first lease waits for from other processes. Thus the leases that go first at most double that room.
-- After 30 minutes of measures, a granted lease holds its measured memory, not its amount (H187). The measured memory is the peak of the job times 1.25, or its use at this time when that is more. Thus a server that asked for 1024 MB and uses 32 MB holds 40 MB. A lease with no process, and a job that starts containers, keep their amount, because the read does not measure them.
+- After 30 minutes of measures, a granted lease holds its measured memory, not its amount (H187). The measured memory is the peak of the job times 1.25, or its use at this time when that is more. Thus a server that asked for 1024 MB and uses 32 MB holds 40 MB. A lease with no process keeps its amount, because the read does not measure it. A job that starts containers keeps its amount until a container counts for its lease (H62).
 - A later lease that waits for the first lease tells it in `headroom status`, for example `waits for the first request (pnpm build): its run of 25 min would delay that request`.
 
 See the memory, the free space of the drives, the free amounts, the leases and the memory of each owner:
@@ -153,6 +154,7 @@ The line `Process starts` of `headroom status` gives the starts of the last 10 m
 - `headroom job <name|id>` and its JSON give `processes`: the processes that the job started so far. The lease keeps the count.
 - At its end, `headroom run` writes the count, for example `It started 9800 processes.`
 - A parent counts only when it started at or before its child. Windows gives the ID of an ended process to a new process. Thus a child with an old parent ID goes to the owner of its own part of the tree.
+- A parent with no start counts only for a child with no start (H212). The read of the starts comes before the list of the processes. A process with no start started after the read of the starts, so it is not the parent of an older process.
 
 On 2026-10-24, this computer started 1,450 processes in one minute. A read every second found only 260 of them, and a read every 10 seconds found 60.
 
@@ -368,6 +370,41 @@ The line `Docker` of `headroom status` gives the state, for example `Docker: 1 c
 - headroom does not prune, stop or start a container, an image or Docker. `docker builder prune` or `docker image prune` frees the space.
 - **The cost** on this laptop: the list and the stats take approximately 60 ms, with no measurable CPU in the daemon. The disk read takes approximately 5 s in the engine and 15 ms of CPU in the daemon, one time each 10 minutes.
 
+### A lease that uses more than it states (H62)
+
+A job states its memory with `--mem`. headroom compares the use of each granted lease with that amount:
+
+- **The use** of a lease is the private memory of its job tree, plus the memory of its containers. **The peak** is the largest use since the grant.
+- **The alert** (kind `over`): a warning when the peak of a lease is 2 times its amount or more, and at least 1 GB above it. The message names the 3 largest excesses and the containers of each lease.
+- `headroom status` gives the use on the row of each lease, for example `memory 500 MB  uses 3.3 GB with 1 container, peak 3.3 GB, over: 6.6 times its amount`. `--json` gives `Status.leaseUse`.
+
+**The containers of a lease.** Docker keeps the memory of a container in its VM, not in the tree of the job that started it. Thus headroom gives each running container to one lease at most:
+
+1. **The label.** `headroom run` gives each job the variable `HEADROOM_LEASE`, with the ID of its lease. To give a container to its lease, set the label `headroom.lease` from this variable:
+
+   ```yaml
+   services:
+     db:
+       image: mongo:7
+       labels:
+         headroom.lease: ${HEADROOM_LEASE:-}
+   ```
+
+   A container with this label counts for the lease that it names. A label of a lease that ended counts for no lease.
+2. **The folder.** With no label, a container counts for a lease when three facts hold. The folder of its compose project is the folder of the job, or a folder in it. The job tree has a container client, for example `docker`. The container started after the grant of the lease.
+3. **One lease.** When two leases match, the container counts for neither. The home folder and a root folder are too wide for the folder rule.
+
+- A job tree with a container client and no container of its lease has no measure. Its lease then holds its full amount (H187).
+- **A detached start.** `docker compose up -d` ends after the start, and its lease ends with it. The containers then count for no lease. The hold of the lease covers only the start.
+
+**A container start waits for room.** The hook rates a container start as heavy: `docker run`, `docker start`, `docker restart`, and `docker compose up`, `start`, `run` or `restart`. The same rule applies to `docker-compose`, `podman` and `nerdctl`. Below 4 GB free, or while a job waits for memory, the hook tells the session to send the command under a lease. `headroom run --mem 3g -- docker compose up -d` then waits until 3 GB is free.
+
+**The peaks of large processes.** The minute sample keeps the memory of each owner at one read. Thus a process that grows and ends between two samples leaves no trace there. Each read of the processes, every 10 seconds, also gives each process and each running container of 512 MB or more to a tracker. The store keeps the largest amount of each holder in each minute for 7 days, with its owner, its lease and its command line. One minute keeps the 30 largest holders.
+
+- `headroom peaks` gives each holder with its largest minute, the largest first. `--minutes 1440` sets the window, `--min 2g` sets the least peak, and `--lease <id>` keeps one lease.
+- `--key <key>` gives the minutes of one holder. Add `--container` for the key of a container. `--json` gives the answer of the procedure `resources.peaks`.
+- The memory of a container is in the VM of Docker, so the VM process is also a large process. The rows are peaks, not a sum.
+
 ### Forecasts (H32)
 
 headroom tells the time until each resource reaches a limit, so the sessions act before the limit. The forecast comes from the history of the last hour:
@@ -488,6 +525,7 @@ The rules of safety, with a test for each:
 - It refuses with exit code 1 a tree with changes, with commits that are not on a remote, or with a lock. Then it changes nothing.
 - It does not wait for the idle time.
 - Start it from a folder outside the tree. Windows cannot delete a folder in use.
+- When an earlier run stopped after git unregistered the tree, run it again. Before `git worktree remove`, the command adds the tree to `~/.headroom/worktree-removals.json`. When the folder is gone, the entry goes. A later run finishes the delete only for a tree with an entry. When the folder has a `.git` file, its git folder must also be gone. It deletes the folder links first, so it does not follow a junction out of the tree. When a delete fails, the step names the error. For EBUSY or EPERM on Windows, it also names the probable cause. A process has its working folder in the tree, or holds a file of it open.
 
 A deletion fills the file cache of the system, and so it takes memory. Thus the cleanup works in batches:
 
@@ -723,6 +761,8 @@ On Windows, `headroom run` puts the job into a job object:
 - A spawn-heavy job does not run beside a browser test (H47). `--spawn-heavy` and `--no-spawn-heavy` set the class of the job.
 - `--when ac,usage<80` makes the job wait for its conditions, and `--timing` makes it wait for AC power (H31). On a low battery, a heavy job waits. `--battery-ok` starts it.
 - `--mem auto` sizes the lease from the peaks of past runs (H78). It reads the runs of the same job, else of its key, its repository, a fit on the count of packages, or its kind. A job with no run of its kind gets 1 GB. See [The memory of `--mem auto`](#the-memory-of---mem-auto-h78).
+- A stated `--mem` below the floor of its command gets a refusal, and the job does not start (H215). The floor is the peak of the last run of the same command times 1.1. `--below-peak "<reason>"` starts it below the floor. See [The floor of a command](#the-floor-of-a-command-h215).
+- `--loan 60s` lets a short job borrow the unused hold of a long lease for at most 60 seconds (H219). It needs `--mem`, and the job cannot use more memory than its lease. See [The loan of an unused hold](#the-loan-of-an-unused-hold-h219).
 
 A pool with no capacity is a lock of 1. Set a capacity with `headroom pool docker 2`. The processors are different: their count is the capacity of `cpu`, and `headroom pool cpu 8` sets a lower cap.
 
@@ -791,6 +831,23 @@ headroom cancel --job "pnpm test" --all        # each waiting match
 - The exit code is 0 after a cancel, or when the match ended already. It is 3 with no match, 1 for more than one match, and 2 for a wrong use.
 - `--json` gives `{ cancelled, matches }`. The procedure is `resources.cancel`.
 - A waiting lease also ends by itself when its client stops. A lease with a process ends at the next tick after its process exits. A lease with no process ends after its heartbeat limit (5 minutes by default) with no call.
+
+A gate can ask if a lease starts at the next tick, before it starts a job, with `headroom fits` (H220):
+
+```sh
+headroom fits --mem 750m --cpu 1 --job "site install"    # exit 0: it starts at the next tick
+headroom fits --mem 4g --priority 31 --json              # { fits, loan, reason, state, amounts }
+headroom fits --mem auto --cpu 1 --priority 31 --job site-install -- node install.ts
+```
+
+- `--mem auto` and `--cpu auto` take the amounts that `headroom run` takes for the job, from the peaks of its last runs. `--loan` gives the time limit of a loan (H219). The command after `--` gives the key of the job (H78), as for a run. So a gate asks what the run of the job asks.
+
+- The answer is a dry tick. The broker copies its leases, adds the request to the copy and ticks the copy with the capacity of this time. Then it reads the state of the request and drops the copy. No lease changes, and no id is taken.
+- Thus the answer counts each rule of a real tick. These are the free room, the rank in the queue, the conflicts of slots and spawns, the loans of H219 and the hold of H178.
+- `--job` and `--holder` give the past use of the job, and with it its expected time. Without them, the request has the holder and the job `headroom fits`, with no past use.
+- The exit code is 0 when the lease starts at the next tick, and 1 when it waits or cannot start at any time. Then the line on stderr gives the reason of the broker.
+- The exit code is 3 when there is no read: the daemon does not answer, or it is older than H220. A gate must not pass on exit 3. The exit code is 2 for a wrong use.
+- The answer is true only at its time. The next tick can see less free memory, or a new request of a higher rank. The procedure is `resources.fits`.
 - After a restart of the daemon, each waiting lease of the store gets a new limit. It ends when its client does not call again in that limit.
 - A client can fail to reach the daemon for its release, for example during a restart. Then the lease ends with the exit of the end record of the client (H202). Its reason tells that the exit came from that record.
 
@@ -883,15 +940,85 @@ headroom: --mem auto gives 1.0 GB: no read, because no run of this job, its key 
 
 It gives them for the leases as they ran, and for a walk-forward replay: each request sees only the runs that ended before it. The replay compares the rule of before H78 with the ladder, over a grid of amount rules. There are two gates. The upper end of the 95% Wilson interval of the over share is at most 5%. The sum of the requests is at most 1.5 times the sum of the peaks. The report chooses the rule with the lowest ratio that holds both gates. When no rule holds both, it chooses the rule with the lowest ratio that holds the over gate. A lease of before H78 has no key. Thus the report takes its kind from its job text, and the replay can test only the rungs `job` and `kind`.
 
+### The floor of a command (H215)
+
+On 2026-11-19, a bundle build did not get its lease of 900 MB in 8 minutes. The session asked again with 500 MB, and the job used 803 MB. A lease below the real use of its job defeats the hold of the memory, because the daemon grants memory that is not there.
+
+The signature of a command names one command in one place. It is the kind, the repository, the package filter, the warm state and the command text of its key. The client removes the absolute paths, the temp folders and the hex IDs from the command text. Thus a new job name or a new scratchpad gives the same signature. The lockfile and the count of packages are not in the signature.
+
+- The floor is the peak of the last run of the signature times 1.1, rounded up to a whole MB.
+- A stated `--mem` below the floor gets a refusal. The job does not start, and `headroom run` exits with code 75. A detached job gets the same refusal.
+- `--mem auto` gives at least the floor.
+- A request with no memory, a request with no key, and a command with no measured run have no floor.
+- `--below-peak "<reason>"` starts the job below the floor. The store keeps the floor and the reason in `lease_keys` (step 9 of the store).
+
+```text
+headroom: The lease of 500 MB is below the floor of 884 MB for this command. The last run of the same command used 803 MB at its peak (job visuals bundle of visuals, lease abcdef01, ended 2026-11-19 02:41Z). The floor is that peak times 1.1. Start it with --mem auto, or with --mem 884m or more. To start it below the floor, give the reason: --below-peak "<reason>".
+headroom: --mem auto gives 884 MB: the floor of this command, the peak of its last run (803 MB, job visuals bundle) times 1.1.
+```
+
+`headroom report leases` replays the floor over its window, with the same rule as the daemon. It gives the leases that the rule refuses, with their peak over their amount. It also gives the leases of `--mem auto` that it raises, and the leases with a reason.
+
+### The loan of an unused hold (H219)
+
+On 2026-11-21 from 18:40 UTC, no lease got its grant for more than 20 minutes. The available memory was 3.0 to 3.6 GB, and the reserve was 2.0 GB. The lease of a long service held 2.1 GB, its peak of 1.7 GB times 1.25, and used 625 MB. Thus the free room was 0, and a fleet install of 300 MB waited for the whole time.
+
+`headroom run --loan <time> --mem <amount> -- <command>` asks for a lease that can borrow. When the job does not fit in the free room, it can borrow the unused hold of the long leases:
+
+- A long lease lends the part of its hold above its use. A lease with less than 30 minutes of measures lends nothing, and a lease on a loan lends nothing.
+- The reserve stays out of each loan. The room for a loan is the free room plus the room that the long leases lend.
+- The loan is the part of the lease above the free room. Two loans cannot borrow the same room.
+- The time limit of a loan is at most 2 minutes. A longer `--loan` gets no loan, so the job waits for free room.
+- The job gets the memory limit of `--limit`, so it cannot use more than its lease. `--loan` does not go with `--keep`.
+- While the lease has its loan, the client renews it every 2 seconds.
+
+The loan ends in one of two ways:
+
+- When the free memory falls under its reserve, the long leases take their room back. The lease of the loan ends at once.
+- At its time limit, the loan returns when the job fits in the free room with no loan. Then the lease stays granted. Else the lease ends.
+
+When the lease ends, the client stops each process of the job, and `headroom run` exits with code 75. When no daemon answers, the job continues until the time limit of its loan. The store keeps the time limit and the loan of each lease (step 10 of the store), so a restart of the daemon keeps each loan with its end.
+
+```text
+headroom: lease 4f7c2a9e for pnpm install, granted on a loan of 400 MB, which ends in 10 s.
+headroom: the loan ended at its time limit, and the job does not fit in the free memory with no loan (H219). The client stops the job (exit 75).
+```
+
+### A deploy beside the release that runs (H234)
+
+Before H234, a deploy was `git pull`, then `pnpm install`, then a restart, all in the checkout that the CLI and the daemon run from. On 2026-11-15 and on 2026-11-28, the pull brought the import of a new package. Each `headroom` command failed until the install ended.
+
+`headroom deploy [<ref>]` does these steps. The default commit is `origin/main`, after a `git fetch`.
+
+1. The release folder: a git worktree of the commit in `<checkout>-releases/<commit>`, on the disk of the checkout and its package store. The worktree is locked, so the worktree cleanup does not touch it.
+2. The install: `pnpm install --frozen-lockfile --prefer-offline` in the release folder.
+3. The load check: `headroom help` of the release loads each module of its CLI.
+4. The store check: the code of the release opens a copy of each store and does its migrations on the copy. The start log gets a copy of its schema with no rows, so the check takes a short time. When the release migrates a store, the deploy keeps a full copy of that store for a rollback.
+5. The switch: the link `<checkout>-releases/current` points to the release. The command files (`~/.local/bin/headroom`, and `headroom.cmd` on Windows) and the service start the CLI through that link. Then the daemon restarts when no lease waits, as `headroom service restart --when-idle` does.
+
+When a step fails, the link does not change, and the CLI of the release that runs keeps working. The old CLI works during the whole deploy, so the deploy can run in a lease of `headroom run`. A deploy keeps the 3 newest releases, the current release and the previous release.
+
+- `headroom deploy --rollback` points the link to the previous release. When the current release migrated a store, the rollback stops the daemon, puts the copy of that store back and starts the daemon. The changes in that store after the deploy are not in the copy.
+- `headroom deploy --status [--json]` gives the link, the previous release and the kept releases.
+- `--no-restart` keeps the daemon on the old code until the next restart.
+
+```text
+headroom: the release folder of 4e092b9a1c3d is D:/git/headroom-releases/4e092b9a1c3d.
+headroom deploy: the step "smoke" failed. The CLI of the release does not load (code 1). The release that runs did not change.
+```
+
 ## The plugin for Claude Code
 
 The plugin `headroom` has a hook for the Bash and PowerShell tools. When a session starts a heavy command (tests, builds, Playwright, Docker builds) and the memory is tight, the hook refuses the command. It gives the session the form under a lease, for example `cd app && headroom run --mem auto -- pnpm test`.
 
 - The memory is tight when less than 4 GB is free for a lease, or when jobs wait.
 - The hook does not approve a command. The session sends the new form, and the permission rules of the user apply to it.
-- The hook reads the command words of each part of the line, not the text (H55). The text of a quoted string or of a comment does not count, so `git commit -m "fix vitest"` is light. A shell that runs its argument is different: `bash -c "pnpm test"` is heavy. `sh -c`, `powershell -Command`, `pwsh -Command` and `cmd /c` are the same.
+- The hook reads the command words of each part of the line, not the text (H55). The text of a quoted string or of a comment does not count, so `git commit -m "fix vitest"` is light. A test runner (`vitest`, `jest`, `pytest`) counts as a word, not as text (H221). A word names a runner when its last segment is the runner, so `node_modules/.bin/vitest run` is heavy, and `git show rev:packages/x/vitest.config.ts` is light. A shell that runs its argument is different: `bash -c "pnpm test"` is heavy. `sh -c`, `powershell -Command`, `pwsh -Command` and `cmd /c` are the same.
 - A text reader is light, whatever its arguments say. The text readers are `grep`, `rg`, `git grep`, `sed`, `cat`, `echo`, `head`, `tail`, `ls`, `Select-String` and `Get-Content`.
 - The body of a here-document is text when its program only takes text (`cat > a.md <<'EOF'`, `gh pr create --body-file - <<'EOF'`, `git commit -F -`) and the shell runs no part of it (H181). A body that a shell reads stays in the rating: `bash <<'EOF'` and `cat <<'EOF' | bash` are heavy when the body is heavy.
+- A `headroom run` waits for its grant in the foreground of the tool call (H208). At the timeout of the call, Claude Code moves the call to the background. There, the stop of idle background shells ends the job with no exit code. Thus while a job waits for memory, the hook refuses a run with no `--detach` whose `--wait` is not shorter than the timeout.
+- The timeout is the field `timeout` of the call: 2 minutes by default, and 10 minutes at most. A call that starts in the background counts each wait. The refusal gives two safe forms. The first is `headroom run --detach --job tests ... -- <command>`, and then `headroom job tests` gives the state of the job. The second is a short wait, for example `--wait 8m` with a timeout of 600000.
+- The guard reads the options of a run with the table of `headroom run`, so a `--detach` after `--` is an argument of the command. The guard does not count the time of the job after its grant (H209).
 - The hook is an HTTP hook (H194). Claude Code sends each event to `POST http://127.0.0.1:4730/hooks/pre-tool-use` on the daemon, so a tool call starts no process for the hook. The daemon has the one copy of the rating (`packages/daemon/src/hook-rating.ts`).
 - The route answers only on 127.0.0.1 or localhost, and only a request with the header `x-headroom-client: hook`. A web page cannot send that header to another origin without a CORS preflight, and the daemon answers no preflight.
 - For a light command, the answer is `{}` and the command goes on. Without a daemon, the request fails, and Claude Code lets the tool call go on: the hook has a timeout of 1 second and no `onFailure`.
@@ -973,7 +1100,7 @@ The bridge sends the messages of the session to the gateway. When the gateway do
 ## How it is built
 
 - The procedures use `@procedures/client`. The host is `runProcedureHost` of `@procedures/server`, on the runner of `@mark1russell7/service`.
-- The database is `node:sqlite`, with one file in WAL mode.
+- The database is `node:sqlite`, with one file in WAL mode and the pragma `synchronous` NORMAL. A new lease, each change of the state of a lease and the key of a new lease are synced writes (H204). A synced write is on the disk when the call returns. The field `syncs` of `headroom status --json` gives their count, their time and the longest one.
 - The daemon is one Node process. Its target is less than 60 MB of memory.
 
 ## License

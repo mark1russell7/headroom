@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acrossLines, helperCommandLine, pendingLine, runningJobs, systemdArg, systemdUnit, windowsArg, windowsTaskXml, type ServiceCommand } from "./service.ts";
+import { acrossLines, argsAfterCli, helperCommandLine, pendingLine, runningJobs, serviceCommand, systemdArg, systemdArgs, systemdUnit, windowsArg, windowsArgs, windowsTaskXml, type ServiceCommand } from "./service.ts";
 
 const command: ServiceCommand = {
   node: "C:\\Program Files\\nodejs\\node.exe",
@@ -93,5 +93,28 @@ describe("the jobs across a restart (H202)", () => {
     expect(acrossLines(runningJobs(leases), (pid) => pid !== 11).after).toBe(
       "1 of 2 jobs still run. These jobs ended in the restart: serve (lease a2). The command headroom job <lease> tells the exit of each.",
     );
+  });
+});
+
+describe("the arguments of a service definition (H234)", () => {
+  const samples = ["serve", "C:\\a b\\", 'say "hi"', "", 'a\\\\"b c', "a\\b c", "--log", "C:\\Users\\x\\.headroom\\daemon.log", "100%"];
+
+  it("splits a Windows command line into the arguments that windowsArg quoted", () => {
+    expect(windowsArgs(samples.map(windowsArg).join(" "))).toEqual(samples);
+  });
+
+  it("splits an ExecStart line into the arguments that systemdArg quoted", () => {
+    expect(systemdArgs(samples.map(systemdArg).join(" "))).toEqual(samples);
+  });
+
+  it("gives the arguments after the CLI, so a new CLI keeps the options of the install", () => {
+    const line = ["--headless", command.node, ...command.nodeOptions, command.cli, ...command.args, "--port", "7777"].map(windowsArg).join(" ");
+    expect(argsAfterCli(windowsArgs(line))).toEqual([...command.args, "--port", "7777"]);
+    expect(argsAfterCli(["node", "other.js"])).toBeNull();
+  });
+
+  it("gives a CLI path to the definition of the task", () => {
+    const cli = "D:\\git\\tools-releases\\current\\packages\\daemon\\src\\cli.ts";
+    expect(serviceCommand([], cli).cli).toBe(cli);
   });
 });

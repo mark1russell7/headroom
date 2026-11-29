@@ -8,7 +8,8 @@
 import type { Alert, AlertKind, AlertRules } from "./alerts.ts";
 import type { Lease } from "./broker.ts";
 import type { JobLimits } from "./jobs.ts";
-import { childrenOf, jobTreeMb, orphanName } from "./owners.ts";
+import { leaseMemoryMb, type LeaseContainers } from "./lease-containers.ts";
+import { childrenOf, orphanName } from "./owners.ts";
 import { MB } from "./sampler.ts";
 import type { Amounts, BatteryRead, DiskSpace, NetRead, OwnerKind, PowerMeters, ProcessInfo, SessionLoad, SystemMemory, TcpTable } from "./types.ts";
 import { diskSize, gb } from "./units.ts";
@@ -20,11 +21,13 @@ import { dynamicUse, netFlows, tcpByOwner } from "./network.ts";
 import { gpuOwners, gpuOwnersText, type GpuAdapter, type GpuRead } from "./gpu.ts";
 import { batteryParts, batteryState, cpuWatts, minutesText, ownersWattsText, powerOwners, systemWatts, type BatteryState } from "./power.ts";
 import type { ServiceHealth, ServiceState } from "./services.ts";
+import { jobsOverBudget, NO_START_BUDGET, startBudgetAlertText, type JobOverBudget, type StartBudget } from "./start-budget.ts";
 import { countText, STARTS_WINDOW_MS, topStartsText, type ProcessStarts } from "./starts.ts";
 import { heatHolds, heatMessage, heatOwners, type ThermalState } from "./thermal.ts";
 import { percentText, sourceText, type TracedStarts } from "./trace.ts";
 import { gainAt, handlesText } from "./handles.ts";
 import type { ProcessRecord } from "./orphans.ts";
+import { leaseUse, overText, type LeaseUse, type OverRules } from "./lease-use.ts";
 
 /** One instance of a resource: `memory`, `cpu`, `disk:D:` or `browser`. A lease amount names it. */
 export type ResourceId = string;
@@ -119,6 +122,10 @@ export interface Readings {
   readonly trees?: readonly TreeUse[] | undefined;
   /** The cores of each granted lease over the last minute, by lease id (H23). The CPU alert names the leased jobs. */
   readonly leaseCores?: ReadonlyMap<string, number> | undefined;
+  /** The memory peak of each granted lease since its grant, in MB, by lease id (H62). The over rule reads it. */
+  readonly leasePeaks?: ReadonlyMap<string, number> | undefined;
+  /** The start budget of each granted lease, by lease id (H233). The start budget rule reads it. A lease with no budget has no entry. */
+  readonly leaseStartBudgets?: ReadonlyMap<string, StartBudget> | undefined;
   /** The forecasts of each instance, the nearest first (H32). The forecast rules read them. */
   readonly forecasts?: ReadonlyMap<ResourceId, readonly Forecast[]> | undefined;
   /**
@@ -128,6 +135,8 @@ export interface Readings {
   readonly handles?: readonly ProcessTrail[] | undefined;
   /** The containers of Docker and their owners (H38). The attribute part of the memory gives the Docker VM to them. */
   readonly docker?: DockerStatus | null | undefined;
+  /** The containers of each granted lease (H62). The memory of a lease counts them. */
+  readonly leaseContainers?: LeaseContainers | undefined;
 }
 
 /** One process with the trail of one of its counters (H48): for example its handles at each read, the oldest first. */
@@ -761,6 +770,14 @@ const MEMORY_RESOURCE: Resource = {
         level: ({ readings, active }) => (heavyReaders(readings.reads, readings.memory, limits, active ?? null).length > 0 ? "warning" : null),
         text: (facts) => readerText(facts, limits),
       },
+      {
+        // H62: a granted lease that uses far more memory than it states. The text names the leases, the largest excess first.
+        type: "check",
+        alert: "over",
+        alertId: () => "over",
+        level: ({ readings }) => (leaseUses(readings, limits).some((use) => use.over) ? "warning" : null),
+        text: ({ readings }) => overText(leaseUses(readings, limits)),
+      },
     ],
   },
   admit: {
@@ -768,12 +785,27 @@ const MEMORY_RESOURCE: Resource = {
     reserve: { amount: 1024 },
     // A job that starts uses little memory, but its lease holds the rest of its amount.
     // H187: a job that starts containers has their memory in the VM of Docker, so its tree does not measure it.
-    used: (lease, _id, readings) => (lease.pid === null ? null : jobTreeMb(lease.pid, readings.processes)),
+    // H62: the containers of the lease count too, so a tree with a container client has a measure when its containers are known.
+    used: (lease, _id, readings) => leaseMemoryMb(lease, readings.processes, readings.leaseContainers),
   },
   enforce: { limit: (amount) => ({ memoryMb: amount }), report: ["peakMb"] },
   // The target is the limit of the memory alert: 1 GB available.
   forecast: LEVEL_TARGETS,
 };
+
+/**
+ * This function gives the use of each granted lease with a memory amount (H62). The use is the memory of its job tree and
+ * its containers at this read. The peak is the largest use since the grant. A job tree with a container client and no
+ * container has no measure (H187), so its use is `null`.
+ */
+export function leaseUses(readings: Pick<Readings, "leases" | "processes" | "leasePeaks" | "leaseContainers">, rules: OverRules): LeaseUse[] {
+  return (readings.leases ?? []).flatMap((lease) => {
+    const used = leaseMemoryMb(lease, readings.processes, readings.leaseContainers);
+    const containers = readings.leaseContainers?.byLease.get(lease.id)?.names ?? [];
+    const use = leaseUse(lease, used, readings.leasePeaks?.get(lease.id) ?? null, rules, containers);
+    return use === null ? [] : [use];
+  });
+}
 
 /** An active cache alert ends only below this part of its cache limit, or above its available limit divided by this part (H50). */
 const CACHE_CLEAR = 0.75;
@@ -1338,11 +1370,30 @@ const PROCS: Resource = {
         minHistoryMs: STARTS_WINDOW_MS * 0.95,
         text: churnText,
       },
+      {
+        // H233: a granted job that started more processes than its start budget. The text names the jobs, the most over first.
+        type: "check",
+        alert: "start-budget",
+        alertId: () => "start-budget",
+        instance: "procs",
+        level: ({ readings }) => (leasesOverBudget(readings).length > 0 ? "warning" : null),
+        text: ({ readings }) => {
+          const over = leasesOverBudget(readings);
+          return { subject: over.length === 1 ? (over[0]?.job ?? "job") : "jobs", mb: 0, message: startBudgetAlertText(over) };
+        },
+      },
     ],
   },
   admit: null,
   enforce: null,
 };
+
+/** This function gives the granted leases over their start budget (H233), from the budgets of the readings. */
+function leasesOverBudget(readings: Pick<Readings, "leases" | "leaseStartBudgets">): JobOverBudget[] {
+  const budgets = readings.leaseStartBudgets;
+  if (budgets === undefined || budgets.size === 0) return [];
+  return jobsOverBudget(readings.leases ?? [], (lease) => budgets.get(lease.id) ?? NO_START_BUDGET);
+}
 
 /** This function gives an amount in mWh in Wh, with 2 decimals. */
 const wh = (mwh: number): number => Math.round(mwh / 10) / 100;
