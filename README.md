@@ -516,6 +516,7 @@ The rules of safety, with a test for each:
 - It refuses with exit code 1 a tree with changes, with commits that are not on a remote, or with a lock. Then it changes nothing.
 - It does not wait for the idle time.
 - Start it from a folder outside the tree. Windows cannot delete a folder in use.
+- When an earlier run stopped after git unregistered the tree, run it again. It finishes the delete when the `.git` file of the folder points to a git folder that is gone. It deletes the folder links first, so it does not follow a junction out of the tree. When a delete fails, the step names the error. For EBUSY or EPERM on Windows, it also names the probable cause. A process has its working folder in the tree, or holds a file of it open.
 
 A deletion fills the file cache of the system, and so it takes memory. Thus the cleanup works in batches:
 

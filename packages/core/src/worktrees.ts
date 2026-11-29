@@ -21,7 +21,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync, readlinkSync, rmSync, statfsSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Alert } from "./alerts.ts";
@@ -83,6 +83,8 @@ export interface WorktreeRunner {
   stat(path: string): PathStat | null;
   /** This function gives the text of a file, or `null`. */
   readText(path: string): string | null;
+  /** This function writes a text file atomically: first a temporary file, then a rename. It makes the folder when necessary. */
+  writeText(path: string, text: string): void;
   /**
    * This function gives the absolute path of the target of a link (a symbolic link or a junction), or `null` when it
    * cannot read the link. The target can be missing.
@@ -90,6 +92,12 @@ export interface WorktreeRunner {
   readLink(path: string): string | null;
   /** This function deletes a folder and its contents, also with long paths. It does not follow a link. */
   remove(path: string): void;
+  /**
+   * This function deletes a whole tree, links first (H235). First it unlinks each symbolic link and junction in the tree.
+   * It does not go into a link. Then it deletes the rest, with the `.git` file last. It throws the error of the first delete
+   * that fails.
+   */
+  removeTree(path: string): void;
   /** This function gives the free space of the drive of a path, in MB, or `null`. */
   freeMb(path: string): number | null;
   /** This function sizes a folder. Without it, the scan gives no sizes. */
@@ -199,8 +207,10 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
     entries: (path) => runner.entries(path),
     stat: (path) => runner.stat(path),
     readText: (path) => runner.readText(path),
+    writeText: (path, text) => runner.writeText(path, text),
     readLink: (path) => runner.readLink(path),
     remove: (path) => runner.remove(path),
+    removeTree: (path) => runner.removeTree(path),
     freeMb: (path) => runner.freeMb(path),
     measure: measure === undefined ? undefined : (path) => measure.call(runner, path),
   };
@@ -844,6 +854,11 @@ export interface RemoveOptions extends SafetyContext {
   /** The main checkout of the worktree. */
   readonly main: string;
   readonly dryRun?: boolean | undefined;
+  /**
+   * The JSON file of the removals that this command started and did not finish (H235). Without it, a run cannot finish
+   * a tree that git does not list.
+   */
+  readonly record?: string | undefined;
 }
 
 /** This function gives the paths of a list that git ignores in a tree, with one `git check-ignore` for each 100 paths. */
@@ -912,19 +927,56 @@ async function listedEntry(main: string, path: string, context: SafetyContext): 
  * 2. It refuses a locked tree, a tree with changes and a tree with commits that are on no remote.
  * 3. It deletes each `node_modules` folder that git ignores, with `fs.rmSync`.
  * 4. It starts `git worktree remove` with no `--force`.
- * 5. When git fails and still lists the tree, the removal stops. When git does not list it, the removal deletes the folder.
+ * 5. When git fails and still lists the tree, the removal stops. When git does not list it, the removal deletes the folder,
+ *    links first.
  *
  * Step 5 is safe, because steps 1 and 2 examined the tree before the removal started. The local branch stays.
+ *
+ * Before step 3, the removal adds an entry for the tree to `record`. When the folder is gone, the entry goes. A run on a
+ * path that git does not list can finish an earlier removal that stopped partway (H235). The conditions are in
+ * {@link halfRemovedRefusal}. Each other path that git does not list gets a refusal.
  */
 export async function removeWorktree(path: string, options: RemoveOptions): Promise<RemoveResult> {
   const runner = options.runner;
+  const platform = options.platform ?? process.platform;
   const steps: string[] = [];
   const refuse = (reason: string): RemoveResult => ({ path, ok: false, refused: reason, steps, nodeModules: [] });
   const unsafe = refusal(path, options);
   if (unsafe !== null) return refuse(unsafe);
   const listed = await listedEntry(options.main, path, options);
   if (listed === null) return refuse(`git worktree list failed in ${options.main}.`);
-  if (listed.entry === undefined) return refuse(`git does not list ${path} as a worktree of ${options.main}.`);
+  const record = options.record;
+  const entries = record === undefined ? [] : readRemovals(record, runner);
+  /** This function writes the record with no entry for this path, and with the entry `add` when it is given. */
+  const keep = (add: RemovalEntry | null): void => {
+    if (record === undefined) return;
+    const all = readRemovals(record, runner);
+    const others = all.filter((entry) => !samePath(entry.path, path, platform));
+    if (add === null && others.length === all.length) return;
+    try {
+      runner.writeText(record, `${JSON.stringify([...others, ...(add === null ? [] : [add])], null, 2)}\n`);
+    } catch (error) {
+      steps.push(`Could not write the record ${record}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  if (listed.entry === undefined) {
+    const half = halfRemovedRefusal(path, options.main, entries, options);
+    if (half !== null) return refuse(`git does not list ${path} as a worktree of ${options.main}. ${half}`);
+    steps.push("git does not list the tree, and headroom started its removal before. An earlier run stopped partway.");
+    const inbound = inboundRefusal(path, path, options);
+    if (inbound !== null) return refuse(inbound);
+    steps.push("No link of another checkout points into the tree.");
+    if (options.dryRun === true) {
+      steps.push("A dry run: the removal changed nothing.");
+      return { path, ok: true, refused: null, steps, nodeModules: [] };
+    }
+    const gone = deleteRest(path, options, steps);
+    steps.push(gone ? "The rest of the folder was deleted, links first." : "The rest of the folder is still there.");
+    if (gone) keep(null);
+    return { path, ok: gone, refused: null, steps, nodeModules: [] };
+  }
+  // An entry of an earlier tree at this path is old: git lists a tree here again. The entry cannot stay as proof.
+  if (options.dryRun !== true) keep(null);
   if (listed.first) return refuse(`${path} is the main checkout of ${options.main}.`);
   if (listed.entry.locked) return refuse(`${path} is locked. Its owner unlocks it with git worktree unlock.`);
   if (listed.entry.prunable || runner.stat(path)?.kind !== "dir") return refuse(`${path} is broken. headroom worktree clean prunes it.`);
@@ -942,6 +994,8 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     steps.push("A dry run: the removal changed nothing.");
     return { path, ok: true, refused: null, steps, nodeModules: [] };
   }
+  // The entry is the proof that this command examined the tree. Only with it can a later run finish the delete.
+  keep({ path, main: options.main, at: new Date().toISOString() });
   const modules = await deleteNodeModules(path, options);
   if (modules.removed.length > 0) steps.push(`Deleted ${modules.removed.length} node_modules ${modules.removed.length === 1 ? "folder" : "folders"}.`);
   for (const failure of modules.failed) steps.push(`Could not delete ${failure}`);
@@ -949,6 +1003,7 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   const exists = (): boolean => runner.stat(path) !== null;
   if (removed.code === 0 && !exists()) {
     steps.push("git worktree remove removed the tree.");
+    keep(null);
     return { path, ok: true, refused: null, steps, nodeModules: modules.removed };
   }
   const message = removed.stderr.trim().split(/\r?\n/).slice(-2).join(" ");
@@ -956,6 +1011,8 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   const after = await listedEntry(options.main, path, options);
   if (after === null || after.entry !== undefined) {
     steps.push("git still lists the tree, so the removal stops. Nothing else changed.");
+    // A tree that git still lists keeps its git folder. The next run examines it again, so the entry goes.
+    if (after !== null) keep(null);
     return { path, ok: false, refused: null, steps, nodeModules: modules.removed };
   }
   const again = refusal(path, options);
@@ -963,14 +1020,91 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     steps.push(`The rest of the folder stays: ${again}`);
     return { path, ok: false, refused: null, steps, nodeModules: modules.removed };
   }
-  try {
-    runner.remove(path);
-  } catch (error) {
-    steps.push(`Could not delete the rest of the folder: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  const gone = !exists();
-  steps.push(gone ? "git did not list the tree any more, so the rest of the folder was deleted." : "The rest of the folder is still there.");
+  const gone = deleteRest(path, options, steps);
+  steps.push(gone ? "git did not list the tree any more, so the rest of the folder was deleted, links first." : "The rest of the folder is still there.");
+  if (gone) keep(null);
   return { path, ok: gone, refused: null, steps, nodeModules: modules.removed };
+}
+
+/** One entry of the record of the removals: a removal that this command started, after its checks of the tree (H235). */
+export interface RemovalEntry {
+  readonly path: string;
+  /** The main checkout of the tree. */
+  readonly main: string;
+  /** The time of the start of the removal, as an ISO 8601 text. */
+  readonly at: string;
+}
+
+/** This function reads the record of the removals. A record that is missing or that it cannot read gives no entries. */
+export function readRemovals(record: string, runner: Pick<WorktreeRunner, "readText">): RemovalEntry[] {
+  const text = runner.readText(record);
+  if (text === null) return [];
+  try {
+    const value: unknown = JSON.parse(text);
+    if (!Array.isArray(value)) return [];
+    return value.filter(
+      (entry): entry is RemovalEntry =>
+        typeof entry === "object" && entry !== null && typeof entry.path === "string" && typeof entry.main === "string" && typeof entry.at === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** This function gives the main checkout of the entry of a path in the record of the removals, or `null`. */
+export function recordedMain(path: string, record: string, runner: Pick<WorktreeRunner, "readText">, platform: NodeJS.Platform = process.platform): string | null {
+  return readRemovals(record, runner).find((entry) => samePath(entry.path, path, platform))?.main ?? null;
+}
+
+/**
+ * This function tells if a path that git does not list is a tree whose removal this command started and did not finish
+ * (H235). It gives `null` for such a tree, else the reason of the refusal. All of these conditions are necessary:
+ *
+ * - The path is a folder.
+ * - The record has an entry for the path with the same main checkout. This command wrote it after its checks of the tree.
+ * - When the folder has a `.git` file, its `gitdir` is `<the .git folder of main>/worktrees/<name>`, and that folder is gone.
+ *
+ * A folder with no `.git` file can finish too, for example after a delete that stopped at the folder itself.
+ */
+export function halfRemovedRefusal(path: string, main: string, entries: readonly RemovalEntry[], context: SafetyContext): string | null {
+  const platform = context.platform ?? process.platform;
+  const runner = context.runner;
+  if (runner.stat(path)?.kind !== "dir") return `${path} is not a folder.`;
+  if (!entries.some((entry) => samePath(entry.path, path, platform) && samePath(entry.main, main, platform))) return "headroom did not start a removal of this tree.";
+  const dotGit = runner.stat(join(path, ".git"));
+  if (dotGit === null) return null;
+  if (dotGit.kind !== "file") return `${path} has a .git entry that is not a file.`;
+  const gitDir = gitDirOf(path, runner);
+  if (gitDir === null) return `The .git file of ${path} has no gitdir line.`;
+  const common = join(main, ".git");
+  if (runner.stat(common)?.kind !== "dir") return `${main} has no .git folder.`;
+  const worktrees = join(common, "worktrees");
+  const parts = pathKey(gitDir, platform).split("/");
+  if (parts.includes("..") || parts.includes(".") || !samePath(dirname(trimEndSlashes(gitDir)), worktrees, platform)) return `Its .git file points to ${gitDir}, which is not in ${worktrees}.`;
+  if (runner.stat(gitDir) !== null) return `Its git folder ${gitDir} still exists.`;
+  return null;
+}
+
+/** This function gives the steps of a delete that failed: the error, the probable cause on Windows, and the next command. */
+export function deleteFailureSteps(path: string, error: unknown, platform: NodeJS.Platform = process.platform): string[] {
+  const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : null;
+  const message = error instanceof Error ? error.message : String(error);
+  const steps = [`Could not delete the rest of the folder${code === null ? "" : ` (${code})`}: ${message}`];
+  if (platform === "win32" && (code === "EBUSY" || code === "EPERM")) {
+    steps.push("The probable cause: a process has its working folder in the tree, or a process holds a file of the tree open.");
+    steps.push(`After that process ends, run headroom worktree remove ${path} again.`);
+  } else steps.push(`Run headroom worktree remove ${path} again to finish the delete.`);
+  return steps;
+}
+
+/** This function deletes the rest of a tree that git does not list, links first. It gives true when the folder is gone. */
+function deleteRest(path: string, options: RemoveOptions, steps: string[]): boolean {
+  try {
+    options.runner.removeTree(path);
+  } catch (error) {
+    steps.push(...deleteFailureSteps(path, error, options.platform ?? process.platform));
+  }
+  return options.runner.stat(path) === null;
 }
 
 /** One action of the cleanup. */
@@ -1272,6 +1406,41 @@ function kindOf(entry: { isSymbolicLink(): boolean; isDirectory(): boolean }): E
   return entry.isSymbolicLink() ? "link" : entry.isDirectory() ? "dir" : "file";
 }
 
+/** This function unlinks one symbolic link or junction, and not its target. On Windows, `rmdirSync` removes a junction or a link to a folder. */
+function unlinkLink(path: string, platform: NodeJS.Platform): void {
+  if (platform !== "win32") return unlinkSync(path);
+  try {
+    rmdirSync(path);
+  } catch {
+    // A symbolic link to a file is not a folder, so `rmdirSync` fails on it.
+    unlinkSync(path);
+  }
+}
+
+/**
+ * This function deletes a tree, links first (H235). The walk unlinks each symbolic link and junction, and does not go
+ * into a link. Then `rmSync` deletes the rest, also the paths longer than 260 characters. Thus no step of the delete
+ * can follow a link out of the tree. The `.git` file of the tree goes last. A path that does not exist is not an error.
+ */
+export function removeLinksFirst(path: string, platform: NodeJS.Platform = process.platform): void {
+  const top = lstatSync(path, { throwIfNoEntry: false });
+  if (top === undefined) return;
+  if (top.isSymbolicLink()) return unlinkLink(path, platform);
+  const stack = [path];
+  while (stack.length > 0) {
+    const folder = stack.pop() as string;
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const child = join(folder, entry.name);
+      if (entry.isSymbolicLink()) unlinkLink(child, platform);
+      else if (entry.isDirectory()) stack.push(child);
+    }
+  }
+  const remove = (each: string): void => rmSync(each, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  // The `.git` file goes last. When a delete fails before it, the file stays, and a later run can finish the delete.
+  for (const name of readdirSync(path)) if (name !== ".git") remove(join(path, name));
+  remove(path);
+}
+
 /** This function gives the runner of this computer: git with no shell, and the file system of Node. */
 export function nodeRunner(options: NodeRunnerOptions = {}): WorktreeRunner {
   return {
@@ -1320,6 +1489,13 @@ export function nodeRunner(options: NodeRunnerOptions = {}): WorktreeRunner {
     },
     // `rmSync` unlinks a link or a junction, and does not follow it. It also deletes the paths longer than 260 characters.
     remove: (path) => rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
+    removeTree: (path) => removeLinksFirst(path),
+    writeText: (path, text) => {
+      mkdirSync(dirname(path), { recursive: true });
+      const temporary = `${path}.${process.pid}.tmp`;
+      writeFileSync(temporary, text);
+      renameSync(temporary, path);
+    },
     freeMb: (path) => {
       try {
         const stats = statfsSync(path);
