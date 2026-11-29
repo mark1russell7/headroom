@@ -212,7 +212,7 @@ export {
   RUNGS,
 } from "./predict.ts";
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
-export { keyedLeases, NO_FLOOR } from "./store.ts";
+export { keyedLeases, NO_FLOOR, readResourceSamples } from "./store.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
@@ -665,17 +665,41 @@ export {
   openStartLog,
   parentsOf,
   rankStarters,
+  slowStepCause,
+  slowStepsBetween,
+  spreadOf,
+  START_LOG_CHECKPOINT_EVERY_MS,
   START_LOG_EXIT_SPAN_MS,
   START_LOG_KEEP_MS,
   START_LOG_PRUNE_EVERY_MS,
+  START_LOG_SLOW_MS,
+  START_LOG_SPREAD_EVERY_MS,
   START_LOG_REUSE_MS,
   START_LOG_WRITE_EVERY_MS,
   startLogSpan,
+  startLogSpreads,
   StartLogWriter,
   startsBetween,
   startsOfPid,
 } from "./start-log.ts";
-export type { ExitRow, LoggedStart, RankedStarter, StartLogSpan, StartLogStats, StartLogWriterOptions, StartRanking, StartRow } from "./start-log.ts";
+export type {
+  ExitRow,
+  LoggedStart,
+  RankedStarter,
+  SlowCause,
+  SlowCauseKind,
+  SlowStep,
+  SlowStepContext,
+  SlowStepKind,
+  SpreadKind,
+  StartLogSpan,
+  StartLogSpread,
+  StartLogSpreads,
+  StartLogStats,
+  StartLogWriterOptions,
+  StartRanking,
+  StartRow,
+} from "./start-log.ts";
 export {
   MEMORY_RESERVE_DEFAULT_MB, AWAY_AFTER_MIN_MS, PRESENCE_TIME_MAX_MS, Store } from "./store.ts";
 export type { Config, MemoryRow, NativeRefusalCount, NativeRefusalEntry, NativeRefusalInput, OwnerRow, PoolTagSnapshot, ReaderRow, ResourceRow, Sleep, StoreSyncs } from "./store.ts";

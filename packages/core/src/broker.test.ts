@@ -253,8 +253,8 @@ describe("Broker", () => {
 
     it("holds the measured peak of a lease after 30 minutes of measures, so the queue of 2026-11-13 moves", () => {
       // 2026-11-13 04:43Z: a server held 1024 MB for days and used 32 MB. The first request of 3500 MB was 923 MB short.
-      const { broker, advance } = setup({ use: (lease) => (lease.job === "jarvis serve" ? 32 : 0) });
-      const server = broker.request({ holder: "jarvis", job: "jarvis serve", amounts: { memory: 1024 }, pid: 5 });
+      const { broker, advance } = setup({ use: (lease) => (lease.job === "assistant serve" ? 32 : 0) });
+      const server = broker.request({ holder: "assistant", job: "assistant serve", amounts: { memory: 1024 }, pid: 5 });
       broker.tick(cap(8000));
       expect(broker.get(server.id)?.state).toBe("granted");
       const gate = broker.request({ holder: "assistant", job: "gate", amounts: { memory: 3500 }, pid: 8 });
@@ -291,7 +291,7 @@ describe("Broker", () => {
     it("keeps the amount of a lease that the read does not measure, and of a lease after a restart until 30 minutes of new measures", () => {
       const { broker, advance } = setup({ use: (lease) => (lease.job === "stack" ? null : 32) });
       broker.request({ holder: "graph", job: "stack", amounts: { memory: 1000 }, pid: 5 });
-      const server = broker.request({ holder: "jarvis", job: "serve", amounts: { memory: 1000 }, pid: 6 });
+      const server = broker.request({ holder: "assistant", job: "serve", amounts: { memory: 1000 }, pid: 6 });
       broker.tick(cap(8000));
       broker.tick(cap(8000));
       advance(31 * MIN);
