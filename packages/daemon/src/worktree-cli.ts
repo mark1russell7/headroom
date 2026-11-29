@@ -374,8 +374,8 @@ async function cleanCommand(argv: readonly string[], runner: WorktreeRunner, out
 
 /**
  * This function gives the main checkout of a worktree, or `null`. For a folder with a `.git` entry, it asks
- * `git rev-parse --git-common-dir`. git fails on a tree whose git folder is gone, and a folder with no `.git` has no
- * answer (H235). Then the entry of the folder in the record of the removals gives the main checkout.
+ * `git rev-parse --git-common-dir`. git fails on a tree whose git folder is gone (H235). A folder with no `.git` has no
+ * answer. Then the entry of the folder in the record of the removals gives the main checkout.
  */
 async function mainOf(path: string, runner: WorktreeRunner, record: string): Promise<string | null> {
   if (runner.stat(join(path, ".git")) !== null) {

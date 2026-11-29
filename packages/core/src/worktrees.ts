@@ -602,11 +602,11 @@ export function linkRefusal(target: string, links: readonly ModuleLink[]): strin
 /**
  * This function gives the refusal of a delete of `target` while links of the other checkouts of its repository point inside
  * it (H223), or `null`. `owner` is the checkout that holds `target`. When headroom cannot find the checkouts of the
- * repository, it cannot read the links, so it refuses.
+ * repository, it cannot read the links, so it refuses. `from` is the path that gives the repository. The default is `owner`.
  */
-export function inboundRefusal(target: string, owner: string, context: Pick<SafetyContext, "runner" | "platform" | "linksOf">): string | null {
+export function inboundRefusal(target: string, owner: string, context: Pick<SafetyContext, "runner" | "platform" | "linksOf">, from: string = owner): string | null {
   const platform = context.platform ?? process.platform;
-  const repo = repoCheckouts(owner, context.runner);
+  const repo = repoCheckouts(from, context.runner);
   if (repo === null) return `headroom cannot find the checkouts of the repository of ${owner}, so it cannot tell if a link points into ${target}.`;
   const read = context.linksOf ?? ((checkout: string): readonly ModuleLink[] => moduleLinks(checkout, context.runner));
   const links = repo.checkouts.filter((checkout) => !samePath(checkout, owner, platform)).flatMap((checkout) => read(checkout));
@@ -963,7 +963,8 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     const half = halfRemovedRefusal(path, options.main, entries, options);
     if (half !== null) return refuse(`git does not list ${path} as a worktree of ${options.main}. ${half}`);
     steps.push("git does not list the tree, and headroom started its removal before. An earlier run stopped partway.");
-    const inbound = inboundRefusal(path, path, options);
+    // The tree can have no .git file at this time, so the main checkout gives the checkouts of the repository.
+    const inbound = inboundRefusal(path, path, options, options.main);
     if (inbound !== null) return refuse(inbound);
     steps.push("No link of another checkout points into the tree.");
     if (options.dryRun === true) {
