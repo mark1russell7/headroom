@@ -187,10 +187,10 @@ importers:
     devDependencies:
       '@mark1russell7/api-report':
         specifier: ^0.5.0
-        version: 0.5.27
+        version: 0.5.28
       '@mark1russell7/conventions':
-        specifier: ^0.58.0
-        version: 0.58.0
+        specifier: ^0.59.0
+        version: 0.59.0
       '@mark1russell7/cue':
         specifier: github:mark1russell7/cue#d4fc4d708b2cfeae91e194b18466455ccad875b7
         version: https://codeload.github.com/mark1russell7/cue/tar.gz/d4fc4d708b2cfeae91e194b18466455ccad875b7
@@ -765,8 +765,8 @@ packages:
       zod:
         optional: true
 
-  '@mark1russell7/api-report@0.5.27':
-    resolution: {integrity: sha512-ILU8D8j+YGbJQHvhmJnodn/GbZu1pASS9jLG+lnAptxq/G2pRiRpNpMZbJPFgsAKehTFLJUexpLbJtYroU1oVA==}
+  '@mark1russell7/api-report@0.5.28':
+    resolution: {integrity: sha512-YTtqBG6whqKcmpCNfwseCJ4maANljkxDy5AV70EjBsbPpEs1NznxgUh2VXaEtGTLcMSdL1mmxC/sKgxf/NDWJg==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -785,8 +785,8 @@ packages:
     resolution: {integrity: sha512-KKAYIACji5XtOpbE3fIX4D3aVd0oddyM9dU+Pk+lXpgYOh6VTVoa/0yzwDTipZ42RKp+6BG+LSkLjCe/FjCHFA==}
     engines: {node: '>=22.12'}
 
-  '@mark1russell7/conventions@0.58.0':
-    resolution: {integrity: sha512-+ZAroFxz2TfiR2KPFfrx7RJCa++vuqpEPoMlZzjZwy9pgpycSiP1QK8rrTZ5VkwOsf0L8y1FQu0XacxHv+IWpw==}
+  '@mark1russell7/conventions@0.59.0':
+    resolution: {integrity: sha512-LYn7CDE8P0mMyrc+sx1gnTiHKEdOCLcSrQ7YjfILhaltlZeZflDCazjgX2y9WrtruftRK3EUdqtfNgbJCN/uoQ==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -2599,9 +2599,9 @@ snapshots:
     optionalDependencies:
       zod: 4.6.7
 
-  '@mark1russell7/api-report@0.5.27':
+  '@mark1russell7/api-report@0.5.28':
     dependencies:
-      '@mark1russell7/conventions': 0.58.0
+      '@mark1russell7/conventions': 0.59.0
 
   '@mark1russell7/code-shape@0.0.2': {}
 
@@ -2628,7 +2628,7 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
-  '@mark1russell7/conventions@0.58.0':
+  '@mark1russell7/conventions@0.59.0':
     dependencies:
       '@mark1russell7/code-shape': 0.0.2
       '@mark1russell7/text': 0.0.28
