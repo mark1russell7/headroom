@@ -528,7 +528,8 @@ The rules of safety, with a test for each:
 
 - It skips an orphan with a change in the last 7 days: the newest time of the folder and of its top entries. `--idle` sets a different time.
 - It skips an orphan that the command line of a running process names. When it cannot read the command lines, it skips each orphan.
-- It keeps a build folder when the main checkout tracks files in it with git. Then the folder is source.
+- It keeps a build folder, except `node_modules`, when the main checkout tracks files in it. It also keeps one that git in the main checkout does not ignore. Such a folder can be source.
+- It skips an orphan that holds a worktree, and it does not go into a folder with a `.git` entry.
 - It unlinks each link and junction first, and does not follow a link. A `node_modules` link loses only the link.
 - It refuses while a link of a checkout of the repository points into the orphan (H223).
 - One run changes at most `--max` orphans (20). `--dry-run` changes nothing.

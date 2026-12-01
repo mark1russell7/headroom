@@ -933,9 +933,9 @@ export interface WorktreeReads {
 }
 
 /**
- * This function gives the commit of the HEAD of a linked tree from its files, with no git command, or `null` when it cannot
- * read it. It reads the `.git` file of the tree, the `HEAD` file of its git folder, and the branch in `refs/heads` or in
- * `packed-refs` of the common git folder.
+ * This function gives the commit of the HEAD of a linked tree from its files, with no git command. It gives `null` when it
+ * cannot read it. It reads the `.git` file of the tree and the `HEAD` file of its git folder. Then it reads the branch in
+ * `refs/heads` or in `packed-refs` of the common git folder.
  */
 function headOfTree(path: string, runner: WorktreeRunner): string | null {
   const resolveFrom = (folder: string, target: string): string => (isAbsolute(target) || /^[a-z]:[\\/]/i.test(target) ? target : join(folder, target));
@@ -1463,8 +1463,8 @@ export function folderChangedAt(path: string, runner: WorktreeRunner): number | 
 
 /**
  * This function finds the build output in a tree: each folder or link with a name of {@link BUILD_OUTPUTS}. The walk stops
- * at each match and at `.git`. It does not go into a link. It does not go into a folder with a `.git` entry under the top:
- * that folder is a checkout of its own, for example a linked worktree in a folder of worktrees, so it is not part of the tree.
+ * at each match and at `.git`. It does not go into a link. It also does not go into a folder with a `.git` entry under the
+ * top. That folder is a checkout of its own, for example a linked worktree in a folder of worktrees.
  */
 export function findBuildOutputs(path: string, runner: WorktreeRunner, names: readonly string[] = BUILD_OUTPUTS): string[] {
   const wanted = new Set(names);
@@ -1545,9 +1545,9 @@ export interface OrphanCleanResult {
 }
 
 /**
- * This function gives the build output of a list that a delete can take. `node_modules` is not source at any time. Each
- * other folder must be ignored by the main checkout `main` (`git check-ignore`) and have no file that `main` tracks
- * (`git ls-files`), by the same path in the orphan. An orphan is a copy of a checkout, maybe of another branch. A folder
+ * This function gives the build output of a list that a delete can take. `node_modules` is not source at any time. The
+ * main checkout `main` must ignore each other folder (`git check-ignore`), by the same path in the orphan. Also, `main`
+ * must track no file in it (`git ls-files`). An orphan is a copy of a checkout, maybe of another branch. A folder
  * that git does not ignore can hold source, for example a `build` folder that a branch tracks. When git fails, the folder
  * stays.
  */
@@ -1582,7 +1582,7 @@ async function deletableOutputs(orphan: string, main: string, outputs: readonly 
  * - The run refuses by the rules of safety, and while a link of a checkout of the repository points into the orphan (H223).
  * - The run skips an orphan that holds a worktree of the scan. It does not go into a folder with a `.git` entry.
  * - The run deletes only the folders of {@link BUILD_OUTPUTS}. It keeps such a folder, except `node_modules`, when the
- *   main checkout tracks files in it, or when git in the main checkout does not ignore it: then the folder can be source.
+ *   main checkout tracks files in it. It also keeps one that git in the main checkout does not ignore. It can be source.
  * - The delete unlinks each link and junction first, and does not follow a link (H235). A `node_modules` that is a link
  *   loses only the link: its target stays.
  * - A run that is not a dry run changes at most `max` orphans.

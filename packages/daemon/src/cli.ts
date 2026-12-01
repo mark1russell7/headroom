@@ -298,8 +298,9 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom worktree clean --orphans [--dry-run] [--max 20] [--idle 7d] [--root <folder>]... [--json]
                Deletes only the build output and the dependencies of each orphan with no change in --idle:
                node_modules, dist, build, coverage, .turbo, .cache, .vite and out. It keeps each source file,
-               and a build folder that git tracks in the main checkout. It unlinks a link and does not follow
-               it. It skips an orphan that the command line of a running process names.
+               and a build folder that the main checkout tracks or does not ignore. It unlinks a link and does
+               not follow it. It skips an orphan that the command line of a running process names, and an
+               orphan that holds a worktree.
   headroom worktree remove <path> [--root <folder>]...
                Removes one tree after its merge. It refuses changes and commits that are not on a remote (exit 1).
   headroom peer <localPort> <remotePort> [--json]
