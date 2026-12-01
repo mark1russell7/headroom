@@ -22,6 +22,8 @@
  */
 
 import type { Lease } from "./broker.ts";
+import type { LeaseRoot } from "./lease-roots.ts";
+import { sameStart } from "./owners.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
 import type { StartLogStats } from "./start-log.ts";
 import type { Owners } from "./resources.ts";
@@ -33,8 +35,21 @@ export const DLL_INIT_FAILED = 0xc000_0142;
 
 /** One message of the trace. The reader gives them in batches, the oldest first. */
 export type TraceEvent =
-  /** A process started in the job `key`. The parent and the name are `null` when the process ended before the read. */
-  | { readonly type: "start"; readonly key: number; readonly pid: number; readonly ppid: number | null; readonly name: string | null; readonly at: number }
+  /**
+   * A process started in the job `key`. The parent and the name are `null` when the process ended before the read.
+   * `created` is the start of the process and `parentCreated` the start of the process with the ID `ppid`, in ms since the
+   * epoch. Each is `null` or absent when the reader could not read it.
+   */
+  | {
+      readonly type: "start";
+      readonly key: number;
+      readonly pid: number;
+      readonly ppid: number | null;
+      readonly name: string | null;
+      readonly at: number;
+      readonly created?: number | null | undefined;
+      readonly parentCreated?: number | null | undefined;
+    }
   /** A process of the job `key` ended. The exit code is `null` when the reader did not hold a handle to the process. */
   | { readonly type: "exit"; readonly key: number; readonly pid: number; readonly exitCode: number | null; readonly at: number }
   /** The last process of the job `key` ended. The job gets no more processes. */
@@ -210,6 +225,8 @@ interface Traced {
   readonly source: string | null;
   /** The time that the book got the process. */
   readonly at: number;
+  /** The start of the process in ms since the epoch, or `null` when no read gave it. */
+  readonly created: number | null;
 }
 
 /** The counts of one source in one bucket. */
@@ -226,6 +243,11 @@ export interface TraceContext {
   readonly kindOf: ReadonlyMap<string, OwnerKind>;
   /** The processes of the last read. They give the name of a parent that is not in the trace. */
   readonly processes: readonly ProcessInfo[];
+  /**
+   * The roots of the granted leases (`LeaseRoots.observe`), by lease id. With them, only a lease with a root decides the
+   * owner of a start. The start of its root must be the start of the parent. Without them, the process ID decides.
+   */
+  readonly roots?: ReadonlyMap<string, LeaseRoot> | undefined;
 }
 
 /** One root: a live process that the daemon put in a job. */
@@ -284,6 +306,19 @@ export function traceCovers(book: TraceBook, input: CoverInput): TraceCover[] {
 }
 
 /**
+ * This function tells if a known process with the start `parentStart` is the parent of a start event. The process with
+ * the ID of the parent must have the start that the reader read for that ID. Without that read, the parent must start at
+ * or before the child. A start that no read gave decides nothing.
+ */
+function isParentOf(parentStart: number | null, event: { readonly created?: number | null | undefined; readonly parentCreated?: number | null | undefined }): boolean {
+  if (parentStart === null) return true;
+  const parentCreated = event.parentCreated ?? null;
+  if (parentCreated !== null) return sameStart(parentStart, parentCreated);
+  const created = event.created ?? null;
+  return created === null || parentStart <= created;
+}
+
+/**
  * The book of the trace. The engine gives it each root that it puts in a job and each batch of messages. It keeps the
  * live processes of the trace and the counts of each source in buckets of 10 seconds over the last 10 minutes.
  */
@@ -322,10 +357,13 @@ export class TraceBook {
     return this.#roots;
   }
 
-  /** This function adds a root: a live process that the daemon put in the job `key`. Its own start is not a traced start. */
-  root(key: number, root: TraceRoot, at: number): void {
+  /**
+   * This function adds a root: a live process that the daemon put in the job `key`. Its own start is not a traced start.
+   * `startedAt` is the start of the process from the read, when the read has it.
+   */
+  root(key: number, root: TraceRoot, at: number, startedAt?: number): void {
     this.#roots.set(key, root);
-    this.#live.set(root.pid, { owner: root.owner, kind: root.kind, lease: root.lease, name: root.name, source: null, at });
+    this.#live.set(root.pid, { owner: root.owner, kind: root.kind, lease: root.lease, name: root.name, source: null, at, created: startedAt ?? null });
     this.#kinds.set(root.owner, root.kind);
     this.#since ??= at;
   }
@@ -333,11 +371,13 @@ export class TraceBook {
   /** This function adds a batch of messages of the trace. */
   add(events: readonly TraceEvent[], context: TraceContext): void {
     if (events.length === 0) return;
-    const leases = new Map<number, Lease>();
+    const leases = new Map<number, { readonly lease: Lease; readonly startedAt: number | null }>();
     const byId = new Map<string, Lease>();
     for (const lease of context.leases) {
       byId.set(lease.id, lease);
-      if (lease.state === "granted" && lease.pid !== null) leases.set(lease.pid, lease);
+      if (lease.state !== "granted" || lease.pid === null) continue;
+      const root = context.roots === undefined ? { pid: lease.pid, startedAt: undefined } : context.roots.get(lease.id);
+      if (root?.pid === lease.pid) leases.set(lease.pid, { lease, startedAt: root.startedAt ?? null });
     }
     let names: Map<number, string> | null = null;
     const nameOf = (pid: number | null): string => {
@@ -358,12 +398,17 @@ export class TraceBook {
         if (traced?.source != null && event.exitCode === DLL_INIT_FAILED) this.#count(traced.source, event.at, "failed");
         continue;
       }
-      // A nested job sends a second message for the same start, and the job of a root sends one for the root.
-      if (this.#live.has(event.pid)) continue;
-      const parent = event.ppid === null ? undefined : this.#live.get(event.ppid);
+      // A nested job sends a second message for the same start, and the job of a root sends one for the root. A known
+      // process with a different start is an ended process whose exit message did not come: the new process replaces it.
+      const created = event.created ?? null;
+      const known = this.#live.get(event.pid);
+      if (known !== undefined && (known.created === null || created === null || sameStart(known.created, created))) continue;
+      const candidate = event.ppid === null ? undefined : this.#live.get(event.ppid);
+      const parent = candidate !== undefined && isParentOf(candidate.created, event) ? candidate : undefined;
       const root = this.#roots.get(event.key);
       // The process of `headroom run` is the parent of the job, so a start with that parent is in the lease.
-      const leased = event.ppid === null ? undefined : leases.get(event.ppid);
+      const rooted = event.ppid === null ? undefined : leases.get(event.ppid);
+      const leased = rooted !== undefined && isParentOf(rooted.startedAt, event) ? rooted.lease : undefined;
       const lease = leased?.id ?? parent?.lease ?? root?.lease ?? null;
       const holder = leased ?? (lease === null ? undefined : byId.get(lease));
       const { owner, kind } =
@@ -373,7 +418,7 @@ export class TraceBook {
       const name = event.name ?? "?";
       const source = [owner, nameOf(event.ppid), name].join(SEPARATOR);
       this.#kinds.set(owner, kind);
-      this.#live.set(event.pid, { owner, kind, lease, name, source, at: event.at });
+      this.#live.set(event.pid, { owner, kind, lease, name, source, at: event.at, created });
       this.#count(source, event.at, "starts");
     }
   }
@@ -385,11 +430,17 @@ export class TraceBook {
 
   /**
    * This function removes the processes that a read of all the processes does not have, and that came before the
-   * read. Their exit message did not come. It also forgets the refusals of the ended processes.
+   * read. Their exit message did not come. A process of the read with the same ID and a different start is a new
+   * process, so the old one goes too. It also forgets the refusals of the ended processes.
    */
   prune(processes: readonly ProcessInfo[], readAt: number): void {
     const alive = new Map(processes.map((info) => [info.pid, info.startedAt]));
-    for (const [pid, traced] of this.#live) if (!alive.has(pid) && traced.at < readAt - COVER_AFTER_MS) this.#live.delete(pid);
+    for (const [pid, traced] of this.#live) {
+      if (traced.at >= readAt - COVER_AFTER_MS) continue;
+      const start = alive.get(pid);
+      const reused = start !== undefined && traced.created !== null && !sameStart(start, traced.created);
+      if (!alive.has(pid) || reused) this.#live.delete(pid);
+    }
     this.#refused = new Map([...this.#refused].filter(([pid, startedAt]) => alive.has(pid) && alive.get(pid) === startedAt));
     for (const at of this.#buckets.keys()) if (at + BUCKET_MS <= readAt - this.#windowMs) this.#buckets.delete(at);
   }

@@ -23,7 +23,7 @@
  * - `headroom docker [--json]`: each container with its owner, its memory and its cores, the VM and the disk use of Docker (H38).
  * - `headroom disk report [--drive C:] [--deep] [--json]`: what uses the space of each drive (H21).
  * - `headroom disk clean [--apply] [--json]`: a dry run of the safe cleanup. With `--apply`, it deletes only disposable data (H21).
- * - `headroom worktree list | clean [--dry-run] | remove <path>`: the git worktrees of the sessions, and a safe removal (H175).
+ * - `headroom worktree list | clean [--dry-run] [--orphans] | remove <path>`: the git worktrees of the sessions, and a safe removal (H175).
  * - `headroom services [--json]`: the health of Docker, the MCP servers of the gateway and the configured URLs (H27).
  * - `headroom peer <localPort> <remotePort> [--json]`: the process, the session and the role at the other end of a loopback connection (H46).
  * - `headroom reboot-plan [--json]`: the reboot budget: the kernel pools, a waiting Windows update, the uptime and a recommendation (H34).
@@ -295,6 +295,12 @@ const HELP = `headroom: the memory and job broker of this computer
                Prunes the broken trees. It does not delete a main checkout or an orphan. A run changes at most
                --max trees, waits --pause between two trees, and stops when less memory than --min-free-mem
                is available. --dry-run writes the plan to ~/.headroom/worktree-plan.json.
+  headroom worktree clean --orphans [--dry-run] [--max 20] [--idle 7d] [--root <folder>]... [--json]
+               Deletes only the build output and the dependencies of each orphan with no change in --idle:
+               node_modules, dist, build, coverage, .turbo, .cache, .vite and out. It keeps each source file,
+               and a build folder that the main checkout tracks or does not ignore. It unlinks a link and does
+               not follow it. It skips an orphan that the command line of a running process names, and an
+               orphan that holds a worktree.
   headroom worktree remove <path> [--root <folder>]...
                Removes one tree after its merge. It refuses changes and commits that are not on a remote (exit 1).
   headroom peer <localPort> <remotePort> [--json]

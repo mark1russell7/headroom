@@ -84,21 +84,26 @@ function cpuMs(): number {
   return Number((times.kernel[0] ?? 0n) + (times.user[0] ?? 0n)) / 10_000;
 }
 
-/** This function gives the command line of the parent of a new process, or `null` when the parent is gone or is not older. */
-function parentCommand(ppid: number | null, created: bigint | null): string | null {
-  if (ppid === null || ppid === 0) return null;
-  const own = held.get(ppid)?.handle;
-  const handle = own ?? openQuery(ppid);
-  if (handle === 0) return null;
+/**
+ * This function gives the start of the process with the ID of the parent of a new process. When `log` is true, it also
+ * gives its command line. The book compares that start with the start of its known process with the ID (`TraceBook.add`). The
+ * command line is `null` when the parent is gone or is not older.
+ */
+function parentFacts(ppid: number | null, created: bigint | null, log: boolean): { readonly created: bigint | null; readonly command: string | null } {
+  if (ppid === null || ppid === 0) return { created: null, command: null };
+  const own = held.get(ppid);
+  const handle = own?.handle ?? openQuery(ppid);
+  if (handle === 0) return { created: null, command: null };
   try {
-    const parentCreated = createTime(handle);
-    if (parentCreated === null || (created !== null && parentCreated > created)) return null;
+    const parentCreated = own?.created ?? createTime(handle);
+    if (own !== undefined) own.created = parentCreated;
+    if (!log || parentCreated === null || (created !== null && parentCreated > created)) return { created: parentCreated, command: null };
     const known = parents.get(ppid);
-    if (known !== undefined && known.created === parentCreated) return known.command;
+    if (known !== undefined && known.created === parentCreated) return { created: parentCreated, command: known.command };
     const text = commandLine(handle);
     if (parents.size >= PARENTS_KEPT) parents.clear();
     parents.set(ppid, { created: parentCreated, command: text });
-    return text;
+    return { created: parentCreated, command: text };
   } finally {
     if (own === undefined) closeProcess(handle);
   }
@@ -123,12 +128,23 @@ function started(key: number, pid: number, at: number, log: boolean): { readonly
   held.set(pid, holder);
   const path = imagePath(handle);
   const ppid = parentPid(handle);
-  const event: TraceEvent = { type: "start", key, pid, ppid, name: path === null ? null : path.slice(path.lastIndexOf("\\") + 1), at };
-  if (!log) return { event, row: null };
+  // The starts of the process and of its parent let the book tell a parent from a new process with the same ID.
   const created = createTime(handle);
   holder.created = created;
+  const parent = parentFacts(ppid, created, log);
+  const event: TraceEvent = {
+    type: "start",
+    key,
+    pid,
+    ppid,
+    name: path === null ? null : path.slice(path.lastIndexOf("\\") + 1),
+    at,
+    created: created === null ? null : filetimeMs(created),
+    parentCreated: parent.created === null ? null : filetimeMs(parent.created),
+  };
+  if (!log) return { event, row: null };
   const reuseMs = reuse(created === null ? at : filetimeMs(created));
-  return { event, row: { at, key, pid, ppid, created, image: path, command: commandLine(handle), parentCommand: parentCommand(ppid, created), reuseMs } };
+  return { event, row: { at, key, pid, ppid, created, image: path, command: commandLine(handle), parentCommand: parent.command, reuseMs } };
 }
 
 /** This function reads the exit code of an ended process and closes its handle. It gives the event and the creation time. */

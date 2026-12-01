@@ -7,8 +7,10 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
   classifyWorktree,
   cleanDue,
+  cleanOrphans,
   cleanWorktrees,
   deleteFailureSteps,
+  findBuildOutputs,
   findNodeModules,
   installLinkRefusal,
   keepAlert,
@@ -16,6 +18,7 @@ import {
   linksInto,
   moduleFolders,
   moduleLinks,
+  namedByProcess,
   nodeRunner,
   parsePorcelain,
   pathKey,
@@ -28,7 +31,9 @@ import {
   repoCheckouts,
   samePath,
   scanWorktrees,
+  sharedReads,
   summarize,
+  unpushedByHead,
   worktreeRulesSource,
   WORKTREE_CLEAN_EVERY_MS,
   type EntryKind,
@@ -41,6 +46,8 @@ const OLD = NOW - 3 * 86_400_000;
 const FRESH = NOW - 3_600_000;
 const ROOT = "/r/git";
 const key = (path: string): string => pathKey(path, "linux");
+/** The fake commit of the HEAD of a tree. */
+const headOf = (path: string): string => `c${key(path).replace(/[^a-z0-9]/gi, "_")}`;
 
 interface Node {
   kind: EntryKind;
@@ -100,7 +107,9 @@ class Fake implements WorktreeRunner {
     this.trees.set(key(main), [{ path: main, branch: "main" }, ...trees]);
     for (const tree of trees) {
       const id = tree.path.split("/").pop() as string;
-      this.add(`${main}/.git/worktrees/${id}/HEAD`).add(`${main}/.git/worktrees/${id}/index`);
+      // The HEAD file names the branch, and the branch names the commit of the porcelain. A detached tree names the commit.
+      this.add(`${main}/.git/worktrees/${id}/HEAD`, "file", OLD, tree.branch === undefined ? `${headOf(tree.path)}\n` : `ref: refs/heads/${tree.branch}\n`).add(`${main}/.git/worktrees/${id}/index`);
+      if (tree.branch !== undefined) this.add(`${main}/.git/refs/heads/${tree.branch}`, "file", OLD, `${headOf(tree.path)}\n`);
       this.add(`${main}/.git/worktrees/${id}/gitdir`, "file", OLD, `${tree.path}/.git\n`).add(`${main}/.git/worktrees/${id}/commondir`, "file", OLD, "../..\n");
       if (tree.prunable !== true) this.add(`${tree.path}/.git`, "file", OLD, `gitdir: ${main}/.git/worktrees/${id}\n`).add(`${tree.path}/src/a.ts`);
     }
@@ -162,7 +171,7 @@ class Fake implements WorktreeRunner {
   #porcelain(main: string): string {
     return (this.trees.get(key(main)) ?? [])
       .map((tree) =>
-        [`worktree ${tree.path}`, "HEAD 0123", tree.branch === undefined ? "detached" : `branch refs/heads/${tree.branch}`, ...(tree.locked === true ? ["locked"] : []), ...(tree.prunable === true ? ["prunable gitdir file points to non-existent location"] : [])].join("\n"),
+        [`worktree ${tree.path}`, `HEAD ${headOf(tree.path)}`, tree.branch === undefined ? "detached" : `branch refs/heads/${tree.branch}`, ...(tree.locked === true ? ["locked"] : []), ...(tree.prunable === true ? ["prunable gitdir file points to non-existent location"] : [])].join("\n"),
       )
       .join("\n\n");
   }
@@ -175,9 +184,28 @@ class Fake implements WorktreeRunner {
     const ok = (stdout: string): GitResult => ({ code: 0, stdout, stderr: "" });
     if (command === "worktree" && rest[0] === "list") return this.trees.has(at) ? ok(`${this.#porcelain(where)}\n`) : { code: 128, stdout: "", stderr: "fatal: not a git repository" };
     if (command === "status") return ok(this.dirty.has(at) ? " M src/a.ts\n" : "");
+    if (command === "ls-files") {
+      // The main checkout tracks each file that it has.
+      const files = rest.slice(1).flatMap((folder) => [...this.nodes].filter(([each, node]) => node.kind === "file" && each.startsWith(`${at}/${folder}/`)).map(([each]) => each.slice(at.length + 1)));
+      return ok(files.map((file) => `${file}\n`).join(""));
+    }
+    if (command === "rev-list" && rest[0] === "--parents") {
+      // One rev-list for a main checkout: the commits of each HEAD that are on no remote, each with its parent.
+      const heads = rest.slice(1, rest.indexOf("--not"));
+      const lines: string[] = [];
+      for (const head of heads) {
+        const tree = [...this.trees.values()].flat().find((each) => headOf(each.path) === head);
+        if (tree === undefined) return { code: 128, stdout: "", stderr: `fatal: bad revision '${head}'` };
+        const count = this.unpushed.get(key(tree.path)) ?? 0;
+        const commit = (step: number): string => (step === 0 ? head : `${head}~${step}`);
+        for (let step = 0; step < count; step++) lines.push(`${commit(step)} ${step + 1 === count ? "pushed" : commit(step + 1)}`);
+      }
+      return ok(lines.map((line) => `${line}\n`).join(""));
+    }
     if (command === "rev-list") return ok(`${this.unpushed.get(at) ?? 0}\n`);
     if (command === "check-ignore") {
-      const paths = rest.slice(1).filter((path) => path.split("/").pop() === "node_modules");
+      // The fake .gitignore: node_modules, dist and coverage. git gives each ignored path as the call gave it.
+      const paths = rest.slice(1).filter((path) => ["node_modules", "dist", "coverage"].includes(trimEndSlashes(path).split("/").pop() ?? ""));
       return paths.length === 0 ? { code: 1, stdout: "", stderr: "" } : ok(`${paths.join("\n")}\n`);
     }
     if (command === "worktree" && rest[0] === "prune") {
@@ -321,10 +349,11 @@ describe("scanWorktrees", () => {
     };
     const spaced = await scanWorktrees({ ...options(fake), gitGapMs: 500, sleep });
     expect(spaced.trees.map((tree) => tree.state)).toEqual(plain.trees.map((tree) => tree.state));
-    // 1 worktree list and 2 calls for each of the 3 trees. Each wait comes before the start of its own git command.
-    expect(fake.gitCalls).toHaveLength(7);
-    expect(waits.map((wait) => wait.ms)).toEqual(Array.from({ length: 7 }, () => 500));
-    expect(waits.map((wait) => wait.startedBefore)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    // 1 worktree list, 1 rev-list for the main checkout (h242), and 1 git status for each of the 3 idle trees. Each wait
+    // comes before the start of its own git command.
+    expect(fake.gitCalls).toHaveLength(5);
+    expect(waits.map((wait) => wait.ms)).toEqual(Array.from({ length: 5 }, () => 500));
+    expect(waits.map((wait) => wait.startedBefore)).toEqual([0, 1, 2, 3, 4]);
     const none: number[] = [];
     await scanWorktrees({ ...options(make()), gitGapMs: 0, sleep: async (ms) => void none.push(ms) });
     expect(none).toEqual([]);
@@ -899,6 +928,211 @@ describe("summarize, keepAlert and cleanDue", () => {
   });
 });
 
+describe("the git starts of a scan and a cleanup (h242)", () => {
+  /** A main checkout with `removable` idle trees, each with a node_modules folder, and `active` trees with a new file. */
+  const make = (removable: number, active: number): Fake => {
+    const trees: Tree[] = [];
+    for (let index = 0; index < removable; index++) trees.push({ path: `${ROOT}/app-wt/r${index}`, branch: `r${index}` });
+    for (let index = 0; index < active; index++) trees.push({ path: `${ROOT}/app-wt/a${index}`, branch: `a${index}` });
+    const fake = new Fake().repo("app", trees);
+    for (let index = 0; index < removable; index++) fake.add(`${ROOT}/app-wt/r${index}/node_modules/x/index.js`);
+    for (let index = 0; index < active; index++) fake.add(`${ROOT}/app-wt/a${index}/notes.md`, "file", FRESH);
+    return fake;
+  };
+
+  it("starts at most 4 git commands for each main checkout and 4 for each removed tree, none for an active tree, and no fetch", async () => {
+    const counts: number[] = [];
+    for (const removable of [5, 20]) {
+      const fake = make(removable, 10);
+      const scan = await scanWorktrees(options(fake));
+      const result = await cleanWorktrees(scan, { runner: fake, dryRun: false, platform: "linux", max: 1000, pauseMs: 0 });
+      expect(result.actions.filter((action) => action.action === "remove" && action.ok)).toHaveLength(removable);
+      expect(fake.gitCalls.some((call) => call.includes("fetch"))).toBe(false);
+      expect(fake.gitCalls.filter((call) => call.some((arg) => arg.includes("/app-wt/a")))).toEqual([]);
+      // The scan: 1 worktree list, 1 rev-list, and 1 git status for each idle tree. The cleanup: 1 worktree list and
+      // 1 rev-list for the main checkout, then git status, git check-ignore and git worktree remove for each tree.
+      expect(fake.gitCalls.length).toBeLessThanOrEqual(4 + 4 * removable);
+      expect(fake.gitCalls.filter((call) => call.includes("rev-list"))).toHaveLength(2);
+      expect(fake.gitCalls.filter((call) => call.includes("worktree") && call.includes("list"))).toHaveLength(2);
+      counts.push(fake.gitCalls.length);
+    }
+    // Before h242: 1 + 2 for each tree in the scan, and 5 for each removed tree: 7 for each removed tree.
+    expect(((counts[1] ?? 0) - (counts[0] ?? 0)) / 15).toBeLessThanOrEqual(4);
+  });
+
+  it("gives the same states and counts as one rev-list for each tree", async () => {
+    const fake = make(3, 2);
+    fake.unpushed.set(`${ROOT}/app-wt/r1`, 2);
+    fake.unpushed.set(`${ROOT}/app-wt/a0`, 1);
+    fake.dirty.add(`${ROOT}/app-wt/r2`);
+    const scan = await scanWorktrees(options(fake));
+    const byName = Object.fromEntries(scan.trees.map((tree) => [tree.path.split("/").pop(), [tree.state, tree.unpushed, tree.dirty]]));
+    expect(byName).toEqual({
+      r0: ["removable", 0, false],
+      r1: ["keep", 2, false],
+      r2: ["keep", 0, true],
+      // An active tree gets no git status.
+      a0: ["active", 1, null],
+      a1: ["active", 0, null],
+    });
+    expect(scan.trees.find((tree) => tree.path.endsWith("a0"))?.reasons).toEqual(["1 commit that is not on a remote"]);
+  });
+
+  it("counts a tree with its own rev-list when its HEAD moved after the shared read", async () => {
+    const fake = make(2, 0);
+    const reads = sharedReads(fake, "linux");
+    const main = `${ROOT}/app`;
+    expect(await reads.unpushed(main, `${ROOT}/app-wt/r0`)).toBe(0);
+    expect(fake.gitCalls.filter((call) => call.includes("--count"))).toHaveLength(0);
+    // A new commit on the branch of r1 after the read: the shared count is old, so the tree gets its own count.
+    fake.add(`${main}/.git/refs/heads/r1`, "file", OLD, "cnew\n");
+    fake.unpushed.set(`${ROOT}/app-wt/r1`, 1);
+    expect(await reads.unpushed(main, `${ROOT}/app-wt/r1`)).toBe(1);
+    expect(fake.gitCalls.filter((call) => call.includes("--count"))).toHaveLength(1);
+  });
+
+  it("falls back to one rev-list for each tree when the rev-list of the main checkout fails", async () => {
+    const fake = make(2, 0);
+    const git = fake.git.bind(fake);
+    fake.git = async (args) => (args.includes("--parents") ? (fake.gitCalls.push([...args]), { code: 128, stdout: "", stderr: "fatal: bad object" }) : git(args));
+    fake.unpushed.set(`${ROOT}/app-wt/r1`, 4);
+    const scan = await scanWorktrees(options(fake));
+    expect(scan.trees.map((tree) => tree.unpushed)).toEqual([0, 4]);
+    expect(fake.gitCalls.filter((call) => call.includes("--count"))).toHaveLength(2);
+  });
+});
+
+describe("unpushedByHead (h242)", () => {
+  it("counts the commits that each HEAD reaches, also through a merge, and each commit only one time", async () => {
+    const fake = new Fake();
+    fake.git = async (args) => {
+      fake.gitCalls.push([...args]);
+      // A merges X and Y. B is on Y. P is on a remote, so git does not give it.
+      return { code: 0, stdout: "A M\nM X Y\nX P\nY P\nB Y\n", stderr: "" };
+    };
+    const counts = await unpushedByHead("/r/git/app", ["A", "B", "A", "P"], fake);
+    expect(counts).toEqual(new Map([["A", 4], ["B", 2], ["P", 0]]));
+    expect(fake.gitCalls).toEqual([["-C", "/r/git/app", "rev-list", "--parents", "A", "B", "P", "--not", "--remotes"]]);
+  });
+
+  it("names at most 100 commits in one git command", async () => {
+    const fake = new Fake();
+    fake.git = async (args) => (fake.gitCalls.push([...args]), { code: 0, stdout: "", stderr: "" });
+    const heads = Array.from({ length: 250 }, (_, index) => `h${index}`);
+    expect((await unpushedByHead("/r/git/app", heads, fake))?.size).toBe(250);
+    // Each call: -C, the main checkout, rev-list, --parents, the commits, --not, --remotes.
+    expect(fake.gitCalls.map((call) => call.length - 6)).toEqual([100, 100, 50]);
+  });
+});
+
+describe("cleanOrphans", () => {
+  const DAY = 86_400_000;
+  const LATER = NOW + 7 * DAY;
+  /** A main checkout `app` that tracks `build/tool.js`, and an orphan `app-old` with source and build output. */
+  const make = (): Fake => {
+    const fake = new Fake().repo("app");
+    fake.add(`${ROOT}/app/build/tool.js`);
+    for (const file of ["src/a.ts", "README.md", "node_modules/x/index.js", "packages/one/dist/index.js", "packages/one/src/b.ts", "coverage/lcov.info", "build/tool.js"]) fake.add(`${ROOT}/app-old/${file}`, "file", OLD);
+    fake.add(`${ROOT}/app-old`, "dir", OLD);
+    return fake;
+  };
+  const scanOf = (fake: Fake) => scanWorktrees({ ...options(fake), now: LATER });
+  const run = async (fake: Fake, more: Partial<Parameters<typeof cleanOrphans>[1]> = {}) => cleanOrphans(await scanOf(fake), { runner: fake, dryRun: false, commandLines: [], platform: "linux", now: LATER, ...more });
+
+  it("deletes only the build output and the dependencies, and keeps each source file and a build folder that git tracks", async () => {
+    const fake = make();
+    const result = await run(fake);
+    expect(result.actions).toHaveLength(1);
+    expect(result.actions[0]).toMatchObject({ action: "clean", ok: true });
+    expect(result.actions[0]?.deleted.map(key)).toEqual([`${ROOT}/app-old/coverage`, `${ROOT}/app-old/node_modules`, `${ROOT}/app-old/packages/one/dist`]);
+    for (const file of ["src/a.ts", "README.md", "packages/one/src/b.ts", "build/tool.js"]) expect(fake.exists(`${ROOT}/app-old/${file}`)).toBe(true);
+    for (const folder of ["node_modules", "coverage", "packages/one/dist"]) expect(fake.exists(`${ROOT}/app-old/${folder}`)).toBe(false);
+  });
+
+  it("changes nothing in a dry run", async () => {
+    const fake = make();
+    const result = await run(fake, { dryRun: true });
+    expect(result.actions[0]).toMatchObject({ action: "clean", ok: true, detail: "delete 3 build folders (dry run)" });
+    expect(fake.removed).toEqual([]);
+  });
+
+  it("skips an orphan with a change 1 day ago", async () => {
+    const fake = make();
+    fake.add(`${ROOT}/app-old/notes.md`, "file", LATER - DAY);
+    const result = await run(fake);
+    expect(result.actions[0]).toMatchObject({ action: "skip", detail: "a change 1 day ago, less than 7 days." });
+    expect(fake.exists(`${ROOT}/app-old/node_modules`)).toBe(true);
+  });
+
+  it("skips an orphan that a command line names, and each orphan when the command lines cannot be read", async () => {
+    const fake = make();
+    expect((await run(fake, { commandLines: [`node ${ROOT}/app-old/node_modules/vitest/vitest.mjs run`] })).actions[0]).toMatchObject({ action: "skip", detail: "the command line of a running process names the folder." });
+    expect((await run(fake, { commandLines: null })).actions[0]?.action).toBe("skip");
+    expect(fake.removed).toEqual([]);
+    // A longer folder name is not the folder.
+    expect((await run(fake, { commandLines: [`node ${ROOT}/app-older/x.js`] })).actions[0]?.action).toBe("clean");
+  });
+
+  it("changes at most max orphans in a run", async () => {
+    const fake = make();
+    for (const file of ["src/a.ts", "node_modules/x/index.js"]) fake.add(`${ROOT}/app-wt/left/${file}`, "file", OLD);
+    fake.add(`${ROOT}/app-wt/left`, "dir", OLD);
+    const result = await run(fake, { max: 1 });
+    expect(result.actions.filter((action) => action.action === "clean")).toHaveLength(1);
+    expect(result).toMatchObject({ stopped: "max", remaining: 1 });
+  });
+
+  it("deletes only node_modules when git cannot tell what the main checkout tracks", async () => {
+    const fake = make();
+    const git = fake.git.bind(fake);
+    fake.git = async (args) => (args.includes("ls-files") ? { code: 128, stdout: "", stderr: "fatal" } : git(args));
+    const result = await run(fake);
+    expect(result.actions[0]?.deleted.map(key)).toEqual([`${ROOT}/app-old/node_modules`]);
+    expect(fake.exists(`${ROOT}/app-old/coverage`)).toBe(true);
+  });
+
+  it("keeps a build folder that git in the main checkout does not ignore, because a branch can track it", async () => {
+    const fake = make();
+    fake.add(`${ROOT}/app-old/out/page.html`, "file", OLD);
+    const result = await run(fake);
+    expect(result.actions[0]?.deleted.map(key)).toEqual([`${ROOT}/app-old/coverage`, `${ROOT}/app-old/node_modules`, `${ROOT}/app-old/packages/one/dist`]);
+    expect(fake.exists(`${ROOT}/app-old/out/page.html`)).toBe(true);
+  });
+
+  it("does not touch a folder of worktrees that looks like an orphan, or a checkout in an orphan", async () => {
+    const fake = new Fake().repo("app", [{ path: `${ROOT}/app-wt2/live`, branch: "live" }]);
+    fake.add(`${ROOT}/app-wt2/live/node_modules/x/index.js`, "file", OLD).add(`${ROOT}/app-wt2/live/dist/a.js`, "file", OLD);
+    fake.add(`${ROOT}/app-wt2/notes.md`, "file", OLD).add(`${ROOT}/app-wt2`, "dir", OLD);
+    const scan = await scanOf(fake);
+    expect(scan.orphans.map((orphan) => key(orphan.path))).toEqual([`${ROOT}/app-wt2`]);
+    const result = await cleanOrphans(scan, { runner: fake, dryRun: false, commandLines: [], platform: "linux", now: LATER });
+    expect(result.actions[0]).toMatchObject({ action: "skip", detail: `it holds the worktree ${ROOT}/app-wt2/live.` });
+    expect(fake.removed).toEqual([]);
+    // The walk does not go into a folder with a .git entry, also when git does not list it.
+    const other = new Fake();
+    other.add(`${ROOT}/t/sub/.git`, "file", OLD, "gitdir: /elsewhere\n").add(`${ROOT}/t/sub/node_modules/x.js`).add(`${ROOT}/t/build/.git`, "dir").add(`${ROOT}/t/node_modules/y.js`);
+    expect(findBuildOutputs(`${ROOT}/t`, other).map(key)).toEqual([`${ROOT}/t/node_modules`]);
+  });
+
+  it("finds a node_modules link as build output, and does not go into it", () => {
+    const fake = new Fake();
+    fake.link(`${ROOT}/t/node_modules`, "/elsewhere/store");
+    fake.link(`${ROOT}/t/linked`, "/elsewhere/src");
+    fake.add(`${ROOT}/t/src/dist/x.js`);
+    expect(findBuildOutputs(`${ROOT}/t`, fake).map(key)).toEqual([`${ROOT}/t/node_modules`, `${ROOT}/t/src/dist`]);
+  });
+
+  it("namedByProcess compares Windows paths with no case and either slash", () => {
+    expect(namedByProcess("D:\\git\\app-old", ['"C:\\node.exe" d:/GIT/app-old/x.js'], "win32")).toBe(true);
+    expect(namedByProcess("D:\\git\\app-old", ["node D:\\git\\app-old"], "win32")).toBe(true);
+    expect(namedByProcess("D:\\git\\app-old", ["node D:\\git\\app-older\\x.js"], "win32")).toBe(false);
+    expect(namedByProcess("D:\\git\\app-old", ["node D:\\git\\app-old.bak\\x.js"], "win32")).toBe(false);
+    // Each character that is not part of a folder name ends the path.
+    expect(namedByProcess("D:\\git\\app-old", ["tool --dirs=D:\\git\\app-old;D:\\git\\b"], "win32")).toBe(true);
+    expect(namedByProcess("/r/git/app-old", ["tool --dirs=/r/git/app-old,/r/git/b"], "linux")).toBe(true);
+  });
+});
+
 /** The real git test needs git. It uses no global or system git settings. */
 const hasGit = ((): boolean => {
   try {
@@ -1058,6 +1292,68 @@ describe.skipIf(!hasGit)("a real git repository", () => {
       }
     },
   );
+
+  it("counts the commits on no remote of each tree with one rev-list for the main checkout (h242)", async () => {
+    const { root, app, tree } = repoWithTree("ahead");
+    writeFileSync(join(tree, "a.txt"), "one\n");
+    git(tree, "commit", "-q", "-am", "one");
+    writeFileSync(join(tree, "a.txt"), "two\n");
+    git(tree, "commit", "-q", "-am", "two");
+    const scan = await scanWorktrees({ roots: [root], runner: nodeRunner({ env }), now: Date.now() + 2 * 86_400_000 });
+    expect(scan.trees.map((each) => [pathKey(each.path), each.unpushed, each.state])).toEqual([[pathKey(tree), 2, "keep"]]);
+    expect(scan.mains.map((main) => pathKey(main))).toEqual([pathKey(app)]);
+  });
+
+  it("the gate of clean --orphans: deletes node_modules and dist of an idle orphan, unlinks a junction, and keeps the source and the target", async () => {
+    const { root, app } = repoWithTree("orphans");
+    mkdirSync(join(app, "build"));
+    writeFileSync(join(app, "build", "tool.js"), "");
+    // The main checkout ignores dist, so dist is build output. It tracks build, so build is source.
+    writeFileSync(join(app, ".gitignore"), "node_modules\ndist/\n");
+    git(app, "add", ".");
+    git(app, "commit", "-q", "-m", "build tool");
+    const files = guardFolder(join(base, "orphans", "guard"));
+    const orphan = join(root, "tools-old");
+    const fresh = join(root, "tools-fresh");
+    for (const folder of [orphan, fresh]) {
+      mkdirSync(join(folder, "src"), { recursive: true });
+      writeFileSync(join(folder, "src", "a.ts"), "export {};\n");
+      mkdirSync(join(folder, "node_modules", ".pnpm"), { recursive: true });
+      writeFileSync(join(folder, "node_modules", ".pnpm", "x.js"), "");
+      mkdirSync(join(folder, "dist"));
+      writeFileSync(join(folder, "dist", "a.js"), "");
+      mkdirSync(join(folder, "build"));
+      writeFileSync(join(folder, "build", "tool.js"), "");
+    }
+    // A junction in node_modules points to a guard folder outside the orphan. A platform with no links skips it.
+    let linked = true;
+    try {
+      symlinkSync(join(base, "orphans", "guard"), join(orphan, "node_modules", "guard"), "junction");
+    } catch {
+      linked = false;
+    }
+    const now = Date.now();
+    const set = (folder: string, at: number): void => {
+      for (const name of ["src", "node_modules", "dist", "build"]) utimesSync(join(folder, name), new Date(at), new Date(at));
+      utimesSync(folder, new Date(at), new Date(at));
+    };
+    set(orphan, now - 10 * 86_400_000);
+    set(fresh, now - 86_400_000);
+    const runner = nodeRunner({ env });
+    const scan = await scanWorktrees({ roots: [root], runner, now });
+    expect(scan.orphans.map((each) => pathKey(each.path)).sort()).toEqual([pathKey(fresh), pathKey(orphan)]);
+    const result = await cleanOrphans(scan, { runner, dryRun: false, commandLines: [], now });
+    const byPath = new Map(result.actions.map((action) => [pathKey(action.path), action]));
+    expect(byPath.get(pathKey(orphan))).toMatchObject({ action: "clean", ok: true });
+    expect(byPath.get(pathKey(fresh))).toMatchObject({ action: "skip", detail: "a change 1 day ago, less than 7 days." });
+    expect(existsSync(join(orphan, "node_modules"))).toBe(false);
+    expect(existsSync(join(orphan, "dist"))).toBe(false);
+    expect(existsSync(join(orphan, "src", "a.ts"))).toBe(true);
+    // The main checkout tracks build/tool.js, so build is source.
+    expect(existsSync(join(orphan, "build", "tool.js"))).toBe(true);
+    for (const name of ["src/a.ts", "node_modules/.pnpm/x.js", "dist/a.js"]) expect(existsSync(join(fresh, name))).toBe(true);
+    if (linked) expect(files.every((file) => existsSync(file))).toBe(true);
+  });
 });
 
 describe("trimEndSlashes", () => {

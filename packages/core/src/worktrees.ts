@@ -7,7 +7,8 @@
  *
  * - The scan finds each main checkout directly under each root, and asks git for its worktrees.
  * - Each linked worktree gets a state: `active`, `removable`, `keep` or `broken`.
- * - A folder next to a main checkout that git does not know, and that holds files, is an `orphan`. Nothing deletes it.
+ * - A folder next to a main checkout that git does not know, and that holds files, is an `orphan`. Only
+ *   `clean --orphans` changes it: it deletes the build output of an orphan with no change in 7 days, and keeps the source.
  * - The cleanup removes only what is on a remote or what a tool can make again.
  *
  * The rules of safety:
@@ -15,7 +16,7 @@
  * - No step removes a main checkout, or a folder that holds one.
  * - No step acts on a path outside the roots.
  * - No step uses `--force` with `git worktree remove`. Thus git refuses a tree with changes.
- * - No step deletes an orphan.
+ * - No step deletes an orphan or a source file of an orphan.
  * - No step removes a tree, or deletes its `node_modules`, while a link in another checkout of the repository points
  *   inside the tree (H223). A link that headroom cannot read also stops the step. The refusal names the link.
  */
@@ -126,7 +127,10 @@ export interface Worktree {
   readonly state: WorktreeState;
   /** The reasons of the state `keep` or `broken`. */
   readonly reasons: readonly string[];
-  /** True when git status gives changes. `null` when git status failed. */
+  /**
+   * True when git status gives changes. `null` when git status failed, or when the scan did not start it. The scan starts
+   * git status only in an idle tree, because the state of an active tree does not use it (h242).
+   */
   readonly dirty: boolean | null;
   /** The count of commits that are on no remote. `null` when git failed. */
   readonly unpushed: number | null;
@@ -143,6 +147,8 @@ export interface Worktree {
 export interface Orphan {
   readonly path: string;
   readonly repo: string;
+  /** The main checkout next to the orphan. */
+  readonly main: string;
   readonly reason: string;
   /** The size of the folder, or `null` with no measure. */
   readonly bytes: number | null;
@@ -734,6 +740,47 @@ async function unpushedOf(path: string, runner: WorktreeRunner): Promise<number 
   return result.code === 0 && Number.isInteger(count) ? count : null;
 }
 
+/** The most commits that one `git rev-list` of {@link unpushedByHead} names: 100. Thus the command line stays short on Windows. */
+const HEADS_PER_CALL = 100;
+
+/**
+ * For each commit of a list, this function counts the commits on no remote that the commit reaches (h242). It starts
+ * one `git rev-list --parents` in the main checkout for each 100 commits.
+ * It does not start a git command for each tree. git gives each commit that is on no remote, with its parents. The function then walks that graph from each commit of the list.
+ * It gives `null` when git failed, for example for a commit that the repository does not have.
+ */
+export async function unpushedByHead(main: string, heads: readonly string[], runner: WorktreeRunner): Promise<Map<string, number> | null> {
+  const unique = [...new Set(heads)];
+  const parents = new Map<string, string[]>();
+  for (let at = 0; at < unique.length; at += HEADS_PER_CALL) {
+    const result = await runner.git(["-C", main, "rev-list", "--parents", ...unique.slice(at, at + HEADS_PER_CALL), "--not", "--remotes"]);
+    if (result.code !== 0) return null;
+    for (const line of result.stdout.replace(/\r/g, "").split("\n")) {
+      const [commit, ...rest] = line.split(" ").filter((part) => part !== "");
+      if (commit !== undefined) parents.set(commit, rest);
+    }
+  }
+  const counts = new Map<string, number>();
+  for (const head of unique) {
+    const seen = new Set<string>();
+    const stack = [head];
+    while (stack.length > 0) {
+      const commit = stack.pop() as string;
+      const next = parents.get(commit);
+      if (next === undefined || seen.has(commit)) continue;
+      seen.add(commit);
+      stack.push(...next);
+    }
+    counts.set(head, seen.size);
+  }
+  return counts;
+}
+
+/** This function gives the commits of the linked trees of a list that {@link unpushedByHead} can count: no bare entry, no prunable tree. */
+function countableHeads(entries: readonly PorcelainEntry[]): string[] {
+  return entries.flatMap((entry) => (entry.bare || entry.prunable || entry.head === null ? [] : [entry.head]));
+}
+
 /** This function tells if git status gives changes. `node_modules` and the other ignored files do not count. It gives `null` when git failed. */
 async function dirtyOf(path: string, runner: WorktreeRunner): Promise<boolean | null> {
   // `--no-optional-locks`: git status does not write the index, so the scan does not change the idle time.
@@ -782,6 +829,8 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
   const errors: string[] = [];
   const entries: { entry: PorcelainEntry; main: string }[] = [];
   const known = new Set<string>();
+  // h242: one `git rev-list` for each main checkout counts the commits of all its trees that are on no remote.
+  const counts = new Map<string, Map<string, number> | null>();
   for (const main of mains) {
     known.add(pathKey(main, platform));
     const result = await runner.git(["-C", main, "worktree", "list", "--porcelain"]);
@@ -789,20 +838,29 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
       errors.push(`${main}: ${result.stderr.trim() || `git worktree list ended with code ${result.code}`}`);
       continue;
     }
-    for (const entry of parsePorcelain(result.stdout).slice(1)) {
+    const linked = parsePorcelain(result.stdout).slice(1);
+    for (const entry of linked) {
       const key = pathKey(entry.path, platform);
       if (entry.bare || known.has(key)) continue;
       known.add(key);
       entries.push({ entry, main });
     }
+    const heads = countableHeads(linked);
+    if (heads.length > 0) counts.set(pathKey(main, platform), await unpushedByHead(main, heads, runner));
   }
   const trees = await eachLimited(entries, 4, async ({ entry, main }): Promise<Worktree> => {
     const path = entry.path;
     const exists = runner.stat(path)?.kind === "dir";
     const live = exists && !entry.prunable;
     const changedAt = live ? newestChange(path, runner) : null;
-    const [dirty, unpushed] = live ? await Promise.all([dirtyOf(path, runner), unpushedOf(path, runner)]) : [null, null];
-    const { state, reasons } = classifyWorktree({ exists, prunable: entry.prunable, locked: entry.locked, dirty, unpushed, changedAt, now, idleMs });
+    // The state of an active tree does not use git status, so only an idle tree gets it (h242).
+    const idle = live && changedAt !== null && now - changedAt >= idleMs;
+    const batch = counts.get(pathKey(main, platform));
+    let unpushed: number | null = null;
+    if (live) unpushed = batch === null || batch === undefined ? await unpushedOf(path, runner) : entry.head === null ? null : (batch.get(entry.head) ?? null);
+    const dirty = idle ? await dirtyOf(path, runner) : null;
+    // An active tree is active with each answer of git status. `false` keeps the reason "git status failed" out of its reasons.
+    const { state, reasons } = classifyWorktree({ exists, prunable: entry.prunable, locked: entry.locked, dirty: live && !idle ? false : dirty, unpushed, changedAt, now, idleMs });
     return {
       path,
       main,
@@ -830,7 +888,7 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
       if (source.files === 0) continue;
       const reason = dotGit === null ? "No .git, and git lists no worktree here" : "A .git file, but git lists no worktree here";
       const measured = runner.measure === undefined ? null : await runner.measure(path);
-      orphans.push({ path, repo: baseName(main), reason, bytes: measured?.bytes ?? null, newestMs: source.newestMs });
+      orphans.push({ path, repo: baseName(main), main, reason, bytes: measured?.bytes ?? null, newestMs: source.newestMs });
     }
   }
   return { at: now, roots, mains, trees, orphans, errors };
@@ -859,6 +917,83 @@ export interface RemoveOptions extends SafetyContext {
    * a tree that git does not list.
    */
   readonly record?: string | undefined;
+  /**
+   * The git reads that the trees of one run share (h242). For each main checkout, they are one `git worktree list` and one
+   * count of the commits on no remote. Without it, the removal reads both for its tree alone.
+   */
+  readonly reads?: WorktreeReads | undefined;
+}
+
+/** The git reads that the removals of one run share (h242). */
+export interface WorktreeReads {
+  /** This function gives the entries of `git worktree list` of a main checkout, or `null` when git failed. */
+  list(main: string): Promise<readonly PorcelainEntry[] | null>;
+  /** This function gives the count of the commits of a tree that are on no remote, or `null` when git failed. */
+  unpushed(main: string, path: string): Promise<number | null>;
+}
+
+/**
+ * This function gives the commit of the HEAD of a linked tree from its files, with no git command. It gives `null` when it
+ * cannot read it. It reads the `.git` file of the tree and the `HEAD` file of its git folder. Then it reads the branch in
+ * `refs/heads` or in `packed-refs` of the common git folder.
+ */
+function headOfTree(path: string, runner: WorktreeRunner): string | null {
+  const resolveFrom = (folder: string, target: string): string => (isAbsolute(target) || /^[a-z]:[\\/]/i.test(target) ? target : join(folder, target));
+  const pointer = runner.readText(join(path, ".git"))?.trim() ?? "";
+  if (!pointer.startsWith("gitdir:")) return null;
+  const gitDir = resolveFrom(path, pointer.slice("gitdir:".length).trim());
+  const head = runner.readText(join(gitDir, "HEAD"))?.trim() ?? "";
+  if (!head.startsWith("ref:")) return head === "" ? null : head;
+  const ref = head.slice("ref:".length).trim();
+  const common = runner.readText(join(gitDir, "commondir"))?.trim();
+  const commonDir = common === undefined || common === "" ? gitDir : resolveFrom(gitDir, common);
+  const loose = runner.readText(join(commonDir, ...ref.split("/")))?.trim();
+  if (loose !== undefined && loose !== "") return loose;
+  for (const line of (runner.readText(join(commonDir, "packed-refs")) ?? "").replace(/\r/g, "").split("\n")) {
+    const [commit, name] = line.split(" ");
+    if (name === ref && commit !== undefined) return commit;
+  }
+  return null;
+}
+
+/**
+ * This function gives the git reads of one run of the cleanup (h242). It reads `git worktree list` one time for each main
+ * checkout. It counts the commits on no remote of all the trees of a main checkout with one `git rev-list`.
+ *
+ * A tree can change after the read, before its removal. The removal stays safe: it starts git status for each tree, and
+ * `git worktree remove` with no `--force` refuses a tree with changes and a locked tree. The gap is a new commit in an
+ * idle tree during the minutes of one run. The scan just before the run counted the same commits.
+ */
+export function sharedReads(runner: WorktreeRunner, platform: NodeJS.Platform = process.platform): WorktreeReads {
+  const lists = new Map<string, Promise<readonly PorcelainEntry[] | null>>();
+  const counts = new Map<string, Promise<Map<string, number> | null>>();
+  const list = (main: string): Promise<readonly PorcelainEntry[] | null> => {
+    const key = pathKey(main, platform);
+    let read = lists.get(key);
+    if (read === undefined) {
+      read = runner.git(["-C", main, "worktree", "list", "--porcelain"]).then((result) => (result.code === 0 ? parsePorcelain(result.stdout) : null));
+      lists.set(key, read);
+    }
+    return read;
+  };
+  return {
+    list,
+    unpushed: async (main, path) => {
+      const entries = await list(main);
+      const entry = entries?.find((each) => samePath(each.path, path, platform));
+      const head = entry?.head ?? null;
+      if (entries === null || entry === undefined || head === null) return unpushedOf(path, runner);
+      // The list can be minutes old. When the tree has a new commit since, the count of its own rev-list decides.
+      if (headOfTree(path, runner) !== head) return unpushedOf(path, runner);
+      const key = pathKey(main, platform);
+      let count = counts.get(key);
+      if (count === undefined) {
+        count = unpushedByHead(main, countableHeads(entries.slice(1)), runner);
+        counts.set(key, count);
+      }
+      return (await count)?.get(head) ?? unpushedOf(path, runner);
+    },
+  };
 }
 
 /** This function gives the paths of a list that git ignores in a tree, with one `git check-ignore` for each 100 paths. */
@@ -911,11 +1046,18 @@ async function deleteNodeModules(tree: string, context: SafetyContext): Promise<
 }
 
 /** This function gives the entry of a path in `git worktree list` of a main checkout. It gives `undefined` for no entry, and `null` when git failed. */
-async function listedEntry(main: string, path: string, context: SafetyContext): Promise<{ entry: PorcelainEntry | undefined; first: boolean } | null> {
+async function listedEntry(main: string, path: string, context: SafetyContext, reads?: WorktreeReads): Promise<{ entry: PorcelainEntry | undefined; first: boolean } | null> {
   const platform = context.platform ?? process.platform;
-  const result = await context.runner.git(["-C", main, "worktree", "list", "--porcelain"]);
-  if (result.code !== 0) return null;
-  const entries = parsePorcelain(result.stdout);
+  let entries: readonly PorcelainEntry[];
+  if (reads === undefined) {
+    const result = await context.runner.git(["-C", main, "worktree", "list", "--porcelain"]);
+    if (result.code !== 0) return null;
+    entries = parsePorcelain(result.stdout);
+  } else {
+    const shared = await reads.list(main);
+    if (shared === null) return null;
+    entries = shared;
+  }
   const index = entries.findIndex((entry) => samePath(entry.path, path, platform));
   return { entry: index < 0 ? undefined : entries[index], first: index === 0 };
 }
@@ -943,7 +1085,7 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   const refuse = (reason: string): RemoveResult => ({ path, ok: false, refused: reason, steps, nodeModules: [] });
   const unsafe = refusal(path, options);
   if (unsafe !== null) return refuse(unsafe);
-  const listed = await listedEntry(options.main, path, options);
+  const listed = await listedEntry(options.main, path, options, options.reads);
   if (listed === null) return refuse(`git worktree list failed in ${options.main}.`);
   const record = options.record;
   const entries = record === undefined ? [] : readRemovals(record, runner);
@@ -984,7 +1126,7 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   const dirty = await dirtyOf(path, runner);
   if (dirty === null) return refuse(`git status failed in ${path}.`);
   if (dirty) return refuse(`${path} has changes that are not committed. Commit and push them, or remove them.`);
-  const unpushed = await unpushedOf(path, runner);
+  const unpushed = options.reads === undefined ? await unpushedOf(path, runner) : await options.reads.unpushed(options.main, path);
   if (unpushed === null) return refuse(`git could not count the commits of ${path} that are not on a remote.`);
   if (unpushed > 0) return refuse(`${path} has ${unpushed} ${unpushed === 1 ? "commit that is" : "commits that are"} not on a remote. Push ${unpushed === 1 ? "it" : "them"} first.`);
   steps.push("The tree has no changes, and each commit is on a remote.");
@@ -1188,7 +1330,7 @@ export function freeSpace(roots: readonly string[], runner: WorktreeRunner): Rec
  *   `node_modules` folders too, because a program can run from it (for example a release of `headroom deploy`).
  * - `removable`: `removeWorktree`, which examines the tree again first.
  * - `broken`: `git worktree prune` in its main checkout.
- * - An orphan: no action at any time.
+ * - An orphan: no action. Only {@link cleanOrphans} changes an orphan.
  *
  * A run that is not a dry run changes at most `max` trees. It waits `pauseMs` between two trees that it changes. Before
  * each tree, it reads the available memory, and it stops when the memory is less than `minFreeMb`. A refusal or a tree
@@ -1206,6 +1348,7 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
     return links;
   };
   const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner: options.runner, platform: options.platform, linksOf };
+  const reads = sharedReads(options.runner, options.platform);
   const limited = !options.dryRun;
   const max = options.max ?? WORKTREE_BATCH_MAX;
   const minFreeMb = options.minFreeMb ?? WORKTREE_MIN_FREE_MB;
@@ -1285,12 +1428,256 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
       remaining += 1;
       continue;
     }
-    const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun });
+    const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads });
     if (result.refused === null && !options.dryRun) changed += 1;
     actions.push({ ...base, action: result.refused === null ? "remove" : "skip", ok: result.ok, detail: result.refused ?? result.steps.join(" ") });
   }
   const freeAfter = options.dryRun ? freeBefore : freeSpace(scan.roots, options.runner);
   return { dryRun: options.dryRun, actions, stopped, remaining, availableMb, freeBefore, freeAfter };
+}
+
+/** The time with no change after which `clean --orphans` deletes the build output of an orphan: 7 days. */
+export const ORPHAN_IDLE_MS: number = 7 * 24 * 3_600_000;
+
+/**
+ * The folder names of the build output and the dependencies of a tree. A tool makes them again. `clean --orphans` deletes
+ * only these folders of an orphan. It keeps each other file.
+ */
+export const BUILD_OUTPUTS: readonly string[] = ["node_modules", "dist", "build", "coverage", ".turbo", ".cache", ".vite", "out"];
+
+/** The most orphans that one run of `clean --orphans` changes: 20. */
+export const ORPHAN_BATCH_MAX = 20;
+
+/**
+ * This function gives the newest time of change of a folder: its own time and the times of its top entries. It does not go
+ * deeper, and it does not follow a link. Thus it reads a large folder fast.
+ */
+export function folderChangedAt(path: string, runner: WorktreeRunner): number | null {
+  let newest = runner.stat(path)?.mtimeMs ?? null;
+  for (const entry of runner.entries(path) ?? []) {
+    const stat = runner.stat(join(path, entry.name));
+    if (stat !== null && (newest === null || stat.mtimeMs > newest)) newest = stat.mtimeMs;
+  }
+  return newest;
+}
+
+/**
+ * This function finds the build output in a tree: each folder or link with a name of {@link BUILD_OUTPUTS}. The walk stops
+ * at each match and at `.git`. It does not go into a link. It also does not go into a folder with a `.git` entry under the
+ * top. That folder is a checkout of its own, for example a linked worktree in a folder of worktrees.
+ */
+export function findBuildOutputs(path: string, runner: WorktreeRunner, names: readonly string[] = BUILD_OUTPUTS): string[] {
+  const wanted = new Set(names);
+  const found: string[] = [];
+  const stack = [path];
+  while (stack.length > 0) {
+    const folder = stack.pop() as string;
+    for (const entry of runner.entries(folder) ?? []) {
+      if (entry.kind === "file" || entry.name === ".git") continue;
+      const child = join(folder, entry.name);
+      if (entry.kind === "dir" && runner.stat(join(child, ".git")) !== null) continue;
+      if (wanted.has(entry.name)) found.push(child);
+      else if (entry.kind === "dir") stack.push(child);
+    }
+  }
+  return found.sort();
+}
+
+/**
+ * This function tells if the command line of a running process names a path: the path itself or a path in it. On Windows,
+ * the compare ignores the case and the kind of slash.
+ */
+export function namedByProcess(path: string, commandLines: readonly string[], platform: NodeJS.Platform = process.platform): boolean {
+  const target = pathKey(path, platform);
+  return commandLines.some((line) => {
+    const text = platform === "win32" ? line.replace(/\\/g, "/").toLowerCase() : line;
+    for (let at = text.indexOf(target); at >= 0; at = text.indexOf(target, at + 1)) {
+      // Only a character of a longer folder name stops the match, so `D:/git/app-x` does not match `D:/git/app-xy` or
+      // `D:/git/app-x.old`. Each other character counts as the end of the path (`/`, a quote, a space, `;`, `,`, `=` and
+      // the rest), because a false match only skips an orphan.
+      const next = text[at + target.length];
+      if (next === undefined || !/[\p{L}\p{N}._~+-]/u.test(next)) return true;
+    }
+    return false;
+  });
+}
+
+/** The options of `clean --orphans`. */
+export interface OrphanCleanOptions {
+  readonly runner: WorktreeRunner;
+  /** True: the run changes nothing, and gives what it deletes. */
+  readonly dryRun: boolean;
+  /**
+   * The command lines of the running processes, or `null` when they cannot be read. The run skips an orphan that a command
+   * line names. With `null`, it skips each orphan.
+   */
+  readonly commandLines: readonly string[] | null;
+  readonly platform?: NodeJS.Platform | undefined;
+  /** The most orphans that the run changes. The default is 20. */
+  readonly max?: number | undefined;
+  /** The time with no change after which an orphan gets the cleanup. The default is 7 days. */
+  readonly idleMs?: number | undefined;
+  readonly now?: number | undefined;
+}
+
+/** The action of `clean --orphans` on one orphan. */
+export interface OrphanAction {
+  readonly path: string;
+  readonly repo: string;
+  /** `clean`: delete the build output. `skip`: no action, with the reason. */
+  readonly action: "clean" | "skip";
+  readonly ok: boolean;
+  readonly detail: string;
+  /** The folders and links that the run deleted. In a dry run, the folders and links that a real run deletes. */
+  readonly deleted: readonly string[];
+}
+
+/** The result of `clean --orphans`. */
+export interface OrphanCleanResult {
+  readonly dryRun: boolean;
+  readonly actions: readonly OrphanAction[];
+  /** `max` when the run stopped at its limit of orphans, else `null`. */
+  readonly stopped: "max" | null;
+  /** The orphans that the run did not examine because it stopped. */
+  readonly remaining: number;
+  readonly freeBefore: Readonly<Record<string, number>>;
+  readonly freeAfter: Readonly<Record<string, number>>;
+}
+
+/**
+ * This function gives the build output of a list that a delete can take. `node_modules` is not source at any time. The
+ * main checkout `main` must ignore each other folder (`git check-ignore`), by the same path in the orphan. Also, `main`
+ * must track no file in it (`git ls-files`). An orphan is a copy of a checkout, maybe of another branch. A folder
+ * that git does not ignore can hold source, for example a `build` folder that a branch tracks. When git fails, the folder
+ * stays.
+ */
+async function deletableOutputs(orphan: string, main: string, outputs: readonly string[], runner: WorktreeRunner): Promise<string[]> {
+  const prefix = pathKey(orphan, "linux").length + 1;
+  const deletable = outputs.filter((output) => baseName(output) === "node_modules");
+  const others = outputs.filter((output) => baseName(output) !== "node_modules");
+  for (let at = 0; at < others.length; at += 100) {
+    const part = others.slice(at, at + 100);
+    const relative = part.map((output) => pathKey(output, "linux").slice(prefix));
+    const listed = await runner.git(["-C", main, "ls-files", "--", ...relative]);
+    if (listed.code !== 0) continue;
+    const files = listed.stdout.replace(/\r/g, "").split("\n").filter((line) => line !== "");
+    // The end slash tells git that the path is a folder, so a pattern such as `dist/` matches a path that `main` does not have.
+    const checked = await runner.git(["-C", main, "check-ignore", "--", ...relative.map((folder) => `${folder}/`)]);
+    if (checked.code !== 0 && checked.code !== 1) continue;
+    const ignored = new Set(checked.stdout.replace(/\r/g, "").split("\n").map((line) => trimEndSlashes(line.trim())).filter((line) => line !== ""));
+    part.forEach((output, index) => {
+      const folder = relative[index] as string;
+      if (ignored.has(folder) && !files.some((file) => file.startsWith(`${folder}/`))) deletable.push(output);
+    });
+  }
+  return deletable.sort();
+}
+
+/**
+ * This function deletes the build output and the dependencies of the orphans of a scan (`headroom worktree clean
+ * --orphans`). An orphan is a folder that git does not know as a worktree. The source files of an orphan stay. The rules:
+ *
+ * - The run skips an orphan with a change in the last 7 days: the newest time of the folder and of its top entries.
+ * - The run skips an orphan that the command line of a running process names.
+ * - The run refuses by the rules of safety, and while a link of a checkout of the repository points into the orphan (H223).
+ * - The run skips an orphan that holds a worktree of the scan. It does not go into a folder with a `.git` entry.
+ * - The run deletes only the folders of {@link BUILD_OUTPUTS}. It keeps such a folder, except `node_modules`, when the
+ *   main checkout tracks files in it. It also keeps one that git in the main checkout does not ignore. It can be source.
+ * - The delete unlinks each link and junction first, and does not follow a link (H235). A `node_modules` that is a link
+ *   loses only the link: its target stays.
+ * - A run that is not a dry run changes at most `max` orphans.
+ */
+export async function cleanOrphans(scan: WorktreeScan, options: OrphanCleanOptions): Promise<OrphanCleanResult> {
+  const runner = options.runner;
+  const platform = options.platform ?? process.platform;
+  const now = options.now ?? Date.now();
+  const idleMs = options.idleMs ?? ORPHAN_IDLE_MS;
+  const max = options.max ?? ORPHAN_BATCH_MAX;
+  const linkCache = new Map<string, readonly ModuleLink[]>();
+  const linksOf = (checkout: string): readonly ModuleLink[] => {
+    const known = linkCache.get(pathKey(checkout, platform));
+    if (known !== undefined) return known;
+    const links = moduleLinks(checkout, runner);
+    linkCache.set(pathKey(checkout, platform), links);
+    return links;
+  };
+  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner, platform, linksOf };
+  const freeBefore = freeSpace(scan.roots, runner);
+  const actions: OrphanAction[] = [];
+  let changed = 0;
+  let stopped: "max" | null = null;
+  let remaining = 0;
+  for (const orphan of scan.orphans) {
+    const base = { path: orphan.path, repo: orphan.repo };
+    const skip = (detail: string): void => void actions.push({ ...base, action: "skip", ok: true, detail, deleted: [] });
+    if (stopped !== null) {
+      remaining += 1;
+      continue;
+    }
+    const unsafe = refusal(orphan.path, context);
+    if (unsafe !== null) {
+      skip(unsafe);
+      continue;
+    }
+    if (options.commandLines === null) {
+      skip("headroom cannot read the command lines of the processes, so it cannot tell if a process uses the folder.");
+      continue;
+    }
+    if (namedByProcess(orphan.path, options.commandLines, platform)) {
+      skip("the command line of a running process names the folder.");
+      continue;
+    }
+    const changedAt = folderChangedAt(orphan.path, runner);
+    if (changedAt === null || now - changedAt < idleMs) {
+      const days = changedAt === null ? null : Math.floor((now - changedAt) / 86_400_000);
+      skip(days === null ? "headroom cannot read its time of change." : `a change ${days} ${days === 1 ? "day" : "days"} ago, less than ${Math.round(idleMs / 86_400_000)} days.`);
+      continue;
+    }
+    // A folder of worktrees can look like an orphan. The trees in it are not part of the orphan, so the run does not touch it.
+    const held = scan.trees.find((tree) => isInside(orphan.path, tree.path, platform));
+    if (held !== undefined) {
+      skip(`it holds the worktree ${held.path}.`);
+      continue;
+    }
+    const found = findBuildOutputs(orphan.path, runner);
+    if (found.length === 0) continue;
+    const main = orphan.main;
+    const outputs = await deletableOutputs(orphan.path, main, found, runner);
+    if (outputs.length === 0) {
+      skip("the main checkout tracks each build folder of the orphan, or git does not ignore it, so it can be source.");
+      continue;
+    }
+    const inbound = inboundRefusal(orphan.path, orphan.path, context, main);
+    if (inbound !== null) {
+      skip(inbound);
+      continue;
+    }
+    if (options.dryRun) {
+      actions.push({ ...base, action: "clean", ok: true, detail: `delete ${outputs.length} build ${outputs.length === 1 ? "folder" : "folders"} (dry run)`, deleted: outputs });
+      continue;
+    }
+    if (changed >= max) {
+      stopped = "max";
+      remaining += 1;
+      continue;
+    }
+    changed += 1;
+    const deleted: string[] = [];
+    const failed: string[] = [];
+    for (const output of outputs) {
+      try {
+        runner.removeTree(output);
+      } catch (error) {
+        failed.push(`${output}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (runner.stat(output) === null) deleted.push(output);
+      else if (!failed.some((line) => line.startsWith(`${output}:`))) failed.push(`${output}: it is still there`);
+    }
+    const detail = `deleted ${deleted.length} build ${deleted.length === 1 ? "folder" : "folders"}${failed.length > 0 ? `. Failed: ${failed.join("; ")}` : ""}`;
+    actions.push({ ...base, action: "clean", ok: failed.length === 0, detail, deleted });
+  }
+  const freeAfter = options.dryRun ? freeBefore : freeSpace(scan.roots, runner);
+  return { dryRun: options.dryRun, actions, stopped, remaining, freeBefore, freeAfter };
 }
 
 /** The counts of one repository. */
