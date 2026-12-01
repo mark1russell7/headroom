@@ -120,6 +120,7 @@ import { checkJobTemp, sweepJobTemp } from "./temp.ts";
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
 import { heatOwners, ThermalTracker, type ThermalRead, type ThermalStatus } from "./thermal.ts";
 import { TraceBook, traceCovers, traceKindsText, withTrace, type StartTrace } from "./trace.ts";
+import { LeaseRoots, type LeaseRoot } from "./lease-roots.ts";
 import { diskSize } from "./units.ts";
 import type { LeaseUse } from "./lease-use.ts";
 import {
@@ -621,6 +622,10 @@ export class Engine {
   #traceError: string | null = null;
   /** The book of the trace: the live processes of the traced trees and the counts of each source. */
   #book = new TraceBook();
+  /** The root of each granted lease, by its process ID and its start. */
+  readonly #leaseRoots = new LeaseRoots();
+  /** The roots of the last read of the processes, by lease id. */
+  #leaseRootsNow: ReadonlyMap<string, LeaseRoot> = new Map();
   #load: SessionLoad = { processes: 0, userObjects: null, gdiObjects: null };
   #disks: readonly DiskSpace[] = [];
   /** The byte counters of the network adapters at the last read and at the read before it (H24). */
@@ -1001,10 +1006,12 @@ export class Engine {
       this.#owners = docker === null ? owners : splitOwners(owners, docker.shares);
       // H49: the split keeps the sum of the owners, so the VM of Docker counts one time.
       this.#unattributedMb = unattributedMb(this.#memory, this.#owners);
+      // The process and its start decide the root of a lease, not the process ID only: Windows gives an ID again.
+      this.#leaseRootsNow = this.#leaseRoots.observe(now, this.#processes, this.#broker.leases());
       this.#ownership = {
         ownerOf,
         kindOf: new Map([...owners, ...this.#owners].map((owner) => [owner.owner, owner.kind])),
-        leaseOf: leasesOf(this.#processes, this.#broker.leases()),
+        leaseOf: leasesOf(this.#processes, this.#broker.leases(), this.#leaseRootsNow),
       };
       // H23: the tracker keeps the processor time of each leased job and of each process tree.
       this.#groups = cpuGroups(this.#processes, this.#ownership);
@@ -2790,7 +2797,7 @@ export class Engine {
     }
     const trace = this.#trace;
     const leases = this.#broker.leases();
-    this.#book.add(trace.drain(), { leases, kindOf: this.#ownership.kindOf, processes: this.#processes });
+    this.#book.add(trace.drain(), { leases, kindOf: this.#ownership.kindOf, processes: this.#processes, roots: this.#leaseRootsNow });
     this.#book.cpu(now, trace.cpuMs());
     this.#book.prune(this.#processes, now);
     // A cover before the reader runs loses the names of the processes that end before it reads them (H193).
@@ -2798,7 +2805,7 @@ export class Engine {
     for (const cover of traceCovers(this.#book, { processes: this.#processes, owners: this.#ownership, leases, kinds: this.#traceKinds, self: process.pid, now })) {
       const key = trace.cover(cover.root.pid, { hold: this.#traceHold.includes(cover.root.kind) });
       if (key === null) this.#book.refuse(cover.root.pid, cover.startedAt);
-      else this.#book.root(key, cover.root, now);
+      else this.#book.root(key, cover.root, now, cover.startedAt);
     }
   }
 

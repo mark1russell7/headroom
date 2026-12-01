@@ -9,6 +9,7 @@ import type { Alert, AlertKind, AlertRules } from "./alerts.ts";
 import type { Lease } from "./broker.ts";
 import type { JobLimits } from "./jobs.ts";
 import { leaseMemoryMb, type LeaseContainers } from "./lease-containers.ts";
+import type { LeaseRoot } from "./lease-roots.ts";
 import { childrenOf, orphanName } from "./owners.ts";
 import { MB } from "./sampler.ts";
 import type { Amounts, BatteryRead, DiskSpace, NetRead, OwnerKind, PowerMeters, ProcessInfo, SessionLoad, SystemMemory, TcpTable } from "./types.ts";
@@ -2015,13 +2016,24 @@ export function rooms(
 /**
  * This function gives the lease of each process under a granted lease: the lease process and its descendants. A child
  * that started before its parent ID is not a descendant, because the ID is in use again (H29).
+ *
+ * With `roots` (`LeaseRoots.observe`), the process and its start decide the root, not the process ID only. A lease with no
+ * root in `roots` gets no process. A parent with a start then needs a child with a start at or after it. Thus a process
+ * with the ID of an ended root, and the children of that process, do not count for the lease.
  */
-export function leasesOf(processes: readonly ProcessInfo[], leases: readonly Lease[]): Map<number, string> {
+export function leasesOf(processes: readonly ProcessInfo[], leases: readonly Lease[], roots?: ReadonlyMap<string, LeaseRoot>): Map<number, string> {
+  const byPid = new Map(processes.map((info) => [info.pid, info]));
   const children = new Map<number, number[]>();
-  for (const [ppid, list] of childrenOf(processes)) children.set(ppid, list.map((info) => info.pid));
+  for (const [ppid, list] of childrenOf(processes)) {
+    const parent = byPid.get(ppid);
+    // childrenOf accepts a child with no start under a parent with a start. With roots, the rule is strict.
+    const kept = roots === undefined || parent?.startedAt === undefined ? list : list.filter((info) => info.startedAt !== undefined);
+    children.set(ppid, kept.map((info) => info.pid));
+  }
   const result = new Map<number, string>();
   for (const lease of leases) {
     if (lease.state !== "granted" || lease.pid === null) continue;
+    if (roots !== undefined && roots.get(lease.id)?.pid !== lease.pid) continue;
     const stack = [lease.pid];
     while (stack.length > 0) {
       const pid = stack.pop() as number;
