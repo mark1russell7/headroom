@@ -250,7 +250,8 @@ export function orphanLines(result: OrphanCleanResult, scan: WorktreeScan): stri
 /** This function gives the command lines of the running processes, or `null` when it cannot read them. */
 export async function systemCommandLines(): Promise<readonly string[] | null> {
   const rows = await listProcesses();
-  return rows === null ? null : rows.map((row) => row.command);
+  // An empty list is a failed read too: this process runs, so a true list has at least one row.
+  return rows === null || rows.length === 0 ? null : rows.map((row) => row.command);
 }
 
 /** This function counts the actions of a kind that are ok. */
