@@ -12,6 +12,11 @@ export function headroomHome(): string {
   return process.env["HEADROOM_HOME"] ?? join(homedir(), ".headroom");
 }
 
+/** The settings file of the export of the spans: `otel.env` in the folder of headroom. A missing file changes nothing. */
+export function otelEnvPath(): string {
+  return join(headroomHome(), "otel.env");
+}
+
 /** The SQLite file. */
 export function databasePath(): string {
   return join(headroomHome(), "headroom.db");

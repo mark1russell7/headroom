@@ -1,4 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { SpanKind, trace } from "@opentelemetry/api";
@@ -9,7 +12,7 @@ import { connectTo } from "./client.ts";
 import { DEFAULT_PORT, daemonPolicy, daemonRegistry, withFaces } from "./daemon.ts";
 import { HOOK_CLIENT, HOOK_HEADER, HOOK_PATH, hookFace } from "./hook-face.ts";
 import { diskProcedures } from "./procedures.ts";
-import { daemonVersion, SERVICE_NAME, startTelemetry, traceWords, withTraceIds } from "./telemetry.ts";
+import { daemonVersion, exportProcessors, SERVICE_NAME, startTelemetry, traceWords, withTraceIds } from "./telemetry.ts";
 
 /** The trace of the caller, in the `traceparent` header of a call of the hook. */
 const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -115,5 +118,70 @@ describe("the traces of the daemon", () => {
 
   it("gives the version of the daemon package", () => {
     expect(daemonVersion()).toMatch(/^[0-9]+\.[0-9]+\.[0-9]+/);
+  });
+});
+
+/** The variables that the settings file of a test sets in `process.env`. The test removes them after it. */
+const EXPORT_VARIABLES = ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_TRACES_EXPORTER"] as const;
+
+describe("the export of the spans", () => {
+  it("gives no processor with no settings file", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "headroom-otel-"));
+    stops.push(async () => rmSync(folder, { recursive: true, force: true }));
+    expect(await exportProcessors(join(folder, "otel.env"), {})).toEqual({ spanProcessors: [], endpoint: undefined });
+  });
+
+  it("gives no processor and the cause when the settings file is bad", async () => {
+    // A folder at the path of the settings file: the read fails with a cause other than a missing file.
+    const folder = mkdtempSync(join(tmpdir(), "headroom-otel-"));
+    stops.push(async () => rmSync(folder, { recursive: true, force: true }));
+    const env: NodeJS.ProcessEnv = {};
+    const exporting = await exportProcessors(folder, env);
+    expect(exporting.spanProcessors).toEqual([]);
+    expect(exporting.endpoint).toBeUndefined();
+    expect(exporting.problem).toMatch(/EISDIR|illegal operation on a directory/);
+    expect(env).toEqual({});
+  });
+
+  it("sends the spans to the endpoint of the settings file, as OTLP JSON with the resource of the daemon", async () => {
+    for (const name of EXPORT_VARIABLES) expect(process.env[name], `the environment of the test has ${name}`).toBeUndefined();
+    const posts: { path: string; type: string; body: string }[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        posts.push({ path: req.url ?? "", type: req.headers["content-type"] ?? "", body: Buffer.concat(chunks).toString("utf8") });
+        res.setHeader("content-type", "application/json");
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    stops.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const folder = mkdtempSync(join(tmpdir(), "headroom-otel-"));
+    stops.push(async () => {
+      for (const name of EXPORT_VARIABLES) delete process.env[name];
+      rmSync(folder, { recursive: true, force: true });
+    });
+    const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const settings = join(folder, "otel.env");
+    writeFileSync(settings, `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/json\nHEADROOM_OTHER=1\n`);
+
+    // The exporters read their endpoint from `process.env`, so the daemon gives `process.env`.
+    const exporting = await exportProcessors(settings);
+    expect(exporting.endpoint).toBe(endpoint);
+    expect(process.env["HEADROOM_OTHER"]).toBeUndefined();
+    const context = startTelemetry({ version: "0.0.0-test", spanProcessors: exporting.spanProcessors, env: {} });
+    trace.getTracer(SERVICE_NAME).startSpan("export probe").end();
+    await context.shutdown();
+
+    const traces = posts.filter((post) => post.path === "/v1/traces");
+    expect(traces).toHaveLength(1);
+    expect(traces[0]?.type).toContain("application/json");
+    const body = JSON.parse(traces[0]?.body ?? "{}") as {
+      resourceSpans: { resource: { attributes: { key: string; value: { stringValue?: string } }[] }; scopeSpans: { spans: { name: string }[] }[] }[];
+    };
+    const [resourceSpans] = body.resourceSpans;
+    expect(resourceSpans?.resource.attributes.find((attribute) => attribute.key === "service.name")?.value.stringValue).toBe(SERVICE_NAME);
+    expect(resourceSpans?.scopeSpans.flatMap((scope) => scope.spans.map((span) => span.name))).toEqual(["export probe"]);
   });
 });
