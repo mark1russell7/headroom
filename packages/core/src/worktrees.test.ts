@@ -31,6 +31,7 @@ import {
   repoCheckouts,
   samePath,
   scanWorktrees,
+  sharedReads,
   summarize,
   unpushedByHead,
   worktreeRulesSource,
@@ -106,7 +107,9 @@ class Fake implements WorktreeRunner {
     this.trees.set(key(main), [{ path: main, branch: "main" }, ...trees]);
     for (const tree of trees) {
       const id = tree.path.split("/").pop() as string;
-      this.add(`${main}/.git/worktrees/${id}/HEAD`).add(`${main}/.git/worktrees/${id}/index`);
+      // The HEAD file names the branch, and the branch names the commit of the porcelain. A detached tree names the commit.
+      this.add(`${main}/.git/worktrees/${id}/HEAD`, "file", OLD, tree.branch === undefined ? `${headOf(tree.path)}\n` : `ref: refs/heads/${tree.branch}\n`).add(`${main}/.git/worktrees/${id}/index`);
+      if (tree.branch !== undefined) this.add(`${main}/.git/refs/heads/${tree.branch}`, "file", OLD, `${headOf(tree.path)}\n`);
       this.add(`${main}/.git/worktrees/${id}/gitdir`, "file", OLD, `${tree.path}/.git\n`).add(`${main}/.git/worktrees/${id}/commondir`, "file", OLD, "../..\n");
       if (tree.prunable !== true) this.add(`${tree.path}/.git`, "file", OLD, `gitdir: ${main}/.git/worktrees/${id}\n`).add(`${tree.path}/src/a.ts`);
     }
@@ -201,7 +204,8 @@ class Fake implements WorktreeRunner {
     }
     if (command === "rev-list") return ok(`${this.unpushed.get(at) ?? 0}\n`);
     if (command === "check-ignore") {
-      const paths = rest.slice(1).filter((path) => path.split("/").pop() === "node_modules");
+      // The fake .gitignore: node_modules, dist and coverage. git gives each ignored path as the call gave it.
+      const paths = rest.slice(1).filter((path) => ["node_modules", "dist", "coverage"].includes(trimEndSlashes(path).split("/").pop() ?? ""));
       return paths.length === 0 ? { code: 1, stdout: "", stderr: "" } : ok(`${paths.join("\n")}\n`);
     }
     if (command === "worktree" && rest[0] === "prune") {
@@ -974,6 +978,19 @@ describe("the git starts of a scan and a cleanup (h242)", () => {
     expect(scan.trees.find((tree) => tree.path.endsWith("a0"))?.reasons).toEqual(["1 commit that is not on a remote"]);
   });
 
+  it("counts a tree with its own rev-list when its HEAD moved after the shared read", async () => {
+    const fake = make(2, 0);
+    const reads = sharedReads(fake, "linux");
+    const main = `${ROOT}/app`;
+    expect(await reads.unpushed(main, `${ROOT}/app-wt/r0`)).toBe(0);
+    expect(fake.gitCalls.filter((call) => call.includes("--count"))).toHaveLength(0);
+    // A new commit on the branch of r1 after the read: the shared count is old, so the tree gets its own count.
+    fake.add(`${main}/.git/refs/heads/r1`, "file", OLD, "cnew\n");
+    fake.unpushed.set(`${ROOT}/app-wt/r1`, 1);
+    expect(await reads.unpushed(main, `${ROOT}/app-wt/r1`)).toBe(1);
+    expect(fake.gitCalls.filter((call) => call.includes("--count"))).toHaveLength(1);
+  });
+
   it("falls back to one rev-list for each tree when the rev-list of the main checkout fails", async () => {
     const fake = make(2, 0);
     const git = fake.git.bind(fake);
@@ -1074,6 +1091,29 @@ describe("cleanOrphans", () => {
     expect(fake.exists(`${ROOT}/app-old/coverage`)).toBe(true);
   });
 
+  it("keeps a build folder that git in the main checkout does not ignore, because a branch can track it", async () => {
+    const fake = make();
+    fake.add(`${ROOT}/app-old/out/page.html`, "file", OLD);
+    const result = await run(fake);
+    expect(result.actions[0]?.deleted.map(key)).toEqual([`${ROOT}/app-old/coverage`, `${ROOT}/app-old/node_modules`, `${ROOT}/app-old/packages/one/dist`]);
+    expect(fake.exists(`${ROOT}/app-old/out/page.html`)).toBe(true);
+  });
+
+  it("does not touch a folder of worktrees that looks like an orphan, or a checkout in an orphan", async () => {
+    const fake = new Fake().repo("app", [{ path: `${ROOT}/app-wt2/live`, branch: "live" }]);
+    fake.add(`${ROOT}/app-wt2/live/node_modules/x/index.js`, "file", OLD).add(`${ROOT}/app-wt2/live/dist/a.js`, "file", OLD);
+    fake.add(`${ROOT}/app-wt2/notes.md`, "file", OLD).add(`${ROOT}/app-wt2`, "dir", OLD);
+    const scan = await scanOf(fake);
+    expect(scan.orphans.map((orphan) => key(orphan.path))).toEqual([`${ROOT}/app-wt2`]);
+    const result = await cleanOrphans(scan, { runner: fake, dryRun: false, commandLines: [], platform: "linux", now: LATER });
+    expect(result.actions[0]).toMatchObject({ action: "skip", detail: `it holds the worktree ${ROOT}/app-wt2/live.` });
+    expect(fake.removed).toEqual([]);
+    // The walk does not go into a folder with a .git entry, also when git does not list it.
+    const other = new Fake();
+    other.add(`${ROOT}/t/sub/.git`, "file", OLD, "gitdir: /elsewhere\n").add(`${ROOT}/t/sub/node_modules/x.js`).add(`${ROOT}/t/build/.git`, "dir").add(`${ROOT}/t/node_modules/y.js`);
+    expect(findBuildOutputs(`${ROOT}/t`, other).map(key)).toEqual([`${ROOT}/t/node_modules`]);
+  });
+
   it("finds a node_modules link as build output, and does not go into it", () => {
     const fake = new Fake();
     fake.link(`${ROOT}/t/node_modules`, "/elsewhere/store");
@@ -1086,6 +1126,10 @@ describe("cleanOrphans", () => {
     expect(namedByProcess("D:\\git\\app-old", ['"C:\\node.exe" d:/GIT/app-old/x.js'], "win32")).toBe(true);
     expect(namedByProcess("D:\\git\\app-old", ["node D:\\git\\app-old"], "win32")).toBe(true);
     expect(namedByProcess("D:\\git\\app-old", ["node D:\\git\\app-older\\x.js"], "win32")).toBe(false);
+    expect(namedByProcess("D:\\git\\app-old", ["node D:\\git\\app-old.bak\\x.js"], "win32")).toBe(false);
+    // Each character that is not part of a folder name ends the path.
+    expect(namedByProcess("D:\\git\\app-old", ["tool --dirs=D:\\git\\app-old;D:\\git\\b"], "win32")).toBe(true);
+    expect(namedByProcess("/r/git/app-old", ["tool --dirs=/r/git/app-old,/r/git/b"], "linux")).toBe(true);
   });
 });
 
@@ -1264,6 +1308,8 @@ describe.skipIf(!hasGit)("a real git repository", () => {
     const { root, app } = repoWithTree("orphans");
     mkdirSync(join(app, "build"));
     writeFileSync(join(app, "build", "tool.js"), "");
+    // The main checkout ignores dist, so dist is build output. It tracks build, so build is source.
+    writeFileSync(join(app, ".gitignore"), "node_modules\ndist/\n");
     git(app, "add", ".");
     git(app, "commit", "-q", "-m", "build tool");
     const files = guardFolder(join(base, "orphans", "guard"));

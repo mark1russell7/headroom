@@ -933,6 +933,30 @@ export interface WorktreeReads {
 }
 
 /**
+ * This function gives the commit of the HEAD of a linked tree from its files, with no git command, or `null` when it cannot
+ * read it. It reads the `.git` file of the tree, the `HEAD` file of its git folder, and the branch in `refs/heads` or in
+ * `packed-refs` of the common git folder.
+ */
+function headOfTree(path: string, runner: WorktreeRunner): string | null {
+  const resolveFrom = (folder: string, target: string): string => (isAbsolute(target) || /^[a-z]:[\\/]/i.test(target) ? target : join(folder, target));
+  const pointer = runner.readText(join(path, ".git"))?.trim() ?? "";
+  if (!pointer.startsWith("gitdir:")) return null;
+  const gitDir = resolveFrom(path, pointer.slice("gitdir:".length).trim());
+  const head = runner.readText(join(gitDir, "HEAD"))?.trim() ?? "";
+  if (!head.startsWith("ref:")) return head === "" ? null : head;
+  const ref = head.slice("ref:".length).trim();
+  const common = runner.readText(join(gitDir, "commondir"))?.trim();
+  const commonDir = common === undefined || common === "" ? gitDir : resolveFrom(gitDir, common);
+  const loose = runner.readText(join(commonDir, ...ref.split("/")))?.trim();
+  if (loose !== undefined && loose !== "") return loose;
+  for (const line of (runner.readText(join(commonDir, "packed-refs")) ?? "").replace(/\r/g, "").split("\n")) {
+    const [commit, name] = line.split(" ");
+    if (name === ref && commit !== undefined) return commit;
+  }
+  return null;
+}
+
+/**
  * This function gives the git reads of one run of the cleanup (h242). It reads `git worktree list` one time for each main
  * checkout. It counts the commits on no remote of all the trees of a main checkout with one `git rev-list`.
  *
@@ -956,8 +980,11 @@ export function sharedReads(runner: WorktreeRunner, platform: NodeJS.Platform = 
     list,
     unpushed: async (main, path) => {
       const entries = await list(main);
-      const head = entries?.find((entry) => samePath(entry.path, path, platform))?.head ?? null;
-      if (entries === null || head === null) return unpushedOf(path, runner);
+      const entry = entries?.find((each) => samePath(each.path, path, platform));
+      const head = entry?.head ?? null;
+      if (entries === null || entry === undefined || head === null) return unpushedOf(path, runner);
+      // The list can be minutes old. When the tree has a new commit since, the count of its own rev-list decides.
+      if (headOfTree(path, runner) !== head) return unpushedOf(path, runner);
       const key = pathKey(main, platform);
       let count = counts.get(key);
       if (count === undefined) {
@@ -1436,7 +1463,8 @@ export function folderChangedAt(path: string, runner: WorktreeRunner): number | 
 
 /**
  * This function finds the build output in a tree: each folder or link with a name of {@link BUILD_OUTPUTS}. The walk stops
- * at each match and at `.git`. It does not go into a link.
+ * at each match and at `.git`. It does not go into a link. It does not go into a folder with a `.git` entry under the top:
+ * that folder is a checkout of its own, for example a linked worktree in a folder of worktrees, so it is not part of the tree.
  */
 export function findBuildOutputs(path: string, runner: WorktreeRunner, names: readonly string[] = BUILD_OUTPUTS): string[] {
   const wanted = new Set(names);
@@ -1447,6 +1475,7 @@ export function findBuildOutputs(path: string, runner: WorktreeRunner, names: re
     for (const entry of runner.entries(folder) ?? []) {
       if (entry.kind === "file" || entry.name === ".git") continue;
       const child = join(folder, entry.name);
+      if (entry.kind === "dir" && runner.stat(join(child, ".git")) !== null) continue;
       if (wanted.has(entry.name)) found.push(child);
       else if (entry.kind === "dir") stack.push(child);
     }
@@ -1463,9 +1492,11 @@ export function namedByProcess(path: string, commandLines: readonly string[], pl
   return commandLines.some((line) => {
     const text = platform === "win32" ? line.replace(/\\/g, "/").toLowerCase() : line;
     for (let at = text.indexOf(target); at >= 0; at = text.indexOf(target, at + 1)) {
-      // The next character ends the path or starts a part of it, so `D:/git/app-x` does not match `D:/git/app-xy`.
+      // Only a character of a longer folder name stops the match, so `D:/git/app-x` does not match `D:/git/app-xy` or
+      // `D:/git/app-x.old`. Each other character counts as the end of the path (`/`, a quote, a space, `;`, `,`, `=` and
+      // the rest), because a false match only skips an orphan.
       const next = text[at + target.length];
-      if (next === undefined || next === "/" || next === '"' || next === "'" || next === " " || next === "\t") return true;
+      if (next === undefined || !/[\p{L}\p{N}._~+-]/u.test(next)) return true;
     }
     return false;
   });
@@ -1514,21 +1545,32 @@ export interface OrphanCleanResult {
 }
 
 /**
- * This function gives the build output of a list that the main checkout `main` tracks with git, by the same path in the
- * orphan. An orphan is a copy of a checkout, so a tracked `build` folder of the main checkout is source in the orphan
- * too. `node_modules` is not source at any time. It gives `null` when git failed.
+ * This function gives the build output of a list that a delete can take. `node_modules` is not source at any time. Each
+ * other folder must be ignored by the main checkout `main` (`git check-ignore`) and have no file that `main` tracks
+ * (`git ls-files`), by the same path in the orphan. An orphan is a copy of a checkout, maybe of another branch. A folder
+ * that git does not ignore can hold source, for example a `build` folder that a branch tracks. When git fails, the folder
+ * stays.
  */
-async function trackedOutputs(orphan: string, main: string, outputs: readonly string[], runner: WorktreeRunner, platform: NodeJS.Platform): Promise<Set<string> | null> {
-  const relative = outputs.filter((output) => baseName(output) !== "node_modules").map((output) => pathKey(output, "linux").slice(pathKey(orphan, "linux").length + 1));
-  const tracked = new Set<string>();
-  for (let at = 0; at < relative.length; at += 100) {
-    const part = relative.slice(at, at + 100);
-    const result = await runner.git(["-C", main, "ls-files", "--", ...part]);
-    if (result.code !== 0) return null;
-    const files = result.stdout.replace(/\r/g, "").split("\n").filter((line) => line !== "");
-    for (const folder of part) if (files.some((file) => file.startsWith(`${folder}/`))) tracked.add(pathKey(join(orphan, folder), platform));
+async function deletableOutputs(orphan: string, main: string, outputs: readonly string[], runner: WorktreeRunner): Promise<string[]> {
+  const prefix = pathKey(orphan, "linux").length + 1;
+  const deletable = outputs.filter((output) => baseName(output) === "node_modules");
+  const others = outputs.filter((output) => baseName(output) !== "node_modules");
+  for (let at = 0; at < others.length; at += 100) {
+    const part = others.slice(at, at + 100);
+    const relative = part.map((output) => pathKey(output, "linux").slice(prefix));
+    const listed = await runner.git(["-C", main, "ls-files", "--", ...relative]);
+    if (listed.code !== 0) continue;
+    const files = listed.stdout.replace(/\r/g, "").split("\n").filter((line) => line !== "");
+    // The end slash tells git that the path is a folder, so a pattern such as `dist/` matches a path that `main` does not have.
+    const checked = await runner.git(["-C", main, "check-ignore", "--", ...relative.map((folder) => `${folder}/`)]);
+    if (checked.code !== 0 && checked.code !== 1) continue;
+    const ignored = new Set(checked.stdout.replace(/\r/g, "").split("\n").map((line) => trimEndSlashes(line.trim())).filter((line) => line !== ""));
+    part.forEach((output, index) => {
+      const folder = relative[index] as string;
+      if (ignored.has(folder) && !files.some((file) => file.startsWith(`${folder}/`))) deletable.push(output);
+    });
   }
-  return tracked;
+  return deletable.sort();
 }
 
 /**
@@ -1538,8 +1580,9 @@ async function trackedOutputs(orphan: string, main: string, outputs: readonly st
  * - The run skips an orphan with a change in the last 7 days: the newest time of the folder and of its top entries.
  * - The run skips an orphan that the command line of a running process names.
  * - The run refuses by the rules of safety, and while a link of a checkout of the repository points into the orphan (H223).
- * - The run deletes only the folders of {@link BUILD_OUTPUTS}. It keeps such a folder when the main checkout tracks files
- *   in it with git: then the folder is source.
+ * - The run skips an orphan that holds a worktree of the scan. It does not go into a folder with a `.git` entry.
+ * - The run deletes only the folders of {@link BUILD_OUTPUTS}. It keeps such a folder, except `node_modules`, when the
+ *   main checkout tracks files in it, or when git in the main checkout does not ignore it: then the folder can be source.
  * - The delete unlinks each link and junction first, and does not follow a link (H235). A `node_modules` that is a link
  *   loses only the link: its target stays.
  * - A run that is not a dry run changes at most `max` orphans.
@@ -1590,17 +1633,18 @@ export async function cleanOrphans(scan: WorktreeScan, options: OrphanCleanOptio
       skip(days === null ? "headroom cannot read its time of change." : `a change ${days} ${days === 1 ? "day" : "days"} ago, less than ${Math.round(idleMs / 86_400_000)} days.`);
       continue;
     }
+    // A folder of worktrees can look like an orphan. The trees in it are not part of the orphan, so the run does not touch it.
+    const held = scan.trees.find((tree) => isInside(orphan.path, tree.path, platform));
+    if (held !== undefined) {
+      skip(`it holds the worktree ${held.path}.`);
+      continue;
+    }
     const found = findBuildOutputs(orphan.path, runner);
     if (found.length === 0) continue;
     const main = orphan.main;
-    const tracked = await trackedOutputs(orphan.path, main, found, runner, platform);
-    if (tracked === null && found.some((output) => baseName(output) !== "node_modules")) {
-      // Without the answer of git, only `node_modules` is surely not source.
-      found.splice(0, found.length, ...found.filter((output) => baseName(output) === "node_modules"));
-    }
-    const outputs = found.filter((output) => !(tracked?.has(pathKey(output, platform)) ?? false));
+    const outputs = await deletableOutputs(orphan.path, main, found, runner);
     if (outputs.length === 0) {
-      skip("git tracks each build folder of the orphan in the main checkout, so they are source.");
+      skip("the main checkout tracks each build folder of the orphan, or git does not ignore it, so it can be source.");
       continue;
     }
     const inbound = inboundRefusal(orphan.path, orphan.path, context, main);
