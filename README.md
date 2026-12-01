@@ -486,6 +486,7 @@ headroom worktree list                     # the state of each worktree, with co
 headroom worktree list --sizes             # also the size of node_modules
 headroom worktree clean --dry-run          # the plan of the cleanup, also in ~/.headroom/worktree-plan.json
 headroom worktree clean                    # one batch: at most 20 trees
+headroom worktree clean --orphans --dry-run  # the build output of the idle orphans that the cleanup deletes
 headroom worktree remove <path>            # remove one tree after its merge
 ```
 
@@ -501,10 +502,10 @@ Each linked worktree has one state:
 | `removable` | Idle, no changes, and each commit is on a remote. A removal loses nothing. | It deletes each `node_modules` folder, then starts `git worktree remove`. |
 | `keep` | Idle, with changes or commits that are not on a remote, or locked. | It deletes only the `node_modules` folders. The owner decides about the rest. |
 | `broken` | git marks it prunable, or its folder does not exist. | `git worktree prune` in its main checkout. |
-| `orphan` | A folder `<repo>-*` next to a main checkout, or in a `<repo>-*wt` folder, with files, that git does not list. | Nothing. Only its owner decides. |
+| `orphan` | A folder `<repo>-*` next to a main checkout, or in a `<repo>-*wt` folder, with files, that git does not list. | Nothing. `clean --orphans` deletes only its build output (see below). |
 
 - The changes come from `git status --porcelain --untracked-files=normal`. The ignored files, for example `node_modules`, do not count.
-- The commits that are not on a remote come from `git rev-list --count HEAD --not --remotes`.
+- The commits that are not on a remote come from one `git rev-list --parents <the HEAD of each tree> --not --remotes` for each main checkout (H242). The scan starts `git status` only in an idle tree.
 - When git cannot give a fact, the tree is `keep`.
 - The removal keeps the local branch.
 
@@ -521,7 +522,16 @@ The rules of safety, with a test for each:
 - No step removes a main checkout, or a folder that holds one.
 - No step acts on a path outside the roots.
 - No step uses `--force` with `git worktree remove`.
-- No step deletes an orphan. `list` and `clean` show its size and the time of its last change.
+- No step deletes an orphan or a source file of an orphan. `list` and `clean` show its size and the time of its last change.
+
+`headroom worktree clean --orphans` deletes only the build output and the dependencies of each orphan: `node_modules`, `dist`, `build`, `coverage`, `.turbo`, `.cache`, `.vite` and `out`. A tool makes them again.
+
+- It skips an orphan with a change in the last 7 days: the newest time of the folder and of its top entries. `--idle` sets a different time.
+- It skips an orphan that the command line of a running process names. When it cannot read the command lines, it skips each orphan.
+- It keeps a build folder when the main checkout tracks files in it with git. Then the folder is source.
+- It unlinks each link and junction first, and does not follow a link. A `node_modules` link loses only the link.
+- It refuses while a link of a checkout of the repository points into the orphan (H223).
+- One run changes at most `--max` orphans (20). `--dry-run` changes nothing.
 
 `headroom worktree remove <path>` is the command for a session after its merge. Use it in place of `rm -rf` or `git worktree remove --force`.
 

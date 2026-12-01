@@ -85,8 +85,8 @@ function cpuMs(): number {
 }
 
 /**
- * This function gives the start of the process with the ID of the parent of a new process, and its command line when
- * `log` is true. The book compares that start with the start of its known process with the ID (`TraceBook.add`). The
+ * This function gives the start of the process with the ID of the parent of a new process. When `log` is true, it also
+ * gives its command line. The book compares that start with the start of its known process with the ID (`TraceBook.add`). The
  * command line is `null` when the parent is gone or is not older.
  */
 function parentFacts(ppid: number | null, created: bigint | null, log: boolean): { readonly created: bigint | null; readonly command: string | null } {

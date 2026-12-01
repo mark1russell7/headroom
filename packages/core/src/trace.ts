@@ -245,7 +245,7 @@ export interface TraceContext {
   readonly processes: readonly ProcessInfo[];
   /**
    * The roots of the granted leases (`LeaseRoots.observe`), by lease id. With them, only a lease with a root decides the
-   * owner of a start, and the start of its root must be the start of the parent. Without them, the process ID decides.
+   * owner of a start. The start of its root must be the start of the parent. Without them, the process ID decides.
    */
   readonly roots?: ReadonlyMap<string, LeaseRoot> | undefined;
 }

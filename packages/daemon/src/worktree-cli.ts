@@ -6,6 +6,8 @@
  *   One run changes at most 20 trees, waits 5 seconds between two trees, and stops when less than 2 GB of memory is available.
  *   A dry run writes the plan to `~/.headroom/worktree-plan.json`, with the key of its rules.
  * - `--git-gap <time>` sets the least time between the starts of two git commands of the scan. The daemon gives 500 ms.
+ * - `headroom worktree clean --orphans` deletes only the build output and the dependencies of each orphan with no change
+ *   in 7 days. It keeps each source file. It skips an orphan that the command line of a running process names.
  * - `headroom worktree remove <path>` removes one tree when its work is on a remote. A session starts it after its merge.
  *
  * The command runs in its own process. The daemon starts the dry run first. It starts the real cleanup only when the setting
@@ -18,6 +20,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { canonicalHash } from "@mark1russell7/rigor-generators";
 import {
+  cleanOrphans,
   cleanWorktrees,
   createSampler,
   diskSize,
@@ -26,6 +29,7 @@ import {
   freeSpace,
   isInside,
   nodeRunner,
+  ORPHAN_IDLE_MS,
   pathKey,
   recordedMain,
   removeWorktree,
@@ -42,17 +46,19 @@ import {
   type CleanResult,
   type CleanStop,
   type Orphan,
+  type OrphanCleanResult,
   type WorktreeRunner,
   type WorktreeScan,
   type WorktreeSummary,
 } from "@headroom/core";
+import { listProcesses } from "./disk-clean.ts";
 import { gitRootOf } from "./disk-report.ts";
 import { walk } from "./disk-walk.ts";
 import { parseMemory, parseTime } from "./parse.ts";
 import { headroomHome, worktreeLogPath, worktreePlanPath, worktreeRemovalsPath, worktreeSummaryPath } from "./paths.ts";
 
 export const WORKTREE_USAGE =
-  "headroom worktree list [--root <folder>]... [--idle 24h] [--git-gap 0ms] [--sizes] [--json] | clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--git-gap 0ms] [--root <folder>]... [--json] | remove <path> [--root <folder>]...";
+  "headroom worktree list [--root <folder>]... [--idle 24h] [--git-gap 0ms] [--sizes] [--json] | clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--git-gap 0ms] [--root <folder>]... [--json] | clean --orphans [--dry-run] [--max 20] [--idle 7d] [--root <folder>]... [--json] | remove <path> [--root <folder>]...";
 
 /** The outputs of the command. The tests replace them. */
 export interface WorktreeOutput {
@@ -223,6 +229,30 @@ export function cleanLines(result: CleanResult, scan: WorktreeScan): string[] {
   return lines;
 }
 
+/** This function gives the lines of `headroom worktree clean --orphans`. */
+export function orphanLines(result: OrphanCleanResult, scan: WorktreeScan): string[] {
+  const cleaned = result.actions.filter((action) => action.action === "clean" && action.ok);
+  const folders = cleaned.reduce((sum, action) => sum + action.deleted.length, 0);
+  const lines = [
+    result.dryRun
+      ? `A dry run. The cleanup deletes ${folders} build folders in ${cleaned.length} of ${scan.orphans.length} orphans. It keeps each source file.`
+      : `Deleted ${folders} build folders in ${cleaned.length} of ${scan.orphans.length} orphans. Each source file stays.`,
+  ];
+  for (const action of result.actions) {
+    if (action.action === "clean" && action.ok) lines.push(`  ${result.dryRun ? "would clean" : "cleaned"}: ${action.path}: ${action.deleted.map((path) => path.slice(action.path.length + 1)).join(", ")}`);
+    else lines.push(`  ${action.ok ? "skipped" : "failed"}: ${action.path}: ${action.detail}`);
+  }
+  if (result.stopped === "max") lines.push(`The run stopped at its limit of orphans. ${result.remaining} orphans are for the next run.`);
+  lines.push(`Free space: ${freedLine(result)}`);
+  return lines;
+}
+
+/** This function gives the command lines of the running processes, or `null` when it cannot read them. */
+export async function systemCommandLines(): Promise<readonly string[] | null> {
+  const rows = await listProcesses();
+  return rows === null ? null : rows.map((row) => row.command);
+}
+
 /** This function counts the actions of a kind that are ok. */
 function okCount(result: CleanResult, action: CleanAction["action"]): number {
   return result.actions.filter((each) => each.action === action && each.ok).length;
@@ -349,12 +379,52 @@ function batchArgs(values: { max?: string | undefined; "min-free-mem"?: string |
   }
 }
 
+/** This function gives the output of `headroom worktree clean --orphans`, and its exit code. */
+async function orphansCommand(
+  values: { root?: string[] | undefined; idle?: string | undefined; "git-gap"?: string | undefined; max?: string | undefined; "dry-run"?: boolean | undefined; json?: boolean | undefined },
+  runner: WorktreeRunner,
+  output: WorktreeOutput,
+  commandLines: () => Promise<readonly string[] | null>,
+): Promise<number> {
+  // --idle is the idle time of an orphan here. The scan keeps the idle time of a worktree.
+  const args = scanArgs({ ...values, idle: undefined });
+  const limits = batchArgs({ max: values.max });
+  let idleMs = ORPHAN_IDLE_MS;
+  try {
+    if (values.idle !== undefined) idleMs = parseTime(values.idle);
+  } catch (error) {
+    return (output.err(`headroom worktree clean --orphans: ${error instanceof Error ? error.message : String(error)}`), 2);
+  }
+  if (typeof args === "string" || typeof limits === "string") return (output.err(`headroom worktree clean --orphans: ${typeof args === "string" ? args : limits}`), 2);
+  const dryRun = values["dry-run"] === true;
+  const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs });
+  const result = await cleanOrphans(scan, { runner, dryRun, commandLines: await commandLines(), max: limits.max, idleMs });
+  if (!dryRun) {
+    try {
+      const at = new Date().toISOString();
+      appendFileSync(worktreeLogPath(), result.actions.map((action) => `${at} orphan-${action.action} ${action.ok ? "ok" : "failed"} ${action.path} ${action.detail}\n`).join(""));
+    } catch {
+      // The log is for the reader. The cleanup is done.
+    }
+  }
+  if (values.json === true) output.out(JSON.stringify(result, null, 2));
+  else for (const line of orphanLines(result, scan)) output.out(line);
+  return result.actions.some((action) => !action.ok) ? 1 : 0;
+}
+
 /** This function gives the output of `headroom worktree clean`, and its exit code. */
-async function cleanCommand(argv: readonly string[], runner: WorktreeRunner, output: WorktreeOutput, memory: () => Promise<() => number | null>): Promise<number> {
+async function cleanCommand(
+  argv: readonly string[],
+  runner: WorktreeRunner,
+  output: WorktreeOutput,
+  memory: () => Promise<() => number | null>,
+  commandLines: () => Promise<readonly string[] | null>,
+): Promise<number> {
   const { values } = parseArgs({
     args: [...argv],
-    options: { ...SCAN_OPTIONS, "dry-run": { type: "boolean" }, max: { type: "string" }, "min-free-mem": { type: "string" }, pause: { type: "string" } },
+    options: { ...SCAN_OPTIONS, "dry-run": { type: "boolean" }, orphans: { type: "boolean" }, max: { type: "string" }, "min-free-mem": { type: "string" }, pause: { type: "string" } },
   });
+  if (values.orphans === true) return orphansCommand(values, runner, output, commandLines);
   const args = scanArgs(values);
   const limits = batchArgs(values);
   if (typeof args === "string" || typeof limits === "string") return (output.err(`headroom worktree clean: ${typeof args === "string" ? args : limits}`), 2);
@@ -425,10 +495,11 @@ export async function worktreeCommand(
   runner: WorktreeRunner = systemRunner(),
   cwd: string = process.cwd(),
   memory: () => Promise<() => number | null> = systemMemory,
+  commandLines: () => Promise<readonly string[] | null> = systemCommandLines,
 ): Promise<number> {
   const [action, ...rest] = argv;
   if (action === "list") return listCommand(rest, runner, output);
-  if (action === "clean") return cleanCommand(rest, runner, output, memory);
+  if (action === "clean") return cleanCommand(rest, runner, output, memory, commandLines);
   if (action === "remove") return removeCommand(rest, runner, output, cwd);
   output.err(`Usage: ${WORKTREE_USAGE}`);
   return 2;
