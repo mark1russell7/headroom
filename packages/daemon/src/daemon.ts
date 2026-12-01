@@ -21,10 +21,10 @@ import { McpGateway } from "./gateway.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
-import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDir, readDiscovery, readPlannedStop, removeDiscovery, startLogPath } from "./paths.ts";
+import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath } from "./paths.ts";
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
-import { daemonVersion, startTelemetry, withTraceIds } from "./telemetry.ts";
+import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
 import { IdleRestart } from "./restart.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
@@ -199,6 +199,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     { id: `headroom-${process.pid}`, transports: [{ type: "http", port, host, basePath: "/api" }], registry, policy: daemonPolicy(token) },
     "headroom",
   );
+  // The export of the spans, from `otel.env` in the folder of headroom. The early listener answers the hook during the load.
+  // A bad settings file does not stop the daemon: the daemon then keeps each span in the process.
+  const spanExport = await exportProcessors(otelEnvPath()).catch((error: unknown) => {
+    log(`headroom does not export its spans: the settings file ${otelEnvPath()} is bad: ${error instanceof Error ? error.message : String(error)}`);
+    return { spanProcessors: [], endpoint: undefined };
+  });
+  if (spanExport.endpoint !== undefined) log(`headroom exports its spans to ${spanExport.endpoint}`);
   // The MCP gateway, the dashboard and the hook (H194) are faces on the same listener as the procedures: /mcp/<name>, / and
   // /hooks/pre-tool-use next to /api.
   const engineAt = process.uptime();
@@ -234,8 +241,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       }),
     }),
     log,
-    // The context of the traces, with the resource of the daemon. No span leaves the process. The last stop phase stops it.
-    telemetry: () => startTelemetry({ version: daemonVersion() }),
+    // The context of the traces, with the resource of the daemon and the processors of the export. The last stop phase
+    // flushes and stops it.
+    telemetry: () => startTelemetry({ version: daemonVersion(), spanProcessors: spanExport.spanProcessors }),
   });
   if (started.life.state !== "running") {
     log("headroom did not start:");
