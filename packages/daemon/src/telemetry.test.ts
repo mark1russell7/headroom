@@ -143,6 +143,18 @@ describe("the export of the spans", () => {
     expect(env).toEqual({});
   });
 
+  it("gives no processor and the name of the package when the settings name an exporter that the daemon does not install", async () => {
+    // The daemon installs only the exporter of spans as OTLP JSON. A settings file with protobuf must not stop the daemon.
+    const folder = mkdtempSync(join(tmpdir(), "headroom-otel-"));
+    stops.push(async () => rmSync(folder, { recursive: true, force: true }));
+    const settings = join(folder, "otel.env");
+    writeFileSync(settings, "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\n");
+    const exporting = await exportProcessors(settings, {});
+    expect(exporting.spanProcessors).toEqual([]);
+    expect(exporting.endpoint).toBeUndefined();
+    expect(exporting.problem).toContain("needs the package @opentelemetry/exporter-trace-otlp-proto");
+  });
+
   it("sends the spans to the endpoint of the settings file, as OTLP JSON with the resource of the daemon", async () => {
     for (const name of EXPORT_VARIABLES) expect(process.env[name], `the environment of the test has ${name}`).toBeUndefined();
     const posts: { path: string; type: string; body: string }[] = [];
