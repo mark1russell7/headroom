@@ -131,6 +131,18 @@ describe("the export of the spans", () => {
     expect(await exportProcessors(join(folder, "otel.env"), {})).toEqual({ spanProcessors: [], endpoint: undefined });
   });
 
+  it("gives no processor and the cause when the settings file is bad", async () => {
+    // A folder at the path of the settings file: the read fails with a cause other than a missing file.
+    const folder = mkdtempSync(join(tmpdir(), "headroom-otel-"));
+    stops.push(async () => rmSync(folder, { recursive: true, force: true }));
+    const env: NodeJS.ProcessEnv = {};
+    const exporting = await exportProcessors(folder, env);
+    expect(exporting.spanProcessors).toEqual([]);
+    expect(exporting.endpoint).toBeUndefined();
+    expect(exporting.problem).toMatch(/EISDIR|illegal operation on a directory/);
+    expect(env).toEqual({});
+  });
+
   it("sends the spans to the endpoint of the settings file, as OTLP JSON with the resource of the daemon", async () => {
     for (const name of EXPORT_VARIABLES) expect(process.env[name], `the environment of the test has ${name}`).toBeUndefined();
     const posts: { path: string; type: string; body: string }[] = [];

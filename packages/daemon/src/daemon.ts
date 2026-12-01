@@ -201,10 +201,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   );
   // The export of the spans, from `otel.env` in the folder of headroom. The early listener answers the hook during the load.
   // A bad settings file does not stop the daemon: the daemon then keeps each span in the process.
-  const spanExport = await exportProcessors(otelEnvPath()).catch((error: unknown) => {
-    log(`headroom does not export its spans: the settings file ${otelEnvPath()} is bad: ${error instanceof Error ? error.message : String(error)}`);
-    return { spanProcessors: [], endpoint: undefined };
-  });
+  const spanExport = await exportProcessors(otelEnvPath());
+  if (spanExport.problem !== undefined) log(`headroom does not export its spans: the settings file ${otelEnvPath()} is bad: ${spanExport.problem}`);
   if (spanExport.endpoint !== undefined) log(`headroom exports its spans to ${spanExport.endpoint}`);
   // The MCP gateway, the dashboard and the hook (H194) are faces on the same listener as the procedures: /mcp/<name>, / and
   // /hooks/pre-tool-use next to /api.

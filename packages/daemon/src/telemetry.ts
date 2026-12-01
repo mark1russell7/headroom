@@ -55,16 +55,23 @@ export interface SpanExport {
   readonly spanProcessors: NonNullable<NodeContextOptions["spanProcessors"]>;
   /** The value of `OTEL_EXPORTER_OTLP_ENDPOINT`, or `undefined` when the daemon does not export. */
   readonly endpoint: string | undefined;
+  /** The cause when the settings file is bad. The daemon then does not export. */
+  readonly problem?: string;
 }
 
 /**
  * This function gives the export of the spans. It sets each `OTEL_*` variable of the settings file `file` that `env` does
- * not have. With no value in `OTEL_EXPORTER_OTLP_ENDPOINT`, it gives no processor and loads no exporter.
+ * not have. With no value in `OTEL_EXPORTER_OTLP_ENDPOINT`, it gives no processor and loads no exporter. A bad settings
+ * file does not stop the daemon: the function gives no processor and the cause in `problem`.
  */
 export async function exportProcessors(file: string, env: NodeJS.ProcessEnv = process.env): Promise<SpanExport> {
-  loadOtelEnv(file, env);
-  const spanProcessors = await spanProcessorsFromEnv(env);
-  return { spanProcessors, endpoint: spanProcessors.length > 0 ? env["OTEL_EXPORTER_OTLP_ENDPOINT"] : undefined };
+  try {
+    loadOtelEnv(file, env);
+    const spanProcessors = await spanProcessorsFromEnv(env);
+    return { spanProcessors, endpoint: spanProcessors.length > 0 ? env["OTEL_EXPORTER_OTLP_ENDPOINT"] : undefined };
+  } catch (error) {
+    return { spanProcessors: [], endpoint: undefined, problem: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /** This function gives the trace ids of the active span as words for the end of a line. With no active span, it gives "". */
