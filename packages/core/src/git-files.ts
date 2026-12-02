@@ -94,11 +94,12 @@ export class GitRepoFiles {
   #remoteSet: Set<string> | null = null;
   #remoteComplete = false;
 
-  /** `common` is the common git folder: the `.git` folder of the main checkout. */
-  constructor(
-    readonly common: string,
-    files: GitFileAccess,
-  ) {
+  /** The common git folder: the `.git` folder of the main checkout. */
+  readonly common: string;
+
+  // Node strips the types of a .ts file, and it cannot run a parameter property. Thus the fields are set here.
+  constructor(common: string, files: GitFileAccess) {
+    this.common = common;
     this.#files = files;
     this.#objectDirs = [join(common, "objects")];
     const alternates = files.readText(join(common, "objects", "info", "alternates"));
