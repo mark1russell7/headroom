@@ -187,10 +187,10 @@ importers:
     devDependencies:
       '@mark1russell7/api-report':
         specifier: ^0.5.0
-        version: 0.5.29
+        version: 0.5.30
       '@mark1russell7/conventions':
-        specifier: ^0.60.0
-        version: 0.60.0
+        specifier: ^0.61.1
+        version: 0.61.1
       '@mark1russell7/cue':
         specifier: github:mark1russell7/cue#d4fc4d708b2cfeae91e194b18466455ccad875b7
         version: https://codeload.github.com/mark1russell7/cue/tar.gz/d4fc4d708b2cfeae91e194b18466455ccad875b7
@@ -222,8 +222,8 @@ importers:
         specifier: ^0.7.0
         version: 0.7.4
       '@mark1russell7/text':
-        specifier: ^0.0.28
-        version: 0.0.28
+        specifier: ^0.0.29
+        version: 0.0.29
       koffi:
         specifier: ^3.3.3
         version: 3.3.8
@@ -262,8 +262,8 @@ importers:
         specifier: ^0.2.9
         version: 0.2.19
       '@mark1russell7/text':
-        specifier: ^0.0.28
-        version: 0.0.28
+        specifier: ^0.0.29
+        version: 0.0.29
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.1
         version: 1.32.2(zod@4.6.7)
@@ -338,15 +338,15 @@ importers:
         specifier: workspace:*
         version: link:../core
       '@mark1russell7/text':
-        specifier: ^0.0.28
-        version: 0.0.28
+        specifier: ^0.0.29
+        version: 0.0.29
     devDependencies:
       '@mark1russell7/cue':
         specifier: github:mark1russell7/cue#d4fc4d708b2cfeae91e194b18466455ccad875b7
         version: https://codeload.github.com/mark1russell7/cue/tar.gz/d4fc4d708b2cfeae91e194b18466455ccad875b7
       '@mark1russell7/site-pages':
         specifier: ^0.8.0
-        version: 0.8.11
+        version: 0.8.12
       '@types/node':
         specifier: ^26.6.4
         version: 26.6.11
@@ -672,8 +672,8 @@ packages:
       zod:
         optional: true
 
-  '@mark1russell7/api-report@0.5.29':
-    resolution: {integrity: sha512-sBPLqnUFfzSTt4+i6ggqibYvoAyOY3HCp9vOrnijX/sOlc8Zn8jFhGGeAlWQlfBk+wt1L0xwbbzHxz5j//3Cow==}
+  '@mark1russell7/api-report@0.5.30':
+    resolution: {integrity: sha512-Mn6D3ejvs1PUp/JHCTElssKHDCbWJpUtBG353dr42r11BK/qTu2S2OhXNjY8DuEnDxWxa0kmvIF763d4twBpSQ==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -692,8 +692,8 @@ packages:
     resolution: {integrity: sha512-KKAYIACji5XtOpbE3fIX4D3aVd0oddyM9dU+Pk+lXpgYOh6VTVoa/0yzwDTipZ42RKp+6BG+LSkLjCe/FjCHFA==}
     engines: {node: '>=22.12'}
 
-  '@mark1russell7/conventions@0.60.0':
-    resolution: {integrity: sha512-737tvELBXguXTBb+yhLZ9YNfeH+rEbHgi3qawBbhWC5aeQ4HvN5bDBVzl+Fy28kjwmjH70zMF0OzQ2kh/yBSOA==}
+  '@mark1russell7/conventions@0.61.1':
+    resolution: {integrity: sha512-B8W9qFzJ3xHmTgpEwwI05AHahZirJFZ9ey78mED4Wvl3EuV49z9u6r/HiVXUdyD6pd+4HdCQZwtA0Ym3orkgwA==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -894,8 +894,8 @@ packages:
       zod:
         optional: true
 
-  '@mark1russell7/site-pages@0.8.11':
-    resolution: {integrity: sha512-luVTPitir51SIA0h/nwtepofwaRH+ZCKUP0GGcHvh1pcTMiHZeB42iYA935iYUp0/hHqdf2Y3q1I/ndBpVzPoQ==}
+  '@mark1russell7/site-pages@0.8.12':
+    resolution: {integrity: sha512-ZVyd/pvCUoT59z1rimeQWL7Rn/W2SuArTx+PxHo8m67lZYYzdtI8wBIJiiODObjVu90+i9NvmQXso0gR96yyaQ==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -918,8 +918,8 @@ packages:
     resolution: {integrity: sha512-Y0ZNBrHHeIo9LPJc0dWJrhjQUoK+PQHgotitEaJo3J6xppYPIBqJ0AXQBHjzpdoL7xUWYCqriFNe+WA/4S15KQ==}
     engines: {node: '>=22.12'}
 
-  '@mark1russell7/text@0.0.28':
-    resolution: {integrity: sha512-U8yHa7xHpvb//aLjTyowHF4hksms/VKGyDKsyj+2sQcmFZWEUfluUilbhVsj7TxruMb/yv8tp65TtU8ZFAWgbw==}
+  '@mark1russell7/text@0.0.29':
+    resolution: {integrity: sha512-LM1uVuIOSrGd2oOOJ2gOMHNX5DbLc7PRqyH5eT93Na26thdNyTb7nQ3RhB6N0WuhcdmFDvlMGF2rDWQ/3uLowg==}
     engines: {node: '>=22.12'}
 
   '@mark1russell7/text@0.0.6':
@@ -2215,9 +2215,9 @@ snapshots:
     optionalDependencies:
       zod: 4.6.7
 
-  '@mark1russell7/api-report@0.5.29':
+  '@mark1russell7/api-report@0.5.30':
     dependencies:
-      '@mark1russell7/conventions': 0.60.0
+      '@mark1russell7/conventions': 0.61.1
 
   '@mark1russell7/code-shape@0.0.2': {}
 
@@ -2244,10 +2244,10 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
-  '@mark1russell7/conventions@0.60.0':
+  '@mark1russell7/conventions@0.61.1':
     dependencies:
       '@mark1russell7/code-shape': 0.0.2
-      '@mark1russell7/text': 0.0.28
+      '@mark1russell7/text': 0.0.29
       yaml: 2.9.1
 
   '@mark1russell7/cue@https://codeload.github.com/mark1russell7/cue/tar.gz/d4fc4d708b2cfeae91e194b18466455ccad875b7': {}
@@ -2323,7 +2323,7 @@ snapshots:
       ws: 8.23.0
       zod: 4.6.7
 
-  '@mark1russell7/site-pages@0.8.11':
+  '@mark1russell7/site-pages@0.8.12':
     dependencies:
       '@mark1russell7/rigor-statistics': 0.2.19
 
@@ -2339,7 +2339,7 @@ snapshots:
 
   '@mark1russell7/text@0.0.21': {}
 
-  '@mark1russell7/text@0.0.28': {}
+  '@mark1russell7/text@0.0.29': {}
 
   '@mark1russell7/text@0.0.6': {}
 
