@@ -15,9 +15,11 @@
  *   `cat`, `echo`) is not heavy, whatever its arguments say.
  * - The body of a here-document is text when its program only writes text (`cat > a.md <<'EOF'`, `gh pr create
  *   --body-file -`) and the shell does not run a part of it. A body that a shell reads (`bash <<'EOF'`) stays in the rating.
- * - A `headroom run` waits for its grant in the foreground of a tool call (H208). While a lease waits for memory, the hook
- *   refuses a run with no `--detach` whose `--wait` is not shorter than the timeout of the call. At the timeout, Claude
- *   Code moves the call to the background, and the stop of idle background shells ends the job with no exit code.
+ * - A `headroom run` waits for its grant in the foreground of a tool call (H208). While a lease waits for memory or for the
+ *   start cap, the hook refuses runs with no `--detach` whose waits add up to the timeout of the call or more. At the
+ *   timeout, Claude Code moves the call to the background, and the stop of idle background shells ends the job with no
+ *   exit code. The guard reads a run behind a wrapper (`timeout 600 headroom run ...`), and it refuses a run whose
+ *   `timeout` wrapper ends before its wait (foreground-guard-gap-1129).
  *
  * The functions are pure: the face gives the status of the engine, and the rating reads no file and no network.
  */
@@ -502,6 +504,14 @@ function waitingForMemory(status: Status): number {
   return (status.leases ?? []).filter((lease) => lease.state === "waiting" && /^waits for memory\b/.test(lease.reason ?? "")).length;
 }
 
+/**
+ * This function counts the leases that wait for memory or for the start cap (foreground-guard-gap-1129). A new run waits
+ * behind both queues. A lease that waits for a slot, for example the browser, does not stop other jobs, so it does not count.
+ */
+function waitingForRoom(status: Status): number {
+  return (status.leases ?? []).filter((lease) => lease.state === "waiting" && /^waits for (?:memory|the start cap)\b/.test(lease.reason ?? "")).length;
+}
+
 /** The timeout of a call of the Bash or PowerShell tool of Claude Code when the call gives none, in ms. */
 export const CALL_TIMEOUT_DEFAULT_MS = 120_000;
 
@@ -534,6 +544,69 @@ export interface RunPart {
   readonly waitMs: number;
   /** The name of the job (`--job`), or `null`. */
   readonly job: string | null;
+  /** The time limit of a `timeout N` wrapper in front of the run, in ms, or `null` (foreground-guard-gap-1129). */
+  readonly limitMs: number | null;
+}
+
+/** The programs that run the rest of their words as a command: `timeout 600 headroom run ...` (foreground-guard-gap-1129). */
+const WRAPPERS: ReadonlySet<string> = new Set(["timeout", "env", "nice", "nohup", "command", "exec", "time", "stdbuf"]);
+
+/** The options of a wrapper that take a value as the next word: `timeout -s KILL 60`, `nice -n 5`, `env -u NAME`. */
+const WRAPPER_VALUE_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["timeout", new Set(["-s", "--signal", "-k", "--kill-after"])],
+  ["nice", new Set(["-n", "--adjustment"])],
+  ["env", new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"])],
+]);
+
+/** A duration of the `timeout` program: a number with an optional unit s, m, h or d (seconds by default). */
+const TIMEOUT_DURATION = /^(\d+(?:\.\d+)?)([smhd]?)$/;
+const TIMEOUT_UNIT_MS: Readonly<Record<string, number>> = { "": 1000, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+/**
+ * This function skips the wrappers and the variables in front of a program (foreground-guard-gap-1129). It gives the index
+ * of the first word of the program, and the time limit of a `timeout` wrapper in ms (the shortest one, if there are two).
+ */
+export function skipWrappers(words: readonly string[]): { readonly at: number; readonly limitMs: number | null } {
+  let at = 0;
+  let limitMs: number | null = null;
+  for (;;) {
+    const word = words[at] ?? "";
+    // The call operator of PowerShell, and a variable of the line: `& headroom run`, `CI=1 headroom run`.
+    if (word === "&" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+      at += 1;
+      continue;
+    }
+    const name = programName(word);
+    if (!WRAPPERS.has(name)) return { at, limitMs };
+    at += 1;
+    const valued = WRAPPER_VALUE_OPTIONS.get(name);
+    // The options of the wrapper, and the variables of `env`.
+    while (at < words.length) {
+      const next = words[at] ?? "";
+      if (next === "--") {
+        at += 1;
+        break;
+      }
+      if (next.startsWith("-") && next.length > 1) {
+        at += valued?.has(next) ? 2 : 1;
+        continue;
+      }
+      if (name === "env" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(next)) {
+        at += 1;
+        continue;
+      }
+      break;
+    }
+    if (name === "timeout") {
+      const match = TIMEOUT_DURATION.exec(words[at] ?? "");
+      if (match) {
+        const ms = Number(match[1]) * (TIMEOUT_UNIT_MS[match[2] ?? ""] ?? 1000);
+        // `timeout 0` runs with no limit.
+        if (ms > 0) limitMs = limitMs === null ? ms : Math.min(limitMs, ms);
+        at += 1;
+      }
+    }
+  }
 }
 
 /**
@@ -546,14 +619,14 @@ export function runParts(command: string): RunPart[] {
   if (!HEADROOM_RUN.test(command)) return [];
   const runs: RunPart[] = [];
   for (const words of commandWords(command)) {
-    // The call operator of PowerShell: `& headroom run ...`.
-    const at = words[0] === "&" ? 1 : 0;
+    // The call operator of PowerShell (`& headroom run ...`), the variables and the wrappers (`timeout 600 headroom run ...`).
+    const { at, limitMs } = skipWrappers(words);
     if (programName(words[at] ?? "") !== "headroom" || words[at + 1] !== "run") continue;
     try {
       const { values, positionals } = parseArgs({ args: words.slice(at + 2), options: RUN_OPTIONS, allowPositionals: true });
       const detach = values.detach === true;
       if (positionals.length === 0 || (detach && values.job === undefined)) continue;
-      runs.push({ detach, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT), job: values.job ?? null });
+      runs.push({ detach, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT), job: values.job ?? null, limitMs });
     } catch {
       // The tool refuses this run before it asks for a lease, so the run does not wait.
     }
@@ -569,16 +642,23 @@ export function runParts(command: string): RunPart[] {
  * reads the status only for such a run. It gives the reason to refuse the command, or `null` to let it go on.
  */
 export function foregroundRunReason(command: string, call: ToolCall, status: () => Status | null): string | null {
-  const risky = runParts(command).filter((run) => !run.detach && (call.background || run.waitMs >= call.timeoutMs));
-  const first = risky[0];
+  const runs = runParts(command).filter((run) => !run.detach);
+  const first = runs[0];
   if (first === undefined) return null;
+  // foreground-guard-gap-1129: a `timeout N` wrapper that ends before the wait ends a job that waits, as the tool call does.
+  const cut = runs.find((run) => run.limitMs !== null && run.limitMs <= run.waitMs);
+  // The runs of one line wait one after the other, so their waits add up. A wrapper limit caps the time of its run.
+  const foregroundMs = runs.reduce((sum, run) => sum + Math.min(run.waitMs, run.limitMs ?? Number.POSITIVE_INFINITY), 0);
+  const long = foregroundMs >= call.timeoutMs;
+  if (!call.background && cut === undefined && !long) return null;
   const read = status();
   if (!read) return null;
-  const waiting = waitingForMemory(read);
+  const waiting = waitingForRoom(read);
   if (waiting === 0) return null;
-  const jobs = waiting === 1 ? "1 job already waits for memory" : `${waiting} jobs already wait for memory`;
-  const name = first.job ?? "<name>";
-  const form = command.replace(HEADROOM_RUN, (run) => `${run} --detach${first.job === null ? " --job <name>" : ""}`);
+  const jobs = waiting === 1 ? "1 job already waits for memory or for the start cap" : `${waiting} jobs already wait for memory or for the start cap`;
+  const named = cut ?? first;
+  const name = named.job ?? "<name>";
+  const form = command.replace(HEADROOM_RUN, (run) => `${run} --detach${named.job === null ? " --job <name>" : ""}`);
   const detached = `Send it as a detached job: ${form}. Then "headroom job ${name}" gives its state.`;
   if (call.background) {
     return (
@@ -586,11 +666,21 @@ export function foregroundRunReason(command: string, call: ToolCall, status: () 
       `a job that waits, with no exit code. ${detached}`
     );
   }
+  if (cut !== undefined && cut.limitMs !== null) {
+    return (
+      `headroom: ${jobs}. This headroom run waits up to ${elapsedText(cut.waitMs)} for its grant, and its timeout wrapper ` +
+      `stops it at ${elapsedText(cut.limitMs)}. Then the job ends in the queue with no exit code. ${detached} Or give a ` +
+      `--wait shorter than the wrapper limit and the timeout of the call, for example --wait 8m with a timeout of 600000.`
+    );
+  }
+  const what =
+    runs.length === 1
+      ? `This headroom run waits up to ${elapsedText(first.waitMs)} for its grant`
+      : `The ${runs.length} headroom runs of this command wait one after the other, up to ${elapsedText(foregroundMs)} in all, for their grants`;
   return (
-    `headroom: ${jobs}. This headroom run waits up to ${elapsedText(first.waitMs)} for its grant, and the tool call ends at ` +
-    `${elapsedText(call.timeoutMs)}. At that time, Claude Code moves the call to the background, and the stop of idle ` +
-    `background shells ends the job with no exit code. ${detached} Or give a --wait shorter than the timeout of the call, ` +
-    `for example --wait 8m with a timeout of 600000.`
+    `headroom: ${jobs}. ${what}, and the tool call ends at ${elapsedText(call.timeoutMs)}. At that time, Claude Code moves ` +
+    `the call to the background, and the stop of idle background shells ends the job with no exit code. ${detached} Or ` +
+    `give waits that add up to less than the timeout of the call, for example --wait 8m with a timeout of 600000.`
   );
 }
 
