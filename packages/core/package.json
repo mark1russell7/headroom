@@ -22,6 +22,7 @@
     "@mark1russell7/rigor-statistics": "^0.2.9",
     "@mark1russell7/sqlite": "^0.8.0",
     "@mark1russell7/text": "^0.0.35",
+    "@procedures/git": "^0.70.7",
     "koffi": "^3.3.3"
   }
 }
