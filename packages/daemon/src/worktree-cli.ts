@@ -3,12 +3,15 @@
  *
  * - `headroom worktree list` gives the state of each worktree, with counts for each state and each repository.
  * - `headroom worktree clean` removes the trees whose work is on a remote, and the `node_modules` folders of the idle trees.
+ *   An idle tree with changes or with commits on no remote gets a backup at its remote first. When the backup fails, the
+ *   tree stays.
  *   One run changes at most 20 trees, waits 5 seconds between two trees, and stops when less than 2 GB of memory is available.
  *   A dry run writes the plan to `~/.headroom/worktree-plan.json`, with the key of its rules.
  * - `--git-gap <time>` sets the least time between the starts of two git commands of the scan. The daemon gives 500 ms.
  * - `headroom worktree clean --orphans` deletes only the build output and the dependencies of each orphan with no change
  *   in 7 days. It keeps each source file. It skips an orphan that the command line of a running process names.
- * - `headroom worktree remove <path>` removes one tree when its work is on a remote. A session starts it after its merge.
+ * - `headroom worktree remove <path>` removes one tree. A session starts it after its merge. Changes and commits on no remote
+ *   go to a backup ref at the remote first (`refs/backup/wt-removal/<job>/<stamp>`). When the backup fails, the tree stays.
  * - `list`, `clean` and `clean --orphans` walk many folders, so each one takes the guard of `walk-guard.ts` itself (h245).
  *   The guard waits while a memory hold is on. It holds the slot `files` of the daemon during the walk.
  *
@@ -223,6 +226,7 @@ export function cleanLines(result: CleanResult, scan: WorktreeScan): string[] {
   lines.push(`No action on ${active} active trees and ${scan.orphans.length} orphans.`);
   for (const action of result.actions) {
     if (action.action === "skip" || !action.ok) lines.push(`  ${action.ok ? "skipped" : "failed"}: ${action.path}: ${action.detail}`);
+    if (action.backup !== undefined) lines.push(`  backed up: ${action.path}: ${action.backup.remote} ${action.backup.ref} (${action.backup.commit.slice(0, 12)})`);
   }
   for (const orphan of scan.orphans) lines.push(`  orphan, kept: ${orphan.path} (last change ${timeText(orphan.newestMs)})`);
   if (result.stopped === "max") lines.push(`The run stopped at its limit of trees. ${result.remaining} trees are for the next run.`);

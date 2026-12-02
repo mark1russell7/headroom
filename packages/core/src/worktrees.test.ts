@@ -405,8 +405,8 @@ describe("removeWorktree", () => {
   const tree = `${ROOT}/app-wt/t`;
   const make = (): Fake => new Fake().repo("app", [{ path: tree, branch: "t" }]);
   const record = "/r/state/removals.json";
-  const remove = (fake: Fake, path = tree, main = `${ROOT}/app`, platform: NodeJS.Platform = "linux") =>
-    removeWorktree(path, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main, platform, record, sleep: fake.sleep });
+  const remove = (fake: Fake, path = tree, main = `${ROOT}/app`, platform: NodeJS.Platform = "linux", backup?: boolean) =>
+    removeWorktree(path, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main, platform, record, sleep: fake.sleep, backup });
   /** This function makes the next `times` deletes of the rest throw the error of a lock. */
   const lockFor = (fake: Fake, times: number, code = "EBUSY"): void => {
     fake.treeError = Object.assign(new Error(`${code}: resource busy or locked, rmdir '${tree}'`), { code });
@@ -415,22 +415,35 @@ describe("removeWorktree", () => {
   const entries = (fake: Fake): string[] => readRemovals(record, fake).map((entry) => key(entry.path));
   const changed = (fake: Fake): boolean => fake.removed.length > 0 || fake.order.length > 0;
 
-  it("refuses a tree with changes, and changes nothing", async () => {
+  it("refuses a tree with changes when the backups are off, and changes nothing", async () => {
     const fake = make();
     fake.add(`${tree}/node_modules/x.js`);
     fake.dirty.add(tree);
-    const result = await remove(fake);
+    const result = await remove(fake, tree, `${ROOT}/app`, "linux", false);
     expect(result).toMatchObject({ ok: false });
     expect(result.refused).toMatch(/changes that are not committed/);
     expect(changed(fake)).toBe(false);
     expect(fake.exists(`${tree}/node_modules/x.js`)).toBe(true);
   });
 
-  it("refuses a tree with commits that are on no remote", async () => {
+  it("refuses a tree with commits that are on no remote when the backups are off", async () => {
     const fake = make();
     fake.unpushed.set(tree, 1);
-    expect((await remove(fake)).refused).toMatch(/1 commit that is not on a remote/);
+    expect((await remove(fake, tree, `${ROOT}/app`, "linux", false)).refused).toMatch(/1 commit that is not on a remote/);
     expect(changed(fake)).toBe(false);
+  });
+
+  it("keeps a tree with changes or commits on no remote when it has no remote for a backup, and changes nothing", async () => {
+    const fake = make();
+    fake.add(`${tree}/node_modules/x.js`);
+    fake.dirty.add(tree);
+    fake.unpushed.set(tree, 2);
+    const result = await remove(fake);
+    expect(result).toMatchObject({ ok: false });
+    expect(result.refused).toMatch(/has no remote for a backup/);
+    expect(changed(fake)).toBe(false);
+    expect(fake.exists(`${tree}/node_modules/x.js`)).toBe(true);
+    expect(fake.gitCalls.some((call) => call.includes("push") || call.includes("commit-tree"))).toBe(false);
   });
 
   it("refuses a locked tree, a path that git does not list, the main checkout and a path outside the roots", async () => {
@@ -578,7 +591,7 @@ describe("removeWorktree", () => {
     const fake = make();
     fake.add(record, "file", OLD, JSON.stringify([{ path: tree, main: `${ROOT}/app`, at: new Date(OLD).toISOString() }]));
     fake.dirty.add(tree);
-    expect((await remove(fake)).refused).toMatch(/changes that are not committed/);
+    expect((await remove(fake, tree, `${ROOT}/app`, "linux", false)).refused).toMatch(/changes that are not committed/);
     expect(entries(fake)).toEqual([]);
     expect(fake.removed).toEqual([]);
   });
@@ -1267,7 +1280,7 @@ describe.skipIf(!hasGit)("a real git repository", () => {
     const states = Object.fromEntries(scan.trees.map((tree) => [pathKey(tree.path).split("/").pop(), tree.state]));
     expect(states).toEqual({ clean: "removable", dirty: "keep" });
     const context = { roots: [root], mains: scan.mains, runner, main: app };
-    expect((await removeWorktree(dirty, context)).refused).toMatch(/changes that are not committed/);
+    expect((await removeWorktree(dirty, { ...context, backup: false })).refused).toMatch(/changes that are not committed/);
     const result = await removeWorktree(clean, context);
     expect(result.ok).toBe(true);
     expect(existsSync(clean)).toBe(false);

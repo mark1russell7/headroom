@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { nodeRunner } from "@headroom/core";
-import { worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
+import { cleanLines, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
 
 describe("headroom worktree clean --orphans", () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-orphans-")));
@@ -55,5 +55,28 @@ describe("headroom worktree clean --orphans", () => {
     const wrong = capture();
     expect(await run(["clean", "--orphans", "--idle", "soon", "--root", root], wrong, [])).toBe(2);
     expect(wrong.errors[0]).toMatch(/^headroom worktree clean --orphans: /);
+  });
+});
+
+describe("the lines of headroom worktree clean", () => {
+  it("names the backup ref of each tree that a removal pushed first", () => {
+    const backup = { remote: "origin", ref: "refs/backup/wt-removal/feat-x/20261202T093500Z", commit: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40), snapshot: null, fallback: false };
+    const lines = cleanLines(
+      {
+        dryRun: false,
+        actions: [
+          { path: "/r/git/app-wt/x", repo: "app", state: "keep", action: "remove", ok: true, detail: "removed", backup },
+          { path: "/r/git/app-wt/y", repo: "app", state: "removable", action: "remove", ok: true, detail: "removed" },
+        ],
+        stopped: null,
+        remaining: 0,
+        availableMb: null,
+        freeBefore: {},
+        freeAfter: {},
+      },
+      { at: 0, roots: [], mains: [], trees: [], orphans: [], errors: [] },
+    );
+    expect(lines[0]).toMatch(/^Removed 2 worktrees/);
+    expect(lines.filter((line) => line.includes("backed up"))).toEqual(["  backed up: /r/git/app-wt/x: origin refs/backup/wt-removal/feat-x/20261202T093500Z (0123456789ab)"]);
   });
 });
