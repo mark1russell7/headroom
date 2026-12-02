@@ -22,10 +22,11 @@
  */
 
 import { execFile } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmdirSync, rmSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Alert } from "./alerts.ts";
+import { cleanFromFiles, GitRepoFiles, worktreesFromFiles, type GitFileAccess, type GitFileStat } from "./git-files.ts";
 import { diskSize } from "./units.ts";
 
 /** The state of a worktree. */
@@ -103,6 +104,13 @@ export interface WorktreeRunner {
   freeMb(path: string): number | null;
   /** This function sizes a folder. Without it, the scan gives no sizes. */
   measure?: ((path: string) => Promise<FolderMeasure>) | undefined;
+  /**
+   * This function gives at most `length` bytes of a file from `position`, or `null` (h245). With it and `fileStat`, the
+   * scan reads the git data from the files of git. It starts git only for a fact that the files do not make sure.
+   */
+  readAt?: ((path: string, position: number, length: number) => Uint8Array | null) | undefined;
+  /** This function gives the data of a path that the index of git also holds, or `null` (h245). It does not follow a link. */
+  fileStat?: ((path: string) => GitFileStat | null) | undefined;
 }
 
 /** One entry of `git worktree list --porcelain`. */
@@ -208,6 +216,8 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
   let turn: Promise<void> = Promise.resolve();
   // Each function calls the runner itself: a spread copy loses the methods of a class.
   const measure = runner.measure;
+  const readAt = runner.readAt;
+  const fileStat = runner.fileStat;
   return {
     git: (args) => {
       // Each call waits for the gap after the start of the call before it. The git commands can still overlap.
@@ -224,6 +234,20 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
     removeTree: (path) => runner.removeTree(path),
     freeMb: (path) => runner.freeMb(path),
     measure: measure === undefined ? undefined : (path) => measure.call(runner, path),
+    readAt: readAt === undefined ? undefined : (path, position, length) => readAt.call(runner, path, position, length),
+    fileStat: fileStat === undefined ? undefined : (path) => fileStat.call(runner, path),
+  };
+}
+
+/** This function gives the file access of the git reads from a runner, or `null` when the runner has no byte reads (h245). */
+function gitFileAccess(runner: WorktreeRunner): GitFileAccess | null {
+  const { readAt, fileStat } = runner;
+  if (readAt === undefined || fileStat === undefined) return null;
+  return {
+    entries: (path) => runner.entries(path),
+    readText: (path) => runner.readText(path),
+    readAt: (path, position, length) => readAt.call(runner, path, position, length),
+    fileStat: (path) => fileStat.call(runner, path),
   };
 }
 
@@ -837,15 +861,25 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
   // h242: one `git rev-list` for each main checkout counts the commits of all its trees that are on no remote.
   const counts = new Map<string, Map<string, number> | null>();
   const gate = options.gate ?? (async (): Promise<void> => undefined);
+  // h245: with byte reads, the scan reads the git data from the files of git. A walk of N trees then starts no git
+  // process for each tree. git answers only what the files do not make sure.
+  const files = gitFileAccess(runner);
+  const repos = new Map<string, GitRepoFiles>();
   for (const main of mains) {
     await gate();
     known.add(pathKey(main, platform));
-    const result = await runner.git(["-C", main, "worktree", "list", "--porcelain"]);
-    if (result.code !== 0) {
-      errors.push(`${main}: ${result.stderr.trim() || `git worktree list ended with code ${result.code}`}`);
-      continue;
+    const repo = files === null ? null : new GitRepoFiles(join(main, ".git"), files);
+    if (repo !== null) repos.set(pathKey(main, platform), repo);
+    let listed: PorcelainEntry[] | null = repo === null || files === null ? null : worktreesFromFiles(main, repo, files);
+    if (listed === null) {
+      const result = await runner.git(["-C", main, "worktree", "list", "--porcelain"]);
+      if (result.code !== 0) {
+        errors.push(`${main}: ${result.stderr.trim() || `git worktree list ended with code ${result.code}`}`);
+        continue;
+      }
+      listed = parsePorcelain(result.stdout);
     }
-    const linked = parsePorcelain(result.stdout).slice(1);
+    const linked = listed.slice(1);
     for (const entry of linked) {
       const key = pathKey(entry.path, platform);
       if (entry.bare || known.has(key)) continue;
@@ -853,7 +887,19 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
       entries.push({ entry, main });
     }
     const heads = countableHeads(linked);
-    if (heads.length > 0) counts.set(pathKey(main, platform), await unpushedByHead(main, heads, runner));
+    const sure = new Map<string, number>();
+    const unsure: string[] = [];
+    for (const head of heads) {
+      const count = repo === null ? null : repo.unpushed(head);
+      if (count === null) unsure.push(head);
+      else sure.set(head, count);
+    }
+    if (unsure.length === 0) {
+      if (heads.length > 0) counts.set(pathKey(main, platform), sure);
+      continue;
+    }
+    const asked = await unpushedByHead(main, unsure, runner);
+    counts.set(pathKey(main, platform), asked === null ? null : new Map([...sure, ...asked]));
   }
   const trees = await eachLimited(entries, 4, async ({ entry, main }): Promise<Worktree> => {
     await gate();
@@ -866,7 +912,9 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
     const batch = counts.get(pathKey(main, platform));
     let unpushed: number | null = null;
     if (live) unpushed = batch === null || batch === undefined ? await unpushedOf(path, runner) : entry.head === null ? null : (batch.get(entry.head) ?? null);
-    const dirty = idle ? await dirtyOf(path, runner) : null;
+    const repo = repos.get(pathKey(main, platform));
+    const clean = idle && repo !== undefined && files !== null ? cleanFromFiles(path, repo, files) : null;
+    const dirty = !idle ? null : clean !== null ? !clean : await dirtyOf(path, runner);
     // An active tree is active with each answer of git status. `false` keeps the reason "git status failed" out of its reasons.
     const { state, reasons } = classifyWorktree({ exists, prunable: entry.prunable, locked: entry.locked, dirty: live && !idle ? false : dirty, unpushed, changedAt, now, idleMs });
     return {
@@ -1933,5 +1981,28 @@ export function nodeRunner(options: NodeRunnerOptions = {}): WorktreeRunner {
       }
     },
     measure: options.measure,
+    readAt: (path, position, length) => {
+      let handle: number | null = null;
+      try {
+        handle = openSync(path, "r");
+        const buffer = Buffer.alloc(length);
+        const read = readSync(handle, buffer, 0, length, position);
+        return buffer.subarray(0, read);
+      } catch {
+        return null;
+      } finally {
+        if (handle !== null) closeSync(handle);
+      }
+    },
+    fileStat: (path) => {
+      try {
+        const stats = lstatSync(path, { bigint: true });
+        // Git for Windows keeps the time of creation as ctime. Other systems keep the time of the last change of the data.
+        const ctimeNs = process.platform === "win32" ? stats.birthtimeNs : stats.ctimeNs;
+        return { kind: kindOf(stats), size: Number(stats.size), mtimeNs: stats.mtimeNs, ctimeNs };
+      } catch {
+        return null;
+      }
+    },
   };
 }
