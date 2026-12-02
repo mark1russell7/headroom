@@ -511,7 +511,7 @@ Each linked worktree has one state:
 |---|---|---|
 | `active` | A change in the idle time. | Nothing. |
 | `removable` | Idle, no changes, and each commit is on a remote. A removal loses nothing. | It deletes each `node_modules` folder, then starts `git worktree remove`. |
-| `keep` | Idle, with changes or commits that are not on a remote, or locked. | It deletes only the `node_modules` folders. The owner decides about the rest. |
+| `keep` | Idle, with changes or commits that are not on a remote, or locked. | It pushes a backup to the remote, then removes the tree (see "Backups before a removal"). When the backup fails, or the tree is locked, it deletes only the `node_modules` folders. |
 | `broken` | git marks it prunable, or its folder does not exist. | `git worktree prune` in its main checkout. |
 | `orphan` | A folder `<repo>-*` next to a main checkout, or in a `<repo>-*wt` folder, with files, that git does not list. | Nothing. `clean --orphans` deletes only its build output (see below). |
 
@@ -522,17 +522,18 @@ Each linked worktree has one state:
 
 The steps of a removal:
 
-1. The removal examines the tree again. It refuses a tree with changes, with commits that are not on a remote, or with a lock.
+1. The removal examines the tree again. It refuses a tree with a lock. A tree with changes or with commits that are not on a remote gets a backup at its remote first. When the backup fails, the tree stays.
 2. It finds each `node_modules` folder in the tree, also in each package of a workspace. The search does not go into a `node_modules` folder, and does not follow a link or a junction.
 3. It deletes each of these folders that git ignores, with `fs.rmSync`.
-4. It starts `git worktree remove` with no `--force`. Thus git refuses a tree with changes.
+4. It starts `git worktree remove` with no `--force`. A tree with changes gets `--force` only when a new snapshot of the tree is the same as its verified backup. A change after the backup keeps the tree.
 5. When git fails and still lists the tree, the removal stops. When git does not list the tree, the removal deletes the rest of the folder. Step 1 examined the tree before the removal started.
 
 The rules of safety, with a test for each:
 
 - No step removes a main checkout, or a folder that holds one.
 - No step acts on a path outside the roots.
-- No step uses `--force` with `git worktree remove`.
+- No step uses `--force` with `git worktree remove`, except for a tree whose changes are in a verified backup, after a new snapshot that is the same.
+- No push uses a force, and no push changes a ref that exists.
 - No step deletes an orphan or a source file of an orphan. `list` and `clean` show the time of its last change. With `--sizes`, they also show its size (H245: the size is a walk of each file of the orphan).
 
 `headroom worktree clean --orphans` deletes only the build output and the dependencies of each orphan: `node_modules`, `dist`, `build`, `coverage`, `.turbo`, `.cache`, `.vite` and `out`. A tool makes them again.
@@ -547,11 +548,26 @@ The rules of safety, with a test for each:
 
 `headroom worktree remove <path>` is the command for a session after its merge. Use it in place of `rm -rf` or `git worktree remove --force`.
 
-- It refuses with exit code 1 a tree with changes, with commits that are not on a remote, or with a lock. Then it changes nothing.
+- A tree with changes or with commits that are not on a remote gets a backup at its remote first. When the backup fails, the command refuses with exit code 1, and the tree stays.
+- It refuses with exit code 1 a tree with a lock. Then it changes nothing.
 - It does not wait for the idle time.
 - Start it from a folder outside the tree. Windows cannot delete a folder in use.
 - When an earlier run stopped after git unregistered the tree, run it again. Before `git worktree remove`, the command adds the tree to `~/.headroom/worktree-removals.json`. When the folder is gone, the entry goes. A later run finishes the delete only for a tree with an entry. When the folder has a `.git` file, its git folder must also be gone. It deletes the folder links first, so it does not follow a junction out of the tree. When a delete fails, the step names the error. For EBUSY or EPERM on Windows, it also names the probable cause. A process has its working folder in the tree, or holds a file of it open.
 - One run tries the delete of the rest again while a lock stops it (h237). A try that frees part of the folder starts the next try after 1 second. After a try that frees nothing, it waits 1, 2 and then 4 seconds. Thus a short lock, for example a virus scan, does not need a second run. The run stops when only empty folders are left on Windows. Then a process has its working folder in the tree, and no wait ends that lock. The steps name the cause, and say how many entries of the rest the run removed.
+
+#### Backups before a removal
+
+A removal pushes a backup of the work that is on no remote. Then a removal loses no work, and changes no branch.
+
+- The backup is the ref `refs/backup/wt-removal/<job>/<stamp>` at the remote of the branch, else `origin`, else the only remote. `<job>` is the branch name in a safe form. The stamp is a UTC time, for example `20261202T093500Z`.
+- Commits that are not on a remote go to the backup as they are. The HEAD of the tree is in the history of the backup.
+- Changes go to one snapshot commit on the HEAD: the changed tracked files and the untracked files, not the ignored files. A temporary index makes the snapshot, so the index and the files of the tree do not change.
+- The push uses no force. Before the push, `git ls-remote` reads the name. A name that exists stops the removal.
+- When the remote refuses the name space `refs/backup/`, the backup goes to the branch `backup/wt-removal/<job>-<stamp>`.
+- The removal starts only when `git ls-remote` gives the backup name at the pushed commit.
+- A file that looks like a secret (`.env`, `*.pem`, `*.key`, `id_rsa`, `credentials.json`, `secrets.*` and others) stops the backup when the repository is public. `gh api` gives the visibility. An unknown visibility counts as public. The list is data in `worktree-backup.ts`.
+- A tree with no changes, with each commit on a remote, gets no backup. Its work is on the remote already.
+- The backups stay. headroom does not delete them.
 
 A deletion fills the file cache of the system, and so it takes memory. Thus the cleanup works in batches:
 
