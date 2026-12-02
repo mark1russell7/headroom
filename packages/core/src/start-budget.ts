@@ -240,11 +240,16 @@ export type PaceStep = "run" | "pause";
  */
 export class StartPacer {
   #overAt: number | null = null;
+  /** The stated start budget of the job. */
+  readonly budget: number;
+  /** The starts a minute over the budget. */
+  readonly perMinute: number;
 
-  constructor(
-    readonly budget: number,
-    readonly perMinute: number = START_PACE_PER_MINUTE,
-  ) {}
+  // Node strips the types of a .ts file, and it cannot run a parameter property. Thus the fields are set here.
+  constructor(budget: number, perMinute: number = START_PACE_PER_MINUTE) {
+    this.budget = budget;
+    this.perMinute = perMinute;
+  }
 
   /** The time of the first count over the budget, or `null` while the job is in its budget. */
   get overAt(): number | null {
