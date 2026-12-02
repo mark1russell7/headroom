@@ -240,6 +240,7 @@ A spawn-heavy job and a browser test do not run at the same time:
 - Two spawn-heavy jobs can run together. Two browser tests follow the capacity of the slot `browser`.
 - **The options.** `--spawn-heavy` marks a new job that starts many processes. `--no-spawn-heavy` marks a job as normal, also when its past runs are above the limit.
 - **The sum.** Several moderate jobs together also make a burst. Beside a browser test, the other leases together start at most the limit. Each lease counts its own rate of the last 30 seconds, else its learned peak. A browser test waits while the sum is above the limit. Another lease waits while its rate pushes the sum above the limit.
+- **The start budget.** `--starts N` gives the budget of a job. Past N starts, `headroom run` pauses the job between starts (H245, Windows). It counts the starts of the job object 4 times a second. Over the budget, it suspends each process of the job, but not itself. When the allowance of 60 starts a minute catches up, it resumes them. At the end, the job gets one line with the count of the pauses and their time.
 
 `headroom status` gives the line `Spawn-heavy now: test-churn (server-stack), 1,870 a minute.` `headroom job` and its JSON give the peak, the average and the class of a job. The dashboard gives them in the timeline of the jobs. A wait gives a reason that names the other job:
 

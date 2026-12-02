@@ -147,6 +147,7 @@ import { LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses,
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
 import { shellWatch, writeCommandFile } from "./shell-gone.ts";
+import { paceEndLine, paceStarts } from "./start-pace.ts";
 import { windowsCommand } from "./winshell.ts";
 import { worktreeCommand } from "./worktree-cli.ts";
 import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
@@ -191,6 +192,7 @@ const HELP = `headroom: the memory and job broker of this computer
                --cpu auto: the peak cores of the last runs of the job, as --mem auto does for memory.
                --starts 200: the start budget of the job. Without it, the budget is 1.25 times the most starts of the
                past runs of the job, its key, its repository or its kind. A job over its budget gets a warning.
+               Past the budget of --starts, headroom pauses the job between starts: at most 60 starts a minute.
                The leases do not take the last ${CPU_RESERVE_DEFAULT} cores: headroom config cpu-reserve changes them.
                On battery, the job runs in efficiency mode (EcoQoS). --no-eco: not.
                --log file: the output of the job also goes to the end of the file.
@@ -584,7 +586,10 @@ interface Enforcement extends LimitOptions {
   readonly noEco?: boolean | undefined;
   /** True for a detached client (H56): the programs of the job open no window. */
   readonly hidden?: boolean | undefined;
-  /** The stated start budget of the job (H233), from `--starts N`. The end line tells a job that started more processes. */
+  /**
+   * The stated start budget of the job (H233), from `--starts N`. Past it, the client pauses the processes of the job between
+   * starts (h245). The end line tells a job that started more processes.
+   */
   readonly startBudget?: number | null | undefined;
 }
 
@@ -696,8 +701,13 @@ async function runEnforced(
   // The timers do not keep this process alive.
   timer?.unref();
   first?.unref();
+  // h245: past the stated start budget, the client suspends the processes of the job between starts.
+  const budget = enforcement.startBudget ?? null;
+  const pace = job === null || budget === null ? null : paceStarts(job, { budget, baseProcesses, say: (line) => console.error(line) });
   // H219: the processes of the job object, except this process. Without a job object, the stop of the command is the stop.
   const halt = (): void => {
+    // The stop ends the pacer, so no new suspend comes after the stop of the processes.
+    pace?.stop();
     stopJobProcesses(job?.pids() ?? [], process.pid, (pid) => process.kill(pid));
   };
   stop?.addEventListener("abort", halt, { once: true });
@@ -706,6 +716,7 @@ async function runEnforced(
     end = await runCommand(command, env, log, enforcement.hidden === true, stop);
   } finally {
     stop?.removeEventListener("abort", halt);
+    pace?.stop();
     if (timer !== null) clearInterval(timer);
     if (first !== null) clearTimeout(first);
   }
@@ -720,10 +731,11 @@ async function runEnforced(
   console.error(
     `headroom: the job used at most ${mb(peakMb)}${of}. It started ${processes} ${processes === 1 ? "process" : "processes"}, and used ${coresText(cpuMs / ranMs)} on average.`,
   );
-  const budget = enforcement.startBudget ?? null;
   if (budget !== null && processes > budget) {
     console.error(`headroom: the job started more processes than its start budget of ${budget} (--starts). Each start leaks kernel memory.`);
   }
+  const paced = pace === null ? null : paceEndLine(pace);
+  if (paced !== null) console.error(paced);
   if (job.limitMb !== null && job.peakMb() >= job.limitMb * 0.97) {
     console.error(`headroom: the job reached its memory limit. Ask for a larger lease, for example --mem ${Math.ceil((enforcement.leaseMb ?? 0) * 1.5 / 1024)}g.`);
   }
