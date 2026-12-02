@@ -26,12 +26,12 @@ defaults:
 
 jobs:
   ci:
-    uses: mark1russell7/template/.github/workflows/reusable-ci.yml@ca0203a680d6e6612219d3a3f9a90734ec3e23d3 # main
+    uses: mark1russell7/template/.github/workflows/reusable-ci.yml@cdc168e8fca679c61fefc748539e65c426a5ef96 # main
 
   # The tests of the Windows code: job objects, the relay of a detached client, and a restart of the daemon with jobs that
   # run (H202). The job ci runs on Linux only, and there these tests skip. The script test:windows names the files.
   windows:
-    uses: mark1russell7/template/.github/workflows/reusable-ci.yml@ca0203a680d6e6612219d3a3f9a90734ec3e23d3 # main
+    uses: mark1russell7/template/.github/workflows/reusable-ci.yml@cdc168e8fca679c61fefc748539e65c426a5ef96 # main
     with:
       os: '["windows-latest"]'
       scripts: test:windows
@@ -45,7 +45,7 @@ jobs:
   # The site of .github/site.json: the build, the site check and the probe, with no deploy (CI.md of the
   # template, "The site config"). The Pages workflow deploys the same site from main.
   site:
-    uses: mark1russell7/template/.github/workflows/reusable-pages-check.yml@ca0203a680d6e6612219d3a3f9a90734ec3e23d3 # main
+    uses: mark1russell7/template/.github/workflows/reusable-pages-check.yml@cdc168e8fca679c61fefc748539e65c426a5ef96 # main
     permissions:
       contents: read
 
