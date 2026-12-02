@@ -199,11 +199,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     { id: `headroom-${process.pid}`, transports: [{ type: "http", port, host, basePath: "/api" }], registry, policy: daemonPolicy(token) },
     "headroom",
   );
-  // The export of the spans, from `otel.env` in the folder of headroom. The early listener answers the hook during the load.
-  // A bad settings file does not stop the daemon: the daemon then keeps each span in the process.
+  // The export of the spans and the metrics, from `otel.env` in the folder of headroom. The early listener answers the hook
+  // during the load. A bad settings file does not stop the daemon: the daemon then keeps each span in the process.
   const spanExport = await exportProcessors(otelEnvPath());
   if (spanExport.problem !== undefined) log(`headroom does not export its spans: the settings file ${otelEnvPath()} is bad: ${spanExport.problem}`);
-  if (spanExport.endpoint !== undefined) log(`headroom exports its spans to ${spanExport.endpoint}`);
+  if (spanExport.endpoint !== undefined) {
+    log(`headroom exports its spans${spanExport.meterProvider === undefined ? "" : " and metrics"} to ${spanExport.endpoint}`);
+  }
   // The MCP gateway, the dashboard and the hook (H194) are faces on the same listener as the procedures: /mcp/<name>, / and
   // /hooks/pre-tool-use next to /api.
   const engineAt = process.uptime();
@@ -239,9 +241,14 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       }),
     }),
     log,
-    // The context of the traces, with the resource of the daemon and the processors of the export. The last stop phase
+    // The context of the traces and the metrics, with the resource of the daemon and the export. The last stop phase
     // flushes and stops it.
-    telemetry: () => startTelemetry({ version: daemonVersion(), spanProcessors: spanExport.spanProcessors }),
+    telemetry: () =>
+      startTelemetry({
+        version: daemonVersion(),
+        spanProcessors: spanExport.spanProcessors,
+        ...(spanExport.meterProvider === undefined ? {} : { meterProvider: spanExport.meterProvider }),
+      }),
   });
   if (started.life.state !== "running") {
     log("headroom did not start:");

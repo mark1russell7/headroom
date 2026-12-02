@@ -3,8 +3,10 @@
  * context of OpenTelemetry and a tracer provider with the resource of the service. That entry loads no SDK of
  * `@opentelemetry/sdk-node`, no exporter and no instrumentation.
  *
- * - The export of the spans has its settings in the file `otel.env` in the folder of headroom (`exportProcessors`). With no
- *   endpoint, the daemon loads no exporter, and no span leaves the process.
+ * - The export of the spans and the metrics has its settings in the file `otel.env` in the folder of headroom
+ *   (`exportProcessors`). With no endpoint, the daemon loads no exporter, and no span or metric leaves the process.
+ * - With the export of the metrics, the daemon records the metrics of the Node runtime, for example the delay of the event
+ *   loop (`nodejs.eventloop.delay.p99`). They feed the capacity model of the daemon.
  * - The host starts the context before its listeners, and its last stop phase, `flush the output`, stops it.
  * - Each procedure call is a span of the host (`tracingInterceptor` of `@procedures/client`, in `daemonPolicy`).
  * - Each call of the hook is a span (`inRequestSpan`), in the trace of the `traceparent` header of its caller.
@@ -16,7 +18,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { incomingContext } from "@mark1russell7/otel-ts/context";
 import { startNodeContext, type NodeContext, type NodeContextOptions } from "@mark1russell7/otel-ts/node/context";
-import { loadOtelEnv, spanProcessorsFromEnv } from "@mark1russell7/otel-ts/node/env";
+import { loadOtelEnv, meterProviderFromEnv, spanProcessorsFromEnv, withRuntimeMetrics, type StoppableTelemetry } from "@mark1russell7/otel-ts/node/env";
 
 /** The name of the service in the resource of each span, and the name of the tracer of the daemon. */
 export const SERVICE_NAME = "headroom";
@@ -33,26 +35,33 @@ export interface TelemetryOptions {
   readonly version: string;
   /** The span processors: the processors of `exportProcessors`, or the processor of the capture of a test. None keeps each span in the process. */
   readonly spanProcessors?: NodeContextOptions["spanProcessors"];
+  /** The meter provider of `exportProcessors`. With it, the daemon also records the metrics of the Node runtime. */
+  readonly meterProvider?: NodeContextOptions["meterProvider"];
   /** The environment of the resource detectors (`OTEL_NODE_RESOURCE_DETECTORS`). The default is `process.env`. */
   readonly env?: NodeJS.ProcessEnv;
 }
 
 /**
- * This function registers the context of the traces of the daemon, with the resource of the service. A second start before
+ * This function registers the context of the traces of the daemon, with the resource of the service. With a meter provider,
+ * it also records the metrics of the Node runtime, and its `shutdown()` stops them before the context. A second start before
  * the `shutdown()` of the first throws.
  */
-export function startTelemetry(options: TelemetryOptions): NodeContext {
-  return startNodeContext({
+export function startTelemetry(options: TelemetryOptions): StoppableTelemetry {
+  const started: NodeContext = startNodeContext({
     serviceName: SERVICE_NAME,
     resourceAttributes: { "service.version": options.version },
     ...(options.spanProcessors === undefined ? {} : { spanProcessors: options.spanProcessors }),
+    ...(options.meterProvider === undefined ? {} : { meterProvider: options.meterProvider }),
     ...(options.env === undefined ? {} : { env: options.env }),
   });
+  return options.meterProvider === undefined ? started : withRuntimeMetrics(started);
 }
 
-/** The export of the spans: its span processors and the endpoint that they send to. */
+/** The export of the spans and the metrics: its span processors, its meter provider and the endpoint that they send to. */
 export interface SpanExport {
   readonly spanProcessors: NonNullable<NodeContextOptions["spanProcessors"]>;
+  /** The meter provider of the export of the metrics, or `undefined` when the daemon does not export metrics. */
+  readonly meterProvider?: NodeContextOptions["meterProvider"];
   /** The value of `OTEL_EXPORTER_OTLP_ENDPOINT`, or `undefined` when the daemon does not export. */
   readonly endpoint: string | undefined;
   /** The cause when the settings file is bad. The daemon then does not export. */
@@ -60,15 +69,23 @@ export interface SpanExport {
 }
 
 /**
- * This function gives the export of the spans. It sets each `OTEL_*` variable of the settings file `file` that `env` does
- * not have. With no value in `OTEL_EXPORTER_OTLP_ENDPOINT`, it gives no processor and loads no exporter. A bad settings
- * file does not stop the daemon: the function gives no processor and the cause in `problem`.
+ * This function gives the export of the spans and the metrics. It sets each `OTEL_*` variable of the settings file `file`
+ * that `env` does not have. With no value in `OTEL_EXPORTER_OTLP_ENDPOINT`, it gives no processor and no meter provider,
+ * and it loads no exporter. A bad settings file does not stop the daemon: the function gives no export and the cause in
+ * `problem`.
  */
 export async function exportProcessors(file: string, env: NodeJS.ProcessEnv = process.env): Promise<SpanExport> {
   try {
     loadOtelEnv(file, env);
+    // The meter provider first: it is a factory that starts nothing, so a failed load of the spans leaves nothing running.
+    const meterProvider = await meterProviderFromEnv(env);
     const spanProcessors = await spanProcessorsFromEnv(env);
-    return { spanProcessors, endpoint: spanProcessors.length > 0 ? env["OTEL_EXPORTER_OTLP_ENDPOINT"] : undefined };
+    const exporting = spanProcessors.length > 0 || meterProvider !== undefined;
+    return {
+      spanProcessors,
+      ...(meterProvider === undefined ? {} : { meterProvider }),
+      endpoint: exporting ? env["OTEL_EXPORTER_OTLP_ENDPOINT"] : undefined,
+    };
   } catch (error) {
     return { spanProcessors: [], endpoint: undefined, problem: error instanceof Error ? error.message : String(error) };
   }
