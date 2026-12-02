@@ -573,7 +573,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<CancelResult>())
     .meta({
       description:
-        "Take a waiting lease off the queue by its id or by its job: its job does not start, and its client of headroom run exits with code 75. More than one match cancels none, unless all is true. A granted lease does not change: use resources.release.",
+        "Take a waiting lease off the queue by its id or by its job: its job does not start, and its client of headroom run exits with code 75. More than one match cancels none, unless all is true. With no waiting match, a running job of the holder by (or of the filter holder) stops: its client and each process below it, the deepest first, and its lease ends as cancelled (H238). A running job of another holder does not change.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: true },

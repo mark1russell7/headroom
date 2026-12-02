@@ -84,6 +84,70 @@ describe("Engine cancel (headroom cancel)", () => {
   });
 });
 
+describe("Engine cancel of a running job (H238)", () => {
+  /** The job of the client (this process): a shell, then node with one worker. The client is this process, so the stops are fakes. */
+  const tree = (client: number) => [
+    { pid: client, ppid: 1, name: "node", startedAt: 1 },
+    { pid: 900_001, ppid: client, name: "sh", startedAt: 2 },
+    { pid: 900_002, ppid: 900_001, name: "node", startedAt: 3 },
+    { pid: 900_003, ppid: 900_002, name: "worker", startedAt: 4 },
+    { pid: 900_009, ppid: 1, name: "other", startedAt: 5 },
+  ];
+  const setup = () => {
+    const clock = { now: 1_000_000 };
+    const stops: number[] = [];
+    const links = tree(process.pid);
+    const withTree: Sampler = { ...sampler, processTree: () => links.filter((link) => !stops.includes(link.pid)), processStart: (pid) => links.find((link) => link.pid === pid)?.startedAt };
+    const store = new Store(":memory:");
+    const engine = new Engine({ sampler: withTree, store, now: () => clock.now, sessionsDir: "/nowhere", stopProcess: (pid) => void stops.push(pid) });
+    const ask = (holder: string, job: string) => {
+      clock.now += 1000;
+      return engine.request({ holder, job, amounts: { docker: 1 }, pid: process.pid });
+    };
+    return { store, engine, ask, stops };
+  };
+
+  it("stops the running job of its holder in tree order, ends the lease as cancelled, and frees its place", () => {
+    const { store, engine, ask, stops } = setup();
+    const runs = ask("organizer", "watch");
+    const next = ask("shop", "docker build");
+    expect([runs.state, next.state]).toEqual(["granted", "waiting"]);
+    // A waiting match goes first, so the query names the running job by its id.
+    const result = engine.cancel({ id: runs.id, by: "organizer" });
+    expect(stops).toEqual([900_003, 900_002, 900_001, process.pid]);
+    expect(result.cancelled).toEqual([]);
+    expect(result.stopped).toMatchObject([{ lease: { id: runs.id, state: "cancelled", cancelledBy: "organizer" }, pids: stops, missed: [], clientFound: true }]);
+    const record = store.lease(runs.id);
+    expect(record).toMatchObject({ state: "cancelled", cancelledBy: "organizer", reason: "cancelled by organizer while it ran (headroom cancel): stopped 4 processes" });
+    expect(engine.get(next.id)?.state).toBe("granted");
+    engine.close();
+  });
+
+  it("refuses the running job of another holder, and takes the holder from the filter", () => {
+    const { engine, ask, stops } = setup();
+    const runs = ask("organizer", "watch");
+    const refused = engine.cancel({ job: "watch", by: "markt-12" });
+    expect(refused).toMatchObject({ cancelled: [], stopped: [], matches: [{ id: runs.id, state: "granted" }] });
+    expect(stops).toEqual([]);
+    expect(engine.get(runs.id)?.state).toBe("granted");
+    // A caller that runs its jobs with --holder names that holder.
+    expect(engine.cancel({ job: "watch", holder: "organizer", by: "markt-12" }).stopped).toMatchObject([{ lease: { id: runs.id, cancelledBy: "markt-12" } }]);
+    expect(stops).toHaveLength(4);
+    engine.close();
+  });
+
+  it("stops none of two running jobs of the holder without all, and each with all", () => {
+    const { engine, stops } = setup();
+    const a = engine.request({ holder: "organizer", job: "watch", amounts: { cpu: 1 }, pid: process.pid });
+    const b = engine.request({ holder: "organizer", job: "watch", amounts: { cpu: 1 }, pid: process.pid });
+    expect([a.state, b.state]).toEqual(["granted", "granted"]);
+    expect(engine.cancel({ job: "watch", by: "organizer" }).stopped).toEqual([]);
+    expect(stops).toEqual([]);
+    expect(engine.cancel({ job: "watch", all: true, by: "organizer" }).stopped?.map((job) => job.lease.id).sort()).toEqual([a.id, b.id].sort());
+    engine.close();
+  });
+});
+
 describe("Engine waiting leases of a dead client", () => {
   it("ends the waiting lease of a dead client of headroom run at the next tick, by its process", () => {
     let now = 1_000_000;
