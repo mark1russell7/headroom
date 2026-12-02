@@ -14,6 +14,7 @@ import {
   START_BUDGET_MIN,
   startBudget,
   startBudgetAlertText,
+  startPaceOf,
   startSlowOf,
   startStateOf,
   statedStartBudget,
@@ -371,5 +372,21 @@ describe("the gate of H233 step 3: a job over its budget is warned, then slowed"
     expect(second?.forecast ?? Infinity).toBeLessThan(first?.forecast ?? 0);
     expect(second?.cap ?? Infinity).toBeLessThan(first?.cap ?? 0);
     engine.close();
+  });
+});
+
+describe("startPaceOf (tracker related-tests-start-storm)", () => {
+  it("paces a job past 2 times its budget from past runs, and names the source", () => {
+    expect(startPaceOf({ budget: 50, rung: "own", runs: 1, most: 5 })).toEqual({
+      budget: 100,
+      perMinute: 60,
+      from: "2 times its start budget of 50 (from 1 of its runs by this holder)",
+    });
+    expect(startPaceOf({ budget: 1500, rung: "key", runs: 12, most: 1200 })?.from).toBe("2 times its start budget of 1,500 (from 12 of the runs of its key)");
+  });
+
+  it("gives no rule for a stated budget, which paces itself, or for a job with no past runs", () => {
+    expect(startPaceOf({ budget: 100, rung: "stated", runs: 0, most: null })).toBeNull();
+    expect(startPaceOf(NO_START_BUDGET)).toBeNull();
   });
 });

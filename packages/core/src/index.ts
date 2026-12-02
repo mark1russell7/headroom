@@ -643,11 +643,12 @@ export {
   startBudget,
   startBudgetAlertText,
   StartPacer,
+  startPaceOf,
   startSlowOf,
   startStateOf,
   statedStartBudget,
 } from "./start-budget.ts";
-export type { JobOverBudget, MachineStartRate, PaceStep, StartBudget, StartReads, StartRung, StartSlow, StartState } from "./start-budget.ts";
+export type { JobOverBudget, MachineStartRate, PaceStep, StartBudget, StartReads, StartPaceRule, StartRung, StartSlow, StartState } from "./start-budget.ts";
 export { isOver, leaseUse, overText } from "./lease-use.ts";
 export type { LeaseUse, OverRules } from "./lease-use.ts";
 export { leaseContainers, leaseMemoryMb } from "./lease-containers.ts";

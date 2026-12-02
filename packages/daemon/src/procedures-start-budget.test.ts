@@ -45,3 +45,27 @@ describe("the start budget in the heartbeat answer (H233 step 3)", () => {
     engine.close();
   });
 });
+
+describe("the pace rule in the heartbeat answer (tracker related-tests-start-storm)", () => {
+  it("gives a job with no --starts the pace rule of 2 times its budget from past runs, as the test run of 2026-11-30", async () => {
+    const engine = new Engine({ sampler, store: new Store(":memory:"), sessionsDir: "/nowhere" });
+    const procedures = resourceProcedures(engine);
+    // The run before the storm: 5 starts. So the budget is the floor of 50, and the pace starts at 100.
+    const before = await call<Lease>(procedures, "resources.lease", { holder: "session-a", job: "vitest run", amounts: { memory: 320 }, ttlMs: 60_000 });
+    await call<Lease>(procedures, "resources.release", { id: before.id, processes: 5 });
+    const storm = await call<Lease>(procedures, "resources.lease", { holder: "session-a", job: "vitest run", amounts: { memory: 320 }, ttlMs: 60_000 });
+    const answer = await call<RenewAnswer>(procedures, "resources.renew", { id: storm.id, processes: 300 });
+    expect(answer.pace).toEqual({ budget: 100, perMinute: 60, from: "2 times its start budget of 50 (from 1 of its runs by this holder)" });
+    engine.close();
+  });
+
+  it("gives no pace rule to a job with --starts, and none to a job with no past runs", async () => {
+    const engine = new Engine({ sampler, store: new Store(":memory:"), sessionsDir: "/nowhere" });
+    const procedures = resourceProcedures(engine);
+    const stated = await call<Lease>(procedures, "resources.lease", { holder: "h", job: "git push", amounts: {}, ttlMs: 60_000, startBudget: 100 });
+    expect((await call<RenewAnswer>(procedures, "resources.renew", { id: stated.id, processes: 500 })).pace).toBeNull();
+    const fresh = await call<Lease>(procedures, "resources.lease", { holder: "h", job: "a new job", amounts: {}, ttlMs: 60_000 });
+    expect((await call<RenewAnswer>(procedures, "resources.renew", { id: fresh.id, processes: 500 })).pace).toBeNull();
+    engine.close();
+  });
+});

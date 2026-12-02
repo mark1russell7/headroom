@@ -26,7 +26,7 @@ import {
 import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
 import { NO_STARTS, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
-import { forecastCap, jobsOverBudget, machineStartRate, NO_START_BUDGET, startBudget, startSlowOf, statedStartBudget, type StartBudget, type StartSlow } from "./start-budget.ts";
+import { forecastCap, jobsOverBudget, machineStartRate, NO_START_BUDGET, startBudget, startPaceOf, startSlowOf, statedStartBudget, type StartBudget, type StartPaceRule, type StartSlow } from "./start-budget.ts";
 import { capAt, checkStartCap, START_CAP_WAIT_START, startCapConflict, type StartCap, type StartCapFacts, type StartCapStatus } from "./start-cap.ts";
 import { largeFileDirs, largeFiles, type LargeFile } from "./disks.ts";
 import { findJobs, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
@@ -2280,6 +2280,16 @@ export class Engine {
   startSlowOf(lease: Lease): StartSlow | null {
     if (lease.state !== "granted") return null;
     return startSlowOf(lease.processes, this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET);
+  }
+
+  /**
+   * This function gives the pace rule of the job of a lease with no `--starts` (tracker related-tests-start-storm). Past 2
+   * times its budget from past runs, the client pauses the job between starts. It gives `null` for a stated budget, a job
+   * with no past runs, and a lease that is not granted.
+   */
+  startPaceOf(lease: Lease): StartPaceRule | null {
+    if (lease.state !== "granted") return null;
+    return startPaceOf(this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET);
   }
 
   /** This function gives the CPU reserve for Mark at this time (H23, H33): larger while Mark is present, 0 while Mark is away. */

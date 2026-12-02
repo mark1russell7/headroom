@@ -147,7 +147,7 @@ import { LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses,
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
 import { shellWatch, writeCommandFile } from "./shell-gone.ts";
-import { paceEndLine, paceStarts } from "./start-pace.ts";
+import { JobPacer } from "./start-pace.ts";
 import { windowsCommand } from "./winshell.ts";
 import { worktreeCommand } from "./worktree-cli.ts";
 import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
@@ -600,6 +600,8 @@ interface EcoAnswer {
   readonly reason: string | null;
   /** The slow state of the job (H233 step 3): the cores of its hard CPU cap and the reason, or `null`. */
   readonly slow?: { readonly cores: number; readonly reason: string } | null;
+  /** The pace rule of a job with no `--starts` (tracker related-tests-start-storm), or `null`. */
+  readonly pace?: { readonly budget: number; readonly perMinute: number; readonly from: string } | null;
 }
 
 /** This function writes the message of a change of the efficiency mode of a job (H30, H33). */
@@ -664,12 +666,17 @@ async function runEnforced(
   const baseCpuMs = job?.cpuMs() ?? 0;
   const startedAt = Date.now();
   const started = (): number => Math.max(0, (job?.processes() ?? 0) - baseProcesses);
+  // h245: past the stated start budget, the client suspends the processes of the job between starts. A job with no
+  // --starts gets the pace rule of the daemon from its first heartbeat answer (tracker related-tests-start-storm).
+  const budget = enforcement.startBudget ?? null;
+  const pacer = job === null ? null : new JobPacer(job, baseProcesses, budget, (line) => console.error(line));
   let eco = false;
   let slowed = false;
   const heartbeat = (): void => {
     if (job === null || report === undefined) return;
     void report(started()).then((answer) => {
       if (answer === undefined) return;
+      pacer?.answer(answer.pace);
       // H233 step 3: a job over 2 times its start budget gets a hard CPU cap one time, also with --no-eco. The cap stays
       // until the job ends.
       const slow = answer.slow;
@@ -701,13 +708,10 @@ async function runEnforced(
   // The timers do not keep this process alive.
   timer?.unref();
   first?.unref();
-  // h245: past the stated start budget, the client suspends the processes of the job between starts.
-  const budget = enforcement.startBudget ?? null;
-  const pace = job === null || budget === null ? null : paceStarts(job, { budget, baseProcesses, say: (line) => console.error(line) });
   // H219: the processes of the job object, except this process. Without a job object, the stop of the command is the stop.
   const halt = (): void => {
     // The stop ends the pacer, so no new suspend comes after the stop of the processes.
-    pace?.stop();
+    pacer?.stop();
     stopJobProcesses(job?.pids() ?? [], process.pid, (pid) => process.kill(pid));
   };
   stop?.addEventListener("abort", halt, { once: true });
@@ -716,7 +720,7 @@ async function runEnforced(
     end = await runCommand(command, env, log, enforcement.hidden === true, stop);
   } finally {
     stop?.removeEventListener("abort", halt);
-    pace?.stop();
+    pacer?.stop();
     if (timer !== null) clearInterval(timer);
     if (first !== null) clearTimeout(first);
   }
@@ -734,7 +738,7 @@ async function runEnforced(
   if (budget !== null && processes > budget) {
     console.error(`headroom: the job started more processes than its start budget of ${budget} (--starts). Each start leaks kernel memory.`);
   }
-  const paced = pace === null ? null : paceEndLine(pace);
+  const paced = pacer?.endLine() ?? null;
   if (paced !== null) console.error(paced);
   if (job.limitMb !== null && job.peakMb() >= job.limitMb * 0.97) {
     console.error(`headroom: the job reached its memory limit. Ask for a larger lease, for example --mem ${Math.ceil((enforcement.leaseMb ?? 0) * 1.5 / 1024)}g.`);
@@ -1138,7 +1142,7 @@ async function run(argv: string[]): Promise<number> {
     (connect() ?? latest).call<RenewAnswer>(["resources", "renew"], { id: lease.id, processes }).then(
       (answer) =>
         typeof answer.eco === "boolean"
-          ? { on: answer.eco, reason: typeof answer.ecoReason === "string" ? answer.ecoReason : null, slow: answer.slow ?? null }
+          ? { on: answer.eco, reason: typeof answer.ecoReason === "string" ? answer.ecoReason : null, slow: answer.slow ?? null, pace: answer.pace ?? null }
           : undefined,
       () => undefined,
     );
