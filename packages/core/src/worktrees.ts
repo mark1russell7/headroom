@@ -9,13 +9,17 @@
  * - Each linked worktree gets a state: `active`, `removable`, `keep` or `broken`.
  * - A folder next to a main checkout that git does not know, and that holds files, is an `orphan`. Only
  *   `clean --orphans` changes it: it deletes the build output of an orphan with no change in 7 days, and keeps the source.
- * - The cleanup removes only what is on a remote or what a tool can make again.
+ * - The cleanup removes only what is on a remote or what a tool can make again. A tree with commits on no remote or with
+ *   changes gets a backup at its remote first (`worktree-backup.ts`). The removal starts only after `git ls-remote` gives
+ *   the backup.
  *
  * The rules of safety:
  *
  * - No step removes a main checkout, or a folder that holds one.
  * - No step acts on a path outside the roots.
- * - No step uses `--force` with `git worktree remove`. Thus git refuses a tree with changes.
+ * - No step uses `--force` with `git worktree remove`, with one exception. Thus git refuses a tree with changes. The
+ *   exception is a tree whose changes are in a backup at the remote. A new snapshot of the tree immediately before the removal
+ *   must be the same as the backup. Then the backup holds each change that `--force` removes.
  * - No step deletes an orphan or a source file of an orphan.
  * - No step removes a tree, or deletes its `node_modules`, while a link in another checkout of the repository points
  *   inside the tree (H223). A link that headroom cannot read also stops the step. The refusal names the link.
@@ -27,6 +31,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Alert } from "./alerts.ts";
 import { diskSize } from "./units.ts";
+import { backupStillMatches, backupWorktree, ghVisibility, type Backup, type RepoVisibility } from "./worktree-backup.ts";
 
 /** The state of a worktree. */
 export type WorktreeState = "active" | "removable" | "keep" | "broken";
@@ -53,6 +58,12 @@ export interface GitResult {
   readonly stderr: string;
 }
 
+/** The options of one git command. */
+export interface GitOptions {
+  /** The variables that the command gets in addition to the environment of the runner, for example `GIT_INDEX_FILE`. */
+  readonly env?: Readonly<Record<string, string>> | undefined;
+}
+
 /** The kind of a file system entry. A `link` is a symbolic link, a junction or another reparse point. */
 export type EntryKind = "dir" | "file" | "link";
 
@@ -77,7 +88,7 @@ export interface FolderMeasure {
 /** The access to git and to the file system. The tests replace it with a fixture. */
 export interface WorktreeRunner {
   /** This function runs git with an argument array and no shell. */
-  git(args: readonly string[]): Promise<GitResult>;
+  git(args: readonly string[], options?: GitOptions): Promise<GitResult>;
   /** This function gives the entries of a folder, or `null` when it cannot read the folder. */
   entries(path: string): readonly FolderEntry[] | null;
   /** This function gives the data of a path, or `null` when the path does not exist. */
@@ -103,6 +114,11 @@ export interface WorktreeRunner {
   freeMb(path: string): number | null;
   /** This function sizes a folder. Without it, the scan gives no sizes. */
   measure?: ((path: string) => Promise<FolderMeasure>) | undefined;
+  /**
+   * This function gives the visibility of the repository of a remote URL. The secret check of a backup uses it. Without it,
+   * the visibility is `unknown`, and `unknown` counts as public.
+   */
+  visibility?: ((url: string) => Promise<RepoVisibility>) | undefined;
 }
 
 /** One entry of `git worktree list --porcelain`. */
@@ -199,7 +215,9 @@ export const WORKTREE_GIT_GAP_MS = 500;
  * hash it into the key of a plan. Thus a change of a rule gives a new plan, and a new version with the same rules does not.
  */
 export function worktreeRulesSource(): string {
-  return readFileSync(fileURLToPath(import.meta.url), "utf8");
+  const backup = fileURLToPath(new URL("./worktree-backup.ts", import.meta.url));
+  return `${readFileSync(fileURLToPath(import.meta.url), "utf8")}
+${readFileSync(backup, "utf8")}`;
 }
 
 /** This function gives a runner whose git commands start at least `gapMs` apart. The other functions of the runner do not change. */
@@ -208,12 +226,13 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
   let turn: Promise<void> = Promise.resolve();
   // Each function calls the runner itself: a spread copy loses the methods of a class.
   const measure = runner.measure;
+  const visibility = runner.visibility;
   return {
-    git: (args) => {
+    git: (args, options) => {
       // Each call waits for the gap after the start of the call before it. The git commands can still overlap.
       const start = turn.then(() => sleep(gapMs));
       turn = start;
-      return start.then(() => runner.git(args));
+      return start.then(() => runner.git(args, options));
     },
     entries: (path) => runner.entries(path),
     stat: (path) => runner.stat(path),
@@ -224,6 +243,7 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
     removeTree: (path) => runner.removeTree(path),
     freeMb: (path) => runner.freeMb(path),
     measure: measure === undefined ? undefined : (path) => measure.call(runner, path),
+    visibility: visibility === undefined ? undefined : (url) => visibility.call(runner, url),
   };
 }
 
@@ -917,6 +937,8 @@ export interface RemoveResult {
   readonly nodeModules: readonly string[];
   /** The entries of the rest of the folder before and after the delete of the rest (h237). It is absent when the removal did not start a delete of the rest. */
   readonly rest?: RestCount | undefined;
+  /** The backup at the remote that the removal pushed first. It is absent when the tree needed no backup, and in a dry run. */
+  readonly backup?: Backup | undefined;
 }
 
 /** The count of the entries of the rest of a folder, the folder included, before and after its delete (h237). */
@@ -942,6 +964,13 @@ export interface RemoveOptions extends SafetyContext {
   readonly reads?: WorktreeReads | undefined;
   /** The wait between two tries of the delete of the rest (h237). The tests replace it. The default is a timer. */
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
+  /**
+   * True (the default): a tree with commits on no remote or with changes gets a backup at its remote, then the removal goes
+   * on. False: the removal refuses such a tree, as before the backups.
+   */
+  readonly backup?: boolean | undefined;
+  /** The time of the stamp of a backup name, in ms since the epoch. The default is the time of the call. */
+  readonly now?: number | undefined;
 }
 
 /** The git reads that the removals of one run share (h242). */
@@ -1083,16 +1112,21 @@ async function listedEntry(main: string, path: string, context: SafetyContext, r
 }
 
 /**
- * This function removes one linked worktree whose work is all on a remote. The steps:
+ * This function removes one linked worktree. The steps:
  *
  * 1. It refuses by the rules of safety, and it refuses a path that git does not list as a linked worktree of `main`.
- * 2. It refuses a locked tree, a tree with changes and a tree with commits that are on no remote.
+ * 2. It refuses a locked tree. A tree with changes or with commits that are on no remote gets a backup at its remote
+ *    first ({@link backupWorktree}). When the backup fails, the tree stays.
  * 3. It deletes each `node_modules` folder that git ignores, with `fs.rmSync`.
- * 4. It starts `git worktree remove` with no `--force`.
+ * 4. It starts `git worktree remove` with no `--force`. A tree with changes gets `--force` only when a new snapshot of it is
+ *    the same as its backup ({@link backupStillMatches}). Else the tree stays.
  * 5. When git fails and still lists the tree, the removal stops. When git does not list it, the removal deletes the folder,
  *    links first.
  *
  * Step 5 is safe, because steps 1 and 2 examined the tree before the removal started. The local branch stays.
+ *
+ * A tree with no changes and each commit on a remote gets no backup. Its work is at the remote already, and a backup
+ * ref for each such tree only adds refs to the remote.
  *
  * Before step 3, the removal adds an entry for the tree to `record`. When the folder is gone, the entry goes. A run on a
  * path that git does not list can finish an earlier removal that stopped partway (H235). The conditions are in
@@ -1146,29 +1180,55 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   if (listed.entry.prunable || runner.stat(path)?.kind !== "dir") return refuse(`${path} is broken. headroom worktree clean prunes it.`);
   const dirty = await dirtyOf(path, runner);
   if (dirty === null) return refuse(`git status failed in ${path}.`);
-  if (dirty) return refuse(`${path} has changes that are not committed. Commit and push them, or remove them.`);
   const unpushed = options.reads === undefined ? await unpushedOf(path, runner) : await options.reads.unpushed(options.main, path);
   if (unpushed === null) return refuse(`git could not count the commits of ${path} that are not on a remote.`);
-  if (unpushed > 0) return refuse(`${path} has ${unpushed} ${unpushed === 1 ? "commit that is" : "commits that are"} not on a remote. Push ${unpushed === 1 ? "it" : "them"} first.`);
-  steps.push("The tree has no changes, and each commit is on a remote.");
+  const commits = `${unpushed} ${unpushed === 1 ? "commit that is" : "commits that are"} not on a remote`;
+  if (options.backup === false) {
+    if (dirty) return refuse(`${path} has changes that are not committed. Commit and push them, or remove them.`);
+    if (unpushed > 0) return refuse(`${path} has ${commits}. Push ${unpushed === 1 ? "it" : "them"} first.`);
+  }
+  const needsBackup = dirty || unpushed > 0;
+  if (!needsBackup) steps.push("The tree has no changes, and each commit is on a remote.");
+  else steps.push(`The tree has ${[...(dirty ? ["changes that are not committed"] : []), ...(unpushed > 0 ? [commits] : [])].join(" and ")}, so it gets a backup at its remote first.`);
   const inbound = inboundRefusal(path, path, options);
   if (inbound !== null) return refuse(inbound);
   steps.push("No link of another checkout points into the tree.");
+  let backup: Backup | null = null;
+  if (needsBackup) {
+    const result = await backupWorktree(path, { runner, branch: listed.entry.branch, dirty, now: options.now, dryRun: options.dryRun });
+    steps.push(...result.steps);
+    if (result.refused !== null) return refuse(result.refused);
+    backup = result.backup;
+  }
   if (options.dryRun === true) {
     steps.push("A dry run: the removal changed nothing.");
     return { path, ok: true, refused: null, steps, nodeModules: [] };
   }
+  const withBackup = backup === null ? {} : { backup };
   // The entry is the proof that this command examined the tree. Only with it can a later run finish the delete.
   keep({ path, main: options.main, at: new Date().toISOString() });
   const modules = await deleteNodeModules(path, options);
   if (modules.removed.length > 0) steps.push(`Deleted ${modules.removed.length} node_modules ${modules.removed.length === 1 ? "folder" : "folders"}.`);
   for (const failure of modules.failed) steps.push(`Could not delete ${failure}`);
-  const removed = await runner.git(["-C", options.main, "worktree", "remove", path]);
+  // git refuses a tree with changes. Only a tree whose changes are all in the backup gets --force, and only after a new
+  // snapshot just before the removal: a change after the backup keeps the tree.
+  let force = false;
+  if (backup !== null && backup.snapshot !== null) {
+    const changed = await backupStillMatches(path, backup, runner);
+    if (changed !== null) {
+      steps.push(`${changed} The tree stays. Its backup stays at ${backup.remote} ${backup.ref}.`);
+      keep(null);
+      return { path, ok: false, refused: null, steps, nodeModules: modules.removed, ...withBackup };
+    }
+    force = true;
+    steps.push("A new snapshot of the tree is the same as its backup, so git worktree remove gets --force.");
+  }
+  const removed = await runner.git(["-C", options.main, "worktree", "remove", ...(force ? ["--force"] : []), path]);
   const exists = (): boolean => runner.stat(path) !== null;
   if (removed.code === 0 && !exists()) {
     steps.push("git worktree remove removed the tree.");
     keep(null);
-    return { path, ok: true, refused: null, steps, nodeModules: modules.removed };
+    return { path, ok: true, refused: null, steps, nodeModules: modules.removed, ...withBackup };
   }
   const message = removed.stderr.trim().split(/\r?\n/).slice(-2).join(" ");
   if (removed.code !== 0) steps.push(`git worktree remove failed: ${message || `code ${removed.code}`}`);
@@ -1177,18 +1237,18 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     steps.push("git still lists the tree, so the removal stops. Nothing else changed.");
     // A tree that git still lists keeps its git folder. The next run examines it again, so the entry goes.
     if (after !== null) keep(null);
-    return { path, ok: false, refused: null, steps, nodeModules: modules.removed };
+    return { path, ok: false, refused: null, steps, nodeModules: modules.removed, ...withBackup };
   }
   const again = refusal(path, options);
   if (again !== null) {
     steps.push(`The rest of the folder stays: ${again}`);
-    return { path, ok: false, refused: null, steps, nodeModules: modules.removed };
+    return { path, ok: false, refused: null, steps, nodeModules: modules.removed, ...withBackup };
   }
   const rest = await deleteRest(path, options, steps);
   const gone = rest.after === 0;
   steps.push(gone ? "git did not list the tree any more, so the rest of the folder was deleted, links first." : "The rest of the folder is still there.");
   if (gone) keep(null);
-  return { path, ok: gone, refused: null, steps, nodeModules: modules.removed, rest };
+  return { path, ok: gone, refused: null, steps, nodeModules: modules.removed, rest, ...withBackup };
 }
 
 /** One entry of the record of the removals: a removal that this command started, after its checks of the tree (H235). */
@@ -1376,6 +1436,13 @@ export interface CleanAction {
   readonly action: "node_modules" | "remove" | "prune" | "skip";
   readonly ok: boolean;
   readonly detail: string;
+  /** The backup at the remote that a removal pushed first. It is absent when the tree needed no backup, and in a dry run. */
+  readonly backup?: Backup | undefined;
+}
+
+/** This function tells if a `keep` tree can go to a removal with a backup: its only reasons are changes and commits on no remote. */
+function backupCandidate(tree: Worktree): boolean {
+  return !tree.locked && tree.dirty !== null && tree.unpushed !== null && (tree.dirty || tree.unpushed > 0);
 }
 
 /** The most trees that one run of the cleanup changes: 20. */
@@ -1462,8 +1529,10 @@ export function freeSpace(roots: readonly string[], runner: WorktreeRunner): Rec
  * This function cleans the worktrees of a scan:
  *
  * - `active`: no action.
- * - `keep`: it deletes only the `node_modules` folders. The owner decides about the rest. A locked tree keeps its
- *   `node_modules` folders too, because a program can run from it (for example a release of `headroom deploy`).
+ * - `keep`: a tree whose only reasons are changes and commits on no remote goes to `removeWorktree`, which pushes a
+ *   backup first. When that removal refuses, and for each other `keep` tree, the run deletes only the `node_modules`
+ *   folders. A locked tree keeps its `node_modules` folders too, because a program can run from it (for example a
+ *   release of `headroom deploy`).
  * - `removable`: `removeWorktree`, which examines the tree again first.
  * - `broken`: `git worktree prune` in its main checkout.
  * - An orphan: no action. Only {@link cleanOrphans} changes an orphan.
@@ -1548,20 +1617,41 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
     }
     if (tree.state === "keep") {
       if (tree.locked) continue;
+      // A tree whose only reasons are changes and commits on no remote goes to a removal with a backup first. When the
+      // removal refuses, for example because the backup failed, the tree stays, and only its node_modules go.
+      let granted = false;
+      let kept = `Kept: ${tree.reasons.join(", ")}`;
+      if (backupCandidate(tree)) {
+        if (!(await proceed())) {
+          remaining += 1;
+          continue;
+        }
+        granted = true;
+        const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads });
+        if (result.refused === null) {
+          if (!options.dryRun) changed += 1;
+          actions.push({ ...base, action: "remove", ok: result.ok, detail: result.steps.join(" "), ...(result.backup === undefined ? {} : { backup: result.backup }) });
+          continue;
+        }
+        kept = `Not removed: ${result.refused}`;
+      }
       const folders = findNodeModules(tree.path, options.runner);
-      if (folders.length === 0) continue;
-      if (options.dryRun) {
-        const unsafe = refusal(tree.path, context) ?? inboundRefusal(tree.path, tree.path, context);
-        actions.push({ ...base, action: unsafe === null ? "node_modules" : "skip", ok: true, detail: unsafe ?? `delete ${folders.length} node_modules (dry run). Kept: ${tree.reasons.join(", ")}` });
+      if (folders.length === 0) {
+        if (granted) actions.push({ ...base, action: "skip", ok: true, detail: kept });
         continue;
       }
-      if (!(await proceed())) {
+      if (options.dryRun) {
+        const unsafe = refusal(tree.path, context) ?? inboundRefusal(tree.path, tree.path, context);
+        actions.push({ ...base, action: unsafe === null ? "node_modules" : "skip", ok: true, detail: unsafe ?? `delete ${folders.length} node_modules (dry run). ${kept}` });
+        continue;
+      }
+      if (!granted && !(await proceed())) {
         remaining += 1;
         continue;
       }
       const result = await removeNodeModules(tree.path, context);
       if (result.refused === null) changed += 1;
-      const detail = result.refused ?? `deleted ${result.removed.length} node_modules${result.failed.length > 0 ? `, ${result.failed.length} failed` : ""}. Kept: ${tree.reasons.join(", ")}`;
+      const detail = result.refused ?? `deleted ${result.removed.length} node_modules${result.failed.length > 0 ? `, ${result.failed.length} failed` : ""}. ${kept}`;
       actions.push({ ...base, action: result.refused === null ? "node_modules" : "skip", ok: result.refused === null && result.failed.length === 0, detail });
       continue;
     }
@@ -1979,12 +2069,12 @@ export function removeLinksFirst(path: string, platform: NodeJS.Platform = proce
 /** This function gives the runner of this computer: git with no shell, and the file system of Node. */
 export function nodeRunner(options: NodeRunnerOptions = {}): WorktreeRunner {
   return {
-    git: (args) =>
+    git: (args, gitOptions) =>
       new Promise((done) => {
         execFile(
           "git",
           [...args],
-          { env: options.env ?? process.env, timeout: options.timeoutMs ?? 600_000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 },
+          { env: { ...(options.env ?? process.env), ...gitOptions?.env }, timeout: options.timeoutMs ?? 600_000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 },
           (error, stdout, stderr) => {
             const code = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
             done({ code, stdout: String(stdout), stderr: String(stderr) || (error?.message ?? "") });
@@ -2040,5 +2130,6 @@ export function nodeRunner(options: NodeRunnerOptions = {}): WorktreeRunner {
       }
     },
     measure: options.measure,
+    visibility: (url) => ghVisibility(url, options.env ?? process.env),
   };
 }
