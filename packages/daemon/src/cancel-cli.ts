@@ -1,12 +1,15 @@
 /**
- * The `headroom cancel <id> | --job <name> [--holder <h>] [--all] [--json]` command: it takes a waiting lease off the queue.
+ * The `headroom cancel <id> | --job <name> [--holder <h>] [--all] [--json]` command: it takes a waiting lease off the queue,
+ * or it stops a running job of the holder of the caller (H238).
  *
  * A session can leave a queued job of `headroom run` behind, for example after its subagent ended. With this command, the
- * job does not start, and its waiting client exits with code 75. A granted lease does not change: `headroom release` ends it.
+ * job does not start, and its waiting client exits with code 75. With no waiting match, a running job of the holder of the
+ * caller stops: its client and each process below it, the deepest first. Its lease ends as cancelled. A running job of
+ * another holder does not change.
  */
 
 import { parseArgs } from "node:util";
-import { MIN_ID_PREFIX, type CancelResult, type Lease } from "@headroom/core";
+import { MIN_ID_PREFIX, type CancelResult, type Lease, type StoppedJob } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { NO_JOB } from "./job-cli.ts";
 
@@ -61,7 +64,7 @@ export async function cancelCommand(argv: readonly string[], connection: Connect
     return code;
   }
   const what = `"${id ?? values.job ?? ""}"${values.holder === undefined ? "" : ` of the holder ${values.holder}`}`;
-  for (const line of cancelLines(result, what)) (line.error ? io.err : io.out)(line.text);
+  for (const line of cancelLines(result, what, by)) (line.error ? io.err : io.out)(line.text);
   return code;
 }
 
@@ -79,18 +82,29 @@ export function notStartedLine(job: string, lease: Lease): string {
 
 /** This function gives the exit code of a result of `resources.cancel`. */
 export function exitOf(result: CancelResult): number {
-  if (result.cancelled.length > 0) return 0;
+  if (result.cancelled.length > 0 || (result.stopped?.length ?? 0) > 0) return 0;
   if (result.matches.length === 0) return NO_JOB;
   const active = result.matches.filter((lease) => lease.state === "waiting" || lease.state === "granted");
   return active.length === 0 ? 0 : NOT_CANCELLED;
 }
 
-/** This function gives the lines of a result of `resources.cancel`. `what` names the query, for example "\"pnpm test\"". */
-export function cancelLines(result: CancelResult, what: string): { readonly text: string; readonly error: boolean }[] {
+/**
+ * This function gives the lines of a result of `resources.cancel`. `what` names the query, for example "\"pnpm test\"". `by` is
+ * the holder of the caller: a running job of another holder does not stop.
+ */
+export function cancelLines(result: CancelResult, what: string, by = "cli"): { readonly text: string; readonly error: boolean }[] {
   const lines: { text: string; error: boolean }[] = [];
-  const running = result.matches.filter((lease) => lease.state === "granted");
+  const stopped = result.stopped ?? [];
+  const stoppedIds = new Set(stopped.map((each) => each.lease.id));
+  const running = result.matches.filter((lease) => lease.state === "granted" && !stoppedIds.has(lease.id));
   const runs = (lease: Lease): string =>
-    `headroom: ${leaseText(lease)} runs, so headroom cancel does not take it. headroom release ${lease.id} ends its lease, but the job does not stop.`;
+    lease.holder === by
+      ? `headroom: ${leaseText(lease)} runs. Give its id, or --all to stop each running job of ${by}.`
+      : `headroom: ${leaseText(lease)} runs, and it is a job of ${lease.holder}, not of ${by}. headroom cancel stops only a job of the holder of the caller: give --holder ${lease.holder} when it is your job.`;
+  if (stopped.length > 0) {
+    for (const job of stopped) lines.push(...stoppedLines(job));
+    return lines;
+  }
   if (result.cancelled.length > 0) {
     for (const lease of result.cancelled) {
       lines.push({ text: `Cancelled ${leaseText(lease)}. It did not start, and its headroom run exits with code 75.`, error: false });
@@ -110,4 +124,15 @@ export function cancelLines(result: CancelResult, what: string): { readonly text
   if (ended === undefined) return lines;
   const reason = ended.reason === null ? "" : ` (${ended.reason})`;
   return [{ text: `${leaseText(ended)} ended already: ${ended.state}${reason}. Nothing waits.`, error: false }];
+}
+
+/** This function gives the lines of one running job that `headroom cancel` stopped (H238). */
+export function stoppedLines(job: StoppedJob): { readonly text: string; readonly error: boolean }[] {
+  const count = job.pids.length === 1 ? "1 process" : `${job.pids.length} processes`;
+  const head = job.clientFound
+    ? `Stopped ${leaseText(job.lease)}: ${count}, the deepest first and its client last. Its lease ended as cancelled.`
+    : `Cancelled ${leaseText(job.lease)}: its client did not run, so nothing was stopped. Its lease ended as cancelled.`;
+  const lines = [{ text: head, error: false }];
+  for (const miss of job.missed) lines.push({ text: `headroom: ${miss.name} (pid ${miss.pid}) was not stopped: ${miss.reason}.`, error: true });
+  return lines;
 }

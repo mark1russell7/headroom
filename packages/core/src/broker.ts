@@ -530,6 +530,17 @@ export class Broker {
     return this.#set({ ...lease, state: "cancelled", endedAt: this.#now(), reason: `cancelled by ${by} (headroom cancel)`, cancelledBy: by });
   }
 
+  /**
+   * This function ends a granted lease whose job `headroom cancel` stopped (H238). `by` is who cancelled it, and `reason`
+   * tells what the stop did. It gives the lease, or `undefined` for an unknown id. A lease that is not granted does not change.
+   */
+  cancelRunning(id: string, by: string, reason: string): Lease | undefined {
+    const lease = this.#leases.get(id);
+    if (!lease || lease.state !== "granted") return lease;
+    this.#held.delete(id);
+    return this.#set({ ...lease, state: "cancelled", endedAt: this.#now(), reason, cancelledBy: by });
+  }
+
   /** This function gives an active lease its process (H64). The daemon started the client of a lease that had no process. */
   adopt(id: string, pid: number): Lease | undefined {
     const lease = this.#leases.get(id);

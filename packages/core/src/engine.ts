@@ -54,6 +54,7 @@ import {
   type ShadowView,
 } from "./reap.ts";
 import { HandleTracker, handleStatus, type HandleStatus } from "./handles.ts";
+import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
 import {
@@ -431,9 +432,26 @@ export interface CancelResult {
   readonly cancelled: readonly Lease[];
   /**
    * The leases that match: the active ones, the waiting ones first. Without an active match, an id gives its ended lease.
-   * A granted lease does not leave the queue: `headroom release` ends it.
+   * A granted lease of another holder does not change.
    */
   readonly matches: readonly Lease[];
+  /**
+   * The running jobs that the cancel stopped (H238), with no waiting match: the jobs of the holder of the caller. A daemon of
+   * an older version gives no field.
+   */
+  readonly stopped?: readonly StoppedJob[] | undefined;
+}
+
+/** One running job that `headroom cancel` stopped (H238). */
+export interface StoppedJob {
+  /** The lease, which ended as cancelled. */
+  readonly lease: Lease;
+  /** The processes that the stop stopped, in the order of the stop: the deepest first, and the client last. */
+  readonly pids: readonly number[];
+  /** The processes that the stop did not stop, and why. */
+  readonly missed: readonly TreeStopMiss[];
+  /** False when the client of the lease did not run. Then nothing was stopped, and only the lease ended. */
+  readonly clientFound: boolean;
 }
 
 /** One pool tag: its non-paged size and its change over the window, in MB. */
@@ -1340,11 +1358,42 @@ export class Engine {
     const waiting = active.filter((lease) => lease.state === "waiting");
     const matches = [...waiting, ...active.filter((lease) => lease.state !== "waiting")];
     if (matches.length === 0 && id !== "") return { cancelled: [], matches: this.#store.leasesByPrefix(id, 1).filter(ofQuery) };
-    if (waiting.length === 0 || (waiting.length > 1 && query.all !== true)) return { cancelled: [], matches };
+    if (waiting.length === 0) return this.#cancelRunning(query, matches);
+    if (waiting.length > 1 && query.all !== true) return { cancelled: [], matches };
     const cancelled = waiting.flatMap((lease) => this.#broker.cancel(lease.id, query.by) ?? []);
     this.#persist(cancelled);
     this.#persist(this.#broker.tick(this.capacity()));
     return { cancelled, matches };
+  }
+
+  /**
+   * This function stops the running jobs of a cancel with no waiting match (H238). A granted lease of the holder of the
+   * caller stops: its client and each process below it, in tree order. Then the lease ends as cancelled. The caller
+   * names its holder with `by` or with the filter `holder`. A holder is a label, so this rule stops a cancel of the job of
+   * another holder by mistake, not by intent. More than one running match of the holder stops none, unless the query has `all`.
+   */
+  #cancelRunning(query: CancelQuery, matches: readonly Lease[]): CancelResult {
+    const own = matches.filter((lease) => lease.state === "granted" && (lease.holder === query.by || (query.holder !== undefined && lease.holder === query.holder)));
+    if (own.length === 0 || (own.length > 1 && query.all !== true)) return { cancelled: [], matches, stopped: [] };
+    const stopped: StoppedJob[] = [];
+    for (const lease of own) {
+      const keep = new Set([...this.#sessionPids(), process.pid]);
+      // The client of the lease is the root of the stop. Only in a test is the client also the daemon.
+      if (lease.pid !== null) keep.delete(lease.pid);
+      const stop =
+        lease.pid === null
+          ? { stopped: [], missed: [], clientFound: false }
+          : stopTree(lease.pid, { read: () => this.#sampler.processTree?.() ?? this.#processes, start: this.#sampler.processStart?.bind(this.#sampler), stop: this.#stopProcess, keep });
+      const count = stop.stopped.length === 1 ? "1 process" : `${stop.stopped.length} processes`;
+      const what = stop.clientFound ? `stopped ${count}` : "its client did not run";
+      const missed = stop.missed.length === 0 ? "" : `, ${stop.missed.length} not stopped`;
+      const ended = this.#broker.cancelRunning(lease.id, query.by, `cancelled by ${query.by} while it ran (headroom cancel): ${what}${missed}`);
+      if (ended === undefined || ended.state !== "cancelled") continue;
+      this.#persist([ended]);
+      stopped.push({ lease: ended, pids: stop.stopped, missed: stop.missed, clientFound: stop.clientFound });
+    }
+    this.#persist(this.#broker.tick(this.capacity()));
+    return { cancelled: [], matches, stopped };
   }
 
   /** This function gives a lease its process, when the daemon started its client (H64). */
