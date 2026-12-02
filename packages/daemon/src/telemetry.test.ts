@@ -144,7 +144,7 @@ describe("the export of the spans", () => {
   });
 
   it("gives no processor and the name of the package when the settings name an exporter that the daemon does not install", async () => {
-    // The daemon installs only the exporter of spans as OTLP JSON. A settings file with protobuf must not stop the daemon.
+    // The daemon installs only the exporters as OTLP JSON. A settings file with protobuf must not stop the daemon.
     const folder = mkdtempSync(join(tmpdir(), "headroom-otel-"));
     stops.push(async () => rmSync(folder, { recursive: true, force: true }));
     const settings = join(folder, "otel.env");
@@ -152,10 +152,11 @@ describe("the export of the spans", () => {
     const exporting = await exportProcessors(settings, {});
     expect(exporting.spanProcessors).toEqual([]);
     expect(exporting.endpoint).toBeUndefined();
-    expect(exporting.problem).toContain("needs the package @opentelemetry/exporter-trace-otlp-proto");
+    expect(exporting.meterProvider).toBeUndefined();
+    expect(exporting.problem).toMatch(/needs the package @opentelemetry\/exporter-(metrics|trace)-otlp-proto/);
   });
 
-  it("sends the spans to the endpoint of the settings file, as OTLP JSON with the resource of the daemon", async () => {
+  it("sends the spans and the runtime metrics to the endpoint of the settings file, as OTLP JSON with the resource of the daemon", async () => {
     for (const name of EXPORT_VARIABLES) expect(process.env[name], `the environment of the test has ${name}`).toBeUndefined();
     const posts: { path: string; type: string; body: string }[] = [];
     const server = createServer((req, res) => {
@@ -182,9 +183,23 @@ describe("the export of the spans", () => {
     const exporting = await exportProcessors(settings);
     expect(exporting.endpoint).toBe(endpoint);
     expect(process.env["HEADROOM_OTHER"]).toBeUndefined();
-    const context = startTelemetry({ version: "0.0.0-test", spanProcessors: exporting.spanProcessors, env: {} });
+    expect(exporting.meterProvider).toBeTypeOf("function");
+    // The runtime metrics start with `import()`. A load before the start makes that import resolve at once.
+    await import("@opentelemetry/instrumentation-runtime-node");
+    const context = startTelemetry({
+      version: "0.0.0-test",
+      spanProcessors: exporting.spanProcessors,
+      ...(exporting.meterProvider === undefined ? {} : { meterProvider: exporting.meterProvider }),
+      env: {},
+    });
     trace.getTracer(SERVICE_NAME).startSpan("export probe").end();
+    await new Promise((resolve) => setTimeout(resolve, 200));
     await context.shutdown();
+
+    // The stop of the meter provider exports the last reading. The use of the event loop has a value at each reading.
+    const metrics = posts.filter((post) => post.path === "/v1/metrics");
+    expect(metrics.length).toBeGreaterThan(0);
+    expect(metrics.map((post) => post.body).join("")).toContain("nodejs.eventloop.utilization");
 
     const traces = posts.filter((post) => post.path === "/v1/traces");
     expect(traces).toHaveLength(1);
