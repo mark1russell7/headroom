@@ -16,7 +16,8 @@
  * - The body of a here-document is text when its program only writes text (`cat > a.md <<'EOF'`, `gh pr create
  *   --body-file -`) and the shell does not run a part of it. A body that a shell reads (`bash <<'EOF'`) stays in the rating.
  * - A `headroom run` waits for its grant in the foreground of a tool call (H208). While a lease waits for memory or for the
- *   start cap, the hook refuses runs with no `--detach` whose waits add up to the timeout of the call or more. At the
+ *   start cap, the hook examines the runs with no `--detach`. It refuses them when their waits add up to the timeout of
+ *   the call or more. At the
  *   timeout, Claude Code moves the call to the background, and the stop of idle background shells ends the job with no
  *   exit code. The guard reads a run behind a wrapper (`timeout 600 headroom run ...`), and it refuses a run whose
  *   `timeout` wrapper ends before its wait (foreground-guard-gap-1129).
