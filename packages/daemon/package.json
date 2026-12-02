@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@headroom/core": "workspace:*",
-    "@mark1russell7/files": "^0.0.9",
+    "@mark1russell7/files": "^0.0.10",
     "@mark1russell7/otel-ts": "^0.12.6",
     "@mark1russell7/rigor-generators": "^0.2.0",
     "@mark1russell7/rigor-statistics": "^0.2.9",
