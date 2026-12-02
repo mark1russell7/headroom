@@ -84,6 +84,11 @@ const THROTTLING_STATE_SIZE = 12;
 const getCurrentProcess = kernel32.func("intptr_t __stdcall GetCurrentProcess()");
 const getLastError = kernel32.func("uint32_t __stdcall GetLastError()");
 const closeHandle = kernel32.func("int __stdcall CloseHandle(intptr_t handle)");
+const ntdll = koffi.load("ntdll.dll");
+const ntSuspendProcess = ntdll.func("int32_t __stdcall NtSuspendProcess(intptr_t process)");
+const ntResumeProcess = ntdll.func("int32_t __stdcall NtResumeProcess(intptr_t process)");
+/** The access right that `NtSuspendProcess` and `NtResumeProcess` need (h245). */
+const PROCESS_SUSPEND_RESUME = 0x0800;
 
 const CREATE_BREAKAWAY_FROM_JOB = 0x0100_0000;
 const DETACHED_PROCESS = 0x8;
@@ -170,6 +175,11 @@ export interface Job {
    */
   capCpu(rate: number): boolean;
   /**
+   * This function suspends the processes of the job, or resumes them (h245). The current process stays as it is. It changes
+   * only the processes that need a change, and gives their count. A resume changes only the processes that this job suspended.
+   */
+  suspend(on: boolean): number;
+  /**
    * This function closes the job: Windows stops each process that is still in it, the current process too.
    * The holder does not need it. The job closes when the current process exits.
    */
@@ -209,6 +219,8 @@ export function createWindowsJob(limits: JobLimits = {}): Job {
   }
   let open = true;
   const tracker = new EcoTracker();
+  // The same bookkeeping as efficiency mode: a process is suspended one time, and a resume ends each suspend of the job.
+  const paused = new EcoTracker();
   const pids = (): number[] => (open ? jobPids(handle) : []);
   const accounting = (): Buffer | null => {
     const out = Buffer.alloc(ACCOUNTING_SIZE);
@@ -224,6 +236,7 @@ export function createWindowsJob(limits: JobLimits = {}): Job {
     },
     pids,
     eco: (on) => tracker.update(on, pids().filter((pid) => pid !== process.pid), setEfficiency),
+    suspend: (on) => paused.update(on, pids().filter((pid) => pid !== process.pid), setSuspended),
     capCpu: (rate) => {
       if (!open) return false;
       try {
@@ -286,6 +299,21 @@ export function setEfficiency(pid: number, on: boolean): boolean {
     state.writeUInt32LE(THROTTLING_EXECUTION_SPEED, 4);
     state.writeUInt32LE(on ? THROTTLING_EXECUTION_SPEED : 0, 8);
     return setProcessInformation(handle, PROCESS_POWER_THROTTLING, state, THROTTLING_STATE_SIZE) !== 0;
+  } finally {
+    closeHandle(handle);
+  }
+}
+
+/**
+ * This function suspends one process, or resumes it, with `NtSuspendProcess` and `NtResumeProcess` of ntdll (h245). Each
+ * thread of the process stops until the resume. It gives `false` when the process ended or refuses the change.
+ */
+export function setSuspended(pid: number, on: boolean): boolean {
+  const handle = Number(openProcess(PROCESS_SUSPEND_RESUME, 0, pid));
+  if (handle === 0) return false;
+  try {
+    // An NTSTATUS under 0 is an error.
+    return Number(on ? ntSuspendProcess(handle) : ntResumeProcess(handle)) >= 0;
   } finally {
     closeHandle(handle);
   }

@@ -219,3 +219,50 @@ export function forecastCap(stepCap: number | null, forecast: number | null, flo
   if (forecast === null) return stepCap;
   return Math.min(stepCap, Math.max(floor, forecast));
 }
+
+/**
+ * The starts a minute that a job over its stated start budget keeps (h245). Past its budget, the client pauses the processes
+ * of the job, and it lets them go on at this rate. On 2026-12-01, a walk made 3,624 starts a minute under `--starts 300`.
+ */
+export const START_PACE_PER_MINUTE = 60;
+
+/** The time between two counts of the starts of a job with a stated start budget, in ms (h245). */
+export const START_PACE_CHECK_MS = 250;
+
+/** The step of the pacer of a job: `run` lets the processes of the job go on, and `pause` suspends them. */
+export type PaceStep = "run" | "pause";
+
+/**
+ * The pacer of the starts of a job with a stated start budget (`--starts N`, h245). Up to its budget, a job runs with no
+ * pause. From the first count over the budget, the allowance grows by `perMinute` starts each minute. While the job started
+ * more processes than its allowance, the step is `pause`. A paused job starts no processes, so the allowance catches up, and
+ * the job goes on. Thus the job over its budget starts at most `perMinute` processes a minute on average.
+ */
+export class StartPacer {
+  #overAt: number | null = null;
+
+  constructor(
+    readonly budget: number,
+    readonly perMinute: number = START_PACE_PER_MINUTE,
+  ) {}
+
+  /** The time of the first count over the budget, or `null` while the job is in its budget. */
+  get overAt(): number | null {
+    return this.#overAt;
+  }
+
+  /** This function gives the starts that the job can have at the time `now`. */
+  allowance(now: number): number {
+    if (this.#overAt === null) return this.budget;
+    return this.budget + (this.perMinute * Math.max(0, now - this.#overAt)) / 60_000;
+  }
+
+  /** This function gives the step of the job from the count of its starts at the time `now`. */
+  step(started: number, now: number): PaceStep {
+    if (this.#overAt === null) {
+      if (started <= this.budget) return "run";
+      this.#overAt = now;
+    }
+    return started > this.allowance(now) ? "pause" : "run";
+  }
+}
