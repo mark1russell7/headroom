@@ -565,7 +565,12 @@ async function removeCommand(argv: readonly string[], runner: WorktreeRunner, ou
   }
   for (const step of result.steps) output.out(step);
   output.out(`Free space: ${freedLine({ dryRun: false, freeBefore: before, freeAfter: freeSpace(args.roots, runner) })}`);
-  if (!result.ok) output.err(`headroom worktree remove: ${path} is not removed. Read the steps above.`);
+  if (!result.ok) {
+    // The count tells a partial delete from no change (h237): a run that freed part of the folder says how much.
+    const rest = result.rest;
+    const part = rest === undefined || rest.before === rest.after ? "" : ` The delete removed ${rest.before - rest.after} of ${rest.before} entries of the rest.`;
+    output.err(`headroom worktree remove: ${path} is not removed.${part} Read the steps above.`);
+  }
   return result.ok ? 0 : 1;
 }
 
