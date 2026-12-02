@@ -18,6 +18,6 @@ concurrency:
 
 jobs:
   lockfile:
-    uses: mark1russell7/template/.github/workflows/reusable-lockfile.yml@a9f18e4c332e19635d21f1fa3c0e4fd38ea6bd94 # main
+    uses: mark1russell7/template/.github/workflows/reusable-lockfile.yml@ca0203a680d6e6612219d3a3f9a90734ec3e23d3 # main
     permissions:
       contents: read
