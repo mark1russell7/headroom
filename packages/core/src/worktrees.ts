@@ -30,6 +30,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpath
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Alert } from "./alerts.ts";
+import { cleanFromFiles, GitRepoFiles, nodeGitFileAccess, worktreesFromFiles, type GitFileAccess, type GitFileStat } from "@procedures/git/repo-files";
 import { diskSize } from "./units.ts";
 import { backupStillMatches, backupWorktree, ghVisibility, type Backup, type RepoVisibility } from "./worktree-backup.ts";
 
@@ -126,6 +127,13 @@ export interface WorktreeRunner {
    * the visibility is `unknown`, and `unknown` counts as public.
    */
   visibility?: ((url: string) => Promise<RepoVisibility>) | undefined;
+  /**
+   * This function gives at most `length` bytes of a file from `position`, or `null` (h245). With it and `fileStat`, the
+   * scan reads the git data from the files of git. It starts git only for a fact that the files do not make sure.
+   */
+  readAt?: ((path: string, position: number, length: number) => Uint8Array | null) | undefined;
+  /** This function gives the data of a path that the index of git also holds, or `null` (h245). It does not follow a link. */
+  fileStat?: ((path: string) => GitFileStat | null) | undefined;
 }
 
 /** One entry of `git worktree list --porcelain`. */
@@ -240,6 +248,8 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
   const measure = runner.measure;
   const visibility = runner.visibility;
   const realPath = runner.realPath;
+  const readAt = runner.readAt;
+  const fileStat = runner.fileStat;
   return {
     git: (args, options) => {
       // Each call waits for the gap after the start of the call before it. The git commands can still overlap.
@@ -259,6 +269,20 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
     freeMb: (path) => runner.freeMb(path),
     measure: measure === undefined ? undefined : (path) => measure.call(runner, path),
     visibility: visibility === undefined ? undefined : (url) => visibility.call(runner, url),
+    readAt: readAt === undefined ? undefined : (path, position, length) => readAt.call(runner, path, position, length),
+    fileStat: fileStat === undefined ? undefined : (path) => fileStat.call(runner, path),
+  };
+}
+
+/** This function gives the file access of the git reads from a runner, or `null` when the runner has no byte reads (h245). */
+function gitFileAccess(runner: WorktreeRunner): GitFileAccess | null {
+  const { readAt, fileStat } = runner;
+  if (readAt === undefined || fileStat === undefined) return null;
+  return {
+    entries: (path) => runner.entries(path),
+    readText: (path) => runner.readText(path),
+    readAt: (path, position, length) => readAt.call(runner, path, position, length),
+    fileStat: (path) => fileStat.call(runner, path),
   };
 }
 
@@ -965,15 +989,25 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
   // h242: one `git rev-list` for each main checkout counts the commits of all its trees that are on no remote.
   const counts = new Map<string, Map<string, number> | null>();
   const gate = options.gate ?? (async (): Promise<void> => undefined);
+  // h245: with byte reads, the scan reads the git data from the files of git. A walk of N trees then starts no git
+  // process for each tree. git answers only what the files do not make sure.
+  const files = gitFileAccess(runner);
+  const repos = new Map<string, GitRepoFiles>();
   for (const main of mains) {
     await gate();
     known.add(pathKey(main, platform));
-    const result = await runner.git(["-C", main, "worktree", "list", "--porcelain"]);
-    if (result.code !== 0) {
-      errors.push(`${main}: ${result.stderr.trim() || `git worktree list ended with code ${result.code}`}`);
-      continue;
+    const repo = files === null ? null : new GitRepoFiles(join(main, ".git"), files);
+    if (repo !== null) repos.set(pathKey(main, platform), repo);
+    let listed: PorcelainEntry[] | null = repo === null || files === null ? null : worktreesFromFiles(main, repo, files);
+    if (listed === null) {
+      const result = await runner.git(["-C", main, "worktree", "list", "--porcelain"]);
+      if (result.code !== 0) {
+        errors.push(`${main}: ${result.stderr.trim() || `git worktree list ended with code ${result.code}`}`);
+        continue;
+      }
+      listed = parsePorcelain(result.stdout);
     }
-    const linked = parsePorcelain(result.stdout).slice(1);
+    const linked = listed.slice(1);
     for (const entry of linked) {
       const key = pathKey(entry.path, platform);
       if (entry.bare || known.has(key)) continue;
@@ -981,7 +1015,19 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
       entries.push({ entry, main });
     }
     const heads = countableHeads(linked);
-    if (heads.length > 0) counts.set(pathKey(main, platform), await unpushedByHead(main, heads, runner));
+    const sure = new Map<string, number>();
+    const unsure: string[] = [];
+    for (const head of heads) {
+      const count = repo === null ? null : repo.unpushed(head);
+      if (count === null) unsure.push(head);
+      else sure.set(head, count);
+    }
+    if (unsure.length === 0) {
+      if (heads.length > 0) counts.set(pathKey(main, platform), sure);
+      continue;
+    }
+    const asked = await unpushedByHead(main, unsure, runner);
+    counts.set(pathKey(main, platform), asked === null ? null : new Map([...sure, ...asked]));
   }
   const trees = await eachLimited(entries, 4, async ({ entry, main }): Promise<Worktree> => {
     await gate();
@@ -994,7 +1040,9 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
     const batch = counts.get(pathKey(main, platform));
     let unpushed: number | null = null;
     if (live) unpushed = batch === null || batch === undefined ? await unpushedOf(path, runner) : entry.head === null ? null : (batch.get(entry.head) ?? null);
-    const dirty = idle ? await dirtyOf(path, runner) : null;
+    const repo = repos.get(pathKey(main, platform));
+    const clean = idle && repo !== undefined && files !== null ? cleanFromFiles(path, repo, files) : null;
+    const dirty = !idle ? null : clean !== null ? !clean : await dirtyOf(path, runner);
     // An active tree is active with each answer of git status. `false` keeps the reason "git status failed" out of its reasons.
     const { state, reasons } = classifyWorktree({ exists, prunable: entry.prunable, locked: entry.locked, dirty: live && !idle ? false : dirty, unpushed, changedAt, now, idleMs });
     return {
@@ -2331,6 +2379,8 @@ export function removeLinksFirst(path: string, platform: NodeJS.Platform = proce
 
 /** This function gives the runner of this computer: git with no shell, and the file system of Node. */
 export function nodeRunner(options: NodeRunnerOptions = {}): WorktreeRunner {
+  // The byte reads of the git files come from their home, @procedures/git/repo-files (h245).
+  const gitFiles = nodeGitFileAccess();
   return {
     git: (args, gitOptions) =>
       new Promise((done) => {
@@ -2403,5 +2453,7 @@ export function nodeRunner(options: NodeRunnerOptions = {}): WorktreeRunner {
     },
     measure: options.measure,
     visibility: (url) => ghVisibility(url, options.env ?? process.env),
+    readAt: (path, position, length) => gitFiles.readAt(path, position, length),
+    fileStat: (path) => gitFiles.fileStat(path),
   };
 }
