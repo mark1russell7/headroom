@@ -30,7 +30,7 @@ describe("headroom worktree clean --orphans", () => {
   };
 
   const run = (argv: string[], output: WorktreeOutput, commandLines: readonly string[] | null): Promise<number> =>
-    worktreeCommand(argv, output, nodeRunner(), base, async () => () => null, async () => commandLines);
+    worktreeCommand(argv, { output, runner: nodeRunner(), cwd: base, memory: async () => () => null, commandLines: async () => commandLines, connect: () => null, outerLease: undefined });
 
   it("gives the plan in a dry run, then deletes node_modules and keeps the source", async () => {
     const { root, orphan } = make("plain");

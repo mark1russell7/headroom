@@ -203,9 +203,9 @@ describe("WorktreeSchedule", () => {
 });
 
 describe("launchArgs", () => {
-  it("gives the git gap to each run, and --dry-run to a plan", () => {
-    expect(launchArgs("cli.ts", { mode: "plan", reason: "no-plan" })).toEqual(["cli.ts", "worktree", "clean", "--git-gap", "500ms", "--dry-run"]);
-    expect(launchArgs("cli.ts", { mode: "clean", reason: "daily" }, 250)).toEqual(["cli.ts", "worktree", "clean", "--git-gap", "250ms"]);
+  it("gives the git gap and the holder to each run, and --dry-run to a plan", () => {
+    expect(launchArgs("cli.ts", { mode: "plan", reason: "no-plan" })).toEqual(["cli.ts", "worktree", "clean", "--git-gap", "500ms", "--holder", "headroom", "--dry-run"]);
+    expect(launchArgs("cli.ts", { mode: "clean", reason: "daily" }, 250)).toEqual(["cli.ts", "worktree", "clean", "--git-gap", "250ms", "--holder", "headroom"]);
   });
 });
 

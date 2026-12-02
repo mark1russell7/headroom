@@ -494,6 +494,15 @@ headroom worktree remove <path>            # remove one tree after its merge
 - For each main checkout directly under a root, `git worktree list --porcelain` gives its worktrees. These can be in any folder.
 - A tree is idle when its top entries, its git `HEAD` and its git `index` did not change in 24 hours. `--idle` sets a different time. `node_modules` does not count.
 
+A walk of all the worktrees reads many files, and Windows keeps them in its file cache. On 2026-11-08 and two times on 2026-12-01, a walk took the available memory under 1 GB. A run in `headroom run --slot files` did not prevent it, because the walk is in the command itself. Thus `list`, `clean` and `clean --orphans`, also with `--dry-run`, take a guard themselves (H245):
+
+1. While less memory than the hold line is available, the command waits before it reads a folder. The hold line is 2 GB. `--min-free-mem` sets a different line.
+2. Then it asks the daemon for a lease of 600 MB with the slot `files`, so one walk of many files runs at a time. In a job of `headroom run` whose lease has the slot, it uses that lease.
+3. During the walk, it waits again before each main checkout, each tree and each orphan while a hold is on.
+4. When a wait is longer than `--wait` (30 minutes by default), the command stops with exit code 75. A cleanup that stops records the trees that it changed, and the next run examines the rest.
+
+With no daemon, the command takes no lease, but it still waits for the end of a hold. `--holder <name>` sets the holder of the lease. `headroom worktree remove` acts on one tree, so it takes no guard.
+
 Each linked worktree has one state:
 
 | State | The condition | What `clean` does |
@@ -522,7 +531,7 @@ The rules of safety, with a test for each:
 - No step removes a main checkout, or a folder that holds one.
 - No step acts on a path outside the roots.
 - No step uses `--force` with `git worktree remove`.
-- No step deletes an orphan or a source file of an orphan. `list` and `clean` show its size and the time of its last change.
+- No step deletes an orphan or a source file of an orphan. `list` and `clean` show the time of its last change. With `--sizes`, they also show its size (H245: the size is a walk of each file of the orphan).
 
 `headroom worktree clean --orphans` deletes only the build output and the dependencies of each orphan: `node_modules`, `dist`, `build`, `coverage`, `.turbo`, `.cache`, `.vite` and `out`. A tool makes them again.
 

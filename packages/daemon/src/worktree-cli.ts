@@ -9,13 +9,15 @@
  * - `headroom worktree clean --orphans` deletes only the build output and the dependencies of each orphan with no change
  *   in 7 days. It keeps each source file. It skips an orphan that the command line of a running process names.
  * - `headroom worktree remove <path>` removes one tree when its work is on a remote. A session starts it after its merge.
+ * - `list`, `clean` and `clean --orphans` walk many folders, so each one takes the guard of `walk-guard.ts` itself (h245).
+ *   The guard waits while a memory hold is on. It holds the slot `files` of the daemon during the walk.
  *
  * The command runs in its own process. The daemon starts the dry run first. It starts the real cleanup only when the setting
  * `worktreeAutoClean` is on.
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { canonicalHash } from "@mark1russell7/rigor-generators";
@@ -51,14 +53,16 @@ import {
   type WorktreeScan,
   type WorktreeSummary,
 } from "@headroom/core";
+import { connect, type Connection } from "./client.ts";
 import { listProcesses } from "./disk-clean.ts";
 import { gitRootOf } from "./disk-report.ts";
 import { walk } from "./disk-walk.ts";
 import { parseMemory, parseTime } from "./parse.ts";
 import { headroomHome, worktreeLogPath, worktreePlanPath, worktreeRemovalsPath, worktreeSummaryPath } from "./paths.ts";
+import { takeWalkGuard, WALK_WAIT_MS, WalkHeldError } from "./walk-guard.ts";
 
 export const WORKTREE_USAGE =
-  "headroom worktree list [--root <folder>]... [--idle 24h] [--git-gap 0ms] [--sizes] [--json] | clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--git-gap 0ms] [--root <folder>]... [--json] | clean --orphans [--dry-run] [--max 20] [--idle 7d] [--root <folder>]... [--json] | remove <path> [--root <folder>]...";
+  "headroom worktree list [--root <folder>]... [--idle 24h] [--git-gap 0ms] [--sizes] [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--git-gap 0ms] [--root <folder>]... [--json] [--wait 30m] [--holder <name>] | clean --orphans [--dry-run] [--max 20] [--idle 7d] [--sizes] [--root <folder>]... [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | remove <path> [--root <folder>]...";
 
 /** The outputs of the command. The tests replace them. */
 export interface WorktreeOutput {
@@ -225,6 +229,7 @@ export function cleanLines(result: CleanResult, scan: WorktreeScan): string[] {
   if (result.stopped === "memory") {
     lines.push(`The run stopped: ${result.availableMb === null ? "too little" : diskSize(result.availableMb)} memory is available. ${result.remaining} trees are for the next run.`);
   }
+  if (result.stopped === "held") lines.push(`The run stopped: the memory hold did not end in the wait. ${result.remaining} trees are for the next run.`);
   lines.push(`Free space: ${freedLine(result)}`);
   return lines;
 }
@@ -243,6 +248,7 @@ export function orphanLines(result: OrphanCleanResult, scan: WorktreeScan): stri
     else lines.push(`  ${action.ok ? "skipped" : "failed"}: ${action.path}: ${action.detail}`);
   }
   if (result.stopped === "max") lines.push(`The run stopped at its limit of orphans. ${result.remaining} orphans are for the next run.`);
+  if (result.stopped === "held") lines.push(`The run stopped: the memory hold did not end in the wait. ${result.remaining} orphans are for the next run.`);
   lines.push(`Free space: ${freedLine(result)}`);
   return lines;
 }
@@ -331,17 +337,80 @@ function scanArgs(values: { root?: string[] | undefined; idle?: string | undefin
   }
 }
 
-const SCAN_OPTIONS = { root: { type: "string", multiple: true }, idle: { type: "string" }, "git-gap": { type: "string" }, json: { type: "boolean" } } as const;
+const SCAN_OPTIONS = {
+  root: { type: "string", multiple: true },
+  idle: { type: "string" },
+  "git-gap": { type: "string" },
+  json: { type: "boolean" },
+  wait: { type: "string" },
+  holder: { type: "string" },
+  "min-free-mem": { type: "string" },
+} as const;
+
+/** The exit code of a walk that did not start or that stopped because its wait was too long (h245). `headroom run` uses the same code. */
+export const WALK_NOT_STARTED = 75;
+
+/** The options of the guard of a walk. */
+interface GuardValues {
+  readonly wait?: string | undefined;
+  readonly holder?: string | undefined;
+  readonly "min-free-mem"?: string | undefined;
+}
+
+/**
+ * This function runs a walk inside its guard (h245). It waits for the end of a memory hold and takes the slot `files`. Then
+ * it gives the gate to the walk, and it releases the slot at the end. It gives 75 when a wait is longer than `--wait`, and 2
+ * for a wrong option.
+ */
+async function guarded(command: string, job: string, values: GuardValues, deps: WorktreeDeps, walk: (gate: () => Promise<void>) => Promise<number>): Promise<number> {
+  let waitMs = WALK_WAIT_MS;
+  let minFreeMb = WORKTREE_MIN_FREE_MB;
+  try {
+    if (values.wait !== undefined) waitMs = parseTime(values.wait);
+    if (values["min-free-mem"] !== undefined) minFreeMb = parseMemory(values["min-free-mem"]);
+  } catch (error) {
+    return (deps.output.err(`${command}: ${error instanceof Error ? error.message : String(error)}`), 2);
+  }
+  const given = values.holder;
+  const memory = await deps.memory();
+  try {
+    const guard = await takeWalkGuard({
+      command,
+      job,
+      connection: deps.connect(),
+      holder: given === undefined ? deps.holder : async () => given,
+      memory,
+      minFreeMb,
+      waitMs,
+      outerLease: deps.outerLease,
+      say: deps.output.err,
+      folder: deps.cwd,
+      sleep: deps.sleep,
+    });
+    try {
+      return await walk(guard.gate);
+    } finally {
+      await guard.release("the walk ended");
+    }
+  } catch (error) {
+    if (!(error instanceof WalkHeldError)) throw error;
+    deps.output.err(error.message);
+    return WALK_NOT_STARTED;
+  }
+}
 
 /** This function gives the output of `headroom worktree list`, and its exit code. */
-async function listCommand(argv: readonly string[], runner: WorktreeRunner, output: WorktreeOutput): Promise<number> {
+async function listCommand(argv: readonly string[], deps: WorktreeDeps): Promise<number> {
+  const { output, runner } = deps;
   const { values } = parseArgs({ args: [...argv], options: { ...SCAN_OPTIONS, sizes: { type: "boolean" } } });
   const args = scanArgs(values);
   if (typeof args === "string") return (output.err(`headroom worktree list: ${args}`), 2);
-  const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true });
-  if (values.json === true) output.out(JSON.stringify({ summary: summarize(scan), ...scan }, null, 2));
-  else for (const line of listLines(scan)) output.out(line);
-  return 0;
+  return guarded("headroom worktree list", "worktree list", values, deps, async (gate) => {
+    const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
+    if (values.json === true) output.out(JSON.stringify({ summary: summarize(scan), ...scan }, null, 2));
+    else for (const line of listLines(scan)) output.out(line);
+    return 0;
+  });
 }
 
 /** This function gives the reader of the available memory: the sampler of the daemon. A failed read gives `null`. */
@@ -382,11 +451,18 @@ function batchArgs(values: { max?: string | undefined; "min-free-mem"?: string |
 
 /** This function gives the output of `headroom worktree clean --orphans`, and its exit code. */
 async function orphansCommand(
-  values: { root?: string[] | undefined; idle?: string | undefined; "git-gap"?: string | undefined; max?: string | undefined; "dry-run"?: boolean | undefined; json?: boolean | undefined },
-  runner: WorktreeRunner,
-  output: WorktreeOutput,
-  commandLines: () => Promise<readonly string[] | null>,
+  values: GuardValues & {
+    root?: string[] | undefined;
+    idle?: string | undefined;
+    "git-gap"?: string | undefined;
+    max?: string | undefined;
+    "dry-run"?: boolean | undefined;
+    json?: boolean | undefined;
+    sizes?: boolean | undefined;
+  },
+  deps: WorktreeDeps,
 ): Promise<number> {
+  const { output, runner, commandLines } = deps;
   // --idle is the idle time of an orphan here. The scan keeps the idle time of a worktree.
   const args = scanArgs({ ...values, idle: undefined });
   const limits = batchArgs({ max: values.max });
@@ -398,49 +474,53 @@ async function orphansCommand(
   }
   if (typeof args === "string" || typeof limits === "string") return (output.err(`headroom worktree clean --orphans: ${typeof args === "string" ? args : limits}`), 2);
   const dryRun = values["dry-run"] === true;
-  const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs });
-  const result = await cleanOrphans(scan, { runner, dryRun, commandLines: await commandLines(), max: limits.max, idleMs });
-  if (!dryRun) {
-    try {
-      const at = new Date().toISOString();
-      appendFileSync(worktreeLogPath(), result.actions.map((action) => `${at} orphan-${action.action} ${action.ok ? "ok" : "failed"} ${action.path} ${action.detail}\n`).join(""));
-    } catch {
-      // The log is for the reader. The cleanup is done.
+  const command = `headroom worktree clean --orphans${dryRun ? " --dry-run" : ""}`;
+  return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
+    const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
+    const result = await cleanOrphans(scan, { runner, dryRun, commandLines: await commandLines(), max: limits.max, idleMs, gate });
+    if (!dryRun) {
+      try {
+        const at = new Date().toISOString();
+        appendFileSync(worktreeLogPath(), result.actions.map((action) => `${at} orphan-${action.action} ${action.ok ? "ok" : "failed"} ${action.path} ${action.detail}\n`).join(""));
+      } catch {
+        // The log is for the reader. The cleanup is done.
+      }
     }
-  }
-  if (values.json === true) output.out(JSON.stringify(result, null, 2));
-  else for (const line of orphanLines(result, scan)) output.out(line);
-  return result.actions.some((action) => !action.ok) ? 1 : 0;
+    if (values.json === true) output.out(JSON.stringify(result, null, 2));
+    else for (const line of orphanLines(result, scan)) output.out(line);
+    if (result.stopped === "held") return WALK_NOT_STARTED;
+    return result.actions.some((action) => !action.ok) ? 1 : 0;
+  });
 }
 
 /** This function gives the output of `headroom worktree clean`, and its exit code. */
-async function cleanCommand(
-  argv: readonly string[],
-  runner: WorktreeRunner,
-  output: WorktreeOutput,
-  memory: () => Promise<() => number | null>,
-  commandLines: () => Promise<readonly string[] | null>,
-): Promise<number> {
+async function cleanCommand(argv: readonly string[], deps: WorktreeDeps): Promise<number> {
+  const { output, runner, memory } = deps;
   const { values } = parseArgs({
     args: [...argv],
-    options: { ...SCAN_OPTIONS, "dry-run": { type: "boolean" }, orphans: { type: "boolean" }, max: { type: "string" }, "min-free-mem": { type: "string" }, pause: { type: "string" } },
+    options: { ...SCAN_OPTIONS, "dry-run": { type: "boolean" }, orphans: { type: "boolean" }, max: { type: "string" }, pause: { type: "string" }, sizes: { type: "boolean" } },
   });
-  if (values.orphans === true) return orphansCommand(values, runner, output, commandLines);
+  if (values.orphans === true) return orphansCommand(values, deps);
   const args = scanArgs(values);
   const limits = batchArgs(values);
   if (typeof args === "string" || typeof limits === "string") return (output.err(`headroom worktree clean: ${typeof args === "string" ? args : limits}`), 2);
   const dryRun = values["dry-run"] === true;
-  const availableMb = dryRun ? undefined : await memory();
-  const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs });
-  const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb });
-  if (!dryRun) record(scan, result);
-  const planPath = dryRun ? writePlan(planOf(scan, result, worktreeVersion(), worktreeRulesKey(args))) : null;
-  if (values.json === true) output.out(JSON.stringify({ summary: summarize(scan), ...result, orphans: scan.orphans }, null, 2));
-  else {
-    for (const line of cleanLines(result, scan)) output.out(line);
-    if (planPath !== null) output.out(`The plan is in ${planPath}.`);
-  }
-  return result.actions.some((action) => !action.ok) ? 1 : 0;
+  const command = `headroom worktree clean${dryRun ? " --dry-run" : ""}`;
+  return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
+    const availableMb = dryRun ? undefined : await memory();
+    const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, gate });
+    const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate });
+    if (!dryRun) record(scan, result);
+    // The plan of a run that the gate stopped is not whole, so the dry run writes no plan then.
+    const planPath = dryRun && result.stopped !== "held" ? writePlan(planOf(scan, result, worktreeVersion(), worktreeRulesKey(args))) : null;
+    if (values.json === true) output.out(JSON.stringify({ summary: summarize(scan), ...result, orphans: scan.orphans }, null, 2));
+    else {
+      for (const line of cleanLines(result, scan)) output.out(line);
+      if (planPath !== null) output.out(`The plan is in ${planPath}.`);
+    }
+    if (result.stopped === "held") return WALK_NOT_STARTED;
+    return result.actions.some((action) => !action.ok) ? 1 : 0;
+  });
 }
 
 /**
@@ -489,18 +569,45 @@ async function removeCommand(argv: readonly string[], runner: WorktreeRunner, ou
   return result.ok ? 0 : 1;
 }
 
+/** The parts of `headroom worktree` that the tests replace. */
+export interface WorktreeDeps {
+  readonly output: WorktreeOutput;
+  readonly runner: WorktreeRunner;
+  readonly cwd: string;
+  /** This function gives the reader of the available memory. A read of `null` is no hold. */
+  readonly memory: () => Promise<() => number | null>;
+  readonly commandLines: () => Promise<readonly string[] | null>;
+  /** This function gives the connection to the daemon for the slot of a walk (h245), or `null` when no daemon runs. */
+  readonly connect: () => Connection | null;
+  /** This function gives the holder of the lease of a walk when the command gives no `--holder`. */
+  readonly holder: () => Promise<string>;
+  /** The lease of an outer `headroom run` (`HEADROOM_LEASE`). A walk in a job whose lease holds the slot uses that lease. */
+  readonly outerLease: string | undefined;
+  /** This function waits during a memory hold. The tests replace it. */
+  readonly sleep?: ((ms: number) => Promise<void>) | undefined;
+}
+
+/** This function gives the parts of this computer. */
+function systemDeps(): WorktreeDeps {
+  return {
+    output: CONSOLE,
+    runner: systemRunner(),
+    cwd: process.cwd(),
+    memory: systemMemory,
+    commandLines: systemCommandLines,
+    connect,
+    holder: async () => process.env["HEADROOM_HOLDER"] ?? userInfo().username,
+    outerLease: process.env["HEADROOM_LEASE"] || undefined,
+  };
+}
+
 /** This function gives the output of `headroom worktree list|clean|remove`, and its exit code. */
-export async function worktreeCommand(
-  argv: readonly string[],
-  output: WorktreeOutput = CONSOLE,
-  runner: WorktreeRunner = systemRunner(),
-  cwd: string = process.cwd(),
-  memory: () => Promise<() => number | null> = systemMemory,
-  commandLines: () => Promise<readonly string[] | null> = systemCommandLines,
-): Promise<number> {
+export async function worktreeCommand(argv: readonly string[], given: Partial<WorktreeDeps> = {}): Promise<number> {
+  const deps: WorktreeDeps = { ...systemDeps(), ...given };
+  const { output, runner, cwd } = deps;
   const [action, ...rest] = argv;
-  if (action === "list") return listCommand(rest, runner, output);
-  if (action === "clean") return cleanCommand(rest, runner, output, memory, commandLines);
+  if (action === "list") return listCommand(rest, deps);
+  if (action === "clean") return cleanCommand(rest, deps);
   if (action === "remove") return removeCommand(rest, runner, output, cwd);
   output.err(`Usage: ${WORKTREE_USAGE}`);
   return 2;
