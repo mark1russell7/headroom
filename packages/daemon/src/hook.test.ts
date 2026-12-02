@@ -18,6 +18,7 @@ import {
   leased,
   runnerOf,
   runParts,
+  skipWrappers,
   toolCallOf,
   type HookOutput,
   type Status,
@@ -481,6 +482,10 @@ describe("the guard of a headroom run that waits in the foreground (H208)", () =
   };
   const NO_QUEUE: Status = { free: { memory: 1770 }, leases: [{ state: "granted" }] };
   const SLOT_QUEUE: Status = { free: { memory: 9000 }, leases: [{ state: "waiting", reason: "waits for browser: needs 1, 0 free" }] };
+  const START_CAP_QUEUE: Status = {
+    free: { memory: 9000 },
+    leases: [{ state: "waiting", reason: "waits for the start cap: the computer starts 1,192 a minute and this job adds 74." }],
+  };
   const reasonOf = (output: HookOutput): string | null => ("hookSpecificOutput" in output ? output.hookSpecificOutput.permissionDecisionReason : null);
   const RUN = "headroom run --mem 2g -- pnpm test";
 
@@ -511,6 +516,19 @@ describe("the guard of a headroom run that waits in the foreground (H208)", () =
     { name: "headroom run in the text of echo", command: `echo ${RUN}`, status: QUEUE, refused: false },
     { name: "a call in the background with a short --wait", command: "headroom run --wait 1m -- pnpm test", input: { run_in_background: true }, status: QUEUE, refused: true },
     { name: "a call in the background with --detach", command: "headroom run --detach --job tests -- pnpm test", input: { run_in_background: true }, status: QUEUE, refused: false },
+    // foreground-guard-gap-1129: the command shapes of the two alerts jobs that ended in the queue on 2026-11-29.
+    { name: "a run behind a timeout wrapper", command: `timeout 600 ${RUN}`, input: { timeout: 600_000 }, status: QUEUE, refused: true },
+    { name: "a run behind a timeout wrapper with options", command: `timeout -k 5 -s KILL 10m ${RUN}`, input: { timeout: 600_000 }, status: QUEUE, refused: true },
+    { name: "a timeout wrapper that ends before a short --wait", command: "timeout 60 headroom run --wait 5m -- pnpm test", input: { timeout: 600_000 }, status: QUEUE, refused: true },
+    { name: "a timeout wrapper longer than a short --wait", command: "timeout 600 headroom run --wait 5m -- pnpm test", input: { timeout: 600_000 }, status: QUEUE, refused: false },
+    { name: "a run behind env and nice", command: `env CI=1 nice -n 5 ${RUN}`, status: QUEUE, refused: true },
+    { name: "a detached run behind a timeout wrapper", command: "timeout 60 headroom run --detach --job tests -- pnpm test", status: QUEUE, refused: false },
+    { name: "two runs whose waits add up to the timeout", command: "headroom run --wait 5m -- pnpm test; headroom run --wait 5m -- pnpm build", input: { timeout: 600_000 }, status: QUEUE, refused: true },
+    { name: "two runs whose waits add up to less than the timeout", command: "headroom run --wait 4m -- pnpm test && headroom run --wait 4m -- pnpm build", input: { timeout: 600_000 }, status: QUEUE, refused: false },
+    { name: "the two alerts runs of 2026-11-29", command: "timeout 600 headroom run --job a --mem auto -- pnpm test; timeout 900 headroom run --job b --mem 1500 -- pnpm tc", input: { timeout: 1_520_000 }, status: QUEUE, refused: true },
+    { name: "a detached run and a short run", command: "headroom run --detach --job a -- pnpm test; headroom run --wait 8m -- pnpm build", input: { timeout: 600_000 }, status: QUEUE, refused: false },
+    { name: "a lease waits for the start cap", command: RUN, status: START_CAP_QUEUE, refused: true },
+    { name: "the alerts runs while no lease waits", command: "timeout 600 headroom run --job a -- pnpm test", input: { timeout: 600_000 }, status: NO_QUEUE, refused: false },
   ];
   it.each(cases)("$name: refused $refused", ({ command, input, tool, status, refused }) => {
     const reason = reasonOf(hookOutput(call(command, input, tool), () => status));
@@ -524,6 +542,19 @@ describe("the guard of a headroom run that waits in the foreground (H208)", () =
     expect(reason).toContain("Send it as a detached job: cd app && headroom run --detach --job <name> --mem 2g -- pnpm test.");
     expect(reason).toContain('Then "headroom job <name>" gives its state.');
     expect(reason).toContain("--wait 8m with a timeout of 600000");
+  });
+
+  it("names the timeout wrapper that ends a run while it waits (foreground-guard-gap-1129)", () => {
+    const reason = reasonOf(hookOutput(call("timeout 60 headroom run --job tc --wait 5m -- pnpm tc", { timeout: 600_000 }), () => QUEUE));
+    expect(reason).toContain("1 job already waits for memory or for the start cap");
+    expect(reason).toContain("waits up to 5 min for its grant, and its timeout wrapper stops it at 1 min");
+    expect(reason).toContain("Send it as a detached job: timeout 60 headroom run --detach --job tc --wait 5m -- pnpm tc.");
+  });
+
+  it("adds up the waits of two runs (foreground-guard-gap-1129)", () => {
+    const reason = reasonOf(hookOutput(call("headroom run --wait 5m -- pnpm test; headroom run --wait 5m -- pnpm build", { timeout: 600_000 }), () => QUEUE));
+    expect(reason).toContain("The 2 headroom runs of this command wait one after the other, up to 10 min in all");
+    expect(reason).toContain("the tool call ends at 10 min");
   });
 
   it("keeps the name of the job in the detached form", () => {
@@ -551,9 +582,13 @@ describe("the guard of a headroom run that waits in the foreground (H208)", () =
   it("reads each run of a line with the options of the command line tool", () => {
     expect(runParts("git status")).toEqual([]);
     expect(runParts("headroom run --job a --wait 90s -- x && headroom run --detach --job b -- y")).toEqual([
-      { detach: false, waitMs: 90_000, job: "a" },
-      { detach: true, waitMs: 30 * 60_000, job: "b" },
+      { detach: false, waitMs: 90_000, job: "a", limitMs: null },
+      { detach: true, waitMs: 30 * 60_000, job: "b", limitMs: null },
     ]);
+    // foreground-guard-gap-1129: the wrappers in front of a run, and the shortest limit of two timeout wrappers.
+    expect(runParts("timeout 10m timeout 90 headroom run --job c -- z")).toEqual([{ detach: false, waitMs: 30 * 60_000, job: "c", limitMs: 90_000 }]);
+    expect(skipWrappers(["env", "-u", "X", "A=1", "nohup", "headroom", "run"])).toEqual({ at: 5, limitMs: null });
+    expect(skipWrappers(["timeout", "0", "headroom"])).toEqual({ at: 2, limitMs: null });
     // Without --, parseArgs of the tool reads --detach after the command as an option. The run has no --job, so the tool refuses it.
     expect(runParts("headroom run --mem 2g pnpm test --detach")).toEqual([]);
   });
