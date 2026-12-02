@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { StartPacer } from "@headroom/core";
-import { paceEndLine, paceStarts, type PacedJob } from "./start-pace.ts";
+import { JobPacer, paceEndLine, paceStarts, type PacedJob } from "./start-pace.ts";
 
 /** A fake job object: a count of starts and the state of each suspend. */
 class FakeJob implements PacedJob {
@@ -104,5 +104,59 @@ describe("paceStarts (h245)", () => {
     expect(job.calls).toEqual([true, true]);
     expect(pace.pauses).toBe(1);
     pace.stop();
+  });
+});
+
+/**
+ * The probe of the storm of 2026-11-30 (tracker related-tests-start-storm): a test run with no `--starts` tried to start
+ * processes at approximately 6,000 a minute. Its budget from its past run was 50. Before the fix, only `--starts` paused a job.
+ */
+describe("JobPacer (tracker related-tests-start-storm)", () => {
+  const rule = { budget: 100, perMinute: 60, from: "2 times its start budget of 50 (from 1 of its runs by this holder)" };
+
+  /** This function runs a job that tries 1,000 starts in 10 seconds, 25 each 250 ms. The heartbeat answer comes at 3 s. */
+  function storm(answer: typeof rule | null, stated: number | null = null): { job: FakeJob; pacer: JobPacer; lines: string[] } {
+    const job = new FakeJob();
+    const lines: string[] = [];
+    let now = 0;
+    const pacer = new JobPacer(job, 1, stated, (line) => void lines.push(line), { everyMs: 0, now: () => now });
+    for (let tick = 1; tick <= 40; tick++) {
+      job.start(25);
+      now += 250;
+      if (tick === 12) pacer.answer(answer);
+      pacer.pace?.check();
+    }
+    return { job, pacer, lines };
+  }
+
+  it("pauses a job with no --starts at the first heartbeat answer with a pace rule, and holds it", () => {
+    const { job, pacer, lines } = storm(rule);
+    // 300 starts before the answer at 3 s. The job is far over the budget of 100, so it pauses at once and stays paused.
+    expect(job.count - 1).toBe(300);
+    expect(job.suspended).toBe(true);
+    expect(lines).toEqual([
+      "headroom: the job started 300 processes, more than 2 times its start budget of 50 (from 1 of its runs by this holder). headroom pauses the job between starts, so it starts at most 60 processes a minute. --starts N states a larger budget.",
+    ]);
+    pacer.stop();
+    expect(job.suspended).toBe(false);
+    expect(pacer.endLine()).toMatch(/^headroom: the job passed 2 times its start budget of 50 \(from 1 of its runs by this holder\)\. headroom paused it 1 time, 7 s in all\.$/);
+  });
+
+  it("starts all 1,000 processes with no pace rule: the gap of the storm", () => {
+    const { job, pacer } = storm(null);
+    expect(job.count - 1).toBe(1000);
+    expect(pacer.pace).toBeNull();
+    expect(pacer.endLine()).toBeNull();
+  });
+
+  it("keeps the stated budget of --starts, and takes no rule after its stop", () => {
+    const stated = storm(rule, 500);
+    expect(stated.pacer.pace?.from).toBeNull();
+    expect(stated.job.count - 1).toBeLessThanOrEqual(500 + 25);
+    const job = new FakeJob();
+    const pacer = new JobPacer(job, 1, null, () => undefined, { everyMs: 0, now: () => 0 });
+    pacer.stop();
+    pacer.answer(rule);
+    expect(pacer.pace).toBeNull();
   });
 });

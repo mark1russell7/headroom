@@ -97,13 +97,17 @@ export function jobsOverBudget(leases: readonly Lease[], budgetOf: (lease: Lease
   return over.sort((a, b) => b.processes / (b.budget.budget ?? 1) - a.processes / (a.budget.budget ?? 1));
 }
 
+/** This function writes the source of a budget: "--starts", or "12 of the runs of its key". */
+function budgetSource(budget: StartBudget): string {
+  if (budget.rung === "stated") return "--starts";
+  const from = budget.rung === "own" ? "its runs by this holder" : budget.rung === "job" ? "the runs of the job" : `the runs of its ${budget.rung}`;
+  return `${budget.runs} of ${from}`;
+}
+
 /** This function writes a job over its budget: "git push of session-b: 421 starts, budget 60 (from 12 runs of its key)". */
 export function jobOverBudgetText(over: JobOverBudget): string {
   const { budget } = over;
-  const head = `${over.job} of ${over.holder}: ${countText(over.processes)} starts, budget ${countText(budget.budget ?? 0)}`;
-  if (budget.rung === "stated") return `${head} (from --starts)`;
-  const from = budget.rung === "own" ? "its runs by this holder" : budget.rung === "job" ? "the runs of the job" : `the runs of its ${budget.rung}`;
-  return `${head} (from ${budget.runs} of ${from})`;
+  return `${over.job} of ${over.holder}: ${countText(over.processes)} starts, budget ${countText(budget.budget ?? 0)} (from ${budgetSource(budget)})`;
 }
 
 /** The start rate of the computer that keeps the kernel pools under their alert levels for the horizon. */
@@ -228,6 +232,31 @@ export const START_PACE_PER_MINUTE = 60;
 
 /** The time between two counts of the starts of a job with a stated start budget, in ms (h245). */
 export const START_PACE_CHECK_MS = 250;
+
+/**
+ * The pace rule of a job with no stated start budget (12-02, tracker related-tests-start-storm). Before the rule, only
+ * `--starts N` paused a job. On 2026-11-30, a test run with no `--starts` made 5,082 starts in 82 seconds, at a peak of
+ * 5,879 a minute. Its budget from its past run was 50, and it got only a warning. With the rule, the heartbeat answer
+ * gives the rule, and the client pauses the job past `START_SLOW_FACTOR` times its budget, as with `--starts`.
+ */
+export interface StartPaceRule {
+  /** The starts of the job before its first pause. */
+  readonly budget: number;
+  /** The starts a minute after the first pause. */
+  readonly perMinute: number;
+  /** The words of the budget for the lines of the client: "2 times its start budget of 50 (from 1 of its runs by this holder)". */
+  readonly from: string;
+}
+
+/** This function gives the pace rule of a job from its budget, or `null` for a stated budget or a job with no past runs. */
+export function startPaceOf(budget: StartBudget): StartPaceRule | null {
+  if (budget.rung === "stated" || budget.budget === null) return null;
+  return {
+    budget: START_SLOW_FACTOR * budget.budget,
+    perMinute: START_PACE_PER_MINUTE,
+    from: `${START_SLOW_FACTOR} times its start budget of ${countText(budget.budget)} (from ${budgetSource(budget)})`,
+  };
+}
 
 /** The step of the pacer of a job: `run` lets the processes of the job go on, and `pause` suspends them. */
 export type PaceStep = "run" | "pause";

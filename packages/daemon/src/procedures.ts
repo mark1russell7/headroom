@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
@@ -405,6 +405,11 @@ export interface RenewAnswer extends Lease {
    * more than 2 times its start budget gets it. A daemon of an older version does not give it.
    */
   readonly slow?: StartSlow | null | undefined;
+  /**
+   * The pace rule of a job with no `--starts` (tracker related-tests-start-storm): past its budget, the client pauses the
+   * job between starts. A daemon of an older version does not give it.
+   */
+  readonly pace?: StartPaceRule | null | undefined;
 }
 
 /** The status of the daemon: the status of the engine, and the restart that waits for an idle queue. */
@@ -605,7 +610,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (input: RenewInput): Promise<RenewAnswer> => {
       const lease = found(engine.renew(input.id, input.processes), input.id);
       const eco = engine.ecoOf(lease);
-      return { ...lease, eco: eco.on, ecoReason: eco.reason, slow: engine.startSlowOf(lease) };
+      return { ...lease, eco: eco.on, ecoReason: eco.reason, slow: engine.startSlowOf(lease), pace: engine.startPaceOf(lease) };
     })
     .build() as AnyProcedure;
 
