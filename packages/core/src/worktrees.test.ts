@@ -9,6 +9,7 @@ import {
   cleanDue,
   cleanOrphans,
   cleanWorktrees,
+  DELETE_RETRY_MS,
   deleteFailureSteps,
   findBuildOutputs,
   findNodeModules,
@@ -77,9 +78,17 @@ class Fake implements WorktreeRunner {
   readonly removed: string[] = [];
   readonly order: string[] = [];
   removeMode: RemoveMode = "ok";
-  /** The error that the next removeTree throws. Before it throws, it deletes nothing, or only the `.git` file with `treeDropsGit`. */
+  /**
+   * The error that the next `treeErrorTimes` calls of removeTree throw. Before each throw, a call deletes nothing, or only the
+   * `.git` file with `treeDropsGit`, or the first `treeFrees` files of the tree that are left.
+   */
   treeError: Error | null = null;
+  treeErrorTimes = 1;
   treeDropsGit = false;
+  treeFrees = 0;
+  /** The waits of the delete of the rest, in ms. */
+  readonly waits: number[] = [];
+  readonly sleep = async (ms: number): Promise<void> => void this.waits.push(ms);
   /** The texts that writeText wrote, in their order. */
   readonly writes: string[] = [];
 
@@ -152,8 +161,12 @@ class Fake implements WorktreeRunner {
   removeTree(path: string): void {
     if (this.treeError !== null) {
       const error = this.treeError;
-      this.treeError = null;
+      this.treeErrorTimes -= 1;
+      if (this.treeErrorTimes <= 0) this.treeError = null;
       if (this.treeDropsGit) this.nodes.delete(`${key(path)}/.git`);
+      const base = key(path);
+      const files = [...this.nodes.keys()].filter((each) => each.startsWith(`${base}/`) && this.nodes.get(each)?.kind === "file" && each !== `${base}/.git`);
+      for (const file of files.slice(0, this.treeFrees)) this.nodes.delete(file);
       throw error;
     }
     this.remove(path);
@@ -392,7 +405,13 @@ describe("removeWorktree", () => {
   const tree = `${ROOT}/app-wt/t`;
   const make = (): Fake => new Fake().repo("app", [{ path: tree, branch: "t" }]);
   const record = "/r/state/removals.json";
-  const remove = (fake: Fake, path = tree, main = `${ROOT}/app`) => removeWorktree(path, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main, platform: "linux", record });
+  const remove = (fake: Fake, path = tree, main = `${ROOT}/app`, platform: NodeJS.Platform = "linux") =>
+    removeWorktree(path, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main, platform, record, sleep: fake.sleep });
+  /** This function makes the next `times` deletes of the rest throw the error of a lock. */
+  const lockFor = (fake: Fake, times: number, code = "EBUSY"): void => {
+    fake.treeError = Object.assign(new Error(`${code}: resource busy or locked, rmdir '${tree}'`), { code });
+    fake.treeErrorTimes = times;
+  };
   const entries = (fake: Fake): string[] => readRemovals(record, fake).map((entry) => key(entry.path));
   const changed = (fake: Fake): boolean => fake.removed.length > 0 || fake.order.length > 0;
 
@@ -478,9 +497,10 @@ describe("removeWorktree", () => {
   it("finishes in a second run a tree whose first delete failed after git unregistered it, from the entry of the first run (H235)", async () => {
     const fake = make();
     fake.removeMode = "partial";
-    fake.treeError = Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${tree}'`), { code: "EBUSY" });
+    lockFor(fake, 1 + DELETE_RETRY_MS.length);
     const first = await remove(fake);
     expect(first).toMatchObject({ ok: false, refused: null });
+    expect(fake.waits).toEqual([...DELETE_RETRY_MS]);
     expect(first.steps.join(" ")).toMatch(/Could not delete the rest of the folder \(EBUSY\)/);
     expect(first.steps.join(" ")).toMatch(new RegExp(`Run headroom worktree remove ${tree} again`));
     expect(fake.exists(`${tree}/.git`)).toBe(true);
@@ -504,8 +524,8 @@ describe("removeWorktree", () => {
   it("refuses the same half-removed tree when the first run wrote no entry, and changes nothing (H235)", async () => {
     const fake = make();
     fake.removeMode = "partial";
-    fake.treeError = Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
-    const first = await removeWorktree(tree, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main: `${ROOT}/app`, platform: "linux" });
+    lockFor(fake, 1 + DELETE_RETRY_MS.length);
+    const first = await removeWorktree(tree, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main: `${ROOT}/app`, platform: "linux", sleep: fake.sleep });
     expect(first.ok).toBe(false);
     expect(fake.writes).toEqual([]);
     const removedBefore = fake.removed.length;
@@ -520,7 +540,8 @@ describe("removeWorktree", () => {
     fake.removeMode = "partial";
     fake.add(`${tree}/packages/one/b.ts`);
     fake.treeDropsGit = true;
-    fake.treeError = Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${tree}'`), { code: "EBUSY" });
+    // The first try frees the .git file, so the delete waits 1 s and then tries 1 + 3 more times before it stops.
+    lockFor(fake, 2 + DELETE_RETRY_MS.length);
     expect((await remove(fake)).ok).toBe(false);
     expect(fake.exists(`${tree}/.git`)).toBe(false);
     expect(fake.exists(`${tree}/packages/one/b.ts`)).toBe(true);
@@ -562,7 +583,76 @@ describe("removeWorktree", () => {
     expect(fake.removed).toEqual([]);
   });
 
+  it("removes a tree with no install in one call when a short lock stops the first two deletes of the rest (h237)", async () => {
+    const fake = make();
+    fake.removeMode = "partial";
+    fake.add(`${tree}/docs/a.md`).add(`${tree}/docs/b.md`);
+    lockFor(fake, 2);
+    const result = await remove(fake);
+    expect(result).toMatchObject({ ok: true, refused: null });
+    expect(fake.exists(tree)).toBe(false);
+    expect(fake.waits).toEqual([1000, 2000]);
+    expect(result.steps.join(" ")).toMatch(/The delete stopped with EBUSY, and \d+ entries are left\. It tries again in 1 s\./);
+    expect(result.steps.join(" ")).toMatch(/needed 3 tries/);
+    expect(result.rest?.after).toBe(0);
+    expect(entries(fake)).toEqual([]);
+  });
+
+  it("keeps the delete going while each try frees part of the rest, and waits only 1 s after a try with progress (h237)", async () => {
+    const fake = make();
+    fake.removeMode = "partial";
+    for (const name of ["a", "b", "c", "d", "e"]) fake.add(`${tree}/docs/${name}.md`);
+    lockFor(fake, 6);
+    fake.treeFrees = 1;
+    const result = await remove(fake);
+    expect(result).toMatchObject({ ok: true, refused: null });
+    // Each of the 6 failed tries freed one file, so no wait grew past 1 s.
+    expect(fake.waits).toEqual([1000, 1000, 1000, 1000, 1000, 1000]);
+  });
+
+  it("stops after three waits that free nothing, and says how much of the rest it removed (h237)", async () => {
+    const fake = make();
+    fake.removeMode = "partial";
+    fake.add(`${tree}/docs/a.md`);
+    lockFor(fake, 100);
+    const result = await remove(fake, tree, `${ROOT}/app`, "win32");
+    expect(result).toMatchObject({ ok: false, refused: null });
+    expect(fake.waits).toEqual([...DELETE_RETRY_MS]);
+    const text = result.steps.join(" ");
+    expect(text).toMatch(/Files of the tree are left after each try, so a process holds a file of the tree open\./);
+    expect(text).toMatch(/The delete removed 0 of \d+ entries in 4 tries\./);
+    expect(result.rest?.after).toBe(result.rest?.before);
+  });
+
+  it("does not retry on Windows when only empty folders are left, and names the working folder (h237)", async () => {
+    const fake = make();
+    fake.removeMode = "partial";
+    // Each failed delete takes every file, as Windows does when a process has its working folder in packages/one.
+    fake.add(`${tree}/packages/one`, "dir");
+    lockFor(fake, 100, "EPERM");
+    fake.treeFrees = 1000;
+    const result = await remove(fake, tree, `${ROOT}/app`, "win32");
+    expect(result).toMatchObject({ ok: false, refused: null });
+    expect(fake.waits).toEqual([]);
+    const text = result.steps.join(" ");
+    expect(text).toMatch(/Only empty folders are left, so a process has its working folder in the tree\. A retry cannot end this lock\./);
+    expect(text).toMatch(/start headroom worktree remove .* again from the main checkout/);
+    expect(text).toMatch(/entries in 1 try\./);
+  });
+
+  it("does not retry an error that is not a lock (h237)", async () => {
+    const fake = make();
+    fake.removeMode = "partial";
+    fake.treeError = Object.assign(new Error("ENAMETOOLONG: name too long"), { code: "ENAMETOOLONG" });
+    fake.treeErrorTimes = 100;
+    const result = await remove(fake);
+    expect(result.ok).toBe(false);
+    expect(fake.waits).toEqual([]);
+    expect(result.steps.join(" ")).toMatch(/\(ENAMETOOLONG\)/);
+  });
+
   it("names the probable cause of EBUSY and EPERM on Windows, and gives the next command", () => {
+
     const busy = Object.assign(new Error("EPERM: operation not permitted, rmdir 'D:\\git\\app-wt\\t'"), { code: "EPERM" });
     const windows = deleteFailureSteps("D:/git/app-wt/t", busy, "win32").join(" ");
     expect(windows).toMatch(/\(EPERM\)/);
@@ -1231,8 +1321,8 @@ describe.skipIf(!hasGit)("a real git repository", () => {
     symlinkSync(join(base, "finish", "guard"), join(tree, "node_modules"), "junction");
     symlinkSync(join(base, "finish", "guard", "deep"), join(tree, "packages", "one", "node_modules"), "junction");
     const real = nodeRunner({ env });
-    // The first run: git unregisters the tree and fails partway, and the delete of the rest fails one time.
-    let fail = true;
+    // The delete of the rest fails at each try of the first run: its first try and the 3 tries after the waits.
+    let fails = 1 + DELETE_RETRY_MS.length;
     const first: WorktreeRunner = {
       ...real,
       git: async (args) => {
@@ -1241,14 +1331,14 @@ describe.skipIf(!hasGit)("a real git repository", () => {
         return { code: 255, stdout: "", stderr: `error: failed to delete '${tree}': Directory not empty` };
       },
       removeTree: (path) => {
-        if (fail) {
-          fail = false;
+        if (fails > 0) {
+          fails -= 1;
           throw Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${path}'`), { code: "EBUSY" });
         }
         real.removeTree(path);
       },
     };
-    const before = await removeWorktree(tree, { roots: [root], mains: [app], runner: first, main: app, record });
+    const before = await removeWorktree(tree, { roots: [root], mains: [app], runner: first, main: app, record, sleep: async () => {} });
     expect(before).toMatchObject({ ok: false, refused: null });
     expect(git(app, "worktree", "list", "--porcelain")).not.toMatch(/half/);
     expect(readRemovals(record, real).map((entry) => pathKey(entry.path))).toEqual([pathKey(tree)]);
@@ -1278,7 +1368,8 @@ describe.skipIf(!hasGit)("a real git repository", () => {
           const text = result.steps.join(" ");
           expect(text).toMatch(/\((EBUSY|EPERM)\)/);
           expect(text).toMatch(/a process has its working folder in the tree/);
-          expect(text).toMatch(/After that process ends, run headroom worktree remove .* again/);
+          expect(text).toMatch(/start headroom worktree remove .* again from the main checkout/);
+          expect(text).toMatch(/A retry cannot end this lock/);
           expect(existsSync(tree)).toBe(true);
           expect(readRemovals(record, runner)).toHaveLength(1);
         } finally {

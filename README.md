@@ -551,6 +551,7 @@ The rules of safety, with a test for each:
 - It does not wait for the idle time.
 - Start it from a folder outside the tree. Windows cannot delete a folder in use.
 - When an earlier run stopped after git unregistered the tree, run it again. Before `git worktree remove`, the command adds the tree to `~/.headroom/worktree-removals.json`. When the folder is gone, the entry goes. A later run finishes the delete only for a tree with an entry. When the folder has a `.git` file, its git folder must also be gone. It deletes the folder links first, so it does not follow a junction out of the tree. When a delete fails, the step names the error. For EBUSY or EPERM on Windows, it also names the probable cause. A process has its working folder in the tree, or holds a file of it open.
+- One run tries the delete of the rest again while a lock stops it (h237). A try that frees part of the folder starts the next try after 1 second. After a try that frees nothing, it waits 1, 2 and then 4 seconds. Thus a short lock, for example a virus scan, does not need a second run. The run stops when only empty folders are left on Windows. Then a process has its working folder in the tree, and no wait ends that lock. The steps name the cause, and say how many entries of the rest the run removed.
 
 A deletion fills the file cache of the system, and so it takes memory. Thus the cleanup works in batches:
 

@@ -915,6 +915,14 @@ export interface RemoveResult {
   readonly steps: readonly string[];
   /** The `node_modules` folders that the removal deleted. */
   readonly nodeModules: readonly string[];
+  /** The entries of the rest of the folder before and after the delete of the rest (h237). It is absent when the removal did not start a delete of the rest. */
+  readonly rest?: RestCount | undefined;
+}
+
+/** The count of the entries of the rest of a folder, the folder included, before and after its delete (h237). */
+export interface RestCount {
+  readonly before: number;
+  readonly after: number;
 }
 
 /** The options of a removal. */
@@ -932,6 +940,8 @@ export interface RemoveOptions extends SafetyContext {
    * count of the commits on no remote. Without it, the removal reads both for its tree alone.
    */
   readonly reads?: WorktreeReads | undefined;
+  /** The wait between two tries of the delete of the rest (h237). The tests replace it. The default is a timer. */
+  readonly sleep?: ((ms: number) => Promise<void>) | undefined;
 }
 
 /** The git reads that the removals of one run share (h242). */
@@ -1123,10 +1133,11 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
       steps.push("A dry run: the removal changed nothing.");
       return { path, ok: true, refused: null, steps, nodeModules: [] };
     }
-    const gone = deleteRest(path, options, steps);
+    const rest = await deleteRest(path, options, steps);
+    const gone = rest.after === 0;
     steps.push(gone ? "The rest of the folder was deleted, links first." : "The rest of the folder is still there.");
     if (gone) keep(null);
-    return { path, ok: gone, refused: null, steps, nodeModules: [] };
+    return { path, ok: gone, refused: null, steps, nodeModules: [], rest };
   }
   // An entry of an earlier tree at this path is old: git lists a tree here again. The entry cannot stay as proof.
   if (options.dryRun !== true) keep(null);
@@ -1173,10 +1184,11 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     steps.push(`The rest of the folder stays: ${again}`);
     return { path, ok: false, refused: null, steps, nodeModules: modules.removed };
   }
-  const gone = deleteRest(path, options, steps);
+  const rest = await deleteRest(path, options, steps);
+  const gone = rest.after === 0;
   steps.push(gone ? "git did not list the tree any more, so the rest of the folder was deleted, links first." : "The rest of the folder is still there.");
   if (gone) keep(null);
-  return { path, ok: gone, refused: null, steps, nodeModules: modules.removed };
+  return { path, ok: gone, refused: null, steps, nodeModules: modules.removed, rest };
 }
 
 /** One entry of the record of the removals: a removal that this command started, after its checks of the tree (H235). */
@@ -1238,27 +1250,122 @@ export function halfRemovedRefusal(path: string, main: string, entries: readonly
   return null;
 }
 
-/** This function gives the steps of a delete that failed: the error, the probable cause on Windows, and the next command. */
-export function deleteFailureSteps(path: string, error: unknown, platform: NodeJS.Platform = process.platform): string[] {
-  const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : null;
+/** The code of a thrown error of the file system, or `null`. */
+function errorCode(error: unknown): string | null {
+  return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : null;
+}
+
+/**
+ * The cause of a lock on the rest of a tree (h237):
+ * - `folders`: only folders with no files are left. On Windows, a process has its working folder in the tree. No retry ends it.
+ * - `files`: files are left after each try. A process holds a file of the tree open.
+ * - `none`: the cause is not known.
+ */
+export type LockCause = "folders" | "files" | "none";
+
+/**
+ * This function gives the steps of a delete that failed: the error, the probable cause on Windows, and the next command.
+ * With `cause`, the steps name the cause of the lock that the delete found (h237).
+ */
+export function deleteFailureSteps(path: string, error: unknown, platform: NodeJS.Platform = process.platform, cause: LockCause = "none"): string[] {
+  const code = errorCode(error);
   const message = error instanceof Error ? error.message : String(error);
   const steps = [`Could not delete the rest of the folder${code === null ? "" : ` (${code})`}: ${message}`];
   if (platform === "win32" && (code === "EBUSY" || code === "EPERM")) {
-    steps.push("The probable cause: a process has its working folder in the tree, or a process holds a file of the tree open.");
+    if (cause === "folders") {
+      steps.push("Only empty folders are left, so a process has its working folder in the tree. A retry cannot end this lock.");
+      steps.push(`Move that process out of the tree. After that process ends or moves, start headroom worktree remove ${path} again from the main checkout.`);
+      return steps;
+    }
+    if (cause === "files") steps.push("Files of the tree are left after each try, so a process holds a file of the tree open.");
+    else steps.push("The probable cause: a process has its working folder in the tree, or a process holds a file of the tree open.");
     steps.push(`After that process ends, run headroom worktree remove ${path} again.`);
   } else steps.push(`Run headroom worktree remove ${path} again to finish the delete.`);
   return steps;
 }
 
-/** This function deletes the rest of a tree that git does not list, links first. It gives true when the folder is gone. */
-function deleteRest(path: string, options: RemoveOptions, steps: string[]): boolean {
-  try {
-    options.runner.removeTree(path);
-  } catch (error) {
-    steps.push(...deleteFailureSteps(path, error, options.platform ?? process.platform));
+/** The waits before a try of a delete that a lock stopped, after a try that freed nothing: 1, 2 and 4 seconds (h237). */
+export const DELETE_RETRY_MS: readonly number[] = [1000, 2000, 4000];
+
+/** The error codes of a delete that a later try can end: a lock on a file, or a folder that a lock kept full. */
+const RETRY_CODES: ReadonlySet<string> = new Set(["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"]);
+
+/** The most entries that one count of the rest reads. */
+const REST_COUNT_MAX = 1_000_000;
+
+/** This function counts the files and the folders under a path. It does not go into a link, and it counts a link as a file. */
+export function countRest(path: string, runner: Pick<WorktreeRunner, "entries">): { readonly files: number; readonly folders: number } {
+  let files = 0;
+  let folders = 0;
+  const stack = [path];
+  while (stack.length > 0 && files + folders < REST_COUNT_MAX) {
+    const folder = stack.pop() as string;
+    for (const entry of runner.entries(folder) ?? []) {
+      if (entry.kind === "dir") {
+        folders += 1;
+        stack.push(join(folder, entry.name));
+      } else files += 1;
+    }
   }
-  return options.runner.stat(path) === null;
+  return { files, folders };
 }
+
+/**
+ * This function deletes the rest of a tree that git does not list, links first (h237). It tries again while each try
+ * makes the rest smaller. After a try that frees nothing, it waits 1, 2 and then 4 seconds. It stops in four cases:
+ *
+ * - The folder is gone.
+ * - The error is not a lock.
+ * - Only empty folders are left on Windows. A process has its working folder in the tree.
+ * - Three waits in a row freed nothing.
+ *
+ * The steps give the count of the entries that the delete removed, and the cause of a lock. The counts include the folder itself.
+ */
+async function deleteRest(path: string, options: RemoveOptions, steps: string[]): Promise<RestCount> {
+  const runner = options.runner;
+  const platform = options.platform ?? process.platform;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const total = (count: { readonly files: number; readonly folders: number }): number => count.files + count.folders + 1;
+  const start = runner.stat(path) === null ? 0 : total(countRest(path, runner));
+  let left = start;
+  let misses = 0;
+  let tries = 0;
+  for (;;) {
+    tries += 1;
+    let error: unknown = null;
+    try {
+      runner.removeTree(path);
+    } catch (thrown) {
+      error = thrown;
+    }
+    if (runner.stat(path) === null) {
+      if (tries > 1) steps.push(`The delete of the rest needed ${tries} tries. It removed ${start} entries.`);
+      return { before: start, after: 0 };
+    }
+    const count = countRest(path, runner);
+    const now = total(count);
+    const code = errorCode(error);
+    const lock = code !== null && RETRY_CODES.has(code);
+    // The `.git` file of the tree goes last (removeLinksFirst), so it is no file of the lock.
+    const dotGit = runner.stat(join(path, ".git"))?.kind === "file" ? 1 : 0;
+    const cause: LockCause = !lock ? "none" : count.files - dotGit === 0 ? "folders" : "files";
+    const stop = (): RestCount => {
+      steps.push(...deleteFailureSteps(path, error ?? new Error("the folder is still there after the delete"), platform, cause));
+      steps.push(`The delete removed ${start - now} of ${start} entries in ${tries} ${tries === 1 ? "try" : "tries"}. ${now} ${now === 1 ? "entry is" : "entries are"} left.`);
+      return { before: start, after: now };
+    };
+    if (!lock) return stop();
+    // On Windows, a working folder in the tree keeps its folder and each folder above it. No wait ends that lock.
+    if (platform === "win32" && cause === "folders" && code !== "ENOTEMPTY") return stop();
+    misses = now < left ? 0 : misses + 1;
+    left = now;
+    if (misses > DELETE_RETRY_MS.length) return stop();
+    const wait = DELETE_RETRY_MS[Math.max(0, misses - 1)] as number;
+    steps.push(`The delete stopped with ${code}, and ${now} ${now === 1 ? "entry is" : "entries are"} left. It tries again in ${wait / 1000} s.`);
+    await sleep(wait);
+  }
+}
+
 
 /** One action of the cleanup. */
 export interface CleanAction {
