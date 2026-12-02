@@ -173,7 +173,7 @@ export interface ScanOptions {
   readonly runner: WorktreeRunner;
   /** The time with no change after which a tree is idle. The default is 24 hours. */
   readonly idleMs?: number | undefined;
-  /** True to size the `node_modules` folders. */
+  /** True to size the `node_modules` folders of the trees and each orphan. */
   readonly sizes?: boolean | undefined;
   /**
    * The least time between the starts of two git commands, in ms. The default is 0: no wait. Each git command on Windows
@@ -184,6 +184,11 @@ export interface ScanOptions {
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
   readonly now?: number | undefined;
   readonly platform?: NodeJS.Platform | undefined;
+  /**
+   * This function waits while the walk must not go on, for example while a memory hold is on (h245). The walk calls it
+   * before each main checkout, each tree and each orphan. It throws to stop the walk. Without it, the walk does not wait.
+   */
+  readonly gate?: (() => Promise<void>) | undefined;
 }
 
 /** The gap between the starts of two git commands in a scan that the daemon starts: 500 ms, thus at most 2 git commands each second. */
@@ -831,7 +836,9 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
   const known = new Set<string>();
   // h242: one `git rev-list` for each main checkout counts the commits of all its trees that are on no remote.
   const counts = new Map<string, Map<string, number> | null>();
+  const gate = options.gate ?? (async (): Promise<void> => undefined);
   for (const main of mains) {
+    await gate();
     known.add(pathKey(main, platform));
     const result = await runner.git(["-C", main, "worktree", "list", "--porcelain"]);
     if (result.code !== 0) {
@@ -849,6 +856,7 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
     if (heads.length > 0) counts.set(pathKey(main, platform), await unpushedByHead(main, heads, runner));
   }
   const trees = await eachLimited(entries, 4, async ({ entry, main }): Promise<Worktree> => {
+    await gate();
     const path = entry.path;
     const exists = runner.stat(path)?.kind === "dir";
     const live = exists && !entry.prunable;
@@ -884,10 +892,12 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
       known.add(key);
       const dotGit = runner.stat(join(path, ".git"));
       if (dotGit?.kind === "dir") continue;
+      await gate();
       const source = sourceFiles(path, runner);
       if (source.files === 0) continue;
       const reason = dotGit === null ? "No .git, and git lists no worktree here" : "A .git file, but git lists no worktree here";
-      const measured = runner.measure === undefined ? null : await runner.measure(path);
+      // h245: the size of an orphan is a walk of each file in it, also of its node_modules. Only --sizes asks for it.
+      const measured = runner.measure === undefined || options.sizes !== true ? null : await runner.measure(path);
       orphans.push({ path, repo: baseName(main), main, reason, bytes: measured?.bytes ?? null, newestMs: source.newestMs });
     }
   }
@@ -1286,10 +1296,29 @@ export interface CleanOptions {
   readonly pauseMs?: number | undefined;
   /** This function waits. The tests replace it. */
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
+  /**
+   * This function waits while the run must not go on (h245). The run calls it before each tree that is not active. When it
+   * throws, the run stops with `held`, and the next run examines the rest.
+   */
+  readonly gate?: (() => Promise<void>) | undefined;
 }
 
-/** The reason that a run stopped before the end: `max` (the batch is full) or `memory` (too little memory is available). */
-export type CleanStop = "max" | "memory";
+/**
+ * The reason that a run stopped before the end: `max` (the batch is full), `memory` (too little memory is available) or
+ * `held` (the gate of the run stopped it, for example after a long memory hold, h245).
+ */
+export type CleanStop = "max" | "memory" | "held";
+
+/** This function gives false when the gate of a run stops it (h245): the gate throws. With no gate, it gives true. */
+async function gateOpen(gate: (() => Promise<void>) | undefined): Promise<boolean> {
+  if (gate === undefined) return true;
+  try {
+    await gate();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** The result of a cleanup. */
 export interface CleanResult {
@@ -1381,6 +1410,11 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
   for (const tree of scan.trees) {
     const base = { path: tree.path, repo: tree.repo, state: tree.state };
     if (tree.state === "active") continue;
+    if (stopped === null && !(await gateOpen(options.gate))) stopped = "held";
+    if (stopped === "held") {
+      remaining += 1;
+      continue;
+    }
     if (!tree.inRoots) {
       actions.push({ ...base, action: "skip", ok: true, detail: "outside the roots" });
       continue;
@@ -1518,6 +1552,11 @@ export interface OrphanCleanOptions {
   /** The time with no change after which an orphan gets the cleanup. The default is 7 days. */
   readonly idleMs?: number | undefined;
   readonly now?: number | undefined;
+  /**
+   * This function waits while the run must not go on (h245). The run calls it before each orphan. When it throws, the run
+   * stops with `held`, and the next run examines the rest.
+   */
+  readonly gate?: (() => Promise<void>) | undefined;
 }
 
 /** The action of `clean --orphans` on one orphan. */
@@ -1536,8 +1575,8 @@ export interface OrphanAction {
 export interface OrphanCleanResult {
   readonly dryRun: boolean;
   readonly actions: readonly OrphanAction[];
-  /** `max` when the run stopped at its limit of orphans, else `null`. */
-  readonly stopped: "max" | null;
+  /** `max` when the run stopped at its limit of orphans, `held` when its gate stopped it (h245), else `null`. */
+  readonly stopped: "max" | "held" | null;
   /** The orphans that the run did not examine because it stopped. */
   readonly remaining: number;
   readonly freeBefore: Readonly<Record<string, number>>;
@@ -1605,11 +1644,12 @@ export async function cleanOrphans(scan: WorktreeScan, options: OrphanCleanOptio
   const freeBefore = freeSpace(scan.roots, runner);
   const actions: OrphanAction[] = [];
   let changed = 0;
-  let stopped: "max" | null = null;
+  let stopped: "max" | "held" | null = null;
   let remaining = 0;
   for (const orphan of scan.orphans) {
     const base = { path: orphan.path, repo: orphan.repo };
     const skip = (detail: string): void => void actions.push({ ...base, action: "skip", ok: true, detail, deleted: [] });
+    if (stopped === null && !(await gateOpen(options.gate))) stopped = "held";
     if (stopped !== null) {
       remaining += 1;
       continue;

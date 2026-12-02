@@ -124,7 +124,7 @@ import {
 } from "@headroom/core";
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
-import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, type Connection } from "./client.ts";
+import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, waitForGrant, type Connection } from "./client.ts";
 import { DEFAULT_PORT, fileLog, serve } from "./daemon.ts";
 import { stableCli } from "./deploy.ts";
 import { DEPLOY_USAGE, deployCommand } from "./deploy-cli.ts";
@@ -146,7 +146,7 @@ import { RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
 import { LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
-import { SHELL_WATCH_MS, shellWatch, writeCommandFile } from "./shell-gone.ts";
+import { shellWatch, writeCommandFile } from "./shell-gone.ts";
 import { windowsCommand } from "./winshell.ts";
 import { worktreeCommand } from "./worktree-cli.ts";
 import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
@@ -576,8 +576,6 @@ function runCommand(
   });
 }
 
-/** This function waits until the lease is no longer waiting. When the daemon restarts, it connects again and continues to wait. */
-
 /** How `headroom run` holds its job: a job object, and a memory limit and a CPU cap with --limit (H23). */
 interface Enforcement extends LimitOptions {
   /** True (--keep): no job object, so the processes of the job can stay after the run. */
@@ -788,27 +786,6 @@ async function adoptedDaemon(wait: string | undefined): Promise<Connection | nul
     const discovery = readDiscovery();
     return discovery && (await answers(discovery)) ? connectTo(discovery) : null;
   });
-}
-
-async function waitForGrant(start: Connection, lease: Lease, deadline: number, shellGone: () => boolean): Promise<{ lease: Lease; connection: Connection }> {
-  let connection = start;
-  let current = lease;
-  let said = "";
-  while (current.state === "waiting" && Date.now() < deadline && !shellGone()) {
-    if (current.reason && current.reason !== said) {
-      console.error(`headroom: ${current.job} ${current.reason}`);
-      said = current.reason;
-    }
-    try {
-      current = await connection.call<Lease>(["resources", "wait"], { id: current.id, timeoutMs: Math.max(1000, Math.min(SHELL_WATCH_MS, deadline - Date.now())) });
-    } catch (error) {
-      if (!isRestartError(error)) throw error;
-      // The new process of the daemon has a new token, and it keeps the lease.
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      connection = connect() ?? connection;
-    }
-  }
-  return { lease: current, connection };
 }
 
 /**
@@ -2039,7 +2016,7 @@ Usage: ${HISTORY_USAGE}`), 2);
     case "disk":
       return diskCommand(rest, connect());
     case "worktree":
-      return worktreeCommand(rest);
+      return worktreeCommand(rest, { holder: holderOf });
     case "peer":
       return showPeer(rest);
     case "config":

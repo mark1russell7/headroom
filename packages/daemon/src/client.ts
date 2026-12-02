@@ -2,9 +2,10 @@
  * The client of the daemon: it finds the daemon through its discovery file and calls its procedures.
  */
 
-import { PEAK_FLOOR_CODE, processIsAlive } from "@headroom/core";
+import { PEAK_FLOOR_CODE, processIsAlive, type Lease } from "@headroom/core";
 import { Client, HttpTransport } from "@procedures/client";
 import { readDiscovery, type Discovery } from "./paths.ts";
+import { SHELL_WATCH_MS } from "./shell-gone.ts";
 
 /** A connection to the running daemon. */
 export interface Connection {
@@ -71,4 +72,37 @@ const RESTART_CODES = new Set(["NETWORK_ERROR", "UNAUTHORIZED", "UNAVAILABLE", "
 /** This function tells if an error comes from a restart of the daemon. The causes: no answer, an old token, or a daemon that stops. */
 export function isRestartError(error: unknown): boolean {
   return typeof error === "object" && error !== null && RESTART_CODES.has(String((error as { code?: unknown }).code));
+}
+
+/**
+ * This function waits until a lease is no longer waiting, until the deadline, or until `stop` gives true. It writes each
+ * new reason of the wait with `say`. When the daemon restarts, it connects again and continues to wait. `headroom run`
+ * and the walk guard of `headroom worktree` (h245) use it.
+ */
+export async function waitForGrant(
+  start: Connection,
+  lease: Lease,
+  deadline: number,
+  stop: () => boolean,
+  say: (line: string) => void = (line) => console.error(line),
+  reconnect: () => Connection | null = connect,
+): Promise<{ lease: Lease; connection: Connection }> {
+  let connection = start;
+  let current = lease;
+  let said = "";
+  while (current.state === "waiting" && Date.now() < deadline && !stop()) {
+    if (current.reason && current.reason !== said) {
+      say(`headroom: ${current.job} ${current.reason}`);
+      said = current.reason;
+    }
+    try {
+      current = await connection.call<Lease>(["resources", "wait"], { id: current.id, timeoutMs: Math.max(1000, Math.min(SHELL_WATCH_MS, deadline - Date.now())) });
+    } catch (error) {
+      if (!isRestartError(error)) throw error;
+      // The new process of the daemon has a new token, and it keeps the lease.
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      connection = reconnect() ?? connection;
+    }
+  }
+  return { lease: current, connection };
 }

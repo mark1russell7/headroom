@@ -201,11 +201,12 @@ export class WorktreeSchedule {
       return;
     }
     const record = this.#options.record();
-    // A run with no record or with an old record does not start the next batch at once.
-    this.#more = record !== null && (timeOf(record.clean.at) ?? 0) >= (this.#lastAt ?? 0) - 60_000 && (record.clean.remaining ?? 0) > 0;
+    // A run with no record or with an old record does not start the next batch at once. A run that a memory hold stopped (h245)
+    // does not start it at once either: the next run waits for the end of the hold.
+    this.#more = record !== null && (timeOf(record.clean.at) ?? 0) >= (this.#lastAt ?? 0) - 60_000 && (record.clean.remaining ?? 0) > 0 && record.clean.stopped !== "held";
     if (record === null) return;
     const clean = record.clean;
-    const left = (clean.remaining ?? 0) > 0 ? ` ${clean.remaining} trees are for the next batch (${clean.stopped === "memory" ? "too little memory" : "the batch was full"}).` : "";
+    const left = (clean.remaining ?? 0) > 0 ? ` ${clean.remaining} trees are for the next batch (${clean.stopped === "memory" ? "too little memory" : clean.stopped === "held" ? "a memory hold did not end" : "the batch was full"}).` : "";
     this.#options.log(
       `The worktree cleanup ended with code ${code ?? "unknown"}: removed ${clean.removed} trees, deleted node_modules in ${clean.nodeModules}, pruned ${clean.pruned}, ${clean.failed} failed.${left} Keep: ${record.counts.keep}. Orphans: ${record.counts.orphan}.`,
     );
@@ -236,5 +237,5 @@ export function launchClean(node: string, cli: string, gitGapMs: number = WORKTR
 
 /** This function gives the arguments of the child process of a run. */
 export function launchArgs(cli: string, run: WorktreeRun, gitGapMs: number = WORKTREE_GIT_GAP_MS): string[] {
-  return [cli, "worktree", "clean", "--git-gap", `${gitGapMs}ms`, ...(run.mode === "plan" ? ["--dry-run"] : [])];
+  return [cli, "worktree", "clean", "--git-gap", `${gitGapMs}ms`, "--holder", "headroom", ...(run.mode === "plan" ? ["--dry-run"] : [])];
 }
