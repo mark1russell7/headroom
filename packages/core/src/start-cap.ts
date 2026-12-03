@@ -29,7 +29,7 @@ export interface StartCapStep {
   readonly perMinute: number;
 }
 
-/** The cap: steps by the time since the boot, the first at 0. An empty list turns the cap off. */
+/** The cap is a list of steps by the time since the boot, the first at 0. An empty list turns the cap off. */
 export type StartCap = readonly StartCapStep[];
 
 const MINUTE_MS = 60_000;
