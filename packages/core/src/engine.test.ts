@@ -880,8 +880,8 @@ describe("Engine services (H27)", () => {
   it("keeps the URLs of the setting health, and refuses a URL that is not http", () => {
     const engine = new Engine({ sampler, store: new Store(":memory:"), sessionsDir: "/nowhere" });
     expect(engine.config().health).toEqual(DEFAULT_HEALTH);
-    expect(engine.setConfig({ health: { "local-site": "http://127.0.0.1:4731", grafana: "http://localhost:3000/login" } }).health).toEqual({
-      "local-site": "http://127.0.0.1:4731/",
+    expect(engine.setConfig({ health: { "local-site": "http://127.0.0.1:8090", grafana: "http://localhost:3000/login" } }).health).toEqual({
+      "local-site": "http://127.0.0.1:8090/",
       grafana: "http://localhost:3000/login",
     });
     expect(() => engine.setConfig({ health: { ftp: "ftp://example.com/" } })).toThrow(/not http or https/);
