@@ -9,12 +9,6 @@ allowBuilds:
   # koffi takes its native library from an optional package of its platform. Its install script only checks it.
   koffi: true
 
-# cross-spawn before 7.1.0 lets a command run on Windows when it spawns a batch file (Dependabot alert 13, critical).
-# @modelcontextprotocol/sdk asks for ^7.0.5, and its stdio transport spawns the MCP servers of the gateway.
-# Remove this override when the lock gets cross-spawn 7.1.0 or later without it.
-overrides:
-  cross-spawn: ^7.1.2
-
 minimumReleaseAgeExclude:
   # Our own packages: the release train updates them, so the release age check of pnpm does not apply to them.
   - "@mark1russell7/*"
