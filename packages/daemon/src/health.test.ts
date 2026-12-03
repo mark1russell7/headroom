@@ -104,7 +104,7 @@ describe("headroom services", () => {
   });
 
   it("changes the setting health: add, remove, back to the default", () => {
-    const current = { "local-site": "http://127.0.0.1:4731/" };
+    const current = { "local-site": "http://127.0.0.1:8090/" };
     expect(healthChange(current, "grafana", "http://localhost:3000/", false)).toEqual({ ...current, grafana: "http://localhost:3000/" });
     expect(healthChange(current, "local-site", undefined, true)).toEqual({});
     expect(healthChange(current, undefined, undefined, true)).toBeNull();

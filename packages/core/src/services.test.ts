@@ -83,7 +83,7 @@ describe("ServiceMonitor", () => {
 
 describe("checkHealth", () => {
   it("gives each URL in its normal form, and refuses a bad name or a URL that is not http", () => {
-    expect(checkHealth({ "local-site": "http://127.0.0.1:4731" })).toEqual({ "local-site": "http://127.0.0.1:4731/" });
+    expect(checkHealth({ "local-site": "http://127.0.0.1:8090" })).toEqual({ "local-site": "http://127.0.0.1:8090/" });
     expect(() => checkHealth({ "mcp:vex": "http://127.0.0.1/" })).toThrow(/not valid/);
     expect(() => checkHealth({ site: "file:///C:/x" })).toThrow(/not http or https/);
     expect(() => checkHealth({ site: "not a url" })).toThrow(/not valid/);
