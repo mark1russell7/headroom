@@ -58,7 +58,7 @@ jobs:
     if: ${{ !cancelled() }}
     needs: [ci, windows, site]
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 10
     permissions: {}
     steps:
       - name: Each job passed
