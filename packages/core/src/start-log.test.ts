@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { random } from "@mark1russell7/rigor-generators";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  dailyByHolder,
+  dailyByProgram,
   dailyStarts,
   filetimeMs,
   lastStartBefore,
@@ -17,6 +19,7 @@ import {
   START_LOG_DAILY_KEEP_DAYS,
   START_LOG_EXIT_SPAN_MS,
   START_LOG_KEEP_MS,
+  START_LOG_OWNER_WAIT_MS,
   START_LOG_SPREAD_EVERY_MS,
   startLogSpan,
   startLogSpreads,
@@ -26,6 +29,7 @@ import {
   type ExitRow,
   type SlowStep,
   type SlowStepContext,
+  type StartOwner,
   type StartRow,
 } from "./start-log.ts";
 
@@ -581,10 +585,10 @@ describe("the starts of each day", () => {
       db.close();
     }
   };
-  const daily = (days: number, now: number): ReturnType<typeof dailyStarts> => {
+  const daily = (days: number, now: number): ReturnType<typeof dailyByProgram> => {
     const db = openStartLog(path);
     try {
-      return dailyStarts(db, days, now);
+      return dailyByProgram(dailyStarts(db, days, now));
     } finally {
       db.close();
     }
@@ -689,5 +693,166 @@ describe("the starts of each day", () => {
       { day: "2026-11-18", owner: "bash", image: GIT, starts: 1 },
       { day: "2026-11-19", owner: "bash", image: GIT, starts: 1 },
     ]);
+  });
+});
+
+describe("the holder of each start", () => {
+  const GIT = "C:\\Program Files\\Git\\cmd\\git.exe";
+  const BASH_CALL = '"C:\\Program Files\\Git\\bin\\bash.exe" -c "git status"';
+  /** The holder and its kind of each start row, by pid. */
+  const holders = (): { pid: number; holder: string | null; kind: string | null }[] => {
+    const db = openStartLog(path);
+    try {
+      return db
+        .prepare("SELECT s.pid AS pid, h.text AS holder, s.holder_kind AS kind FROM starts s LEFT JOIN texts h ON h.id = s.holder ORDER BY s.rowid")
+        .all() as { pid: number; holder: string | null; kind: string | null }[];
+    } finally {
+      db.close();
+    }
+  };
+  const owner = (start: StartRow, name: string, kind: StartOwner["kind"]): StartOwner => ({ key: start.key, pid: start.pid, at: start.at, owner: name, kind });
+  let clock = T0;
+  const writer = (): StartLogWriter => new StartLogWriter(path, { now: () => clock });
+  beforeEach(() => {
+    clock = T0;
+  });
+
+  it("puts the holder on the row of its key, pid and time, in the same write or a later one", () => {
+    const log = writer();
+    const a = row(T0, 11, 9, GIT, "git status", { parentCommand: BASH_CALL });
+    const b = row(T0 + 10, 12, 9, GIT, "git log", { key: 2, parentCommand: BASH_CALL });
+    const c = row(T0 + 20, 13, 9, GIT, "git diff", { key: 2 });
+    log.write([a, b], [], [owner(a, "session:client", "session")]);
+    clock = T0 + 1000;
+    log.write([c], [], [owner(b, "build", "other")]);
+    // An owner with the pid of a row but another time names no row: the start is another process.
+    log.write([], [], [{ ...owner(c, "session:other", "session"), at: c.at + 1 }]);
+    const stats = log.stats();
+    log.close();
+    expect(holders()).toEqual([
+      { pid: 11, holder: "session:client", kind: "session" },
+      { pid: 12, holder: "build", kind: "other" },
+      { pid: 13, holder: null, kind: null },
+    ]);
+    expect(stats.owned).toBe(2);
+    expect(stats.starts).toBe(3);
+  });
+
+  it(`gives no holder to a row older than ${START_LOG_OWNER_WAIT_MS / 60_000} minutes`, () => {
+    const log = writer();
+    const a = row(T0, 11, 9, GIT, "git status");
+    log.write([a], []);
+    clock = T0 + START_LOG_OWNER_WAIT_MS + 1000;
+    log.write([row(clock, 12, 9, GIT, "git log")], []);
+    log.write([], [], [owner(a, "session:client", "session")]);
+    log.close();
+    expect(holders().map((each) => each.holder)).toEqual([null, null]);
+  });
+
+  it("does not mix the holders of a job key that a new daemon uses again", () => {
+    // The first daemon writes a row of key 2 and pid 40, and stops before the owner comes.
+    const first = writer();
+    const old = row(T0, 40, 9, GIT, "git status", { key: 2 });
+    first.write([old], []);
+    first.close();
+    // The second daemon gives the keys from the start again: key 2 is now another job, with the same pid by chance.
+    clock = T0 + 5000;
+    const second = writer();
+    const reused = row(T0 + 5000, 40, 9, GIT, "git log", { key: 2 });
+    // A late owner of the old row comes to the new writer, with the owner of the new row.
+    second.write([reused], [], [owner(old, "session:old", "session"), owner(reused, "session:new", "session")]);
+    const stats = second.stats();
+    second.close();
+    expect(holders()).toEqual([
+      { pid: 40, holder: null, kind: null },
+      { pid: 40, holder: "session:new", kind: "session" },
+    ]);
+    expect(stats.owned).toBe(1);
+  });
+
+  it("keeps the holder in the counts of each day after a prune, and each start counts one time", () => {
+    const log = writer();
+    const a = row(T0, 1, 9, GIT, "git status", { parentCommand: BASH_CALL });
+    const b = row(T0 + MIN, 2, 9, GIT, "git log", { parentCommand: BASH_CALL });
+    const c = row(T0 + 2 * MIN, 3, 9, GIT, "git diff", { parentCommand: BASH_CALL });
+    log.write([a, b, c], [], [owner(a, "session:client", "session"), owner(b, "session:client", "session"), owner(c, "nightly", "other")]);
+    const live = row(T0 + 30 * HOUR, 4, 9, GIT, "git fetch", { parentCommand: BASH_CALL });
+    clock = live.at;
+    log.write([live], [], [owner(live, "session:client", "session")]);
+    const read = (): ReturnType<typeof dailyStarts> => {
+      const db = openStartLog(path);
+      try {
+        return dailyStarts(db, 2, T0 + 30 * HOUR);
+      } finally {
+        db.close();
+      }
+    };
+    const before = read();
+    expect(log.prune()).toMatchObject({ starts: 3 });
+    log.close();
+    const db = openStartLog(path);
+    const table = db.prepare("SELECT day, holder, holder_kind, owner, image, starts FROM daily_starts ORDER BY holder").all();
+    db.close();
+    expect(table).toEqual([
+      { day: "2026-11-17", holder: "nightly", holder_kind: "other", owner: "bash", image: GIT, starts: 1 },
+      { day: "2026-11-17", holder: "session:client", holder_kind: "session", owner: "bash", image: GIT, starts: 2 },
+    ]);
+    const after = read();
+    expect(after).toEqual(before);
+    expect(dailyByHolder(after)).toEqual([
+      { day: "2026-11-17", holder: "session:client", holderKind: "session", starts: 2 },
+      { day: "2026-11-17", holder: "nightly", holderKind: "other", starts: 1 },
+      { day: "2026-11-18", holder: "session:client", holderKind: "session", starts: 1 },
+    ]);
+    expect(dailyByProgram(after)).toEqual([
+      { day: "2026-11-17", owner: "bash", image: GIT, starts: 3 },
+      { day: "2026-11-18", owner: "bash", image: GIT, starts: 1 },
+    ]);
+  });
+
+  it("keeps the counts of a file of step 5 with the holder '', and reads a file of step 5 with no holder", () => {
+    const old = new DatabaseSync(path);
+    old.exec(`CREATE TABLE texts (id INTEGER PRIMARY KEY, hash INTEGER UNIQUE, text TEXT NOT NULL, last INTEGER NOT NULL);
+      CREATE TABLE starts (at INTEGER NOT NULL, key INTEGER NOT NULL, pid INTEGER NOT NULL, ppid INTEGER, created INTEGER,
+        image INTEGER, command INTEGER, parent_command INTEGER, reuse_ms INTEGER);
+      CREATE TABLE exits (at INTEGER NOT NULL, key INTEGER NOT NULL, pid INTEGER NOT NULL, code INTEGER, created INTEGER);
+      CREATE TABLE slow_steps (at INTEGER NOT NULL, kind TEXT NOT NULL, ms REAL NOT NULL, starts INTEGER, exits INTEGER, texts INTEGER,
+        frames INTEGER, checkpointed INTEGER, lag_ms INTEGER, message_lag_ms INTEGER, queued_ms INTEGER);
+      CREATE TABLE spreads (at INTEGER NOT NULL, since INTEGER NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL, p50 REAL NOT NULL,
+        p99 REAL NOT NULL, max REAL NOT NULL, histogram TEXT NOT NULL);
+      CREATE TABLE daily_starts (day TEXT NOT NULL, owner TEXT NOT NULL, image TEXT NOT NULL, starts INTEGER NOT NULL,
+        PRIMARY KEY (day, owner, image)) WITHOUT ROWID;
+      INSERT INTO daily_starts VALUES ('2026-11-16', 'bash', '${GIT}', 5), ('2026-11-16', '', '', 2);
+      INSERT INTO texts VALUES (1, NULL, '${GIT}', ${T0});
+      INSERT INTO starts VALUES (${T0}, 1, 7, 9, NULL, 1, NULL, NULL, NULL);
+      PRAGMA user_version = 5;`);
+    old.close();
+    // A newer reader reads the file of step 5 as it is: no holder.
+    const read = (): ReturnType<typeof dailyStarts> => {
+      const db = openStartLog(path);
+      try {
+        return dailyStarts(db, 2, T0);
+      } finally {
+        db.close();
+      }
+    };
+    const v5 = read();
+    expect(v5).toEqual([
+      { day: "2026-11-16", holder: null, holderKind: null, owner: "bash", image: GIT, starts: 5 },
+      { day: "2026-11-16", holder: null, holderKind: null, owner: null, image: null, starts: 2 },
+      { day: "2026-11-17", holder: null, holderKind: null, owner: null, image: GIT, starts: 1 },
+    ]);
+    // The writer runs step 6: the counts stay, with the holder ''.
+    const log = writer();
+    log.close();
+    const db = new DatabaseSync(path);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(db.prepare("SELECT day, holder, holder_kind, owner, image, starts FROM daily_starts ORDER BY owner").all()).toEqual([
+      { day: "2026-11-16", holder: "", holder_kind: "", owner: "", image: "", starts: 2 },
+      { day: "2026-11-16", holder: "", holder_kind: "", owner: "bash", image: GIT, starts: 5 },
+    ]);
+    expect(db.prepare("SELECT holder, holder_kind FROM starts").all()).toEqual([{ holder: null, holder_kind: null }]);
+    db.close();
+    expect(read()).toEqual(v5);
   });
 });

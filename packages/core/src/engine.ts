@@ -2856,7 +2856,9 @@ export class Engine {
     }
     const trace = this.#trace;
     const leases = this.#broker.leases();
-    this.#book.add(trace.drain(), { leases, kindOf: this.#ownership.kindOf, processes: this.#processes, roots: this.#leaseRootsNow });
+    // The book decides the owner of each start. The start log stores it on the row of the start.
+    const owners = this.#book.add(trace.drain(), { leases, kindOf: this.#ownership.kindOf, processes: this.#processes, roots: this.#leaseRootsNow });
+    if (owners.length > 0) trace.own?.(owners);
     this.#book.cpu(now, trace.cpuMs());
     this.#book.prune(this.#processes, now);
     // A cover before the reader runs loses the names of the processes that end before it reads them (H193).

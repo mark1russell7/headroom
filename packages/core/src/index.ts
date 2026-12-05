@@ -710,6 +710,8 @@ export {
 } from "./trace.ts";
 export type { CoverInput, StartSource, StartTrace, StartTraceOptions, TraceBatch, TraceContext, TraceCover, TraceCoverOptions, TracedStarts, TraceEvent, TraceRoot } from "./trace.ts";
 export {
+  dailyByHolder,
+  dailyByProgram,
   dailyStarts,
   filetimeMs,
   lastStartBefore,
@@ -724,6 +726,7 @@ export {
   START_LOG_DAILY_KEEP_DAYS,
   START_LOG_EXIT_SPAN_MS,
   START_LOG_KEEP_MS,
+  START_LOG_OWNER_WAIT_MS,
   START_LOG_PAIR_LOOKBACK_MS,
   START_LOG_PRUNE_EVERY_MS,
   START_LOG_SLOW_MS,
@@ -737,6 +740,8 @@ export {
   startsOfPid,
 } from "./start-log.ts";
 export type {
+  DailyHolderStarts,
+  DailyProgramStarts,
   DailyStarts,
   ExitRow,
   LoggedStart,
@@ -752,6 +757,7 @@ export type {
   StartLogSpreads,
   StartLogStats,
   StartLogWriterOptions,
+  StartOwner,
   StartRanking,
   StartRow,
 } from "./start-log.ts";

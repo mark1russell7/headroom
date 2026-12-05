@@ -866,8 +866,11 @@ On 2026-11-15 and 2026-11-16, 4 bugchecks stopped this computer, each with the c
 - The section `waste` gives each pair of `KNOWN_WASTE_PAIRS` (`start-pairs.ts`): a parent that starts a child with no need.
 - The first known pair is `tzutil.exe` under `gh.exe`. On Windows, `gh` with no `TZ` starts `tzutil.exe` two times.
 - For each known pair, `waste` gives the top callers: the command lines of the processes that started the parent. Thus a new caller shows by name.
-- `headroom starts --daily [--days <n>]` gives the starts of each UTC day of the last 7 days or `n` days, by owner and program. The owner is the program of the parent, from the command line of the parent. The status owner (`session:<name>`) is not in a start row.
-- Before a prune deletes the start rows, it adds them to the counts of each day in the table `daily_starts`. The same transaction does the two steps, so each row counts one time. The table keeps 400 days.
+- `headroom starts --daily [--days <n>] [--by program|holder]` gives the starts of each UTC day of the last 7 days or `n` days. The default `--by program` groups them by owner and program. The owner is the program of the parent, from the command line of the parent.
+- `--by holder` groups them by the holder: the owner of `headroom status` (`session:<name>`, or the `--holder` of a lease) and its kind. The daemon decides the holder of each start with the rule of its process table (`TraceBook.add`). The reader thread then writes it on the row of the start.
+- The holder of a row matches on the job key, the pid and the time of the message. The writer keeps the row id of each start for 10 minutes. A new daemon starts with no row ids, so a job key that it uses again never gives a holder to a row of an older daemon.
+- A start with no holder counts under the holder `(not known)`: a row before step 6 of the file, or a start whose daemon stopped before the holder came.
+- Before a prune deletes the start rows, it adds them to the counts of each day in the table `daily_starts`, by day, holder, holder kind, owner and program. Step 6 of the file adds the holder. A count from before step 6 keeps the holder `''`. The same transaction does the two steps, so each row counts one time. The table keeps 400 days.
 - A day of `--daily` is the counts of the table plus the rows of the day that the log still has. The text gives the top 15 rows of each day.
 - After an unclean stop, the daemon writes the starts of the 2 minutes before the last row of the stopped daemon to `~/.headroom/starts-before-<time>.json`.
 

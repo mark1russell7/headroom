@@ -280,7 +280,8 @@ const HELP = `headroom: the memory and job broker of this computer
                A pid of a crash dump gives its program and its parents. --top ranks the starters.
                --slow gives the spread of the lag and each slow step of the log with its cause.
                --daily gives the starts of each UTC day (7 days, or --days N), by the program of the parent
-               and the program. The counts of a day stay for 400 days.
+               and the program. --by holder groups them by the owner of headroom status (session:<name>).
+               The counts of a day stay for 400 days.
   ${DOCKER_USAGE}                  (each container: its owner, memory and cores; the VM and the disk use)
   ${PEAKS_USAGE}
                The memory peaks of each process and container of 512 MB or more, by minute, kept 7 days.

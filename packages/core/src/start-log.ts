@@ -14,6 +14,9 @@
  * - Before a prune deletes the start rows, it adds them to the counts of each UTC day in the table `daily_starts`. The
  *   delete and the counts are in one transaction, so each row counts one time. The table keeps 400 days
  *   (`START_LOG_DAILY_KEEP_DAYS`). `dailyStarts` gives full days: the counts plus the rows that the log still has.
+ * - A start row can name its owner: the owner of `headroom status`, for example `session:<name>`, and its owner kind. The
+ *   book of the trace in the daemon decides the owner (`TraceBook.add`). The daemon sends it back to the reader thread, and
+ *   the next commit writes it on the row (`StartOwner`). The counts of each day keep the owner.
  * - It covers only the processes of the trace: the jobs of the traced owner kinds.
  * - The writer copies the WAL into the file in a step of its own, after a commit (H199). Thus a slow copy does not delay the
  *   rows of a commit, and its time is known. SQLite copies it in a commit only as a last resort, at `BACKSTOP_FRAMES`.
@@ -40,6 +43,7 @@ import { migrate, openDatabase, transaction, type Migration } from "@mark1russel
 import { redactCommand } from "./redact.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
 import { commandProgram, PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
+import type { OwnerKind } from "./types.ts";
 
 export { START_LOG_SLOW_MS };
 
@@ -54,6 +58,13 @@ export const START_LOG_WRITE_EVERY_MS = 100;
 export const START_LOG_PRUNE_EVERY_MS = 600_000;
 /** The longest time from the exit of a pid to its next start that a start row keeps as `reuseMs`. */
 export const START_LOG_REUSE_MS = 60_000;
+/**
+ * The time that the writer keeps the rowid of a start row in its memory, for its owner (`StartOwner`). The daemon reads
+ * the trace at each tick, so an owner comes some seconds after its row. An owner that comes later gets no row.
+ */
+export const START_LOG_OWNER_WAIT_MS = 600_000;
+/** The most start rows whose rowid the writer keeps for their owners. */
+const OWNER_ROWS_KEPT = 200_000;
 /** The writer writes the time of the use of a text at most once in this time. So a prune keeps the texts of this time more. */
 const TOUCH_EVERY_MS = 3_600_000;
 /** The most texts in the memory of the writer. */
@@ -122,6 +133,36 @@ export interface ExitRow {
   readonly created: bigint | null;
 }
 
+/**
+ * The owner of one traced start, as the book of the daemon decides it (`TraceBook.add`). The daemon sends it to the reader
+ * thread, and the writer writes it on the start row. This design has these reasons:
+ *
+ * - The owner is on the start row, not in a table of job keys. A job key gives only the owner of the root of its job. A
+ *   child of `headroom run` in the job of a session goes to the holder of the lease, and only the book knows that.
+ * - The book has the one owner rule of the status (`holderOwner` and the process tree). The writer has no second copy of it.
+ * - The key, the pid and the time of the message name the row. The reader gives the same three values to the event and to
+ *   the row, so the match is exact.
+ * - The writer keeps the rowid of each row of the last `START_LOG_OWNER_WAIT_MS` in its memory. An owner finds its row
+ *   there, with no search of the file.
+ * - Each daemon has a new writer with an empty memory. Thus an owner never goes to a row of an older daemon, also when the
+ *   new daemon uses the same job keys again. A row with no owner has the owner "" (not known).
+ */
+export interface StartOwner {
+  /** The key of the job, as in `StartRow.key`. */
+  readonly key: number;
+  readonly pid: number;
+  /** The time of the message of the job, as in `StartRow.at`. */
+  readonly at: number;
+  /** The owner of `headroom status`: for example `session:client`, or the holder of a lease with no session. */
+  readonly owner: string;
+  readonly kind: OwnerKind;
+}
+
+/** This function gives the key of a start row in the memory of the writer: the job key, the pid and the time of the message. */
+function rowKey(key: number, pid: number, at: number): string {
+  return `${key}:${pid}:${at}`;
+}
+
 /** The facts of the writer since its start. The trace gives them to the status. */
 export interface StartLogStats {
   readonly path: string;
@@ -134,6 +175,8 @@ export interface StartLogStats {
   /** The start rows of adoptions: processes that ran before the trace put them in a job (`START_LOG_ADOPT_MS`). */
   readonly adopted: number;
   readonly exits: number;
+  /** The start rows that got their owner (`StartOwner`). An older trace gives no field. */
+  readonly owned?: number;
   readonly commits: number;
   /** The time of all the commits, in ms. */
   readonly writeMs: number;
@@ -237,6 +280,15 @@ const MIGRATIONS: readonly Migration<DatabaseSync>[] = [
   // not read, because a NULL in the key makes each row a new row.
   `CREATE TABLE daily_starts (day TEXT NOT NULL, owner TEXT NOT NULL, image TEXT NOT NULL, starts INTEGER NOT NULL,
      PRIMARY KEY (day, owner, image)) WITHOUT ROWID;`,
+  // Step 6: the owner of `headroom status` on each start row (`StartOwner`), and in the counts of each day. The holder is
+  // a text id of `texts`. A primary key cannot change, so a new table takes the counts. An old count gets the holder "".
+  `ALTER TABLE starts ADD COLUMN holder INTEGER;
+   ALTER TABLE starts ADD COLUMN holder_kind TEXT;
+   CREATE TABLE daily_starts_6 (day TEXT NOT NULL, holder TEXT NOT NULL, holder_kind TEXT NOT NULL, owner TEXT NOT NULL,
+     image TEXT NOT NULL, starts INTEGER NOT NULL, PRIMARY KEY (day, holder, holder_kind, owner, image)) WITHOUT ROWID;
+   INSERT INTO daily_starts_6 (day, holder, holder_kind, owner, image, starts) SELECT day, '', '', owner, image, starts FROM daily_starts;
+   DROP TABLE daily_starts;
+   ALTER TABLE daily_starts_6 RENAME TO daily_starts;`,
 ];
 
 /** This function gives the first 8 bytes of the SHA-256 of a text, as a signed 64-bit integer. */
@@ -308,23 +360,30 @@ function dayOf(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+/** This function tells if a table of the file has a column. A file of an older version can have fewer columns. */
+function hasColumn(db: DatabaseSync, table: "starts" | "daily_starts", column: string): boolean {
+  return db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(column) !== undefined;
+}
+
 /**
- * This function counts the start rows from the rowid `from` to the rowid `to` by UTC day, owner and program. An
- * adoption is no start, so it does not count. The key of the map is the day, the owner and the program, with the
- * separator NUL. An empty text is a text that the trace did not read.
+ * This function counts the start rows from the rowid `from` to the rowid `to` by UTC day, holder, owner and program. An
+ * adoption is no start, so it does not count. The key of the map is the day, the holder, the holder kind, the owner and
+ * the program, with the separator NUL. An empty text is a text that the trace did not read. A file of an older version
+ * has no holder: its rows get the holder "".
  */
 function countByDay(db: DatabaseSync, from: number, to: number): Map<string, number> {
+  const holder = hasColumn(db, "starts", "holder") ? "holder, holder_kind" : "NULL AS holder, NULL AS holder_kind";
   const groups = db
     .prepare(
-      `SELECT g.day AS day, p.text AS parent, i.text AS image, g.n AS n FROM (
-         SELECT date(at / 1000, 'unixepoch') AS day, parent_command, image, count(*) AS n FROM starts
-         WHERE rowid >= ? AND rowid <= ? AND NOT ${adoptedSql("")} GROUP BY day, parent_command, image
-       ) g LEFT JOIN texts p ON p.id = g.parent_command LEFT JOIN texts i ON i.id = g.image`,
+      `SELECT g.day AS day, h.text AS holder, g.holder_kind AS kind, p.text AS parent, i.text AS image, g.n AS n FROM (
+         SELECT date(at / 1000, 'unixepoch') AS day, ${holder}, parent_command, image, count(*) AS n FROM starts
+         WHERE rowid >= ? AND rowid <= ? AND NOT ${adoptedSql("")} GROUP BY day, holder, holder_kind, parent_command, image
+       ) g LEFT JOIN texts h ON h.id = g.holder LEFT JOIN texts p ON p.id = g.parent_command LEFT JOIN texts i ON i.id = g.image`,
     )
-    .all(from, to) as { day: string; parent: string | null; image: string | null; n: number }[];
+    .all(from, to) as { day: string; holder: string | null; kind: string | null; parent: string | null; image: string | null; n: number }[];
   const counts = new Map<string, number>();
   for (const group of groups) {
-    const key = [group.day, commandProgram(group.parent) ?? "", group.image ?? ""].join("\u0000");
+    const key = [group.day, group.holder ?? "", group.holder === null ? "" : (group.kind ?? ""), commandProgram(group.parent) ?? "", group.image ?? ""].join("\u0000");
     counts.set(key, (counts.get(key) ?? 0) + group.n);
   }
   return counts;
@@ -353,8 +412,15 @@ export class StartLogWriter {
   readonly #touchText: StatementSync;
   readonly #insertSlow: StatementSync;
   readonly #insertSpread: StatementSync;
+  readonly #setHolder: StatementSync;
   /** The id of each text and the time of its last use in the file, by its text. */
   readonly #texts = new Map<string, { id: number; last: number }>();
+  /**
+   * The rowid of each start row of the last `START_LOG_OWNER_WAIT_MS`, by `rowKey`, in the order of the writes. Only the
+   * rows of this writer are in it, so an owner never goes to a row of an older daemon (`StartOwner`).
+   */
+  readonly #recentRows = new Map<string, { readonly id: number; readonly at: number }>();
+  #owned = 0;
   /** The slow steps that wait for the next transaction. */
   #pendingSlow: SlowStep[] = [];
   #newTexts = 0;
@@ -403,6 +469,7 @@ export class StartLogWriter {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       this.#insertSpread = this.#db.prepare("INSERT INTO spreads (at, since, kind, n, p50, p99, max, histogram) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+      this.#setHolder = this.#db.prepare("UPDATE starts SET holder = ?, holder_kind = ? WHERE rowid = ?");
     } catch (error) {
       this.#db.close();
       throw error;
@@ -473,26 +540,50 @@ export class StartLogWriter {
   }
 
   /**
+   * This function forgets the rowids of the start rows older than `START_LOG_OWNER_WAIT_MS`, and the oldest ones above
+   * `OWNER_ROWS_KEPT`. The map has the order of the writes, so the oldest rows come first.
+   */
+  #forgetOldRows(now: number): void {
+    for (const [key, row] of this.#recentRows) {
+      if (now - row.at < START_LOG_OWNER_WAIT_MS && this.#recentRows.size <= OWNER_ROWS_KEPT) break;
+      this.#recentRows.delete(key);
+    }
+  }
+
+  /**
    * This function writes the rows in one transaction, with the slow steps that wait. When it ends, the rows are on the
    * disk. A commit above `START_LOG_SLOW_MS`, or with a lag above it, waits for the next transaction as a slow step.
+   *
+   * The same transaction writes each owner of `owners` on its start row (`StartOwner`), after the new rows. An owner whose
+   * row this writer did not write in the last `START_LOG_OWNER_WAIT_MS` changes no row.
    */
-  write(starts: readonly StartRow[], exits: readonly ExitRow[]): void {
-    if (starts.length === 0 && exits.length === 0) return;
+  write(starts: readonly StartRow[], exits: readonly ExitRow[], owners: readonly StartOwner[] = []): void {
+    if (starts.length === 0 && exits.length === 0 && owners.length === 0) return;
     const begin = this.#monotonic();
     const now = this.#now();
     const textsBefore = this.#newTexts;
     const spreadsDue = now - this.#periodSince >= START_LOG_SPREAD_EVERY_MS;
+    let owned = 0;
     transaction(this.#db, () => {
       for (const row of starts) {
-        this.#insertStart.run(
+        const id = this.#insertStart.run(
           row.at, row.key, row.pid, row.ppid, row.created,
           this.#textId(row.image, now), this.#textId(row.command, now), this.#textId(row.parentCommand, now), row.reuseMs,
-        );
+        ).lastInsertRowid;
+        this.#recentRows.set(rowKey(row.key, row.pid, row.at), { id: Number(id), at: row.at });
       }
       for (const row of exits) this.#insertExit.run(row.at, row.key, row.pid, row.exitCode, row.created);
+      for (const owner of owners) {
+        const row = this.#recentRows.get(rowKey(owner.key, owner.pid, owner.at));
+        if (row === undefined) continue;
+        this.#setHolder.run(this.#textId(owner.owner, now), owner.kind, row.id);
+        owned++;
+      }
       this.#flushSlow();
       if (spreadsDue) this.#flushSpreads(now);
     });
+    this.#owned += owned;
+    this.#forgetOldRows(now);
     this.#pendingSlow = [];
     const ms = this.#monotonic() - begin;
     const end = this.#now();
@@ -571,12 +662,12 @@ export class StartLogWriter {
    */
   #rollUp(last: number): void {
     const upsert = this.#db.prepare(
-      `INSERT INTO daily_starts (day, owner, image, starts) VALUES (?, ?, ?, ?)
-       ON CONFLICT (day, owner, image) DO UPDATE SET starts = starts + excluded.starts`,
+      `INSERT INTO daily_starts (day, holder, holder_kind, owner, image, starts) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (day, holder, holder_kind, owner, image) DO UPDATE SET starts = starts + excluded.starts`,
     );
     for (const [key, n] of countByDay(this.#db, 0, last)) {
-      const [day, owner, image] = key.split("\u0000");
-      upsert.run(day ?? "", owner ?? "", image ?? "", n);
+      const [day = "", holder = "", kind = "", owner = "", image = ""] = key.split("\u0000");
+      upsert.run(day, holder, kind, owner, image, n);
     }
   }
 
@@ -631,6 +722,7 @@ export class StartLogWriter {
       withCreated: this.#withCreated,
       adopted: this.#adopted,
       exits: this.#exits,
+      owned: this.#owned,
       commits: this.#commits,
       writeMs: Math.round(this.#writeMs * 10) / 10,
       slowestWriteMs: Math.round(this.#slowestWriteMs * 10) / 10,
@@ -1128,19 +1220,25 @@ export function rankStarters(db: DatabaseSync, spanMs: number, top = 20): StartR
   };
 }
 
+
 /**
- * The starts of one UTC day by one owner and one program. The owner is the program of the parent. It is the file name
- * of the program in the command line of the parent, in lower case, with no `.exe` (`commandProgram`).
+ * The starts of one UTC day by one owner of `headroom status`, one program of the parent and one program.
  *
- * - The `headroom status` owner (`session:<name>`) is not in a start row. The trace decides it in the daemon, and the
- *   reader thread that writes the log does not know it. The row has the key of its job, but a new daemon uses the keys again.
- * - Thus the owner is the most specific owner that each row has: its parent, the process that started it.
- * - The program of the parent, not its full command line, keeps the table small. A full command line has its arguments,
- *   so each call gives a new row.
+ * - The holder is the owner of `headroom status`, for example `session:client` (`StartOwner`). The book of the trace
+ *   decides it in the daemon: the holder of a lease, or the owner of the process tree.
+ * - The owner is the program of the parent: the file name of the program in the command line of the parent, in lower
+ *   case, with no `.exe` (`commandProgram`). The program, not the full command line, keeps the table small.
  */
 export interface DailyStarts {
   /** The UTC day, for example "2026-12-05". */
   readonly day: string;
+  /**
+   * The owner of `headroom status`, or `null` when the row has none. A row of an older version has none. A row also has
+   * none when its daemon stopped before the owner came.
+   */
+  readonly holder: string | null;
+  /** The owner kind of the holder, for example `session`, or `null` with no holder. */
+  readonly holderKind: string | null;
   /** The program of the parent, or `null` when the trace did not read the command line of the parent. */
   readonly owner: string | null;
   /** The full path of the program, or `null` when the trace did not read it. */
@@ -1148,37 +1246,93 @@ export interface DailyStarts {
   readonly starts: number;
 }
 
+/** The starts of one UTC day by the program of the parent and the program, over all the holders (`dailyByProgram`). */
+export type DailyProgramStarts = Omit<DailyStarts, "holder" | "holderKind">;
+
+/** The starts of one UTC day by one owner of `headroom status`, over all the programs (`dailyByHolder`). */
+export type DailyHolderStarts = Pick<DailyStarts, "day" | "holder" | "holderKind" | "starts">;
+
+/** This function gives a text for an order: `null` comes first, as "". */
+const orderText = (value: string | null): string => value ?? "";
+
 /**
- * This function gives the starts of each UTC day of the last `days` days to the day of `now`, by owner and program. An
- * adoption is no start.
+ * This function gives the starts of each UTC day of the last `days` days to the day of `now`, by holder, owner and
+ * program. An adoption is no start.
  *
  * - A count of a day is the sum of the counts of `daily_starts` and the start rows of the day that the log still has.
  *   A prune deletes a row in the transaction that counts it, so no row counts two times.
  * - The rows come by day, then the most starts first.
- * - A file of an older version has no table `daily_starts`: it gives the rows of the log only.
+ * - A file of an older version has no table `daily_starts`: it gives the rows of the log only. A file before step 6 has
+ *   no holder: its rows have the holder `null`.
  */
 export function dailyStarts(db: DatabaseSync, days: number, now: number = Date.now()): DailyStarts[] {
   const fromDay = dayOf(now - (Math.max(1, Math.floor(days)) - 1) * DAY_MS);
   const toDay = dayOf(now);
   const counts = countByDay(db, firstRowFrom(db, "starts", Date.parse(`${fromDay}T00:00:00Z`)), Number.MAX_SAFE_INTEGER);
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'daily_starts'").get() !== undefined) {
-    const rolled = db.prepare("SELECT day, owner, image, starts FROM daily_starts WHERE day >= ? AND day <= ?").all(fromDay, toDay) as {
+    const holder = hasColumn(db, "daily_starts", "holder") ? "holder, holder_kind" : "'' AS holder, '' AS holder_kind";
+    const rolled = db.prepare(`SELECT day, ${holder}, owner, image, starts FROM daily_starts WHERE day >= ? AND day <= ?`).all(fromDay, toDay) as {
       day: string;
+      holder: string;
+      holder_kind: string;
       owner: string;
       image: string;
       starts: number;
     }[];
     for (const row of rolled) {
-      const key = [row.day, row.owner, row.image].join("\u0000");
+      const key = [row.day, row.holder, row.holder_kind, row.owner, row.image].join("\u0000");
       counts.set(key, (counts.get(key) ?? 0) + row.starts);
     }
   }
   const rows: DailyStarts[] = [];
+  const known = (value: string): string | null => (value === "" ? null : value);
   for (const [key, starts] of counts) {
-    const [day = "", owner = "", image = ""] = key.split("\u0000");
+    const [day = "", holder = "", kind = "", owner = "", image = ""] = key.split("\u0000");
     if (day < fromDay || day > toDay) continue;
-    rows.push({ day, owner: owner === "" ? null : owner, image: image === "" ? null : image, starts });
+    rows.push({ day, holder: known(holder), holderKind: holder === "" ? null : known(kind), owner: known(owner), image: known(image), starts });
   }
-  const text = (value: string | null): string => value ?? "";
-  return rows.sort((a, b) => a.day.localeCompare(b.day) || b.starts - a.starts || text(a.owner).localeCompare(text(b.owner)) || text(a.image).localeCompare(text(b.image)));
+  return rows.sort(
+    (a, b) =>
+      a.day.localeCompare(b.day) ||
+      b.starts - a.starts ||
+      orderText(a.holder).localeCompare(orderText(b.holder)) ||
+      orderText(a.owner).localeCompare(orderText(b.owner)) ||
+      orderText(a.image).localeCompare(orderText(b.image)),
+  );
+}
+
+/**
+ * This function adds the starts of the rows with the same key. It gives each sum once, with the first row of its key.
+ * The key holds no NUL, so the parts of the key join with NUL.
+ */
+function sumBy<T>(rows: readonly DailyStarts[], key: (row: DailyStarts) => readonly (string | null)[], shape: (row: DailyStarts, starts: number) => T): T[] {
+  const sums = new Map<string, { readonly row: DailyStarts; readonly starts: number }>();
+  for (const row of rows) {
+    const id = key(row).map(orderText).join("\u0000");
+    const before = sums.get(id);
+    sums.set(id, { row: before?.row ?? row, starts: (before?.starts ?? 0) + row.starts });
+  }
+  return [...sums.values()].map((each) => shape(each.row, each.starts));
+}
+
+/**
+ * This function adds the rows of `dailyStarts` over the holders: the starts of each day by the program of the parent and
+ * the program. The rows come by day, then the most starts first.
+ */
+export function dailyByProgram(rows: readonly DailyStarts[]): DailyProgramStarts[] {
+  return sumBy(rows, (row) => [row.day, row.owner, row.image], (row, starts): DailyProgramStarts => ({ day: row.day, owner: row.owner, image: row.image, starts })).sort(
+    (a, b) => a.day.localeCompare(b.day) || b.starts - a.starts || orderText(a.owner).localeCompare(orderText(b.owner)) || orderText(a.image).localeCompare(orderText(b.image)),
+  );
+}
+
+/**
+ * This function adds the rows of `dailyStarts` over the programs: the starts of each day by the owner of `headroom
+ * status`. The rows come by day, then the most starts first. A later start budget of each owner can read these sums.
+ */
+export function dailyByHolder(rows: readonly DailyStarts[]): DailyHolderStarts[] {
+  return sumBy(
+    rows,
+    (row) => [row.day, row.holder, row.holderKind],
+    (row, starts): DailyHolderStarts => ({ day: row.day, holder: row.holder, holderKind: row.holderKind, starts }),
+  ).sort((a, b) => a.day.localeCompare(b.day) || b.starts - a.starts || orderText(a.holder).localeCompare(orderText(b.holder)) || orderText(a.holderKind).localeCompare(orderText(b.holderKind)));
 }

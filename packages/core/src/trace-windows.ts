@@ -6,9 +6,10 @@
  *   so a child with `CREATE_BREAKAWAY_FROM_JOB` can leave it. A held job (H191) has no limit, so no child can leave it.
  * - A job gets its port at its creation, when it has no process. Windows then nests it in the jobs of the root.
  * - The trace closes the handle of a job when the reader tells that its last process ended.
+ * - `own` sends the owners of the starts to the reader on a second port, because the reader does not read the messages of the thread.
  */
 
-import { Worker } from "node:worker_threads";
+import { MessageChannel, Worker } from "node:worker_threads";
 import koffi from "koffi";
 import { START_LOG_WRITE_EVERY_MS, type StartLogStats } from "./start-log.ts";
 import { TRACE_STOP_KEY, type StartTrace, type StartTraceOptions, type TraceBatch, type TraceCoverOptions, type TraceEvent } from "./trace.ts";
@@ -61,8 +62,11 @@ export function windowsStartTrace(options: StartTraceOptions = {}): StartTrace {
   let log: StartLogStats | null = null;
   // The first batch of the reader comes when its loop starts (H193).
   let ready = false;
-  const workerData = { port, postEveryMs: POST_EVERY_MS, stopKey: TRACE_STOP_KEY, logPath: options.logPath ?? null, writeEveryMs: START_LOG_WRITE_EVERY_MS };
-  const worker = new Worker(new URL("./trace-reader.ts", import.meta.url), { workerData });
+  // The reader takes the owners from this port with receiveMessageOnPort, in its sync loop.
+  const owners = new MessageChannel();
+  owners.port1.unref();
+  const workerData = { port, postEveryMs: POST_EVERY_MS, stopKey: TRACE_STOP_KEY, logPath: options.logPath ?? null, writeEveryMs: START_LOG_WRITE_EVERY_MS, owners: owners.port2 };
+  const worker = new Worker(new URL("./trace-reader.ts", import.meta.url), { workerData, transferList: [owners.port2] });
   // The reader is a helper: it does not keep the daemon alive.
   worker.unref();
   worker.on("message", (batch: TraceBatch) => {
@@ -81,7 +85,10 @@ export function windowsStartTrace(options: StartTraceOptions = {}): StartTrace {
   worker.on("error", (error: unknown) => {
     failure = `the reader failed: ${error instanceof Error ? error.message : String(error)}`;
   });
-  worker.once("exit", () => closeHandle(port));
+  worker.once("exit", () => {
+    closeHandle(port);
+    owners.port1.close();
+  });
   return {
     cover(pid: number, options: TraceCoverOptions = {}): number | null {
       if (closed || failure !== null) return null;
@@ -110,6 +117,10 @@ export function windowsStartTrace(options: StartTraceOptions = {}): StartTrace {
     limit(key: number, hold: boolean): boolean {
       const job = jobs.get(key);
       return !closed && job !== undefined && setLimits(job, hold);
+    },
+    own(list): void {
+      if (closed || failure !== null || options.logPath === undefined || options.logPath === null || list.length === 0) return;
+      owners.port1.postMessage(list);
     },
     drain(): readonly TraceEvent[] {
       const out = events;
