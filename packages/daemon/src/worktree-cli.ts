@@ -143,8 +143,8 @@ export function defaultRoots(home: string = homedir()): string[] {
 }
 
 /**
- * This function gives the git hooks of each main checkout under the roots and under the default roots, and of the extra
- * mains (H257). A hook of a checkout outside the roots of a run can run a tree of the run: 6 pre-push hooks in ~/git ran a
+ * This function gives the git hooks of the main checkouts (H257). These are the checkouts under the roots, under the
+ * default roots, and the extra mains. A hook of a checkout outside the roots of a run can run a tree of the run: 6 pre-push hooks in ~/git ran a
  * tree of a checkout in the home folder on 12-05.
  */
 export function hooksFor(roots: readonly string[], runner: WorktreeRunner, extra: readonly string[] = [], home: string = homedir()): HookFile[] {
