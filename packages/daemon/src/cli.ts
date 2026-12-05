@@ -19,7 +19,7 @@
  * - `headroom presence [--json]`: the state of Mark at the laptop, and its history (H33).
  * - `headroom ports [--json]`: the listening TCP ports, with the process and the owner of each port (H24).
  * - `headroom gpu [--json]`: each GPU adapter with its memory, its use and its owners, and the leased jobs (H36).
- * - `headroom starts <pid> [--at <time>] | --top|--slow [--hours <n>]`: the start log: the program of a pid, the top starters (H193), and the slow steps with their causes (H199).
+ * - `headroom starts <pid> [--at <time>] | --top|--slow [--hours <n>] | --daily [--days <n>]`: the start log. It gives the program of a pid, the top starters (H193), the slow steps (H199) and the starts of each day.
  * - `headroom docker [--json]`: each container with its owner, its memory and its cores, the VM and the disk use of Docker (H38).
  * - `headroom disk report [--drive C:] [--deep] [--json]`: what uses the space of each drive (H21).
  * - `headroom disk clean [--apply] [--json]`: a dry run of the safe cleanup. With `--apply`, it deletes only disposable data (H21).
@@ -279,6 +279,8 @@ const HELP = `headroom: the memory and job broker of this computer
                The start log: each start of the trace with its command line and its exit, kept 24 hours.
                A pid of a crash dump gives its program and its parents. --top ranks the starters.
                --slow gives the spread of the lag and each slow step of the log with its cause.
+               --daily gives the starts of each UTC day (7 days, or --days N), by the program of the parent
+               and the program. The counts of a day stay for 400 days.
   ${DOCKER_USAGE}                  (each container: its owner, memory and cores; the VM and the disk use)
   ${PEAKS_USAGE}
                The memory peaks of each process and container of 512 MB or more, by minute, kept 7 days.

@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { random } from "@mark1russell7/rigor-generators";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  dailyStarts,
   filetimeMs,
   lastStartBefore,
   msFiletime,
@@ -13,6 +14,7 @@ import {
   rankStarters,
   slowStepCause,
   slowStepsBetween,
+  START_LOG_DAILY_KEEP_DAYS,
   START_LOG_EXIT_SPAN_MS,
   START_LOG_KEEP_MS,
   START_LOG_SPREAD_EVERY_MS,
@@ -562,5 +564,130 @@ describe("the search of the exits of a batch (H206)", () => {
     expect(lastStartBefore(db, T0 + 5 * S)).toBe(T0 + S);
     expect(lastStartBefore(db, T0 + HOUR)).toBe(T0 + 5 * S);
     db.close();
+  });
+});
+
+describe("the starts of each day", () => {
+  const DAY = 24 * HOUR;
+  const GIT = "C:\\Program Files\\Git\\cmd\\git.exe";
+  const NODE = "C:\\Program Files\\nodejs\\node.exe";
+  const BASH_CALL = '"C:\\Program Files\\Git\\bin\\bash.exe" -c "git status"';
+  /** The rows of the table `daily_starts`, in the order of the key. */
+  const table = (): { day: string; owner: string; image: string; starts: number }[] => {
+    const db = openStartLog(path);
+    try {
+      return db.prepare("SELECT day, owner, image, starts FROM daily_starts ORDER BY day, owner, image").all() as { day: string; owner: string; image: string; starts: number }[];
+    } finally {
+      db.close();
+    }
+  };
+  const daily = (days: number, now: number): ReturnType<typeof dailyStarts> => {
+    const db = openStartLog(path);
+    try {
+      return dailyStarts(db, days, now);
+    } finally {
+      db.close();
+    }
+  };
+  /** The clock of the writer. A write sets it to the time of its rows, as the reader thread does. */
+  let clock = T0;
+  const writer = (): StartLogWriter => new StartLogWriter(path, { now: () => clock });
+  const write = (log: StartLogWriter, starts: StartRow[]): void => {
+    clock = Math.max(...starts.map((each) => each.at));
+    log.write(starts, []);
+  };
+  beforeEach(() => {
+    clock = T0;
+  });
+  /** Rows of 2 days: 3 starts and 1 adoption on 2026-11-17, and 2 starts on 2026-11-18. */
+  function fixture(log: StartLogWriter): void {
+    write(log, [row(T0, 1, 9, GIT, "git status", { parentCommand: BASH_CALL }), row(T0 + MIN, 2, 9, GIT, "git log", { parentCommand: BASH_CALL })]);
+    // An adoption: the process ran 3 hours before the trace put it in a job.
+    write(log, [row(T0 + 2 * MIN, 3, 9, NODE, "node a.js"), row(T0 + 3 * MIN, 4, 1, "C:\\Windows\\explorer.exe", "explorer", { created: msFiletime(T0 - 3 * HOUR), parentCommand: BASH_CALL })]);
+    write(log, [row(T0 + 20 * HOUR, 5, 9, GIT, "git status", { parentCommand: BASH_CALL })]);
+    write(log, [row(T0 + 30 * HOUR, 6, 9, NODE, "node b.js", { parentCommand: "node runner.mjs" })]);
+  }
+
+  it("adds the starts of the pruned rows to the counts of their day, with no adoption", () => {
+    const log = writer();
+    fixture(log);
+    // The newest row is at T0 + 30 h, so the prune deletes the 4 rows of 2026-11-17 (with the adoption).
+    expect(log.prune()).toMatchObject({ starts: 4, exits: 0 });
+    log.close();
+    expect(table()).toEqual([
+      { day: "2026-11-17", owner: "", image: NODE, starts: 1 },
+      { day: "2026-11-17", owner: "bash", image: GIT, starts: 2 },
+    ]);
+  });
+
+  it("counts each row one time, also after a second prune and a restart of the writer", () => {
+    const first = writer();
+    fixture(first);
+    first.prune();
+    expect(first.prune()).toEqual({ starts: 0, exits: 0, texts: 0 });
+    first.close();
+    const before = table();
+    // A new writer: the daemon restarted. Its prune does not count the rows of the first prune again.
+    const second = writer();
+    second.prune();
+    expect(table()).toEqual(before);
+    write(second, [row(T0 + 40 * HOUR, 7, 9, GIT, "git diff", { parentCommand: BASH_CALL })]);
+    write(second, [row(T0 + 46 * HOUR, 8, 9, GIT, "git diff", { parentCommand: BASH_CALL })]);
+    // The newest row is at T0 + 46 h: the prune deletes the row of T0 + 20 h.
+    expect(second.prune()).toMatchObject({ starts: 1, exits: 0 });
+    second.prune();
+    second.close();
+    expect(table()).toEqual([
+      { day: "2026-11-17", owner: "", image: NODE, starts: 1 },
+      { day: "2026-11-17", owner: "bash", image: GIT, starts: 2 },
+      { day: "2026-11-18", owner: "bash", image: GIT, starts: 1 },
+    ]);
+    // The reader adds the live rows: each of the 7 starts counts one time.
+    const rows = daily(3, T0 + 46 * HOUR);
+    expect(rows).toEqual([
+      { day: "2026-11-17", owner: "bash", image: GIT, starts: 2 },
+      { day: "2026-11-17", owner: null, image: NODE, starts: 1 },
+      { day: "2026-11-18", owner: "bash", image: GIT, starts: 2 },
+      { day: "2026-11-18", owner: "node", image: NODE, starts: 1 },
+      { day: "2026-11-19", owner: "bash", image: GIT, starts: 1 },
+    ]);
+    expect(rows.reduce((sum, each) => sum + each.starts, 0)).toBe(7);
+  });
+
+  it("adds the counts of a day and its live rows with no double count, and gives only the days of the span", () => {
+    const log = writer();
+    fixture(log);
+    // Before the prune, all the rows are live.
+    const live = daily(2, T0 + 30 * HOUR);
+    log.prune();
+    log.close();
+    const after = daily(2, T0 + 30 * HOUR);
+    expect(after).toEqual(live);
+    expect(after).toEqual([
+      { day: "2026-11-17", owner: "bash", image: GIT, starts: 2 },
+      { day: "2026-11-17", owner: null, image: NODE, starts: 1 },
+      { day: "2026-11-18", owner: "bash", image: GIT, starts: 1 },
+      { day: "2026-11-18", owner: "node", image: NODE, starts: 1 },
+    ]);
+    // One day: only the day of `now`.
+    expect(daily(1, T0 + 30 * HOUR).map((each) => each.day)).toEqual(["2026-11-18", "2026-11-18"]);
+  });
+
+  it(`keeps the counts of ${START_LOG_DAILY_KEEP_DAYS} days before the day of the newest row`, () => {
+    const log = writer();
+    write(log, [row(T0, 1, 9, GIT, "git a", { parentCommand: BASH_CALL })]);
+    write(log, [row(T0 + DAY, 2, 9, GIT, "git b", { parentCommand: BASH_CALL })]);
+    write(log, [row(T0 + 2 * DAY, 3, 9, GIT, "git c", { parentCommand: BASH_CALL })]);
+    // The newest row is at T0 + 2 days: the prune deletes only the row of T0.
+    log.prune();
+    expect(table().map((each) => each.day)).toEqual(["2026-11-17"]);
+    // The day of the newest row and the 399 days before it stay: 2026-11-18 is the first of them.
+    write(log, [row(T0 + START_LOG_DAILY_KEEP_DAYS * DAY, 4, 9, GIT, "git d", { parentCommand: BASH_CALL })]);
+    log.prune();
+    log.close();
+    expect(table()).toEqual([
+      { day: "2026-11-18", owner: "bash", image: GIT, starts: 1 },
+      { day: "2026-11-19", owner: "bash", image: GIT, starts: 1 },
+    ]);
   });
 });

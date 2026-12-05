@@ -132,6 +132,43 @@ describe("headroom starts (H193)", () => {
   });
 });
 
+describe("the starts of each day", () => {
+  it("gives each day of the span with its total and its rows, by the program of the parent and the program", () => {
+    const output = capture();
+    expect(startsCommand(["--daily", "--days", "2"], path, output, { now: () => T0 })).toBe(0);
+    const text = output.lines.join("\n");
+    expect(text).toContain("The process starts of each UTC day of the last 2 days, by the program of the parent and the program:");
+    expect(text).toContain("2026-11-15: no start in the log.");
+    // The adoption of explorer.exe is no start.
+    expect(text).toContain("2026-11-16: 3 starts.");
+    expect(text).not.toContain("explorer.exe");
+    expect(text).toMatch(/\n {10}1 {2}bash {14}C:\\nodejs\\node\.exe/);
+    expect(text).toMatch(/\n {10}1 {2}\(not read\) {8}C:\\Program Files\\Git\\usr\\bin\\bash\.exe/);
+    expect(text.indexOf("2026-11-15")).toBeLessThan(text.indexOf("2026-11-16"));
+  });
+
+  it("gives the rows of 7 days as JSON by default", () => {
+    const output = capture();
+    expect(startsCommand(["--daily", "--json"], path, output, { now: () => T0 + 6 * 86_400_000 })).toBe(0);
+    const rows = JSON.parse(output.lines.join("\n")) as { day: string; owner: string | null; image: string | null; starts: number }[];
+    expect(rows).toHaveLength(3);
+    expect(rows.every((each) => each.day === "2026-11-16")).toBe(true);
+    expect(rows).toContainEqual({ day: "2026-11-16", owner: "bash", image: "C:\\nodejs\\node.exe", starts: 1 });
+    // One day after the 7 days, the day of the rows is out of the span.
+    const later = capture();
+    expect(startsCommand(["--daily", "--json"], path, later, { now: () => T0 + 7 * 86_400_000 })).toBe(0);
+    expect(JSON.parse(later.lines.join("\n"))).toEqual([]);
+  });
+
+  it("refuses wrong arguments", () => {
+    for (const args of [["--daily", "--days", "0"], ["--daily", "--days", "401"], ["--daily", "--days", "2.5"], ["--days", "3"], ["--daily", "--top"], ["--daily", "--hours", "2"], ["--daily", "12"]]) {
+      const output = capture();
+      expect(startsCommand(args, path, output)).toBe(2);
+      expect(output.errors.join("\n")).toContain("Usage: headroom starts");
+    }
+  });
+});
+
 describe("the slow steps of the start log (H199)", () => {
   // The log of the setup has 2 commits with a lag above 500 ms: the rows waited 60 s and 2 s before their commit at T0.
   const samples: ResourceRow[] = [
