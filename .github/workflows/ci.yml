@@ -42,6 +42,49 @@ jobs:
       coverage-on-main: false
       timeout-minutes: 20
 
+  # The links test of a worktree removal (H260) with an older git for Windows: 2.52.0, the version of the host that lost
+  # the files of a junction target on 12-05. git 2.56.1 of the runner did not lose them with the old code, so the job
+  # windows alone does not show the loss. The download has a fixed sha256 from the release of git-for-windows.
+  windows-git-252:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mark1russell7/template/.github/actions/setup-pnpm@70f126c78c99415b9d00c3b2a0f1e7dac8d3eb5d # main
+        with:
+          package-json-file: package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: git for Windows 2.52.0
+        env:
+          URL: https://github.com/git-for-windows/git/releases/download/v2.52.0.windows.1/PortableGit-2.52.0-64-bit.7z.exe
+          SHA256: 1dc4046dcfb138f62aa04a46b5529adc8abed5033b2af29bb60b66872a836cf8
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/portable-git.exe" "$URL"
+          echo "$SHA256  $RUNNER_TEMP/portable-git.exe" | sha256sum -c -
+          "$RUNNER_TEMP/portable-git.exe" -o"$RUNNER_TEMP/git-252" -y
+          echo "$RUNNER_TEMP/git-252/cmd" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      # PowerShell, not bash: Git Bash puts its own git (the git of the runner) first in PATH.
+      - name: The links test with git 2.52.0
+        working-directory: packages/core
+        shell: pwsh
+        run: |
+          $version = git --version
+          Write-Output $version
+          if ($version -notmatch '2\.52\.0') { exit 1 }
+          pnpm exec vitest run src/worktrees-links.test.ts
+
   # The site of .github/site.json: the build, the site check and the probe, with no deploy (CI.md of the
   # template, "The site config"). The Pages workflow deploys the same site from main.
   site:
@@ -56,7 +99,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: ${{ !cancelled() }}
-    needs: [ci, windows, site]
+    needs: [ci, windows, windows-git-252, site]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}

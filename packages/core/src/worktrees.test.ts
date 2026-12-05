@@ -174,6 +174,17 @@ class Fake implements WorktreeRunner {
     this.remove(path);
   }
 
+  /** The paths that unlink refuses, as a link that a process holds open. */
+  readonly stuckLinks = new Set<string>();
+
+  unlink(path: string): void {
+    const at = key(path);
+    if (this.nodes.get(at)?.kind !== "link") throw new Error(`ENOTLINK: not a link, unlink '${path}'`);
+    if (this.stuckLinks.has(at)) throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${path}'`), { code: "EPERM" });
+    this.order.push(`unlink ${at}`);
+    this.nodes.delete(at);
+  }
+
   writeText(path: string, text: string): void {
     this.writes.push(text);
     this.add(path, "file", OLD, text);
@@ -219,8 +230,10 @@ class Fake implements WorktreeRunner {
     }
     if (command === "rev-list") return ok(`${this.unpushed.get(at) ?? 0}\n`);
     if (command === "check-ignore") {
-      // The fake .gitignore: node_modules, dist and coverage. git gives each ignored path as the call gave it.
-      const paths = rest.slice(1).filter((path) => ["node_modules", "dist", "coverage"].includes(trimEndSlashes(path).split("/").pop() ?? ""));
+      // The fake .gitignore: node_modules/, dist/ and coverage/, with the slash, the common form. git gives each ignored path
+      // as the call gave it. The slash matches only a folder: git for Windows reads a junction as a link, so a link is not
+      // ignored (H260).
+      const paths = rest.slice(1).filter((path) => ["node_modules", "dist", "coverage"].includes(trimEndSlashes(path).split("/").pop() ?? "") && this.nodes.get(`${at}/${trimEndSlashes(path)}`)?.kind !== "link");
       return paths.length === 0 ? { code: 1, stdout: "", stderr: "" } : ok(`${paths.join("\n")}\n`);
     }
     if (command === "worktree" && rest[0] === "prune") {
@@ -477,12 +490,45 @@ describe("removeWorktree", () => {
     expect(result.ok).toBe(true);
     expect(result.nodeModules).toHaveLength(4);
     const gitAt = fake.order.findIndex((step) => step.startsWith("git remove"));
-    expect(gitAt).toBe(4);
+    expect(gitAt).toBe(5);
     expect(fake.order.slice(0, 4).every((step) => step.startsWith("rm ") && step.endsWith("/node_modules"))).toBe(true);
+    // H260: the link goes before git runs. Its target stays.
+    expect(fake.order[4]).toBe(`unlink ${tree}/packages/linked`);
+    expect(result.unlinked?.map(key)).toEqual([`${tree}/packages/linked`]);
     expect(fake.exists(tree)).toBe(false);
     expect(fake.forced()).toBe(false);
     // The entry was there during the removal, and it went after the delete that worked.
     expect(fake.writes.map((text) => (JSON.parse(text) as unknown[]).length)).toEqual([1, 0]);
+    expect(entries(fake)).toEqual([]);
+  });
+
+  it("unlinks a node_modules link that the ignore rule skips before git runs, and keeps its target (H260)", async () => {
+    const fake = make();
+    fake.add(`${ROOT}/app/node_modules/x/index.js`);
+    fake.link(`${tree}/node_modules`, `${ROOT}/app/node_modules`);
+    fake.link(`${tree}/packages/one/node_modules`, `${ROOT}/app/node_modules`);
+    const result = await remove(fake);
+    expect(result).toMatchObject({ ok: true, refused: null, nodeModules: [] });
+    expect(result.unlinked?.map(key).sort()).toEqual([`${tree}/node_modules`, `${tree}/packages/one/node_modules`]);
+    const gitAt = fake.order.findIndex((step) => step.startsWith("git remove"));
+    expect(fake.order.slice(0, gitAt).sort()).toEqual([`unlink ${tree}/node_modules`, `unlink ${tree}/packages/one/node_modules`]);
+    expect(result.steps.filter((step) => step.startsWith("Unlinked "))).toHaveLength(2);
+    expect(fake.exists(`${ROOT}/app/node_modules/x/index.js`)).toBe(true);
+  });
+
+  it("stops before git while a link of the tree cannot be unlinked, and keeps the tree (H260)", async () => {
+    const fake = make();
+    fake.link(`${tree}/node_modules`, `${ROOT}/app/node_modules`);
+    fake.link(`${tree}/cache`, `${ROOT}/cache`);
+    fake.stuckLinks.add(`${tree}/node_modules`);
+    const result = await remove(fake);
+    expect(result).toMatchObject({ ok: false, refused: null });
+    expect(result.unlinked?.map(key)).toEqual([`${tree}/cache`]);
+    expect(result.steps.some((step) => step.startsWith(`Could not unlink ${tree}/node_modules: EPERM`))).toBe(true);
+    expect(result.steps.at(-1)).toMatch(/^A link is still in the tree: .*node_modules\. git worktree remove can delete the files of the target of a link, so the tree stays\.$/);
+    expect(fake.order.some((step) => step.startsWith("git remove"))).toBe(false);
+    expect(fake.exists(`${tree}/src/a.ts`)).toBe(true);
+    // The tree stays listed, so the next run examines it again: no entry stays in the record.
     expect(entries(fake)).toEqual([]);
   });
 
