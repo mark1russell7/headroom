@@ -68,6 +68,45 @@ describe("headroom starts (H193)", () => {
     expect(text).toContain("Pid reuse: 33.3 % of the starts got a pid that a traced process left less than 60 s before, 33.3 % less than 1 s before.");
     expect(text).toContain("The ranking does not count 1 process that ran before the trace put it in a job.");
     expect(text).not.toContain("explorer.exe");
+    expect(text).toMatch(/By program and the program of its parent:\n\s+1\.\s+2\.0 a minute {2}node\.exe under bash\.exe/);
+    expect(text).toContain("Known waste: no start of a known wasteful pair.");
+  });
+
+  it("names each known wasteful pair with its cause, its fix and the callers of its parent", () => {
+    const wasteful = join(folder, "waste.db");
+    const writer = new StartLogWriter(wasteful, { now: () => T0 });
+    const gh = "C:\\Program Files\\GitHub CLI\\gh.exe";
+    const tzutil = "C:\\Windows\\System32\\tzutil.exe";
+    writer.write(
+      [
+        row(T0 - 60 * S, 15400, 1, "C:\\Program Files\\Git\\usr\\bin\\bash.exe", "bash -c 'gh pr view 7'"),
+        row(T0 - 50 * S, 200, 15400, gh, "gh pr view 7", { parentCommand: "bash -c 'gh pr view 7'" }),
+        row(T0 - 49 * S, 201, 200, tzutil, "tzutil /g"),
+        row(T0 - 49 * S, 202, 200, tzutil, "tzutil /g"),
+        row(T0, 300, 15400, gh, "gh pr list", { parentCommand: "node sweep.mjs" }),
+      ],
+      [],
+    );
+    writer.close();
+    const output = capture();
+    expect(startsCommand(["--top"], wasteful, output)).toBe(0);
+    const text = output.lines.join("\n");
+    expect(text).toContain(
+      [
+        "Known waste:",
+        "  tzutil.exe under gh.exe: 2.0 a minute (2 starts from 1 of 2 starts of gh.exe).",
+        "    Cause: gh with no TZ starts tzutil two times.",
+        "    Fix: give the gh child TZ (ghChildEnv of @procedures/gh/time-zone).",
+        "    The callers of those gh.exe starts, by their command line:",
+        "     1.      2.0 a minute  bash -c 'gh pr view 7'",
+      ].join("\n"),
+    );
+    expect(text).toMatch(/\d\.\s+2\.0 a minute {2}tzutil\.exe under gh\.exe/);
+    expect(text).toContain("bash.exe under (a parent that is not in the log)");
+    const json = capture();
+    expect(startsCommand(["--top", "--json"], wasteful, json)).toBe(0);
+    const ranking = JSON.parse(json.lines.join("\n")) as Record<string, unknown>;
+    expect(Object.keys(ranking)).toEqual(["from", "to", "starts", "perMinute", "images", "parents", "reusedUnder1s", "reusedUnder60s", "adopted", "pairs", "waste"]);
   });
 
   it("names an adoption as no start", () => {

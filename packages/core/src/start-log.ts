@@ -36,6 +36,7 @@ import {
 import { migrate, openDatabase, transaction, type Migration } from "@mark1russell7/sqlite";
 import { redactCommand } from "./redact.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
+import { PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
 
 export { START_LOG_SLOW_MS };
 
@@ -982,11 +983,60 @@ export interface StartRanking {
   readonly reusedUnder60s: number;
   /** The adoptions in the time. They are no starts, so the ranking does not count them. */
   readonly adopted: number;
+  /** The top pairs of a child program and its parent program. */
+  readonly pairs: readonly RankedPair[];
+  /** Each known wasteful pair (`KNOWN_WASTE_PAIRS`), with its starts and the top callers of its parent. */
+  readonly waste: readonly WasteFinding[];
+}
+
+/** The pairs read this time before the ranking too, so a parent that started before the time stays known. */
+export const START_LOG_PAIR_LOOKBACK_MS = 600_000;
+/** The most callers of each known wasteful pair in a ranking. */
+const WASTE_CALLERS = 10;
+
+/**
+ * This function counts the pairs of a child program and its parent program from `from` to the newest row. It reads the
+ * starts and the exits in the order of time, so a pid that a different process got later is not a parent.
+ */
+function rankPairs(db: DatabaseSync, from: number, minutes: number, top: number): { readonly pairs: RankedPair[]; readonly waste: WasteFinding[] } {
+  const counter = new PairCounter<number>();
+  const since = from - START_LOG_PAIR_LOOKBACK_MS;
+  const starts = db
+    .prepare(
+      `SELECT at, pid, ppid, CAST(created AS TEXT) AS created, image, parent_command AS parentCommand, ${adoptedSql("")} AS adopted
+       FROM starts WHERE rowid >= ? ORDER BY rowid`,
+    )
+    .iterate(firstRowFrom(db, "starts", since)) as Iterator<{ at: number; pid: number; ppid: number | null; created: string | null; image: number | null; parentCommand: number | null; adopted: number }>;
+  const exits = db
+    .prepare("SELECT at, pid, CAST(created AS TEXT) AS created FROM exits WHERE rowid >= ? ORDER BY rowid")
+    .iterate(firstRowFrom(db, "exits", since)) as Iterator<{ at: number; pid: number; created: string | null }>;
+  const textOf = db.prepare("SELECT text FROM texts WHERE id = ?");
+  const texts = new Map<number, string | null>();
+  const text = (id: number): string | null => {
+    if (!texts.has(id)) texts.set(id, (textOf.get(id) as { text: string } | undefined)?.text ?? null);
+    return texts.get(id) ?? null;
+  };
+  let start = starts.next();
+  let exit = exits.next();
+  while (start.done !== true) {
+    // At the same time, a start comes first: a parent can end just after it starts a child.
+    if (exit.done !== true && exit.value.at < start.value.at) {
+      counter.exit(exit.value.pid, exit.value.created);
+      exit = exits.next();
+      continue;
+    }
+    const row = start.value;
+    counter.start({ pid: row.pid, ppid: row.ppid, created: row.created, image: row.image === null ? null : text(row.image), parentCommand: row.parentCommand, adopted: row.adopted === 1 }, row.at >= from);
+    start = starts.next();
+  }
+  exits.return?.();
+  return counter.result(minutes, top, text, Math.min(top, WASTE_CALLERS));
 }
 
 /**
- * This function ranks the starters of the last `spanMs` before the newest row. It gives the starts in one minute by
- * image and by the command line of the parent: the top `top` of each. An adoption is no start.
+ * This function ranks the starters of the last `spanMs` before the newest row. It gives the top `top` starts in one
+ * minute by image and by the command line of the parent. It also gives the top pairs of a program and its parent
+ * program, and each known wasteful pair. An adoption is no start.
  */
 export function rankStarters(db: DatabaseSync, spanMs: number, top = 20): StartRanking | null {
   const span = startLogSpan(db);
@@ -1018,5 +1068,6 @@ export function rankStarters(db: DatabaseSync, spanMs: number, top = 20): StartR
     reusedUnder1s: totals.fast ?? 0,
     reusedUnder60s: totals.reused ?? 0,
     adopted: totals.adopted ?? 0,
+    ...rankPairs(db, from, minutes, top),
   };
 }

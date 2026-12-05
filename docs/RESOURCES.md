@@ -862,6 +862,10 @@ On 2026-11-15 and 2026-11-16, 4 bugchecks stopped this computer, each with the c
 - A parent is the last start of the parent pid before the child. A parent that ended before the child started is another process.
 - `headroom starts --top [--hours <n>]` gives the 20 programs and the 20 parent command lines with the most starts, from 1 to 24 hours.
 - The ranking also gives the part of the starts with a `reuse_ms` under 1 s and under 60 s. It gives the count of the adoptions too.
+- The section `pairs` gives the 20 pairs of a child program and its parent program with the most starts of the child.
+- The section `waste` gives each pair of `KNOWN_WASTE_PAIRS` (`start-pairs.ts`): a parent that starts a child with no need.
+- The first known pair is `tzutil.exe` under `gh.exe`. On Windows, `gh` with no `TZ` starts `tzutil.exe` two times.
+- For each known pair, `waste` gives the top callers: the command lines of the processes that started the parent. Thus a new caller shows by name.
 - After an unclean stop, the daemon writes the starts of the 2 minutes before the last row of the stopped daemon to `~/.headroom/starts-before-<time>.json`.
 
 **The status.** The line `Start log` of `headroom status` gives the rows since the start of the daemon and the part with a command line. It also gives the count of the adoptions and the longest time from the creation of a new process to its commit. That time is what a bugcheck can lose.

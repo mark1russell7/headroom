@@ -418,6 +418,38 @@ describe("the reads of the start log (H193)", () => {
     expect(day?.images.at(-1)).toMatchObject({ text: "C:\\old.exe", starts: 1 });
   });
 
+  it("ranks the pairs of a program and its parent, and names the callers of each known wasteful pair", () => {
+    const writer = new StartLogWriter(path, { now: () => T0 });
+    const gh = "C:\\Program Files\\GitHub CLI\\gh.exe";
+    const tzutil = "C:\\Windows\\System32\\tzutil.exe";
+    // A gh from 5 minutes before the hour: its tzutil child in the hour counts.
+    writer.write([row(T0 - HOUR - 5 * MIN, 50, 7, gh, "gh api x", { parentCommand: "bash -c 'gh api x'" })], []);
+    writer.write([row(T0, 10, 7, "C:\\bash.exe", "bash -c 'gh pr view 3'"), row(T0 + S, 20, 10, gh, "gh pr view 3", { parentCommand: "bash -c 'gh pr view 3'" })], []);
+    writer.write([row(T0 + 2 * S, 21, 20, tzutil, "tzutil /g"), row(T0 + 2 * S, 22, 20, tzutil, "tzutil /g"), row(T0 + 3 * S, 51, 50, tzutil, "tzutil /g")], [ended(T0 + 4 * S, 20, 0)]);
+    // A gh with TZ starts no tzutil. A child of a new process with the pid of the ended gh is no child of gh.
+    writer.write([row(T0 + 5 * S, 30, 10, gh, "gh pr list", { parentCommand: "node sweep.mjs" }), row(T0 + 6 * S, 20, 10, "C:\\git.exe", "git status")], []);
+    writer.write([row(T0 + 7 * S, 23, 20, "C:\\conhost.exe", "conhost")], []);
+    writer.close();
+    const db = openStartLog(path);
+    const ranking = rankStarters(db, HOUR, 20);
+    db.close();
+    expect(ranking?.pairs.find((pair) => pair.child === "tzutil.exe")).toMatchObject({ parent: "gh.exe", starts: 3 });
+    expect(ranking?.pairs.map((pair) => `${pair.child} under ${pair.parent}`)).toContain("conhost.exe under git.exe");
+    expect(ranking?.waste).toEqual([
+      expect.objectContaining({
+        child: "tzutil.exe",
+        parent: "gh.exe",
+        starts: 3,
+        events: 2,
+        parentStarts: 2,
+        callers: [
+          { text: "bash -c 'gh pr view 3'", events: 1, starts: 2, perMinute: 0 },
+          { text: "bash -c 'gh api x'", events: 1, starts: 1, perMinute: 0 },
+        ],
+      }),
+    ]);
+  });
+
   it("counts an adoption apart: no start, no lag and no place in the ranking", () => {
     let now = T0;
     const writer = new StartLogWriter(path, { now: () => now });

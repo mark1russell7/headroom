@@ -4,7 +4,9 @@
  * - `headroom starts <pid> [--at <time>] [--json]`: the starts of a pid, each with its program, its command line, its exit,
  *   its parents and the reuse of the pid before it. A crash dump gives the pid and the time.
  * - `headroom starts --top [--hours <n>] [--json]`: the starters with the most starts, by program and by the command line
- *   of the parent. The span is the last hour or the last `n` hours. The user cuts the top starters.
+ *   of the parent. It also ranks the pairs of a program and its parent program. The span is the last hour or the last
+ *   `n` hours. The user cuts the top starters. Each known wasteful pair shows with its cause, its fix and the callers of
+ *   its parent.
  * - `headroom starts --slow [--hours <n>] [--json]` (H199): the spread of the lag and of the commit time over the span,
  *   and each slow step of the writer with its cause. The 1-minute samples of the store tell the state of the system in
  *   the minute of each step.
@@ -30,6 +32,7 @@ import {
   startsBetween,
   startsOfPid,
   type LoggedStart,
+  type RankedPair,
   type RankedStarter,
   type ResourceRow,
   type SlowCause,
@@ -37,6 +40,7 @@ import {
   type SlowStepContext,
   type StartLogSpread,
   type StartLogSpreads,
+  type WasteFinding,
 } from "@headroom/core";
 
 export const STARTS_USAGE = "headroom starts <pid> [--at <time>] [--json] | headroom starts --top|--slow [--hours <n>] [--json]";
@@ -122,6 +126,34 @@ function rankLines(title: string, starters: readonly RankedStarter[]): string[] 
   return lines;
 }
 
+/** This function writes the lines of the ranking of the pairs of a program and the program of its parent. */
+function pairLines(pairs: readonly RankedPair[]): string[] {
+  const lines = ["By program and the program of its parent:"];
+  pairs.forEach((pair, index) => {
+    const what = `${pair.child ?? "(not read)"} under ${pair.parent ?? "(a parent that is not in the log)"}`;
+    lines.push(`  ${String(index + 1).padStart(2)}. ${pair.perMinute.toFixed(1).padStart(8)} a minute  ${what}`);
+  });
+  return lines;
+}
+
+/** This function writes the lines of the known wasteful pairs with starts in the span, each with its cause, its fix and its callers. */
+export function wasteLines(waste: readonly WasteFinding[]): string[] {
+  const found = waste.filter((each) => each.starts > 0);
+  if (found.length === 0) return ["Known waste: no start of a known wasteful pair."];
+  const lines = ["Known waste:"];
+  for (const each of found) {
+    const parents = `${each.events.toLocaleString("en-US")} of ${each.parentStarts.toLocaleString("en-US")} starts of ${each.parent}`;
+    lines.push(
+      `  ${each.child} under ${each.parent}: ${each.perMinute.toFixed(1)} a minute (${each.starts.toLocaleString("en-US")} starts from ${parents}).`,
+      `    Cause: ${each.cause}.`,
+      `    Fix: ${each.fix}.`,
+      `    The callers of those ${each.parent} starts, by their command line:`,
+      ...each.callers.map((caller, index) => `    ${String(index + 1).padStart(2)}. ${caller.perMinute.toFixed(1).padStart(8)} a minute  ${cut(caller.text)}`),
+    );
+  }
+  return lines;
+}
+
 /** This function runs `headroom starts`. `path` is the file of the start log. */
 export function startsCommand(args: readonly string[], path: string, output: StartsOutput = CONSOLE, sources: StartsSources = {}): number {
   let parsed;
@@ -172,6 +204,8 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
           `The starters of the last ${hours} h (${span}): ${ranking.starts.toLocaleString("en-US")} starts in the log, ${ranking.perMinute.toFixed(1)} a minute.`,
           ...rankLines("By program:", ranking.images),
           ...rankLines("By the command line of the parent:", ranking.parents),
+          ...pairLines(ranking.pairs),
+          ...wasteLines(ranking.waste),
           `Pid reuse: ${reused} % of the starts got a pid that a traced process left less than 60 s before, ${fast} % less than 1 s before.`,
           ...(ranking.adopted > 0 ? [`The ranking does not count ${adoptionText(ranking.adopted)}.`] : []),
           "The log has only the processes of the start trace. headroom status gives the part of all the starts that the trace covers.",
