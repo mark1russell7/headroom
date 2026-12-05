@@ -115,6 +115,8 @@ export interface WorktreeRunner {
    * that fails.
    */
   removeTree(path: string): void;
+  /** This function unlinks one symbolic link or junction, and not its target (H260). It throws when the unlink fails. */
+  unlink(path: string): void;
   /** This function gives the free space of the drive of a path, in MB, or `null`. */
   freeMb(path: string): number | null;
   /** This function sizes a folder. Without it, the scan gives no sizes. */
@@ -248,6 +250,7 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
     realPath: realPath === undefined ? undefined : (path) => realPath.call(runner, path),
     remove: (path) => runner.remove(path),
     removeTree: (path) => runner.removeTree(path),
+    unlink: (path) => runner.unlink(path),
     freeMb: (path) => runner.freeMb(path),
     measure: measure === undefined ? undefined : (path) => measure.call(runner, path),
     visibility: visibility === undefined ? undefined : (url) => visibility.call(runner, url),
@@ -1032,6 +1035,8 @@ export interface RemoveResult {
   readonly rest?: RestCount | undefined;
   /** The backup at the remote that the removal pushed first. It is absent when the tree needed no backup, and in a dry run. */
   readonly backup?: Backup | undefined;
+  /** The links of the tree that the removal unlinked before git ran (H260). Their targets stay. */
+  readonly unlinked?: readonly string[] | undefined;
 }
 
 /** The count of the entries of the rest of a folder, the folder included, before and after its delete (h237). */
@@ -1326,12 +1331,25 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     force = true;
     steps.push("A new snapshot of the tree is the same as its backup, so git worktree remove gets --force.");
   }
+  // H260: git for Windows reads a junction as a link. The ignore rule `node_modules/` does not match a link, so the delete
+  // of node_modules skips a junctioned node_modules, and `git worktree remove` then deletes the files of its target. So each
+  // link of the tree goes first, whatever the ignore rules say, and the removal stops while a link is still there.
+  const sweep = unlinkEachLink(path, runner);
+  const unlinked = sweep.unlinked.length === 0 ? {} : { unlinked: sweep.unlinked };
+  for (const link of sweep.unlinked) steps.push(`Unlinked ${link} before git ran. Its target stays.`);
+  for (const failure of sweep.failed) steps.push(`Could not unlink ${failure}`);
+  if (sweep.remaining.length > 0) {
+    const count = sweep.remaining.length;
+    steps.push(`${count === 1 ? "A link is" : `${count} links are`} still in the tree: ${sweep.remaining.slice(0, 5).join(", ")}${count > 5 ? ", ..." : ""}. git worktree remove can delete the files of the target of a link, so the tree stays.`);
+    keep(null);
+    return { path, ok: false, refused: null, steps, nodeModules: modules.removed, ...withBackup, ...unlinked };
+  }
   const removed = await runner.git(["-C", options.main, "worktree", "remove", ...(force ? ["--force"] : []), path]);
   const exists = (): boolean => runner.stat(path) !== null;
   if (removed.code === 0 && !exists()) {
     steps.push("git worktree remove removed the tree.");
     keep(null);
-    return { path, ok: true, refused: null, steps, nodeModules: modules.removed, ...withBackup };
+    return { path, ok: true, refused: null, steps, nodeModules: modules.removed, ...withBackup, ...unlinked };
   }
   const message = removed.stderr.trim().split(/\r?\n/).slice(-2).join(" ");
   if (removed.code !== 0) steps.push(`git worktree remove failed: ${message || `code ${removed.code}`}`);
@@ -1340,18 +1358,18 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     steps.push("git still lists the tree, so the removal stops. Nothing else changed.");
     // A tree that git still lists keeps its git folder. The next run examines it again, so the entry goes.
     if (after !== null) keep(null);
-    return { path, ok: false, refused: null, steps, nodeModules: modules.removed, ...withBackup };
+    return { path, ok: false, refused: null, steps, nodeModules: modules.removed, ...withBackup, ...unlinked };
   }
   const again = refusal(path, options);
   if (again !== null) {
     steps.push(`The rest of the folder stays: ${again}`);
-    return { path, ok: false, refused: null, steps, nodeModules: modules.removed, ...withBackup };
+    return { path, ok: false, refused: null, steps, nodeModules: modules.removed, ...withBackup, ...unlinked };
   }
   const rest = await deleteRest(path, options, steps);
   const gone = rest.after === 0;
   steps.push(gone ? "git did not list the tree any more, so the rest of the folder was deleted, links first." : "The rest of the folder is still there.");
   if (gone) keep(null);
-  return { path, ok: gone, refused: null, steps, nodeModules: modules.removed, rest, ...withBackup };
+  return { path, ok: gone, refused: null, steps, nodeModules: modules.removed, rest, ...withBackup, ...unlinked };
 }
 
 /** One entry of the record of the removals: a removal that this command started, after its checks of the tree (H235). */
@@ -1541,6 +1559,8 @@ export interface CleanAction {
   readonly detail: string;
   /** The backup at the remote that a removal pushed first. It is absent when the tree needed no backup, and in a dry run. */
   readonly backup?: Backup | undefined;
+  /** The links of the tree that a removal unlinked before git ran (H260). The worktree log gets one line for each. */
+  readonly unlinked?: readonly string[] | undefined;
 }
 
 /** This function tells if a `keep` tree can go to a removal with a backup: its only reasons are changes and commits on no remote. */
@@ -1739,7 +1759,7 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
         const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads });
         if (result.refused === null) {
           if (!options.dryRun) changed += 1;
-          actions.push({ ...base, action: "remove", ok: result.ok, detail: result.steps.join(" "), ...(result.backup === undefined ? {} : { backup: result.backup }) });
+          actions.push({ ...base, action: "remove", ok: result.ok, detail: result.steps.join(" "), ...(result.backup === undefined ? {} : { backup: result.backup }), ...(result.unlinked === undefined ? {} : { unlinked: result.unlinked }) });
           continue;
         }
         kept = `Not removed: ${result.refused}`;
@@ -1770,7 +1790,7 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
     }
     const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads });
     if (result.refused === null && !options.dryRun) changed += 1;
-    actions.push({ ...base, action: result.refused === null ? "remove" : "skip", ok: result.ok, detail: result.refused ?? result.steps.join(" ") });
+    actions.push({ ...base, action: result.refused === null ? "remove" : "skip", ok: result.ok, detail: result.refused ?? result.steps.join(" "), ...(result.unlinked === undefined ? {} : { unlinked: result.unlinked }) });
   }
   const freeAfter = options.dryRun ? freeBefore : freeSpace(scan.roots, options.runner);
   return { dryRun: options.dryRun, actions, stopped, remaining, availableMb, freeBefore, freeAfter };
@@ -2157,6 +2177,47 @@ function unlinkLink(path: string, platform: NodeJS.Platform): void {
   }
 }
 
+/** The links of a tree that {@link unlinkEachLink} unlinked, the unlinks that failed, and the links that are still there after it. */
+export interface LinkSweep {
+  readonly unlinked: string[];
+  readonly failed: string[];
+  readonly remaining: string[];
+}
+
+/** This function gives each symbolic link and junction in a tree. The walk does not go into a link. */
+export function treeLinks(tree: string, runner: Pick<WorktreeRunner, "entries">): string[] {
+  const links: string[] = [];
+  const stack = [tree];
+  while (stack.length > 0) {
+    const folder = stack.pop() as string;
+    for (const entry of runner.entries(folder) ?? []) {
+      const child = join(folder, entry.name);
+      if (entry.kind === "link") links.push(child);
+      else if (entry.kind === "dir") stack.push(child);
+    }
+  }
+  return links;
+}
+
+/**
+ * This function unlinks each symbolic link and junction in a tree, and not its target (H260). Then a second walk gives the
+ * links that are still there. A removal calls it before `git worktree remove`, because git for Windows can delete the files
+ * of the target of a junction.
+ */
+export function unlinkEachLink(tree: string, runner: Pick<WorktreeRunner, "entries" | "unlink">): LinkSweep {
+  const unlinked: string[] = [];
+  const failed: string[] = [];
+  for (const link of treeLinks(tree, runner)) {
+    try {
+      runner.unlink(link);
+      unlinked.push(link);
+    } catch (error) {
+      failed.push(`${link}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { unlinked, failed, remaining: treeLinks(tree, runner) };
+}
+
 /**
  * This function deletes a tree, links first (H235). The walk unlinks each symbolic link and junction, and does not go
  * into a link. Then `rmSync` deletes the rest, also the paths longer than 260 characters. Thus no step of the delete
@@ -2238,6 +2299,7 @@ export function nodeRunner(options: NodeRunnerOptions = {}): WorktreeRunner {
     // `rmSync` unlinks a link or a junction, and does not follow it. It also deletes the paths longer than 260 characters.
     remove: (path) => rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
     removeTree: (path) => removeLinksFirst(path),
+    unlink: (path) => unlinkLink(path, process.platform),
     writeText: (path, text) => {
       mkdirSync(dirname(path), { recursive: true });
       const temporary = `${path}.${process.pid}.tmp`;

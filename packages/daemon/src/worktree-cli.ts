@@ -335,7 +335,8 @@ function record(scan: WorktreeScan, result: CleanResult): void {
     mkdirSync(headroomHome(), { recursive: true });
     writeFileSync(worktreeSummaryPath(), `${JSON.stringify(entry, null, 2)}\n`);
     const at = entry.clean.at;
-    const lines = result.actions.map((action) => `${at} ${action.action} ${action.ok ? "ok" : "failed"} ${action.path} ${action.detail}\n`);
+    // H260: each link that a removal unlinked before git ran gets its own line, before the line of its tree.
+    const lines = result.actions.flatMap((action) => [...(action.unlinked ?? []).map((link) => `${at} unlink ok ${link} in ${action.path}\n`), `${at} ${action.action} ${action.ok ? "ok" : "failed"} ${action.path} ${action.detail}\n`]);
     appendFileSync(worktreeLogPath(), lines.join(""));
   } catch {
     // The record is for the daemon and the reader. The cleanup is done.
@@ -590,6 +591,8 @@ async function removeCommand(argv: readonly string[], runner: WorktreeRunner, ou
   const result = await removeWorktree(path, { roots: args.roots, mains, runner, main, record, hooks });
   // H257: each outcome of a removal has a line in the worktree log, also with --root outside the default roots. The
   // record of removals in flight (H235) is empty again after a removal by design.
+  // H260: each link that the removal unlinked before git ran gets its own line.
+  for (const link of result.unlinked ?? []) logLine("unlink", true, link, `in ${path}`);
   if (result.refused !== null) logLine("remove-refused", false, path, result.refused);
   else logLine("remove", result.ok, path, result.ok ? (result.backup === undefined ? "" : `backup ${result.backup.remote} ${result.backup.ref}`) : (result.steps.at(-1) ?? ""));
   if (result.refused !== null) {
