@@ -10,9 +10,11 @@
  * - `headroom starts --slow [--hours <n>] [--json]` (H199): the spread of the lag and of the commit time over the span,
  *   and each slow step of the writer with its cause. The 1-minute samples of the store tell the state of the system in
  *   the minute of each step.
- * - `headroom starts --daily [--days <n>] [--json]`: the starts of each UTC day of the last 7 days or the last `n` days.
- *   It groups them by the program of the parent and the program (`dailyStarts`). The counts of a day stay after the 24 hours of the log, for
- *   400 days. The text gives the top 15 rows of each day. `--json` gives all of them.
+ * - `headroom starts --daily [--days <n>] [--by program|holder] [--json]`: the starts of each UTC day of the last 7 days
+ *   or the last `n` days (`dailyStarts`). `--by program` is the default: it groups them by the program of the parent and
+ *   the program. `--by holder` groups them by the owner of `headroom status` and its kind, for example `session:<name>`.
+ *   The counts of a day stay after the 24 hours of the log, for 400 days. The text gives the top 15 rows of each day.
+ *   `--json` gives all of them.
  *
  * The daemon also calls `writeStartsBeforeStop` after an unclean stop, for example a bugcheck. It keeps the starts of the
  * last 2 minutes before the stop in a JSON file, so they stay after the 24 hours of the log. The daemon calls it in a worker
@@ -23,6 +25,8 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  dailyByHolder,
+  dailyByProgram,
   dailyStarts,
   lastStartBefore,
   openStartLog,
@@ -36,7 +40,8 @@ import {
   startLogSpreads,
   startsBetween,
   startsOfPid,
-  type DailyStarts,
+  type DailyHolderStarts,
+  type DailyProgramStarts,
   type LoggedStart,
   type RankedPair,
   type RankedStarter,
@@ -50,7 +55,7 @@ import {
 } from "@headroom/core";
 
 export const STARTS_USAGE =
-  "headroom starts <pid> [--at <time>] [--json] | headroom starts --top|--slow [--hours <n>] [--json] | headroom starts --daily [--days <n>] [--json]";
+  "headroom starts <pid> [--at <time>] [--json] | headroom starts --top|--slow [--hours <n>] [--json] | headroom starts --daily [--days <n>] [--by program|holder] [--json]";
 
 /** The outputs of the command. The tests replace them. */
 export interface StartsOutput {
@@ -174,6 +179,7 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
         daily: { type: "boolean" },
         hours: { type: "string" },
         days: { type: "string" },
+        by: { type: "string" },
         at: { type: "string" },
         json: { type: "boolean" },
       },
@@ -183,7 +189,7 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
     return 2;
   }
   const { values, positionals } = parsed;
-  if (values.daily === true || values.days !== undefined) return dailyCommand(values, positionals, path, output, sources);
+  if (values.daily === true || values.days !== undefined || values.by !== undefined) return dailyCommand(values, positionals, path, output, sources);
   const top = values.top === true;
   const slow = values.slow === true;
   const hours = values.hours === undefined ? 1 : Number(values.hours);
@@ -262,21 +268,23 @@ export const DAILY_DAYS_DEFAULT = 7;
 const DAILY_SHOWN = 15;
 
 /**
- * This function runs `headroom starts --daily [--days <n>]`: the starts of each UTC day by the program of the parent and
- * the program. Each day of the span gets a line, also a day with no start in the log.
+ * This function runs `headroom starts --daily [--days <n>] [--by program|holder]`: the starts of each UTC day by the program
+ * of the parent and the program, or by the owner of `headroom status`. Each day of the span gets a line, also a day with
+ * no start in the log.
  */
 function dailyCommand(
-  values: { readonly daily?: boolean | undefined; readonly days?: string | undefined; readonly top?: boolean | undefined; readonly slow?: boolean | undefined; readonly hours?: string | undefined; readonly at?: string | undefined; readonly json?: boolean | undefined },
+  values: { readonly daily?: boolean | undefined; readonly days?: string | undefined; readonly by?: string | undefined; readonly top?: boolean | undefined; readonly slow?: boolean | undefined; readonly hours?: string | undefined; readonly at?: string | undefined; readonly json?: boolean | undefined },
   positionals: readonly string[],
   path: string,
   output: StartsOutput,
   sources: StartsSources,
 ): number {
   const days = values.days === undefined ? DAILY_DAYS_DEFAULT : Number(values.days);
+  const by = values.by ?? "program";
   const usable =
     values.daily === true && values.top !== true && values.slow !== true && values.hours === undefined && values.at === undefined && positionals.length === 0;
-  if (!usable || !Number.isInteger(days) || days < 1 || days > START_LOG_DAILY_KEEP_DAYS) {
-    output.err(`Usage: ${STARTS_USAGE}\n--days is a whole number from 1 to ${START_LOG_DAILY_KEEP_DAYS}.`);
+  if (!usable || !Number.isInteger(days) || days < 1 || days > START_LOG_DAILY_KEEP_DAYS || (by !== "program" && by !== "holder")) {
+    output.err(`Usage: ${STARTS_USAGE}\n--days is a whole number from 1 to ${START_LOG_DAILY_KEEP_DAYS}. --by is program or holder.`);
     return 2;
   }
   if (!existsSync(path)) {
@@ -285,9 +293,10 @@ function dailyCommand(
   }
   const now = (sources.now ?? Date.now)();
   const db = openStartLog(path);
-  let rows: DailyStarts[];
+  let rows: readonly (DailyProgramStarts | DailyHolderStarts)[];
   try {
-    rows = dailyStarts(db, days, now);
+    const all = dailyStarts(db, days, now);
+    rows = by === "holder" ? dailyByHolder(all) : dailyByProgram(all);
   } finally {
     db.close();
   }
@@ -295,9 +304,10 @@ function dailyCommand(
     output.out(JSON.stringify(rows, null, 2));
     return 0;
   }
-  const byDay = new Map<string, DailyStarts[]>();
+  const byDay = new Map<string, (DailyProgramStarts | DailyHolderStarts)[]>();
   for (const row of rows) byDay.set(row.day, [...(byDay.get(row.day) ?? []), row]);
-  const lines = [`The process starts of each UTC day of the last ${days === 1 ? "day" : `${days} days`}, by the program of the parent and the program:`];
+  const what = by === "holder" ? "the owner of headroom status" : "the program of the parent and the program";
+  const lines = [`The process starts of each UTC day of the last ${days === 1 ? "day" : `${days} days`}, by ${what}:`];
   for (let index = days - 1; index >= 0; index--) {
     const day = new Date(now - index * 86_400_000).toISOString().slice(0, 10);
     const list = byDay.get(day) ?? [];
@@ -308,11 +318,14 @@ function dailyCommand(
     const total = list.reduce((sum, row) => sum + row.starts, 0);
     lines.push(`${day}: ${total.toLocaleString("en-US")} starts.`);
     for (const row of list.slice(0, DAILY_SHOWN)) {
-      lines.push(`  ${row.starts.toLocaleString("en-US").padStart(9)}  ${(row.owner ?? "(not read)").padEnd(16)}  ${cut(row.image)}`);
+      const count = row.starts.toLocaleString("en-US").padStart(9);
+      if ("holder" in row) lines.push(`  ${count}  ${(row.holder ?? "(not known)").padEnd(32)}  ${row.holderKind ?? ""}`.trimEnd());
+      else lines.push(`  ${count}  ${(row.owner ?? "(not read)").padEnd(16)}  ${cut(row.image)}`);
     }
     if (list.length > DAILY_SHOWN) lines.push(`  ${(list.length - DAILY_SHOWN).toLocaleString("en-US")} more rows. --json gives all of them.`);
   }
   lines.push("The log has only the processes of the start trace. An adoption is no start.");
+  if (by === "holder") lines.push("(not known) is a start with no owner: a row of an older version, or a start that the daemon did not give an owner.");
   output.out(lines.join("\n"));
   return 0;
 }

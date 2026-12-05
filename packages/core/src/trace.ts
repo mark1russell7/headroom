@@ -25,7 +25,7 @@ import type { Lease } from "./broker.ts";
 import type { LeaseRoot } from "./lease-roots.ts";
 import { sameStart } from "./owners.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
-import type { StartLogStats } from "./start-log.ts";
+import type { StartLogStats, StartOwner } from "./start-log.ts";
 import type { Owners } from "./resources.ts";
 import { holderOwner, type OwnerStarts, type ProcessStarts } from "./starts.ts";
 import type { OwnerKind, ProcessInfo } from "./types.ts";
@@ -108,6 +108,12 @@ export interface StartTrace {
    * puts no process in a job before the reader runs. A trace with no such function is ready at its start.
    */
   ready?(): boolean;
+  /**
+   * This function gives the owners of the starts that the book counted (`TraceBook.add`) to the writer of the start log.
+   * The next commit writes each owner on the row of its start (`StartOwner`). A trace with no log keeps no owner. A
+   * trace with no such function keeps no owner either.
+   */
+  own?(owners: readonly StartOwner[]): void;
 }
 
 /** The options of the start of a trace. */
@@ -368,9 +374,13 @@ export class TraceBook {
     this.#since ??= at;
   }
 
-  /** This function adds a batch of messages of the trace. */
-  add(events: readonly TraceEvent[], context: TraceContext): void {
-    if (events.length === 0) return;
+  /**
+   * This function adds a batch of messages of the trace. It gives the owner of each start that it counted, for the start
+   * log (`StartOwner`). A second message for a known process gives no owner.
+   */
+  add(events: readonly TraceEvent[], context: TraceContext): StartOwner[] {
+    const owners: StartOwner[] = [];
+    if (events.length === 0) return owners;
     const leases = new Map<number, { readonly lease: Lease; readonly startedAt: number | null }>();
     const byId = new Map<string, Lease>();
     for (const lease of context.leases) {
@@ -420,7 +430,9 @@ export class TraceBook {
       this.#kinds.set(owner, kind);
       this.#live.set(event.pid, { owner, kind, lease, name, source, at: event.at, created });
       this.#count(source, event.at, "starts");
+      owners.push({ key: event.key, pid: event.pid, at: event.at, owner, kind });
     }
+    return owners;
   }
 
   /** This function adds a read of the processor time of the reader, in ms since its start. */

@@ -7,7 +7,7 @@ import { Broker, type Lease } from "./broker.ts";
 import { Engine } from "./engine.ts";
 import { RESOURCES, tracedSourcesText, type Owners, type Readings } from "./resources.ts";
 import type { Sampler } from "./sampler.ts";
-import { openStartLog, startsOfPid } from "./start-log.ts";
+import { dailyStarts, openStartLog, startsOfPid, type StartOwner } from "./start-log.ts";
 import { NO_STARTS, type ProcessStarts } from "./starts.ts";
 import { Store } from "./store.ts";
 import {
@@ -104,7 +104,12 @@ describe("TraceBook (H188)", () => {
     const lease = grantedLease(30, "client");
     book.root(1, { pid: 30, name: "node.exe", owner: "session:client", kind: "session", lease: lease.id }, 0);
     // The child of `headroom run` and its child: both are in the lease.
-    book.add([start(1, 31, 30, "pnpm.exe", S), start(1, 32, 31, "node.exe", 2 * S)], { leases: [lease], kindOf: kinds, processes: [] });
+    const owners = book.add([start(1, 31, 30, "pnpm.exe", S), start(1, 32, 31, "node.exe", 2 * S)], { leases: [lease], kindOf: kinds, processes: [] });
+    // The book gives the owner of each start, for the row of the start in the log.
+    expect(owners).toEqual([
+      { key: 1, pid: 31, at: S, owner: "session:client", kind: "session" },
+      { key: 1, pid: 32, at: 2 * S, owner: "session:client", kind: "session" },
+    ]);
     const traced = book.summary(MIN, idle, () => null);
     expect(traced?.sources.map((each) => [each.owner, each.parent, each.name])).toEqual([
       // The same count: the names decide the order.
@@ -355,7 +360,11 @@ describe("Engine start trace (H188)", () => {
     let pending: TraceEvent[] = [];
     const covered: number[] = [];
     let closed = 0;
+    const owned: StartOwner[] = [];
     const fake: StartTrace = {
+      own: (list) => {
+        owned.push(...list);
+      },
       cover: (pid) => {
         if (pid === 78) return null;
         covered.push(pid);
@@ -397,6 +406,9 @@ describe("Engine start trace (H188)", () => {
     // 50 of the 100 starts of the computer in 10 seconds. Process 78 refused its job, and a read does not try it again.
     expect(traced).toMatchObject({ perMinute: 300, coverage: 0.5, failedPerMinute: 6, jobs: 1, refused: 1, failure: null });
     expect(traced?.sources[0]).toMatchObject({ owner: "other", parent: "bash.exe", name: "git.exe", perMinute: 300 });
+    // The engine gives the owner of each start back to the trace, for the start log.
+    expect(owned).toHaveLength(50);
+    expect(owned[0]).toEqual({ key: 1, pid: 1000, at: now - 5 * S, owner: "other", kind: "other" });
     expect(engine.status().resources.filter((each) => each.kind === "procs").map((each) => [each.id, each.used])).toEqual([
       ["procs", 600],
       ["procs:traced", 300],
@@ -570,8 +582,15 @@ describe.skipIf(process.platform !== "win32")("the start trace of Windows (H188)
       for (let tries = 0; tries < 30 && (trace.log?.()?.exits ?? 0) < 5; tries++) await new Promise((resolve) => setTimeout(resolve, 100));
       expect(trace.log?.()).toMatchObject({ path: logPath, failure: null });
       expect(trace.log?.()?.slowestLagMs).toBeLessThan(5000);
+      // The daemon gives the owner of each start back on the port of the reader. The reader writes it on the row of the start.
+      trace.own?.(starts.map((each) => ({ key: each.key, pid: each.pid, at: each.at, owner: "session:test", kind: "session" as const })));
+      for (let tries = 0; tries < 50 && (trace.log?.()?.owned ?? 0) < 5; tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(trace.log?.()?.owned).toBe(5);
       const db = openStartLog(logPath);
       try {
+        const held = dailyStarts(db, 2).filter((each) => each.holder === "session:test");
+        expect(held.reduce((sum, each) => sum + each.starts, 0)).toBe(5);
+        expect(held.every((each) => each.holderKind === "session")).toBe(true);
         for (const started of starts) {
           const [logged] = startsOfPid(db, started.pid);
           expect(logged).toMatchObject({ ppid: child.pid, exit: { exitCode: 3 } });

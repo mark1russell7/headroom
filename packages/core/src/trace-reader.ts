@@ -10,6 +10,9 @@
  * message. Each start row has the command line and the exact creation time, so the pid of a crash dump names its program.
  * An error of the log stops the log, and the trace goes on.
  *
+ * The daemon decides the owner of each start, and it sends the owners back on the port `owners`. The thread loop does not
+ * read messages, so the reader takes them with `receiveMessageOnPort`. The writer puts each owner on its row at the next commit.
+ *
  * It sends an empty batch when its loop starts. The trace is ready at that message. The modules of the thread load in
  * approximately 170 ms, and a short process that ends in that time has no name.
  *
@@ -19,9 +22,9 @@
  * It imports no module of the engine: only types, the process reads of Windows and the start log.
  */
 
-import { parentPort, workerData } from "node:worker_threads";
+import { parentPort, receiveMessageOnPort, workerData, type MessagePort } from "node:worker_threads";
 import koffi from "koffi";
-import { filetimeMs, START_LOG_CHECKPOINT_EVERY_MS, START_LOG_PRUNE_EVERY_MS, START_LOG_REUSE_MS, StartLogWriter, type ExitRow, type StartLogStats, type StartRow } from "./start-log.ts";
+import { filetimeMs, START_LOG_CHECKPOINT_EVERY_MS, START_LOG_PRUNE_EVERY_MS, START_LOG_REUSE_MS, StartLogWriter, type ExitRow, type StartLogStats, type StartOwner, type StartRow } from "./start-log.ts";
 import type { TraceBatch, TraceEvent } from "./trace.ts";
 import { closeProcess, commandLine, createTime, exitCode, imagePath, openQuery, parentPid } from "./windows-process-facts.ts";
 
@@ -37,6 +40,8 @@ interface ReaderData {
   readonly logPath: string | null;
   /** The longest time from a message to the commit of its row. */
   readonly writeEveryMs: number;
+  /** The port that gives the owners of the starts (`StartOwner`), or none for no owners. */
+  readonly owners?: MessagePort;
 }
 
 const kernel32 = koffi.load("kernel32.dll");
@@ -216,6 +221,7 @@ function run(): void {
   let checkpointedAt = Date.now();
   let starts: StartRow[] = [];
   let exits: ExitRow[] = [];
+  let owners: StartOwner[] = [];
   /** The time of the oldest message whose row waits for its commit. */
   let waitingSince: number | null = null;
   const opened = logStats(log);
@@ -252,11 +258,19 @@ function run(): void {
         }
       } else if (message === MESSAGE_ACTIVE_PROCESS_ZERO) batch.push({ type: "empty", key, at });
     }
+    // The owners come after the events of their starts. An owner of a row that is not written yet waits for the row in the writer.
+    const ownerPort = data.owners;
+    for (let message = ownerPort && receiveMessageOnPort(ownerPort); ownerPort !== undefined && message !== undefined; message = receiveMessageOnPort(ownerPort)) {
+      if (log.writer === null) continue;
+      for (const owner of message.message as readonly StartOwner[]) owners.push(owner);
+      if (owners.length > 0) waitingSince ??= at;
+    }
     if (waitingSince !== null && (stop || at - waitingSince >= data.writeEveryMs)) {
-      const rows = { starts, exits };
-      logStep(log, (writer) => writer.write(rows.starts, rows.exits), "write");
+      const rows = { starts, exits, owners };
+      logStep(log, (writer) => writer.write(rows.starts, rows.exits, rows.owners), "write");
       starts = [];
       exits = [];
+      owners = [];
       waitingSince = null;
     }
     // The copy of the WAL comes after the commit, so its time does not delay the rows of the commit (H199).
@@ -282,6 +296,7 @@ function run(): void {
   for (const handle of earlyHandles.values()) if (handle !== 0) closeProcess(handle);
   earlyHandles.clear();
   log.writer?.close();
+  data.owners?.close();
 }
 
 run();
