@@ -361,8 +361,8 @@ export interface HookFile {
 }
 
 /**
- * This function reads the git hooks of main checkouts (H257): each file of `.git/hooks` except the samples, and each file
- * of the folder that `core.hooksPath` of `.git/config` names. A file that it cannot read is skipped.
+ * This function reads the git hooks of main checkouts (H257). It reads each file of `.git/hooks` except the samples. It
+ * also reads each file of the folder that `core.hooksPath` of `.git/config` names. A file that it cannot read is skipped.
  */
 export function readHooks(mains: readonly string[], runner: Pick<WorktreeRunner, "entries" | "readText">, platform: NodeJS.Platform = process.platform): HookFile[] {
   const folders: string[] = [];
@@ -407,9 +407,9 @@ export function hooksPathOf(config: string): string | undefined {
 }
 
 /**
- * This function gives the hook that names a tree, or `null` (H257). It compares each written form of the tree path (the
- * given path, its real path, and the other forms in `also`) with the text of each hook, with `/` and `\` the same, and on
- * Windows with no case. A name match must end at the end of a path: `push-check` is not in `push-check-2`.
+ * This function gives the hook that names a tree, or `null` (H257). It compares each written form of the tree path with the
+ * text of each hook. The forms are the given path, its real path and the other forms in `also`. `/` and `\` are the same,
+ * and on Windows the case is ignored. A name match must end at the end of a path: `push-check` is not in `push-check-2`.
  */
 export function hookNaming(path: string, context: Pick<SafetyContext, "hooks" | "mains" | "runner" | "platform">, also: readonly string[] = []): HookFile | null {
   const platform = context.platform ?? process.platform;
