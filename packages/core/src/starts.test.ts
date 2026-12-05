@@ -146,6 +146,30 @@ describe("StartTracker", () => {
     expect(starts.owners[0]).toMatchObject({ owner: "s7-site", kind: "other", jobsPerMinute: 2298, ownPerMinute: 0 });
   });
 
+  // 2026-12-05: the rate of a job was its starts over the time from its grant. A job of 26 starts read 6 seconds after
+  // its grant added 260 a minute to its owner, so the owners of short jobs (a commit, a push) got up to 100 times their starts.
+  it("a known job gets exactly its own starts over the window, at each age of the job", () => {
+    const lease = grantedLease(30, "client", "git commit");
+    for (const age of [6, 10, 60, 590]) {
+      const tracker = new StartTracker();
+      // Reads each 10 seconds over a full window before the read, so the span of the reads is the window.
+      const reads: number[] = [];
+      for (let at = -STARTS_WINDOW_MS + 10 * S; at <= age * S; at += 10 * S) reads.push(at);
+      if (reads.at(-1) !== age * S) reads.push(age * S);
+      for (const at of reads) tracker.read(at, first, ownersOf(first, [lease]), undefined, [lease]);
+      // The job started 26 processes, and the last count came 5 seconds after its grant.
+      tracker.report(lease, 5 * S, 26, ownersOf(first, [lease]));
+      const starts = tracker.summary(age * S);
+      const windowMinutes = starts.spanMs / 60_000;
+      expect(windowMinutes).toBeGreaterThan(9.8);
+      const share = Math.round((26 / windowMinutes) * 10) / 10;
+      expect(starts.jobs).toEqual([expect.objectContaining({ processes: 26, perMinute: share })]);
+      expect(starts.owners).toEqual([{ owner: "session:client", kind: "session", perMinute: share, jobsPerMinute: share, ownPerMinute: 0 }]);
+      // The starts of the job in the window are its 26 starts, at each age.
+      expect((starts.owners[0]?.jobsPerMinute ?? 0) * windowMinutes).toBeCloseTo(26, 0);
+    }
+  });
+
   it("forgets the reads and the jobs after the window, and keeps the highest sequence number", () => {
     const lease = grantedLease();
     const tracker = new StartTracker();

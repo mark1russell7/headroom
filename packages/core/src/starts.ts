@@ -280,7 +280,11 @@ export class StartTracker {
       const last = entry.points.at(-1);
       const base = entry.points.findLast((point) => point[0] <= now - this.#windowMs) ?? entry.points[0];
       if (last === undefined || base === undefined) continue;
-      const perMinute = now > base[0] ? ((last[1] - base[1]) * MINUTE_MS) / (now - base[0]) : 0;
+      // The starts of the job in the window, over the span of the reads (as the own commands), or over the time from its
+      // base point when that time is longer. 2026-12-05: the rate was over the time from the grant, so a job of 26 starts
+      // read 6 seconds after its grant added 260 a minute to its owner, and not 2.6 over the 10 minutes of the window.
+      const spanOfJobMs = Math.max(spanMs, now - base[0]);
+      const perMinute = spanOfJobMs > 0 ? ((last[1] - base[1]) * MINUTE_MS) / spanOfJobMs : 0;
       // The holder decides the owner of the job (`report`).
       const owner = entry.owner;
       if (!kinds.has(owner)) kinds.set(owner, entry.kind);
