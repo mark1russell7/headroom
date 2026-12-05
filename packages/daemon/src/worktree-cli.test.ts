@@ -1,9 +1,21 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { nodeRunner } from "@headroom/core";
+import { worktreeLogPath } from "./paths.ts";
 import { cleanLines, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
+
+const hasGit = ((): boolean => {
+  try {
+    execFileSync("git", ["--version"]);
+    return true;
+  } catch {
+    return false;
+  }
+})();
+const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 describe("headroom worktree clean --orphans", () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-orphans-")));
@@ -78,5 +90,43 @@ describe("the lines of headroom worktree clean", () => {
     );
     expect(lines[0]).toMatch(/^Removed 2 worktrees/);
     expect(lines.filter((line) => line.includes("backed up"))).toEqual(["  backed up: /r/git/app-wt/x: origin refs/backup/wt-removal/feat-x/20261202T093500Z (0123456789ab)"]);
+  });
+});
+
+describe.skipIf(!hasGit)("headroom worktree remove (H257)", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-remove-")));
+  afterAll(() => {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it("writes a line to the worktree log for a removal and for a refusal, with a --root outside the default roots", async () => {
+    const empty = join(base, "empty.gitconfig");
+    writeFileSync(empty, "");
+    for (const [name, value] of Object.entries({ HEADROOM_HOME: join(base, "home"), GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" })) vi.stubEnv(name, value);
+    const git = (cwd: string, ...args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8" });
+    const root = join(base, "elsewhere");
+    mkdirSync(root);
+    git(base, "init", "-q", "--bare", "-b", "main", "origin.git");
+    git(base, "clone", "-q", join(base, "origin.git"), join(root, "app"));
+    const app = join(root, "app");
+    writeFileSync(join(app, "a.txt"), "a\n");
+    git(app, "add", ".");
+    git(app, "commit", "-q", "-m", "first");
+    git(app, "push", "-q", "origin", "HEAD:main");
+    const tree = join(root, "app-wt", "t");
+    git(app, "worktree", "add", "-q", "-b", "t", tree);
+    const output: WorktreeOutput = { out: () => undefined, err: () => undefined };
+    const run = (argv: string[]): Promise<number> =>
+      worktreeCommand(argv, { output, runner: nodeRunner(), cwd: base, memory: async () => () => null, commandLines: async () => [], connect: () => null, outerLease: undefined });
+    // A root that does not hold the tree: the removal refuses it
+    mkdirSync(join(base, "other"));
+    expect(await run(["remove", tree, "--root", join(base, "other")])).toBe(1);
+    expect(await run(["remove", tree, "--root", root])).toBe(0);
+    expect(existsSync(tree)).toBe(false);
+    const lines = readFileSync(worktreeLogPath(), "utf8").trim().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(new RegExp(`^\\S+ remove-refused failed ${escape(tree)} \\S`));
+    expect(lines[1]).toMatch(new RegExp(`^\\S+ remove ok ${escape(tree)}`));
   });
 });

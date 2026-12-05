@@ -13,6 +13,8 @@ import {
   deleteFailureSteps,
   findBuildOutputs,
   findNodeModules,
+  hookNaming,
+  hooksPathOf,
   installLinkRefusal,
   keepAlert,
   LinkCache,
@@ -683,6 +685,79 @@ describe("removeWorktree", () => {
   });
 });
 
+describe("a tree that a git hook runs (H257)", () => {
+  const main = `${ROOT}/app`;
+  const tree = `${ROOT}/app-wt/push-check`;
+  const near = `${ROOT}/app-wt/push-check-2`;
+  const make = (): Fake => new Fake().repo("app", [{ path: tree, branch: "push-check" }, { path: near, branch: "push-check-2" }]);
+  const context = (fake: Fake) => ({ roots: [ROOT], mains: [main], runner: fake, main, platform: "linux" as const });
+  const prePush = (fake: Fake, at = `${main}/.git/hooks/pre-push`): Fake =>
+    fake.add(at, "file", OLD, `#!/bin/sh\nrepo=$(git rev-parse --show-toplevel) || exit 1\nexec pnpm -C '${tree}' -s kit private push-check "$1" "$2" --repo "$repo"\n`);
+
+  it("refuses a removal and a dry run of a tree that a pre-push hook names, names the hook, and changes nothing", async () => {
+    const fake = prePush(make());
+    const result = await removeWorktree(tree, context(fake));
+    expect(result.ok).toBe(false);
+    expect(result.refused).toBe(`The git hook ${join(main, ".git", "hooks", "pre-push")} names ${tree}, so the hook runs the tree. Point the hook at another place first.`);
+    expect(fake.order).toEqual([]);
+    expect(fake.removed).toEqual([]);
+    expect((await removeWorktree(tree, { ...context(fake), dryRun: true })).refused).toMatch(/pre-push names/);
+  });
+
+  it("refuses the delete of the node_modules of the tree the same way", async () => {
+    const fake = prePush(make());
+    fake.add(`${tree}/node_modules/x.js`);
+    const modules = await removeNodeModules(tree, context(fake));
+    expect(modules.refused).toMatch(/pre-push names/);
+    expect(modules.removed).toEqual([]);
+    expect(fake.exists(`${tree}/node_modules/x.js`)).toBe(true);
+  });
+
+  it("removes a tree whose name only starts with the name of the hooked tree, and skips a sample hook", async () => {
+    const fake = prePush(make());
+    fake.add(`${main}/.git/hooks/pre-commit.sample`, "file", OLD, `exec '${near}'\n`);
+    const result = await removeWorktree(near, context(fake));
+    expect(result.refused).toBeNull();
+    expect(result.ok).toBe(true);
+    expect(fake.exists(near)).toBe(false);
+  });
+
+  it("reads the folder that core.hooksPath names, and a hook that names the tree with backslashes on Windows", async () => {
+    const fake = make().add(`${main}/.git/config`, "file", OLD, `[core]\n\tbare = false\n\thooksPath = .githooks\n[remote "origin"]\n\thooksPath = elsewhere\n`);
+    prePush(fake, `${main}/.githooks/pre-push`);
+    expect((await removeWorktree(tree, context(fake))).refused).toMatch(/\.githooks[\\/]pre-push names/);
+    const windows = make().add(`${main}/.git/hooks/pre-push`, "file", OLD, `exec pnpm -C '${tree.replaceAll("/", "\\").toUpperCase()}' kit\n`);
+    expect(hookNaming(tree, { ...context(windows), platform: "win32" })?.path).toMatch(/pre-push$/);
+    expect(hookNaming(tree, context(windows))).toBeNull();
+  });
+
+  it("skips the hooked tree in the cleanup, and removes the other tree", async () => {
+    const fake = prePush(make());
+    const scan = await scanWorktrees(options(fake));
+    const result = await cleanWorktrees(scan, { runner: fake, dryRun: false, platform: "linux", pauseMs: 0 });
+    const held = result.actions.find((action) => key(action.path) === tree);
+    expect(held).toMatchObject({ action: "skip" });
+    expect(held?.detail).toMatch(/pre-push names/);
+    expect(fake.exists(tree)).toBe(true);
+    expect(fake.exists(near)).toBe(false);
+  });
+
+  it("reads the hooks that the caller gives in place of the hooks of the scan", async () => {
+    const fake = make();
+    const scan = await scanWorktrees(options(fake));
+    const hooks = [{ path: "/r/other/.git/hooks/pre-push", text: `exec '${tree}'\n` }];
+    const result = await cleanWorktrees(scan, { runner: fake, dryRun: false, platform: "linux", pauseMs: 0, hooks });
+    expect(result.actions.find((action) => key(action.path) === tree)?.detail).toMatch(/\/r\/other\/\.git\/hooks\/pre-push names/);
+  });
+
+  it("gives hooksPath of the section core only, with or without quotes", () => {
+    expect(hooksPathOf(`[core]\n\thooksPath = "D:/hooks"\n`)).toBe("D:/hooks");
+    expect(hooksPathOf(`[Core]\nHOOKSPATH=.husky\n`)).toBe(".husky");
+    expect(hooksPathOf(`[user]\n\thooksPath = x\n`)).toBeUndefined();
+    expect(hooksPathOf("")).toBeUndefined();
+  });
+});
+
 describe("links into a tree (H223)", () => {
   const main = `${ROOT}/app`;
   const tree = `${ROOT}/app-wt/t`;
@@ -1314,6 +1389,21 @@ describe.skipIf(!hasGit)("a real git repository", () => {
     for (const file of files) writeFileSync(file, "guard\n");
     return files;
   };
+
+  it("removes a tree that git lists by a path through a link, when it gets the real path (H257)", async () => {
+    const { root, app, tree } = repoWithTree("linked");
+    const link = join(base, "linked", "via");
+    symlinkSync(root, link, "junction");
+    // git keeps the path that a tree was added with: a tree added through a link is listed by the link path
+    writeFileSync(join(app, ".git", "worktrees", "half", "gitdir"), `${join(link, "tools-wt", "half", ".git")}\n`);
+    expect(pathKey(git(app, "worktree", "list", "--porcelain"))).toContain(pathKey(join(link, "tools-wt", "half")));
+    const runner = nodeRunner({ env });
+    const result = await removeWorktree(realpathSync(tree), { roots: [root], mains: [app], runner, main: app, record: join(base, "linked", "removals.json") });
+    expect(result.refused).toBeNull();
+    expect(result.ok).toBe(true);
+    expect(existsSync(tree)).toBe(false);
+    expect(git(app, "worktree", "list", "--porcelain")).not.toMatch(/half/);
+  });
 
   it("deletes a tree links first, and keeps each file of a folder that a junction in the tree points to (H235)", () => {
     const tree = join(base, "links", "tree");
