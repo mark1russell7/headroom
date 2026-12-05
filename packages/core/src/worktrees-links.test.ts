@@ -26,7 +26,9 @@ const hasGit = ((): boolean => {
 const LINK_TYPE = "junction";
 
 describe.skipIf(!hasGit)("the links of a tree at its removal (H260)", () => {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-links-")));
+  // The native form gives the long name of each folder: the temp folder of a Windows runner has the 8.3 name RUNNER~1,
+  // and git lists the long name.
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "headroom-links-")));
   const empty = join(base, "empty.gitconfig");
   writeFileSync(empty, "");
   const env = { ...process.env, GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
