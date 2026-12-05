@@ -93,7 +93,7 @@ describe.skipIf(!hasGit)("the links of a tree at its removal (H260)", () => {
   });
 
   it("keeps each file of the target of a node_modules link at headroom worktree clean", async () => {
-    const { root, app, tree } = repo("clean", "node_modules/");
+    const { root, tree } = repo("clean", "node_modules/");
     const files = guard(join(base, "clean", "guard"));
     const link = join(tree, "node_modules");
     symlinkSync(join(base, "clean", "guard"), link, LINK_TYPE);

@@ -75,10 +75,14 @@ jobs:
           "$RUNNER_TEMP/portable-git.exe" -o"$RUNNER_TEMP/git-252" -y
           echo "$RUNNER_TEMP/git-252/cmd" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
+      # PowerShell, not bash: Git Bash puts its own git (the git of the runner) first in PATH.
       - name: The links test with git 2.52.0
         working-directory: packages/core
+        shell: pwsh
         run: |
-          git --version | grep -F 2.52.0
+          $version = git --version
+          Write-Output $version
+          if ($version -notmatch '2\.52\.0') { exit 1 }
           pnpm exec vitest run src/worktrees-links.test.ts
 
   # The site of .github/site.json: the build, the site check and the probe, with no deploy (CI.md of the
