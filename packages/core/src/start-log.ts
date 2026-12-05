@@ -144,7 +144,7 @@ export interface ExitRow {
  *   the row, so the match is exact.
  * - The writer keeps the rowid of each row of the last `START_LOG_OWNER_WAIT_MS` in its memory. An owner finds its row
  *   there, with no search of the file.
- * - Each daemon has a new writer with an empty memory. Thus an owner never goes to a row of an older daemon, also when the
+ * - Each daemon has a new writer with an empty memory. Thus an owner does not go to a row of an older daemon, also when the
  *   new daemon uses the same job keys again. A row with no owner has the owner "" (not known).
  */
 export interface StartOwner {
@@ -158,7 +158,7 @@ export interface StartOwner {
   readonly kind: OwnerKind;
 }
 
-/** This function gives the key of a start row in the memory of the writer: the job key, the pid and the time of the message. */
+/** This function gives the key of a start row in the memory of the writer. The key is the job key, the pid and the message time. */
 function rowKey(key: number, pid: number, at: number): string {
   return `${key}:${pid}:${at}`;
 }
@@ -417,7 +417,7 @@ export class StartLogWriter {
   readonly #texts = new Map<string, { id: number; last: number }>();
   /**
    * The rowid of each start row of the last `START_LOG_OWNER_WAIT_MS`, by `rowKey`, in the order of the writes. Only the
-   * rows of this writer are in it, so an owner never goes to a row of an older daemon (`StartOwner`).
+   * rows of this writer are in it, so an owner does not go to a row of an older daemon (`StartOwner`).
    */
   readonly #recentRows = new Map<string, { readonly id: number; readonly at: number }>();
   #owned = 0;
@@ -1226,8 +1226,8 @@ export function rankStarters(db: DatabaseSync, spanMs: number, top = 20): StartR
  *
  * - The holder is the owner of `headroom status`, for example `session:client` (`StartOwner`). The book of the trace
  *   decides it in the daemon: the holder of a lease, or the owner of the process tree.
- * - The owner is the program of the parent: the file name of the program in the command line of the parent, in lower
- *   case, with no `.exe` (`commandProgram`). The program, not the full command line, keeps the table small.
+ * - The owner is the program of the parent. It is the file name of the program in the command line of the parent, in
+ *   lower case, with no `.exe` (`commandProgram`). The program, not the full command line, keeps the table small.
  */
 export interface DailyStarts {
   /** The UTC day, for example "2026-12-05". */
