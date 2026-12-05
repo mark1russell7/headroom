@@ -26,7 +26,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Alert } from "./alerts.ts";
@@ -102,6 +102,11 @@ export interface WorktreeRunner {
    * cannot read the link. The target can be missing.
    */
   readLink(path: string): string | null;
+  /**
+   * This function gives the real path of a path: each link and junction on the way resolved (H257). It gives `null` when
+   * the path does not exist. Without it, a path is compared only as it is written.
+   */
+  realPath?: ((path: string) => string | null) | undefined;
   /** This function deletes a folder and its contents, also with long paths. It does not follow a link. */
   remove(path: string): void;
   /**
@@ -227,6 +232,7 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
   // Each function calls the runner itself: a spread copy loses the methods of a class.
   const measure = runner.measure;
   const visibility = runner.visibility;
+  const realPath = runner.realPath;
   return {
     git: (args, options) => {
       // Each call waits for the gap after the start of the call before it. The git commands can still overlap.
@@ -239,6 +245,7 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
     readText: (path) => runner.readText(path),
     writeText: (path, text) => runner.writeText(path, text),
     readLink: (path) => runner.readLink(path),
+    realPath: realPath === undefined ? undefined : (path) => realPath.call(runner, path),
     remove: (path) => runner.remove(path),
     removeTree: (path) => runner.removeTree(path),
     freeMb: (path) => runner.freeMb(path),
@@ -340,6 +347,92 @@ export interface SafetyContext {
    * reads each checkout one time in a run. The default reads the checkout with {@link moduleLinks} at each check.
    */
   readonly linksOf?: ((checkout: string) => readonly ModuleLink[]) | undefined;
+  /**
+   * The git hooks of the main checkouts (H257), from {@link readHooks}. A tree that a hook names is refused: the hook runs
+   * it, so each push or commit of that checkout fails without it. Without them, the check reads the hooks of `mains`.
+   */
+  readonly hooks?: readonly HookFile[] | undefined;
+}
+
+/** One git hook of a main checkout, with its text. */
+export interface HookFile {
+  readonly path: string;
+  readonly text: string;
+}
+
+/**
+ * This function reads the git hooks of main checkouts (H257). It reads each file of `.git/hooks` except the samples. It
+ * also reads each file of the folder that `core.hooksPath` of `.git/config` names. A file that it cannot read is skipped.
+ */
+export function readHooks(mains: readonly string[], runner: Pick<WorktreeRunner, "entries" | "readText">, platform: NodeJS.Platform = process.platform): HookFile[] {
+  const folders: string[] = [];
+  for (const main of mains) {
+    folders.push(join(main, ".git", "hooks"));
+    const config = runner.readText(join(main, ".git", "config"));
+    const named = config === null ? undefined : hooksPathOf(config);
+    // git reads a relative hooksPath from the top of the checkout. The main path is absolute, so join keeps its form.
+    if (named !== undefined) folders.push(isAbsolute(named) || /^[a-z]:[\\/]/i.test(named) ? named : join(main, named));
+  }
+  const seen = new Set<string>();
+  const hooks: HookFile[] = [];
+  for (const folder of folders) {
+    const key = pathKey(folder, platform);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    for (const entry of runner.entries(folder) ?? []) {
+      // A hook can be a link to a shared script: the read follows it.
+      if (entry.kind === "dir" || entry.name.endsWith(".sample")) continue;
+      const path = join(folder, entry.name);
+      const text = runner.readText(path);
+      if (text !== null) hooks.push({ path, text });
+    }
+  }
+  return hooks;
+}
+
+/** This function gives the value of `hooksPath` in the section `[core]` of a git config text, or `undefined`. */
+export function hooksPathOf(config: string): string | undefined {
+  let core = false;
+  for (const raw of config.split(/\r?\n/)) {
+    const line = raw.trim();
+    const section = /^\[([^\]]+)\]/.exec(line);
+    if (section !== null) {
+      core = section[1]!.trim().toLowerCase() === "core";
+      continue;
+    }
+    const value = core ? /^hookspath\s*=\s*(.*)$/i.exec(line) : null;
+    if (value !== null) return value[1]!.trim().replace(/^"(.*)"$/, "$1");
+  }
+  return undefined;
+}
+
+/**
+ * This function gives the hook that names a tree, or `null` (H257). It compares each written form of the tree path with the
+ * text of each hook. The forms are the given path, its real path and the other forms in `also`. `/` and `\` are the same,
+ * and on Windows the case is ignored. A name match must end at the end of a path: `push-check` is not in `push-check-2`.
+ */
+export function hookNaming(path: string, context: Pick<SafetyContext, "hooks" | "mains" | "runner" | "platform">, also: readonly string[] = []): HookFile | null {
+  const platform = context.platform ?? process.platform;
+  // Without the hooks of the caller, the hooks of the main checkouts of the context.
+  const hooks = context.hooks ?? readHooks(context.mains, context.runner, platform);
+  if (hooks.length === 0) return null;
+  const fold = (text: string): string => {
+    const slashes = text.replaceAll("\\", "/");
+    return platform === "win32" ? slashes.toLowerCase() : slashes;
+  };
+  const real = context.runner.realPath?.(path) ?? null;
+  const forms = [...new Set([path, ...(real === null ? [] : [real]), ...also].map((form) => fold(form).replace(/\/+$/, "")))];
+  const patterns = forms.map((form) => new RegExp(`${form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![^\\s'"\`;&|)<>/])`));
+  return hooks.find((hook) => {
+    const text = fold(hook.text);
+    return patterns.some((pattern) => pattern.test(text));
+  }) ?? null;
+}
+
+/** This function gives the reason to refuse a tree that a hook names, or `null`. */
+function hookRefusal(path: string, context: Pick<SafetyContext, "hooks" | "mains" | "runner" | "platform">, also: readonly string[] = []): string | null {
+  const hook = hookNaming(path, context, also);
+  return hook === null ? null : `The git hook ${hook.path} names ${path}, so the hook runs the tree. Point the hook at another place first.`;
 }
 
 /**
@@ -352,7 +445,7 @@ export function refusal(path: string, context: SafetyContext): string | null {
   if (!context.roots.some((root) => isInside(root, path, platform))) return `${path} is outside the roots (${context.roots.join(", ")}).`;
   if (context.mains.some((main) => samePath(main, path, platform) || isInside(path, main, platform))) return `${path} is a main checkout, or it holds one.`;
   if (context.runner.stat(join(path, ".git"))?.kind === "dir") return `${path} has a .git folder, so it is a main checkout.`;
-  return null;
+  return hookRefusal(path, context);
 }
 
 /** This function finds the main checkouts directly under the roots: the folders with a `.git` folder. It skips the links. */
@@ -1107,7 +1200,14 @@ async function listedEntry(main: string, path: string, context: SafetyContext, r
     if (shared === null) return null;
     entries = shared;
   }
-  const index = entries.findIndex((entry) => samePath(entry.path, path, platform));
+  let index = entries.findIndex((entry) => samePath(entry.path, path, platform));
+  // H257: git lists a tree by the path it was added with. A tree added through a link (~/app -> D:/app) has a listed
+  // path that is not its real path, so the real paths of the two sides decide when no path matches as written.
+  const realPath = context.runner.realPath;
+  if (index < 0 && realPath !== undefined) {
+    const real = realPath(path) ?? path;
+    index = entries.findIndex((entry) => samePath(realPath(entry.path) ?? entry.path, real, platform));
+  }
   return { entry: index < 0 ? undefined : entries[index], first: index === 0 };
 }
 
@@ -1177,6 +1277,9 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   if (options.dryRun !== true) keep(null);
   if (listed.first) return refuse(`${path} is the main checkout of ${options.main}.`);
   if (listed.entry.locked) return refuse(`${path} is locked. Its owner unlocks it with git worktree unlock.`);
+  // The rules of safety examined the given path. A hook can also name the tree by the path that git lists (H257).
+  const named = hookRefusal(path, options, [listed.entry.path]);
+  if (named !== null) return refuse(named);
   if (listed.entry.prunable || runner.stat(path)?.kind !== "dir") return refuse(`${path} is broken. headroom worktree clean prunes it.`);
   const dirty = await dirtyOf(path, runner);
   if (dirty === null) return refuse(`git status failed in ${path}.`);
@@ -1457,6 +1560,11 @@ export const WORKTREE_PAUSE_MS = 5000;
 /** The options of a cleanup. */
 export interface CleanOptions {
   readonly runner: WorktreeRunner;
+  /**
+   * The git hooks of the main checkouts, from {@link readHooks} (H257): a tree that a hook names is refused. The default
+   * reads the hooks of the main checkouts of the scan. Give the hooks of each checkout that can run a tree of the roots.
+   */
+  readonly hooks?: readonly HookFile[] | undefined;
   /** True: the run changes nothing and gives the whole plan. The limits below apply only to a run that is not a dry run. */
   readonly dryRun: boolean;
   readonly platform?: NodeJS.Platform | undefined;
@@ -1552,7 +1660,8 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
     linkCache.set(pathKey(checkout, options.platform), links);
     return links;
   };
-  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner: options.runner, platform: options.platform, linksOf };
+  const hooks = options.hooks ?? readHooks(scan.mains, options.runner, options.platform);
+  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner: options.runner, platform: options.platform, linksOf, hooks };
   const reads = sharedReads(options.runner, options.platform);
   const limited = !options.dryRun;
   const max = options.max ?? WORKTREE_BATCH_MAX;
@@ -1736,6 +1845,11 @@ export function namedByProcess(path: string, commandLines: readonly string[], pl
 /** The options of `clean --orphans`. */
 export interface OrphanCleanOptions {
   readonly runner: WorktreeRunner;
+  /**
+   * The git hooks of the main checkouts, from {@link readHooks} (H257): a tree that a hook names is refused. The default
+   * reads the hooks of the main checkouts of the scan. Give the hooks of each checkout that can run a tree of the roots.
+   */
+  readonly hooks?: readonly HookFile[] | undefined;
   /** True: the run changes nothing, and gives what it deletes. */
   readonly dryRun: boolean;
   /**
@@ -1837,7 +1951,8 @@ export async function cleanOrphans(scan: WorktreeScan, options: OrphanCleanOptio
     linkCache.set(pathKey(checkout, platform), links);
     return links;
   };
-  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner, platform, linksOf };
+  const hooks = options.hooks ?? readHooks(scan.mains, runner, platform);
+  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner, platform, linksOf, hooks };
   const freeBefore = freeSpace(scan.roots, runner);
   const actions: OrphanAction[] = [];
   let changed = 0;
@@ -2108,6 +2223,14 @@ export function nodeRunner(options: NodeRunnerOptions = {}): WorktreeRunner {
         // On Windows, the target of a junction can start with the prefix `\\?\` of a long path.
         const target = readlinkSync(path).replace(/^\\\\\?\\/, "");
         return isAbsolute(target) ? target : resolve(dirname(path), target);
+      } catch {
+        return null;
+      }
+    },
+    realPath: (path) => {
+      try {
+        // The native call resolves junctions and the links of each folder on the way, also a link to another drive.
+        return realpathSync.native(path).replace(/^\\\\\?\\/, "");
       } catch {
         return null;
       }

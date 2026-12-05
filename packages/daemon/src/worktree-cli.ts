@@ -36,6 +36,7 @@ import {
   nodeRunner,
   ORPHAN_IDLE_MS,
   pathKey,
+  readHooks,
   recordedMain,
   removeWorktree,
   samePath,
@@ -50,6 +51,7 @@ import {
   type CleanAction,
   type CleanResult,
   type CleanStop,
+  type HookFile,
   type Orphan,
   type OrphanCleanResult,
   type WorktreeRunner,
@@ -137,6 +139,26 @@ export function defaultRoots(home: string = homedir()): string[] {
     return [realpathSync(link)];
   } catch {
     return [link];
+  }
+}
+
+/**
+ * This function gives the git hooks of the main checkouts (H257). These are the checkouts under the roots, under the
+ * default roots, and the extra mains. A hook of a checkout outside the roots of a run can run a tree of the run. On 12-05,
+ * 6 pre-push hooks in ~/git ran a tree of a checkout in the home folder.
+ */
+export function hooksFor(roots: readonly string[], runner: WorktreeRunner, extra: readonly string[] = [], home: string = homedir()): HookFile[] {
+  const all = [...roots, ...defaultRoots(home).filter((root) => !roots.some((each) => samePath(each, root)))];
+  return readHooks([...findMains(all, runner), ...extra], runner);
+}
+
+/** This function writes one line of the worktree log, as the cleanup does (H257). A log that cannot be written does not stop the command. */
+function logLine(action: string, ok: boolean, path: string, detail: string): void {
+  try {
+    mkdirSync(headroomHome(), { recursive: true });
+    appendFileSync(worktreeLogPath(), `${new Date().toISOString()} ${action} ${ok ? "ok" : "failed"} ${path} ${detail.replace(/\s+/g, " ").trim()}\n`);
+  } catch {
+    // The log is for the reader. The removal is done.
   }
 }
 
@@ -481,7 +503,8 @@ async function orphansCommand(
   const command = `headroom worktree clean --orphans${dryRun ? " --dry-run" : ""}`;
   return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
     const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
-    const result = await cleanOrphans(scan, { runner, dryRun, commandLines: await commandLines(), max: limits.max, idleMs, gate });
+    const hooks = hooksFor(args.roots, runner, scan.mains);
+    const result = await cleanOrphans(scan, { runner, dryRun, commandLines: await commandLines(), max: limits.max, idleMs, gate, hooks });
     if (!dryRun) {
       try {
         const at = new Date().toISOString();
@@ -513,7 +536,8 @@ async function cleanCommand(argv: readonly string[], deps: WorktreeDeps): Promis
   return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
     const availableMb = dryRun ? undefined : await memory();
     const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, gate });
-    const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate });
+    const hooks = hooksFor(args.roots, runner, scan.mains);
+    const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate, hooks });
     if (!dryRun) record(scan, result);
     // The plan of a run that the gate stopped is not whole, so the dry run writes no plan then.
     const planPath = dryRun && result.stopped !== "held" ? writePlan(planOf(scan, result, worktreeVersion(), worktreeRulesKey(args))) : null;
@@ -562,7 +586,12 @@ async function removeCommand(argv: readonly string[], runner: WorktreeRunner, ou
   }
   const before = freeSpace(args.roots, runner);
   const mains = [...findMains(args.roots, runner), main];
-  const result = await removeWorktree(path, { roots: args.roots, mains, runner, main, record });
+  const hooks = hooksFor(args.roots, runner, mains);
+  const result = await removeWorktree(path, { roots: args.roots, mains, runner, main, record, hooks });
+  // H257: each outcome of a removal has a line in the worktree log, also with --root outside the default roots. The
+  // record of removals in flight (H235) is empty again after a removal by design.
+  if (result.refused !== null) logLine("remove-refused", false, path, result.refused);
+  else logLine("remove", result.ok, path, result.ok ? (result.backup === undefined ? "" : `backup ${result.backup.remote} ${result.backup.ref}`) : (result.steps.at(-1) ?? ""));
   if (result.refused !== null) {
     output.err(`headroom worktree remove: refused. ${result.refused} Nothing changed.`);
     return 1;
