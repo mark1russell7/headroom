@@ -86,6 +86,30 @@ export function imageName(image: string | null): string | null {
   return name === "" ? null : name.toLowerCase();
 }
 
+/**
+ * This function gives the program of a command line: its file name in lower case, with no `.exe`. It gives `null` for no
+ * command line.
+ *
+ * - A quoted program ends at the next quote: `"C:\Program Files\nodejs\node.exe" a.js` gives `node`.
+ * - An unquoted program ends at the first space: `bash -c 'node a.js'` gives `bash`.
+ * - Windows also starts an unquoted path with spaces. When the first word is a path with no extension, the program ends
+ *   at the first `.exe`: `C:\Program Files\Git\bin\bash.exe --login` gives `bash`.
+ */
+export function commandProgram(command: string | null): string | null {
+  if (command === null) return null;
+  const text = command.trimStart();
+  let program: string;
+  if (text.startsWith('"')) {
+    const end = text.indexOf('"', 1);
+    program = end < 0 ? text.slice(1) : text.slice(1, end);
+  } else {
+    const first = text.split(/\s/, 1)[0] ?? "";
+    const spaced = /[\\/]/.test(first) && !/\.\w+$/.test(first) ? /^.*?\.exe(?=\s|$)/i.exec(text)?.[0] : undefined;
+    program = spaced ?? first;
+  }
+  return imageName(program)?.replace(/\.exe$/, "") ?? null;
+}
+
 /** A live process: its program, the key of the command line of its parent and the known pairs that it started. */
 interface LiveProcess<K> {
   readonly name: string | null;

@@ -10,6 +10,9 @@
  * - `headroom starts --slow [--hours <n>] [--json]` (H199): the spread of the lag and of the commit time over the span,
  *   and each slow step of the writer with its cause. The 1-minute samples of the store tell the state of the system in
  *   the minute of each step.
+ * - `headroom starts --daily [--days <n>] [--json]`: the starts of each UTC day of the last 7 days or the last `n` days.
+ *   It groups them by the program of the parent and the program (`dailyStarts`). The counts of a day stay after the 24 hours of the log, for
+ *   400 days. The text gives the top 15 rows of each day. `--json` gives all of them.
  *
  * The daemon also calls `writeStartsBeforeStop` after an unclean stop, for example a bugcheck. It keeps the starts of the
  * last 2 minutes before the stop in a JSON file, so they stay after the 24 hours of the log. The daemon calls it in a worker
@@ -20,17 +23,20 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  dailyStarts,
   lastStartBefore,
   openStartLog,
   parentsOf,
   rankStarters,
   slowStepCause,
   slowStepsBetween,
+  START_LOG_DAILY_KEEP_DAYS,
   START_LOG_SLOW_MS,
   startLogSpan,
   startLogSpreads,
   startsBetween,
   startsOfPid,
+  type DailyStarts,
   type LoggedStart,
   type RankedPair,
   type RankedStarter,
@@ -43,7 +49,8 @@ import {
   type WasteFinding,
 } from "@headroom/core";
 
-export const STARTS_USAGE = "headroom starts <pid> [--at <time>] [--json] | headroom starts --top|--slow [--hours <n>] [--json]";
+export const STARTS_USAGE =
+  "headroom starts <pid> [--at <time>] [--json] | headroom starts --top|--slow [--hours <n>] [--json] | headroom starts --daily [--days <n>] [--json]";
 
 /** The outputs of the command. The tests replace them. */
 export interface StartsOutput {
@@ -53,7 +60,7 @@ export interface StartsOutput {
 
 /** The sources of `headroom starts` besides the start log. The tests replace them. */
 export interface StartsSources {
-  /** The clock: the end of the span of `--slow`. */
+  /** The clock: the end of the span of `--slow`, and the last day of `--daily`. */
   readonly now?: (() => number) | undefined;
   /** The 1-minute samples of the store from `from` to `to`, or `null` when the store cannot be read. */
   readonly samples?: ((from: number, to: number) => readonly ResourceRow[] | null) | undefined;
@@ -161,13 +168,22 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
     parsed = parseArgs({
       args: [...args],
       allowPositionals: true,
-      options: { top: { type: "boolean" }, slow: { type: "boolean" }, hours: { type: "string" }, at: { type: "string" }, json: { type: "boolean" } },
+      options: {
+        top: { type: "boolean" },
+        slow: { type: "boolean" },
+        daily: { type: "boolean" },
+        hours: { type: "string" },
+        days: { type: "string" },
+        at: { type: "string" },
+        json: { type: "boolean" },
+      },
     });
   } catch (error) {
     output.err(`${error instanceof Error ? error.message : String(error)}\nUsage: ${STARTS_USAGE}`);
     return 2;
   }
   const { values, positionals } = parsed;
+  if (values.daily === true || values.days !== undefined) return dailyCommand(values, positionals, path, output, sources);
   const top = values.top === true;
   const slow = values.slow === true;
   const hours = values.hours === undefined ? 1 : Number(values.hours);
@@ -239,6 +255,67 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
 }
 
 type StartLogDb = ReturnType<typeof openStartLog>;
+
+/** The days of `--daily` with no `--days`. */
+export const DAILY_DAYS_DEFAULT = 7;
+/** The most rows of each day in the text of `--daily`. `--json` gives all of them. */
+const DAILY_SHOWN = 15;
+
+/**
+ * This function runs `headroom starts --daily [--days <n>]`: the starts of each UTC day by the program of the parent and
+ * the program. Each day of the span gets a line, also a day with no start in the log.
+ */
+function dailyCommand(
+  values: { readonly daily?: boolean | undefined; readonly days?: string | undefined; readonly top?: boolean | undefined; readonly slow?: boolean | undefined; readonly hours?: string | undefined; readonly at?: string | undefined; readonly json?: boolean | undefined },
+  positionals: readonly string[],
+  path: string,
+  output: StartsOutput,
+  sources: StartsSources,
+): number {
+  const days = values.days === undefined ? DAILY_DAYS_DEFAULT : Number(values.days);
+  const usable =
+    values.daily === true && values.top !== true && values.slow !== true && values.hours === undefined && values.at === undefined && positionals.length === 0;
+  if (!usable || !Number.isInteger(days) || days < 1 || days > START_LOG_DAILY_KEEP_DAYS) {
+    output.err(`Usage: ${STARTS_USAGE}\n--days is a whole number from 1 to ${START_LOG_DAILY_KEEP_DAYS}.`);
+    return 2;
+  }
+  if (!existsSync(path)) {
+    output.err(`The start log is not there: ${path}. The daemon writes it while the start trace runs (headroom config start-trace).`);
+    return 1;
+  }
+  const now = (sources.now ?? Date.now)();
+  const db = openStartLog(path);
+  let rows: DailyStarts[];
+  try {
+    rows = dailyStarts(db, days, now);
+  } finally {
+    db.close();
+  }
+  if (values.json === true) {
+    output.out(JSON.stringify(rows, null, 2));
+    return 0;
+  }
+  const byDay = new Map<string, DailyStarts[]>();
+  for (const row of rows) byDay.set(row.day, [...(byDay.get(row.day) ?? []), row]);
+  const lines = [`The process starts of each UTC day of the last ${days === 1 ? "day" : `${days} days`}, by the program of the parent and the program:`];
+  for (let index = days - 1; index >= 0; index--) {
+    const day = new Date(now - index * 86_400_000).toISOString().slice(0, 10);
+    const list = byDay.get(day) ?? [];
+    if (list.length === 0) {
+      lines.push(`${day}: no start in the log.`);
+      continue;
+    }
+    const total = list.reduce((sum, row) => sum + row.starts, 0);
+    lines.push(`${day}: ${total.toLocaleString("en-US")} starts.`);
+    for (const row of list.slice(0, DAILY_SHOWN)) {
+      lines.push(`  ${row.starts.toLocaleString("en-US").padStart(9)}  ${(row.owner ?? "(not read)").padEnd(16)}  ${cut(row.image)}`);
+    }
+    if (list.length > DAILY_SHOWN) lines.push(`  ${(list.length - DAILY_SHOWN).toLocaleString("en-US")} more rows. --json gives all of them.`);
+  }
+  lines.push("The log has only the processes of the start trace. An adoption is no start.");
+  output.out(lines.join("\n"));
+  return 0;
+}
 
 /** A slow step of the writer with its cause, and the state of the system in its minute (H199). */
 export interface ExplainedSlowStep extends SlowStep {

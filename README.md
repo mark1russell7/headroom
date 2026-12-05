@@ -210,6 +210,7 @@ The command `headroom starts` reads the file, so it needs no daemon:
 - `headroom starts --top --hours 1` ranks the starters of the last hour, by program and by the command line of the parent. `--hours 24` gives the day.
 - The ranking also gives the pairs of a program and its parent program. Each known wasteful pair shows with its cause, its fix and the callers of its parent.
 - `headroom starts --slow --hours 24` gives the spread of the lag and of the commit time over the span (H199). It also lists each slow step of the writer with its cause.
+- `headroom starts --daily --days 7` gives the starts of each UTC day, by the program of the parent and the program. The log keeps its rows 24 hours, but the counts of each day stay 400 days.
 - `--json` gives the rows as data.
 
 Each start is one more chance for the bug of the driver, so the user cuts the top starters. The line `Start log` of `headroom status` gives the count of the starts and of the adoptions. It also gives the median, the p99 and the longest time from the creation of a new process to its row on the disk. It gives the same values for the time of a commit.

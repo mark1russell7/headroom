@@ -710,6 +710,7 @@ export {
 } from "./trace.ts";
 export type { CoverInput, StartSource, StartTrace, StartTraceOptions, TraceBatch, TraceContext, TraceCover, TraceCoverOptions, TracedStarts, TraceEvent, TraceRoot } from "./trace.ts";
 export {
+  dailyStarts,
   filetimeMs,
   lastStartBefore,
   msFiletime,
@@ -720,6 +721,7 @@ export {
   slowStepsBetween,
   spreadOf,
   START_LOG_CHECKPOINT_EVERY_MS,
+  START_LOG_DAILY_KEEP_DAYS,
   START_LOG_EXIT_SPAN_MS,
   START_LOG_KEEP_MS,
   START_LOG_PAIR_LOOKBACK_MS,
@@ -735,6 +737,7 @@ export {
   startsOfPid,
 } from "./start-log.ts";
 export type {
+  DailyStarts,
   ExitRow,
   LoggedStart,
   RankedStarter,
@@ -752,7 +755,7 @@ export type {
   StartRanking,
   StartRow,
 } from "./start-log.ts";
-export { imageName, KNOWN_WASTE_PAIRS, PairCounter } from "./start-pairs.ts";
+export { commandProgram, imageName, KNOWN_WASTE_PAIRS, PairCounter } from "./start-pairs.ts";
 export type { PairStart, RankedPair, WasteCaller, WasteFinding, WastePair } from "./start-pairs.ts";
 export {
   MEMORY_RESERVE_DEFAULT_MB, AWAY_AFTER_MIN_MS, PRESENCE_TIME_MAX_MS, Store } from "./store.ts";

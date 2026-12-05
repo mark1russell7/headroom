@@ -10,7 +10,10 @@
  *   of an older file.
  * - The file has no index of its own. The rows come in the order of time, so a search by time is a binary search on the
  *   rowid. Each index costs writes of pages at each commit.
- * - The log keeps 24 hours, counted back from its newest row. Thus a long stop after a crash does not empty it.
+ * - The log keeps 24 hours of rows, counted back from its newest row. Thus a long stop after a crash does not empty it.
+ * - Before a prune deletes the start rows, it adds them to the counts of each UTC day in the table `daily_starts`. The
+ *   delete and the counts are in one transaction, so each row counts one time. The table keeps 400 days
+ *   (`START_LOG_DAILY_KEEP_DAYS`). `dailyStarts` gives full days: the counts plus the rows that the log still has.
  * - It covers only the processes of the trace: the jobs of the traced owner kinds.
  * - The writer copies the WAL into the file in a step of its own, after a commit (H199). Thus a slow copy does not delay the
  *   rows of a commit, and its time is known. SQLite copies it in a commit only as a last resort, at `BACKSTOP_FRAMES`.
@@ -36,12 +39,15 @@ import {
 import { migrate, openDatabase, transaction, type Migration } from "@mark1russell7/sqlite";
 import { redactCommand } from "./redact.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
-import { PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
+import { commandProgram, PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
 
 export { START_LOG_SLOW_MS };
 
 /** The time that the log keeps, counted back from its newest row. */
 export const START_LOG_KEEP_MS = 86_400_000;
+/** The days that the table `daily_starts` keeps, counted back from the day of the newest row of the log. */
+export const START_LOG_DAILY_KEEP_DAYS = 400;
+const DAY_MS = 86_400_000;
 /** The longest time from the message of a job to the commit of its row. The 4 crashes came 251 ms to 525 ms after the creation. */
 export const START_LOG_WRITE_EVERY_MS = 100;
 /** The time between two prunes of the writer. */
@@ -227,6 +233,10 @@ const MIGRATIONS: readonly Migration<DatabaseSync>[] = [
      frames INTEGER, checkpointed INTEGER, lag_ms INTEGER, message_lag_ms INTEGER, queued_ms INTEGER);`,
   `CREATE TABLE spreads (at INTEGER NOT NULL, since INTEGER NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL, p50 REAL NOT NULL,
      p99 REAL NOT NULL, max REAL NOT NULL, histogram TEXT NOT NULL);`,
+  // Step 5: the starts of each UTC day by owner and program (`DailyStarts`). An empty text is a text that the trace did
+  // not read, because a NULL in the key makes each row a new row.
+  `CREATE TABLE daily_starts (day TEXT NOT NULL, owner TEXT NOT NULL, image TEXT NOT NULL, starts INTEGER NOT NULL,
+     PRIMARY KEY (day, owner, image)) WITHOUT ROWID;`,
 ];
 
 /** This function gives the first 8 bytes of the SHA-256 of a text, as a signed 64-bit integer. */
@@ -291,6 +301,33 @@ function lastRowBefore(db: DatabaseSync, table: LogTable, cutoff: number): numbe
 function firstRowFrom(db: DatabaseSync, table: LogTable, from: number): number {
   const before = lastRowBefore(db, table, from);
   return before === null ? 0 : before + 1;
+}
+
+/** This function gives the UTC day of a time, for example "2026-12-05". */
+function dayOf(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * This function counts the start rows from the rowid `from` to the rowid `to` by UTC day, owner and program. An
+ * adoption is no start, so it does not count. The key of the map is the day, the owner and the program, with the
+ * separator NUL. An empty text is a text that the trace did not read.
+ */
+function countByDay(db: DatabaseSync, from: number, to: number): Map<string, number> {
+  const groups = db
+    .prepare(
+      `SELECT g.day AS day, p.text AS parent, i.text AS image, g.n AS n FROM (
+         SELECT date(at / 1000, 'unixepoch') AS day, parent_command, image, count(*) AS n FROM starts
+         WHERE rowid >= ? AND rowid <= ? AND NOT ${adoptedSql("")} GROUP BY day, parent_command, image
+       ) g LEFT JOIN texts p ON p.id = g.parent_command LEFT JOIN texts i ON i.id = g.image`,
+    )
+    .all(from, to) as { day: string; parent: string | null; image: string | null; n: number }[];
+  const counts = new Map<string, number>();
+  for (const group of groups) {
+    const key = [group.day, commandProgram(group.parent) ?? "", group.image ?? ""].join("\u0000");
+    counts.set(key, (counts.get(key) ?? 0) + group.n);
+  }
+  return counts;
 }
 
 /** The options of the writer. */
@@ -529,8 +566,24 @@ export class StartLogWriter {
   }
 
   /**
+   * This function adds the start rows to the rowid `last` to the counts of `daily_starts`. It runs inside the transaction
+   * of the prune, before the delete of the same rows. Thus each row counts one time, also after a crash or a restart.
+   */
+  #rollUp(last: number): void {
+    const upsert = this.#db.prepare(
+      `INSERT INTO daily_starts (day, owner, image, starts) VALUES (?, ?, ?, ?)
+       ON CONFLICT (day, owner, image) DO UPDATE SET starts = starts + excluded.starts`,
+    );
+    for (const [key, n] of countByDay(this.#db, 0, last)) {
+      const [day, owner, image] = key.split("\u0000");
+      upsert.run(day ?? "", owner ?? "", image ?? "", n);
+    }
+  }
+
+  /**
    * This function deletes the rows older than the keep time before the newest row, and the texts that no kept row can
-   * name. It gives the counts of the deleted rows.
+   * name. Before the delete, it adds the deleted starts to the counts of each day (`daily_starts`). It also deletes the
+   * counts of the days before the last `START_LOG_DAILY_KEEP_DAYS` days. It gives the counts of the deleted rows.
    */
   prune(): { readonly starts: number; readonly exits: number; readonly texts: number } {
     const newest = Math.max(
@@ -541,11 +594,14 @@ export class StartLogWriter {
     const cutoff = newest - this.#keepMs;
     const begin = this.#monotonic();
     const result = transaction(this.#db, () => {
-      const count = (table: LogTable): number => {
+      const count = (table: LogTable, roll = false): number => {
         const last = lastRowBefore(this.#db, table, cutoff);
-        return last === null ? 0 : Number(this.#db.prepare(`DELETE FROM ${table} WHERE rowid <= ?`).run(last).changes);
+        if (last === null) return 0;
+        if (roll) this.#rollUp(last);
+        return Number(this.#db.prepare(`DELETE FROM ${table} WHERE rowid <= ?`).run(last).changes);
       };
-      const starts = count("starts");
+      const starts = count("starts", true);
+      this.#db.prepare("DELETE FROM daily_starts WHERE day < ?").run(dayOf(newest - (START_LOG_DAILY_KEEP_DAYS - 1) * DAY_MS));
       const exits = count("exits");
       count("slow_steps");
       count("spreads");
@@ -1070,4 +1126,59 @@ export function rankStarters(db: DatabaseSync, spanMs: number, top = 20): StartR
     adopted: totals.adopted ?? 0,
     ...rankPairs(db, from, minutes, top),
   };
+}
+
+/**
+ * The starts of one UTC day by one owner and one program. The owner is the program of the parent. It is the file name
+ * of the program in the command line of the parent, in lower case, with no `.exe` (`commandProgram`).
+ *
+ * - The `headroom status` owner (`session:<name>`) is not in a start row. The trace decides it in the daemon, and the
+ *   reader thread that writes the log does not know it. The row has the key of its job, but a new daemon uses the keys again.
+ * - Thus the owner is the most specific owner that each row has: its parent, the process that started it.
+ * - The program of the parent, not its full command line, keeps the table small. A full command line has its arguments,
+ *   so each call gives a new row.
+ */
+export interface DailyStarts {
+  /** The UTC day, for example "2026-12-05". */
+  readonly day: string;
+  /** The program of the parent, or `null` when the trace did not read the command line of the parent. */
+  readonly owner: string | null;
+  /** The full path of the program, or `null` when the trace did not read it. */
+  readonly image: string | null;
+  readonly starts: number;
+}
+
+/**
+ * This function gives the starts of each UTC day of the last `days` days to the day of `now`, by owner and program. An
+ * adoption is no start.
+ *
+ * - A count of a day is the sum of the counts of `daily_starts` and the start rows of the day that the log still has.
+ *   A prune deletes a row in the transaction that counts it, so no row counts two times.
+ * - The rows come by day, then the most starts first.
+ * - A file of an older version has no table `daily_starts`: it gives the rows of the log only.
+ */
+export function dailyStarts(db: DatabaseSync, days: number, now: number = Date.now()): DailyStarts[] {
+  const fromDay = dayOf(now - (Math.max(1, Math.floor(days)) - 1) * DAY_MS);
+  const toDay = dayOf(now);
+  const counts = countByDay(db, firstRowFrom(db, "starts", Date.parse(`${fromDay}T00:00:00Z`)), Number.MAX_SAFE_INTEGER);
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'daily_starts'").get() !== undefined) {
+    const rolled = db.prepare("SELECT day, owner, image, starts FROM daily_starts WHERE day >= ? AND day <= ?").all(fromDay, toDay) as {
+      day: string;
+      owner: string;
+      image: string;
+      starts: number;
+    }[];
+    for (const row of rolled) {
+      const key = [row.day, row.owner, row.image].join("\u0000");
+      counts.set(key, (counts.get(key) ?? 0) + row.starts);
+    }
+  }
+  const rows: DailyStarts[] = [];
+  for (const [key, starts] of counts) {
+    const [day = "", owner = "", image = ""] = key.split("\u0000");
+    if (day < fromDay || day > toDay) continue;
+    rows.push({ day, owner: owner === "" ? null : owner, image: image === "" ? null : image, starts });
+  }
+  const text = (value: string | null): string => value ?? "";
+  return rows.sort((a, b) => a.day.localeCompare(b.day) || b.starts - a.starts || text(a.owner).localeCompare(text(b.owner)) || text(a.image).localeCompare(text(b.image)));
 }

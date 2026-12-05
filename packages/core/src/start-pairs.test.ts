@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { imageName, KNOWN_WASTE_PAIRS, PairCounter, type PairStart } from "./start-pairs.ts";
+import { commandProgram, imageName, KNOWN_WASTE_PAIRS, PairCounter, type PairStart } from "./start-pairs.ts";
 
 const GH = "C:\\Program Files\\GitHub CLI\\gh.exe";
 const TZUTIL = "C:\\Windows\\System32\\tzutil.exe";
@@ -112,5 +112,22 @@ describe("the pairs of a program and its parent program", () => {
     });
     expect(waste[0]).toMatchObject({ starts: 2, events: 2, parentStarts: 0 });
     expect(pairs).toEqual([{ child: "tzutil.exe", parent: "gh.exe", starts: 2, perMinute: 2 }]);
+  });
+});
+
+describe("the program of a command line", () => {
+  it("gives the file name in lower case with no .exe, for a quoted, a short and an unquoted path with spaces", () => {
+    expect(commandProgram('"C:\\Program Files\\nodejs\\node.exe" a.js --flag')).toBe("node");
+    expect(commandProgram("bash -c 'node a.js'")).toBe("bash");
+    expect(commandProgram("C:\\Program Files\\Git\\bin\\bash.exe --login -i")).toBe("bash");
+    expect(commandProgram("C:\\Windows\\System32\\CMD.EXE /c git status")).toBe("cmd");
+    expect(commandProgram("node C:\\tools\\b.exe")).toBe("node");
+    expect(commandProgram("/usr/bin/git status")).toBe("git");
+  });
+
+  it("gives null for no command line and for an empty one", () => {
+    expect(commandProgram(null)).toBeNull();
+    expect(commandProgram("   ")).toBeNull();
+    expect(commandProgram('""')).toBeNull();
   });
 });
