@@ -1991,11 +1991,13 @@ export class Engine {
     const sampler = this.#sampler;
     const tcpEndpoints = sampler.tcpEndpoints?.bind(sampler);
     const processStart = sampler.processStart?.bind(sampler);
+    const servicesOfProcess = sampler.servicesOfProcess?.bind(sampler);
     return new PeerResolver({
       tcpEndpoints,
       processes: () => this.#processes,
       freshProcesses: () => sampler.processTree?.() ?? sampler.processes(),
       processStart,
+      servicesOfProcess,
       sessions: () => this.#sessions,
       freshSessions: () => readSessions(this.#sessionsDir),
       roles: () => roles.roles(),

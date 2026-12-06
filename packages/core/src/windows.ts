@@ -40,6 +40,7 @@ import type { DiskSpace, NetAdapter, PoolTag, PortRange, ProcessInfo, ProcessLin
 import { readGpu } from "./windows-gpu.ts";
 import { closePower, keepAwake, readBattery, readMeters, readThermal, watchPower } from "./windows-power.ts";
 import { readCalls, readPresence } from "./windows-presence.ts";
+import { servicesOfProcess } from "./windows-services.ts";
 
 const TH32CS_SNAPPROCESS = 0x2;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -531,6 +532,7 @@ export function windowsSampler(): Sampler {
     tcpEndpoints,
     processTree,
     processStart,
+    servicesOfProcess,
     bootedAt,
     battery: readBattery,
     power: readMeters,

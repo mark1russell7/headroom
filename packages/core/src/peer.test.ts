@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isLoopback, mergeRoles, parseRoleFile, parseRoles, PeerError, PeerResolver, RoleBook, roleOf, type Role, type PeerSources } from "./peer.ts";
-import type { ProcessLink, SessionInfo, TcpEndpoints } from "./types.ts";
+import type { ProcessLink, SessionInfo, TcpEndpoints, WindowsService } from "./types.ts";
 
 const SITE = 4731;
 const CLIENT = 50_123;
@@ -233,6 +233,71 @@ describe("PeerResolver", () => {
   it("does not take the session file of an older claude.exe with the same process ID", () => {
     const sessions = [{ pid: 10, name: "headroom", sessionId: "19f84d12-aaaa", status: null, cwd: null, startedAt: 150 }];
     expect(new PeerResolver(fake({ sessions }).sources).resolve(input).session).toBeUndefined();
+  });
+});
+
+describe("PeerResolver services (H266)", () => {
+  const TAILSCALE: WindowsService = { name: "Tailscale", pid: 30, program: "C:\Program Files\Tailscale\tailscaled.exe", account: "LocalSystem" };
+  // The service 30 and its child 31 run as LocalSystem, so a user reads no live start of them. A user process 40 has the same name.
+  const tree = [
+    proc(1, 0, "services.exe", 50),
+    proc(30, 1, "tailscaled.exe", 150),
+    proc(31, 30, "tailscaled.exe", 160),
+    proc(40, 1, "tailscaled.exe", 600),
+    proc(41, 30, "node.exe", 100),
+  ];
+  const starts = new Map([[40, 600], [41, 100]]);
+  const withServices = (tcp: TcpEndpoints[], read: (pid: number) => readonly WindowsService[]): PeerSources => ({
+    ...fake({ tcp, snapshot: tree, starts }).sources,
+    servicesOfProcess: read,
+  });
+  const byPid = (pid: number): readonly WindowsService[] => (pid === 30 ? [TAILSCALE] : []);
+
+  it("gives the service of the parent of a peer, and of a peer that is the service", () => {
+    expect(new PeerResolver(withServices(rows(31), byPid)).resolve(input)).toEqual({ pid: 31, exe: "tailscaled.exe", via: [31], services: [{ ...TAILSCALE, process: "parent" }] });
+    expect(new PeerResolver(withServices(rows(30), byPid)).resolve(input).services).toEqual([{ ...TAILSCALE, process: "peer" }]);
+  });
+
+  it("gives no service to a user process with the name of the service", () => {
+    expect(new PeerResolver(withServices(rows(40), byPid)).resolve(input)).toEqual({ pid: 40, exe: "tailscaled.exe", via: [40] });
+  });
+
+  it("gives no service of a parent that started after the peer: a process ID in use again", () => {
+    expect(new PeerResolver(withServices(rows(41), byPid)).resolve(input).services).toBeUndefined();
+  });
+
+  it("gives no service and no error when the read fails, and reads again at the next call", () => {
+    let calls = 0;
+    const read = (pid: number): readonly WindowsService[] => {
+      calls += 1;
+      if (calls === 1) throw new Error("OpenSCManagerW failed");
+      return byPid(pid);
+    };
+    const resolver = new PeerResolver(withServices(rows(31), read));
+    expect(resolver.resolve(input).services).toBeUndefined();
+    expect(resolver.resolve(input).services).toEqual([{ ...TAILSCALE, process: "parent" }]);
+  });
+
+  it("keeps the services of a peer with a start, and reads them again for a new process with its ID", () => {
+    const reads: number[] = [];
+    const read = (pid: number): readonly WindowsService[] => {
+      reads.push(pid);
+      return byPid(pid);
+    };
+    // The peer has no live start, so each call walks the fresh read. The services stay by the start of the read.
+    let current: readonly ProcessLink[] = tree;
+    const { sources } = fake({ tcp: rows(31), snapshot: tree, starts });
+    const resolver = new PeerResolver({ ...sources, processes: () => current, freshProcesses: () => current, servicesOfProcess: read });
+    resolver.resolve(input);
+    resolver.resolve(input);
+    expect(reads).toEqual([31, 30]);
+    current = [...tree.filter((info) => info.pid !== 31), proc(31, 1, "tailscaled.exe", 700)];
+    expect(resolver.resolve(input).services).toBeUndefined();
+    expect(reads).toEqual([31, 30, 31, 1]);
+  });
+
+  it("gives no services without a read of the services", () => {
+    expect(new PeerResolver(fake({ tcp: rows(31), snapshot: tree, starts }).sources).resolve(input).services).toBeUndefined();
   });
 });
 

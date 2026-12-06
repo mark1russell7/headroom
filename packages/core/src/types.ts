@@ -145,6 +145,21 @@ export interface SessionInfo {
 export type ProcessLink = Pick<ProcessInfo, "pid" | "ppid" | "name" | "startedAt">;
 
 /**
+ * A Windows service that runs in a process, from the Service Control Manager (H266). Only an administrator can change
+ * the program and the account of a service.
+ */
+export interface WindowsService {
+  /** The name of the service, for example `Tailscale`. */
+  readonly name: string;
+  /** The process of the service. */
+  readonly pid: number;
+  /** The program of the configuration of the service, or `null` when Windows refuses the read. */
+  readonly program: string | null;
+  /** The account of the service, for example `LocalSystem`, or `null` when Windows refuses the read. */
+  readonly account: string | null;
+}
+
+/**
  * The use of the kernel pools by one pool tag. A driver marks each of its kernel allocations with a tag
  * of 4 characters, so the tag that grows names the driver that leaks.
  */

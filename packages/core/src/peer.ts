@@ -10,7 +10,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { programName, sameStart } from "./owners.ts";
-import type { ProcessLink, SessionInfo, TcpEndpoints } from "./types.ts";
+import type { ProcessLink, SessionInfo, TcpEndpoints, WindowsService } from "./types.ts";
 
 /** The input of `resources.peer`: the two ports that the site sees on its loopback connection. */
 export interface PeerInput {
@@ -36,6 +36,16 @@ export interface Peer {
   readonly role?: string;
   /** True when the setting `rolesFile` is not set (H57). The role is then not known, which is different from no role. */
   readonly rolesUnknown?: true;
+  /**
+   * The Windows services of the peer process and of its parent (H266). A parent counts only when it started before the
+   * peer. A process of no service has no field. A caller can trust a service, because only an administrator can change it.
+   */
+  readonly services?: readonly PeerService[];
+}
+
+/** A Windows service of a peer (H266): it runs in the peer process, or in the parent of the peer process. */
+export interface PeerService extends WindowsService {
+  readonly process: "peer" | "parent";
 }
 
 /** The error codes of `resources.peer`. */
@@ -263,6 +273,8 @@ export interface PeerSources {
   readonly freshProcesses: () => readonly ProcessLink[];
   /** The start of a live process, or `undefined` when it ended or is protected. Without it, the snapshot decides. */
   readonly processStart?: ((pid: number) => number | undefined) | undefined;
+  /** The Windows services of a process (H266). Without it, a peer has no services. */
+  readonly servicesOfProcess?: ((pid: number) => readonly WindowsService[]) | undefined;
   /** The sessions of the daemon, from its last read of the session files. A new read gives a new array. */
   readonly sessions: () => readonly SessionInfo[];
   /** One fresh read of the session files, for a session that is younger than the last read. */
@@ -282,6 +294,8 @@ interface Chain {
   readonly via: readonly number[];
   /** The nearest `claude.exe`, or `undefined` when the walk found none. */
   readonly claude: { readonly pid: number; readonly startedAt: number | undefined } | undefined;
+  /** The parent of the peer, when it started before the peer (H266). */
+  readonly parent: number | undefined;
 }
 
 /** The most steps of a walk from the peer up to a `claude.exe`. */
@@ -327,6 +341,8 @@ function isClaude(info: ProcessLink): boolean {
 export class PeerResolver {
   readonly #sources: PeerSources;
   readonly #chains = new Map<string, Chain>();
+  /** The services of each peer, by its process ID and start (H266). */
+  readonly #services = new Map<string, { readonly pid: number; readonly startedAt: number; readonly services: readonly PeerService[] }>();
   #snapshot: readonly ProcessLink[] | undefined;
   #sessionList: readonly SessionInfo[] | undefined;
   #sessionByPid = new Map<number, SessionInfo>();
@@ -371,7 +387,37 @@ export class PeerResolver {
       chain = this.#walk(pid, start, verify !== undefined, snapshot);
       if (key !== undefined) this.#remember(key, chain);
     }
-    return this.#answer(chain);
+    const answer = this.#answer(chain);
+    const services = this.#servicesOf(chain);
+    return services.length === 0 ? answer : { ...answer, services };
+  }
+
+  /**
+   * This function gives the Windows services of the peer and of its parent (H266). The cache keeps them by the process ID
+   * and the start of the peer, until a new snapshot has no such process.
+   */
+  #servicesOf(chain: Chain): readonly PeerService[] {
+    const read = this.#sources.servicesOfProcess;
+    if (read === undefined) return [];
+    const key = `${chain.pid}@${chain.startedAt}`;
+    const known = chain.startedAt === undefined ? undefined : this.#services.get(key);
+    if (known !== undefined) return known.services;
+    let services: PeerService[];
+    try {
+      services = read(chain.pid).map((service) => ({ ...service, process: "peer" as const }));
+      if (chain.parent !== undefined) services.push(...read(chain.parent).map((service) => ({ ...service, process: "parent" as const })));
+    } catch {
+      // A failed read gives no service, so a caller that trusts a service fails closed. The cache keeps no failure.
+      return [];
+    }
+    if (chain.startedAt !== undefined) {
+      if (this.#services.size >= MAX_CHAINS) {
+        const oldest = this.#services.keys().next();
+        if (oldest.done !== true) this.#services.delete(oldest.value);
+      }
+      this.#services.set(key, { pid: chain.pid, startedAt: chain.startedAt, services });
+    }
+    return services;
   }
 
   /** This function walks from the peer up to the nearest `claude.exe`. */
@@ -385,6 +431,8 @@ export class PeerResolver {
     }
     if (peer === undefined) throw new PeerError("PEER_GONE", `The process ${pid} of the connection ended before the walk`);
     const byPid = new Map(list.map((info) => [info.pid, info]));
+    const up = byPid.get(peer.ppid);
+    const parent = up !== undefined && startedFirst(up, peer) ? up.pid : undefined;
     const via = [peer.pid];
     let at = peer;
     let claude = isClaude(peer) ? peer : undefined;
@@ -401,6 +449,7 @@ export class PeerResolver {
       exe: peer.name,
       via: claude === undefined ? [pid] : via,
       claude: claude === undefined ? undefined : { pid: claude.pid, startedAt: claude.startedAt },
+      parent,
     };
   }
 
@@ -459,10 +508,13 @@ export class PeerResolver {
 
   /** This function removes the walks of the peers that are not in a new process snapshot. */
   #prune(snapshot: readonly ProcessLink[]): void {
-    if (this.#chains.size === 0) return;
+    if (this.#chains.size === 0 && this.#services.size === 0) return;
     const live = new Map(snapshot.map((info) => [info.pid, info.startedAt]));
     for (const [key, chain] of this.#chains) {
       if (!live.has(chain.pid) || !sameStart(live.get(chain.pid), chain.startedAt)) this.#chains.delete(key);
+    }
+    for (const [key, entry] of this.#services) {
+      if (!live.has(entry.pid) || !sameStart(live.get(entry.pid), entry.startedAt)) this.#services.delete(key);
     }
   }
 }
