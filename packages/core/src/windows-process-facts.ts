@@ -79,3 +79,14 @@ export function exitCode(handle: number): number | null {
 export function closeProcess(handle: number): void {
   closeHandle(handle);
 }
+
+/** This function reads the full path of the program of a process by its ID (H214), or gives `null` when Windows refuses the read or the process ended. */
+export function processImagePath(pid: number): string | null {
+  const handle = openQuery(pid);
+  if (handle === 0) return null;
+  try {
+    return imagePath(handle);
+  } finally {
+    closeProcess(handle);
+  }
+}

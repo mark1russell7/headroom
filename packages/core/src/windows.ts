@@ -22,6 +22,8 @@
  * - For `resources.peer` (H46), `GetExtendedTcpTable` gives the rows of one connection, and `GetProcessTimes` gives the start of one process.
  * - `RegOpenKeyExW` of `advapi32.dll` tells if a key of the registry exists (H34). The reboot budget reads two keys, and writes none.
  * - `windows-presence.ts` gives the time since the last input, the notification state and the camera and the microphone (H33).
+ * - For the keep rule of `headroom reap` (H214), `QueryFullProcessImageNameW` gives the program of one process, and
+ *   `EnumServicesStatusExW` in `windows-services.ts` gives the running services with their process IDs.
  *
  * koffi registers each struct name once for each process, so the declarations are at the top level.
  * Only `createSampler()` on Windows imports this file.
@@ -40,6 +42,8 @@ import type { DiskSpace, NetAdapter, PoolTag, PortRange, ProcessInfo, ProcessLin
 import { readGpu } from "./windows-gpu.ts";
 import { closePower, keepAwake, readBattery, readMeters, readThermal, watchPower } from "./windows-power.ts";
 import { readCalls, readPresence } from "./windows-presence.ts";
+import { processImagePath } from "./windows-process-facts.ts";
+import { readServices } from "./windows-services.ts";
 
 const TH32CS_SNAPPROCESS = 0x2;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -531,6 +535,8 @@ export function windowsSampler(): Sampler {
     tcpEndpoints,
     processTree,
     processStart,
+    imagePath: processImagePath,
+    services: readServices,
     bootedAt,
     battery: readBattery,
     power: readMeters,

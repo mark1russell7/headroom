@@ -1,7 +1,9 @@
 /**
  * The `headroom reap` command (H183): the processes whose parent is proven gone (H182).
  *
- * - `headroom reap [--all] [--json]` lists them, with the private memory, the age, the session and the command line.
+ * - `headroom reap [--all] [--json]` lists them, with the private memory, the age, the session and the command line. The
+ *   text also lists the processes of the system and of known apps that are no reap case (H214), with the reason of each.
+ * - `headroom reap --kept [--all] [--json]` lists only the processes that are no reap case (H214).
  * - `headroom reap <pid> [--json]` stops a process of the session of the caller. For a process of another session, it
  *   records a request and shows it as an alert. It does not stop it.
  * - `headroom reap --shadow [--json]` shows the shadow log: the processes that an automatic rule stops in a later version.
@@ -11,10 +13,11 @@
  */
 
 import { parseArgs } from "node:util";
-import { commandText, diskSize, ownSession, spanText, type ReapCandidate, type ReapEntry, type ReapResult, type SessionRef, type ShadowView } from "@headroom/core";
+import { commandText, diskSize, ownSession, spanText, type KeptProcess, type ReapCandidate, type ReapEntry, type ReapResult, type SessionRef, type ShadowView } from "@headroom/core";
 import type { Connection } from "./client.ts";
 
-export const REAP_USAGE = "headroom reap [--all] [--json] | headroom reap <pid> [--json] | headroom reap --shadow [--json] | headroom reap --log [--json]";
+export const REAP_USAGE =
+  "headroom reap [--all] [--json] | headroom reap --kept [--all] [--json] | headroom reap <pid> [--json] | headroom reap --shadow [--json] | headroom reap --log [--json]";
 
 /** The exit code of `headroom reap <pid>` when no process has the ID. */
 export const NO_PROCESS = 3;
@@ -46,8 +49,12 @@ function sessionText(each: Pick<ReapCandidate, "session" | "sessionId">, caller:
   return ownSession(each, caller) ? `${each.session} (yours)` : each.session;
 }
 
-/** This function gives the lines of the list of `headroom reap` (H183). */
-export function reapListLines(list: readonly ReapCandidate[], caller: SessionRef | null, all: boolean): string[] {
+/**
+ * This function gives the lines of the list of `headroom reap` (H183). `keptCount` is the count of the orphans that are no
+ * reap case (H214). With such orphans, an empty list says that no orphan is a reap case.
+ */
+export function reapListLines(list: readonly ReapCandidate[], caller: SessionRef | null, all: boolean, keptCount = 0): string[] {
+  if (list.length === 0 && keptCount > 0) return [all ? "No process is a reap case." : "No process of a session is a reap case."];
   if (list.length === 0) return [all ? "No process has a parent that is proven gone." : "No process of a session has a parent that is proven gone."];
   const lines = [`${list.length} ${list.length === 1 ? "process has" : "processes have"} a parent that is proven gone. headroom reap <pid> stops a process of your session.`];
   lines.push(`  ${"PID".padEnd(8)} ${"PRIVATE".padStart(8)}  ${"AGE".padEnd(12)} ${"SESSION".padEnd(24)} COMMAND`);
@@ -55,6 +62,19 @@ export function reapListLines(list: readonly ReapCandidate[], caller: SessionRef
     const command = each.command === null ? each.name : commandText(each.command, LINE_COMMAND_MAX);
     lines.push(`  ${String(each.pid).padEnd(8)} ${diskSize(each.privateMb).padStart(8)}  ${ageText(each.ageMs).padEnd(12)} ${sessionText(each, caller).padEnd(24)} ${command}`);
   }
+  return lines;
+}
+
+/**
+ * This function gives the lines of the orphans that are no reap case (H214): the process of a service, a protected
+ * process, a program of a known app, or a program of Windows. Each line gives the reason. `headroom reap <pid>` refuses
+ * such a process with the same reason.
+ */
+export function keptLines(kept: readonly KeptProcess[], all: boolean): string[] {
+  if (kept.length === 0) return [all ? "Each process whose parent is proven gone is a reap case." : "Each process of a session whose parent is proven gone is a reap case."];
+  const lines = [`${kept.length} ${kept.length === 1 ? "process is" : "processes are"} not a reap case: the parent is gone, but the process belongs to the system or to a known app.`];
+  lines.push(`  ${"PID".padEnd(8)} ${"PRIVATE".padStart(8)}  ${"NAME".padEnd(28)} REASON`);
+  for (const each of kept) lines.push(`  ${String(each.pid).padEnd(8)} ${diskSize(each.privateMb).padStart(8)}  ${each.name.padEnd(28)} ${each.keep.text}`);
   return lines;
 }
 
@@ -89,7 +109,7 @@ export function reapLogLines(entries: readonly ReapEntry[]): string[] {
   });
 }
 
-/** This function gives the exit code of a result of `resources.reap`. */
+/** This function gives the exit code of a result of `resources.reap`. The outcome `kept` (H214) gives 1, as a refusal. */
 export function reapExit(result: ReapResult): number {
   if (result.outcome === "not-found") return NO_PROCESS;
   return result.outcome === "stopped" || result.outcome === "asked" || result.outcome === "needs-owner" ? 0 : 1;
@@ -98,7 +118,7 @@ export function reapExit(result: ReapResult): number {
 /**
  * This function runs `headroom reap`. `caller` is the session of the caller, or `null`. It gives 0 for a list, a stop, a
  * request or a record. It gives 3 when no process has the ID. It gives 1 for a process whose parent is not proven gone,
- * and for a process of a session or of headroom. It also gives 1 for a failed stop, or when the daemon does not run. It
+ * for a process of a session or of headroom, and for a process of the system or of a known app (H214). It also gives 1 for a failed stop, or when the daemon does not run. It
  * gives 2 for a wrong use. A process ID has only the digits 0 to 9, so `0x10` and `1e3` are a wrong use.
  */
 export async function reapCommand(argv: readonly string[], connection: Connection | null, caller: SessionRef | null, io: ReapOutput = CONSOLE): Promise<number> {
@@ -111,9 +131,9 @@ export async function reapCommand(argv: readonly string[], connection: Connectio
   }
   const { values, positionals } = parsed;
   const [target] = positionals;
-  const modes = [target !== undefined, values.shadow === true, values.log === true].filter(Boolean).length;
+  const modes = [target !== undefined, values.shadow === true, values.log === true, values.kept === true].filter(Boolean).length;
   const pid = target === undefined ? 0 : /^\d+$/.test(target) ? Number(target) : Number.NaN;
-  if (positionals.length > 1 || modes > 1 || (target !== undefined && (!Number.isSafeInteger(pid) || pid <= 0)) || (values.all === true && modes > 0)) {
+  if (positionals.length > 1 || modes > 1 || (target !== undefined && (!Number.isSafeInteger(pid) || pid <= 0)) || (values.all === true && modes > (values.kept === true ? 1 : 0))) {
     io.err(`Usage: ${REAP_USAGE}`);
     return 2;
   }
@@ -132,10 +152,21 @@ export async function reapCommand(argv: readonly string[], connection: Connectio
     for (const line of json ? [JSON.stringify(entries, null, 2)] : reapLogLines(entries)) io.out(line);
     return 0;
   }
+  const all = values.all === true;
+  if (values.kept === true) {
+    const kept = await connection.call<KeptProcess[]>(["resources", "reapKept"], { all });
+    for (const line of json ? [JSON.stringify(kept, null, 2)] : keptLines(kept, all)) io.out(line);
+    return 0;
+  }
   if (target === undefined) {
-    const all = values.all === true;
     const list = await connection.call<ReapCandidate[]>(["resources", "reapList"], { all });
-    for (const line of json ? [JSON.stringify(list, null, 2)] : reapListLines(list, caller, all)) io.out(line);
+    if (json) {
+      io.out(JSON.stringify(list, null, 2));
+      return 0;
+    }
+    const kept = await keptOrNull(connection, all);
+    for (const line of reapListLines(list, caller, all, kept?.length ?? 0)) io.out(line);
+    if (kept !== null && kept.length > 0) for (const line of ["", ...keptLines(kept, all)]) io.out(line);
     return 0;
   }
   const result = await connection.call<ReapResult>(["resources", "reap"], { pid, caller });
@@ -152,10 +183,22 @@ export async function reapCommand(argv: readonly string[], connection: Connectio
   return code;
 }
 
+/**
+ * This function reads the orphans that are no reap case (H214), or gives `null` when the daemon has no such procedure. A
+ * daemon of an older version operates until its next restart, so the list prints without the section.
+ */
+async function keptOrNull(connection: Connection, all: boolean): Promise<KeptProcess[] | null> {
+  try {
+    return await connection.call<KeptProcess[]>(["resources", "reapKept"], { all });
+  } catch {
+    return null;
+  }
+}
+
 function parse(argv: readonly string[]) {
   return parseArgs({
     args: [...argv],
     allowPositionals: true,
-    options: { all: { type: "boolean" }, shadow: { type: "boolean" }, log: { type: "boolean" }, json: { type: "boolean" } },
+    options: { all: { type: "boolean" }, kept: { type: "boolean" }, shadow: { type: "boolean" }, log: { type: "boolean" }, json: { type: "boolean" } },
   });
 }

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Engine } from "./engine.ts";
+import { Engine, type EngineOptions } from "./engine.ts";
 import type { ProcessRecord } from "./orphans.ts";
 import {
   hostsKept,
@@ -293,10 +293,15 @@ describe("Engine reap (H183)", () => {
   });
 
   /** This function makes an engine that reads the processes while the shell runs, and again after the shell ended. */
-  const start = (sampler: Sampler = makeSampler(), stopProcess: (pid: number) => void = (pid) => stops.push(pid), store: Store = new Store(":memory:")): Engine => {
+  const start = (
+    sampler: Sampler = makeSampler(),
+    stopProcess: (pid: number) => void = (pid) => stops.push(pid),
+    store: Store = new Store(":memory:"),
+    options: Partial<EngineOptions> = {},
+  ): Engine => {
     now = T0;
     shell = true;
-    const made = new Engine({ sampler, store, now: () => now, sessionsDir: sessions, stopProcess });
+    const made = new Engine({ sampler, store, now: () => now, sessionsDir: sessions, stopProcess, ...options });
     made.tick();
     // The shell ends, and grep.exe stays.
     shell = false;
@@ -306,9 +311,9 @@ describe("Engine reap (H183)", () => {
   };
 
   /** This function closes the engine of `beforeEach` and makes a new one. */
-  const restart = (sampler?: Sampler, stopProcess?: (pid: number) => void, store?: Store): void => {
+  const restart = (sampler?: Sampler, stopProcess?: (pid: number) => void, store?: Store, options?: Partial<EngineOptions>): void => {
     engine.close();
-    engine = start(sampler, stopProcess, store);
+    engine = start(sampler, stopProcess, store, options);
   };
 
   beforeEach(() => {
@@ -665,5 +670,66 @@ describe("Engine reap (H183)", () => {
     ]);
     expect(engine.reap(1832, OTTER)).toMatchObject({ outcome: "needs-owner" });
     expect(stops).toEqual([]);
+  });
+
+  it("keeps a service, a protected process, a known app and a program of Windows out of the list, and refuses their reap (H214)", () => {
+    // The case of 2026-11-19: OneDrive.Sync.Service had the record of a session, because a process of the session was its parent.
+    const images = new Map<number, string | null>([
+      [27308, "C:\\Program Files\\Git\\usr\\bin\\grep.exe"],
+      [40692, "C:\\Program Files\\Microsoft OneDrive\\25.000.0101.0001\\OneDrive.Sync.Service.exe"],
+      [1928, "C:\\Windows\\System32\\winlogon.exe"],
+      [5000, "C:\\Windows\\System32\\svchost.exe"],
+      [6000, "C:\\Windows\\System32\\curl.exe"],
+      [7000, null],
+    ]);
+    extra = [
+      node(40692, 200, "OneDrive.Sync.Service.exe", T0 - 3 * HOUR, 79),
+      node(1928, 200, "winlogon.exe", T0 - 3 * HOUR, 3),
+      node(5000, 200, "svchost.exe", T0 - 3 * HOUR, 20),
+      node(6000, 200, "curl.exe", T0 - 3 * HOUR, 30),
+      node(7000, 200, "Registry", T0 - 3 * HOUR, 7),
+    ];
+    const sampler: Sampler = {
+      ...makeSampler(),
+      imagePath: (pid) => images.get(pid) ?? null,
+      services: (pids) => new Map(pids.filter((pid) => pid === 5000).map((pid) => [pid, ["DHCP Client"]])),
+    };
+    const reads: string[] = [];
+    const imageSubsystem = (image: string): number => {
+      reads.push(image);
+      // curl.exe is a console program, and winlogon.exe has windows.
+      return image.endsWith("curl.exe") ? 3 : 2;
+    };
+    restart(sampler, undefined, undefined, { systemRoot: "C:\\WINDOWS", imageSubsystem });
+    expect(engine.reapList().map((each) => each.pid)).not.toContain(40692);
+    expect(engine.reapKept().map((each) => each.pid)).toContain(40692);
+    expect(engine.reapList(true).map((each) => each.pid)).toEqual([27308, 6000]);
+    expect(engine.reapKept(true).map((each) => [each.pid, each.keep.kind, each.keep.text])).toEqual([
+      [40692, "app", "a program of OneDrive"],
+      [5000, "service", "the process of the service DHCP Client"],
+      [7000, "protected", expect.stringContaining("not readable")],
+      [1928, "system", "a program of Windows (winlogon.exe)"],
+    ]);
+    expect(engine.reap(40692, KESTREL)).toMatchObject({
+      outcome: "kept",
+      message: "OneDrive.Sync.Service.exe (pid 40692) is a program of OneDrive. headroom reap does not stop it.",
+      notice: null,
+    });
+    expect(engine.reap(1928, KESTREL)).toMatchObject({ outcome: "kept" });
+    expect(engine.reap(5000, KESTREL)).toMatchObject({ outcome: "kept" });
+    expect(engine.reap(7000, KESTREL)).toMatchObject({ outcome: "kept" });
+    expect(stops).toEqual([]);
+    expect(engine.reap(6000, KESTREL)).toMatchObject({ outcome: "stopped" });
+    expect(stops).toEqual([6000]);
+    // The engine reads the subsystem of each program one time.
+    expect(reads.filter((image) => image.endsWith("winlogon.exe"))).toHaveLength(1);
+    expect(reads.some((image) => image.endsWith("svchost.exe") || image.endsWith("grep.exe"))).toBe(false);
+  });
+
+  it("lists each orphan as a reap case when the sampler has no read of the program and no read of the services (H214)", () => {
+    extra = [node(1928, 200, "winlogon.exe", T0 - 3 * HOUR, 3)];
+    restart(undefined, undefined, undefined, { systemRoot: "C:\\Windows", imageSubsystem: () => 2 });
+    expect(engine.reapList(true).map((each) => each.pid)).toEqual([27308, 1928]);
+    expect(engine.reapKept(true)).toEqual([]);
   });
 });

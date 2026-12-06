@@ -235,6 +235,7 @@ export {
   reapCandidate,
   reapCandidates,
   reapNotice,
+  reapSplit,
   reapStep,
   SHADOW_MIN_MB,
   SHADOW_MIN_MS,
@@ -242,7 +243,19 @@ export {
   stdoutKindOf,
   writesFile,
 } from "./reap.ts";
-export type { ReapAction, ReapCandidate, ReapEntry, ReapOutcome, ReapResult, ReapStep, ShadowMatch, ShadowRow, ShadowView, StdoutKind } from "./reap.ts";
+export type { KeptProcess, OrphanRow, ReapAction, ReapCandidate, ReapEntry, ReapOutcome, ReapResult, ReapSplit, ReapStep, ShadowMatch, ShadowRow, ShadowView, StdoutKind } from "./reap.ts";
+export {
+  CONSOLE_SUBSYSTEM,
+  keepReason,
+  KNOWN_APPS,
+  parseServiceProcesses,
+  peSubsystem,
+  readImageSubsystem,
+  SERVICE_ENTRY_BYTES,
+  serviceOfCgroup,
+  systemRootOf,
+} from "./reap-class.ts";
+export type { KeepContext, KeepKind, KeepReason, KnownApp, ProcessFacts } from "./reap-class.ts";
 export type { Peer, PeerErrorCode, PeerInput, PeerSources, Role, RolesState } from "./peer.ts";
 export {
   DEFAULT_DYNAMIC_PORTS,

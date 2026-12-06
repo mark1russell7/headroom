@@ -71,6 +71,16 @@ export interface Sampler {
   /** This function gives the start of a live process, or `undefined` when the process ended or is protected (H46). */
   processStart?(pid: number): number | undefined;
   /**
+   * This function reads the full path of the program of one process (H214), or gives `null` when the process is
+   * protected, of another user, or ended. The keep rule of `headroom reap` reads it only for an orphan.
+   */
+  imagePath?(pid: number): string | null;
+  /**
+   * This function reads the services of the system that run in these processes (H214): the names for each process ID of
+   * a service. A process ID with no service is not in the result. It gives `undefined` when the read failed.
+   */
+  services?(pids: readonly number[]): ReadonlyMap<number, readonly string[]> | undefined;
+  /**
    * This function gives the start of the computer, in milliseconds since the epoch. The engine compares no pool tags
    * and no kernel pools across a start, because a start empties the pools.
    */

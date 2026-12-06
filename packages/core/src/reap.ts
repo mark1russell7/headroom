@@ -15,6 +15,7 @@
 import { spanText } from "./forecast.ts";
 import { commandText, type ProcessRecord } from "./orphans.ts";
 import { isOrphan, processKey, programName, sameStart, type SessionRef } from "./owners.ts";
+import type { KeepReason } from "./reap-class.ts";
 import type { ProcessInfo, SessionInfo } from "./types.ts";
 import { diskSize } from "./units.ts";
 
@@ -111,8 +112,10 @@ export type ReapAction = "stopped" | "asked" | "needs-owner";
  *   cannot compare the starts of the process. Then it stops nothing.
  * - `failed`: the stop of an own process failed.
  * - `headroom`: the process is the headroom daemon, or the client of an active lease of `headroom run`.
+ * - `kept`: the process belongs to the system or to a known app (H214), for example a service or OneDrive. The message
+ *   gives the reason.
  */
-export type ReapOutcome = ReapAction | "not-found" | "not-orphan" | "session" | "headroom" | "ended" | "failed";
+export type ReapOutcome = ReapAction | "not-found" | "not-orphan" | "session" | "headroom" | "ended" | "failed" | "kept";
 
 /** One row of the reap log (H183): a stop, a request to a session, or a process that needs the owner of the machine. */
 export interface ReapEntry {
@@ -218,18 +221,60 @@ export function reapCandidates(
   all = false,
   sessionPids: ReadonlySet<number> = new Set(),
 ): ReapCandidate[] {
+  return reapSplit(processes, recordOf, now, all, sessionPids).candidates;
+}
+
+/** One orphan with its record, for the keep rule (H214). */
+export interface OrphanRow {
+  readonly info: ProcessInfo;
+  readonly record: ProcessRecord;
+}
+
+/** One orphan that the keep rule keeps out of the reap list (H214), with its reason. */
+export interface KeptProcess extends ReapCandidate {
+  readonly keep: KeepReason;
+}
+
+/** The orphans of one read (H214): the reap cases, and the processes that the keep rule keeps, each the most memory first. */
+export interface ReapSplit {
+  readonly candidates: ReapCandidate[];
+  readonly kept: KeptProcess[];
+}
+
+/**
+ * This function splits the orphans of `reapCandidates()` into the reap cases and the kept processes (H214). `keepOf`
+ * gives the reason that keeps each orphan, by its process ID. It gets all the orphans in one call, so a read of the
+ * services of the system occurs one time. With no `keepOf`, each orphan is a reap case.
+ */
+export function reapSplit(
+  processes: readonly ProcessInfo[],
+  recordOf: (info: ProcessInfo) => ProcessRecord | undefined,
+  now: number,
+  all = false,
+  sessionPids: ReadonlySet<number> = new Set(),
+  keepOf?: (rows: readonly OrphanRow[]) => ReadonlyMap<number, KeepReason>,
+): ReapSplit {
   const byPid = new Map(processes.map((info) => [info.pid, info]));
   const children = childIndex(processes);
-  const list: ReapCandidate[] = [];
+  const rows: OrphanRow[] = [];
   for (const info of processes) {
     if (info.pid === 0 || sessionPids.has(info.pid) || isSessionProgram(info.name)) continue;
     const record = recordOf(info);
     if (record === undefined || !isOrphan(info, byPid, record)) continue;
     if (!all && record.session === null) continue;
     if (hostsKeptIn(children, info, sessionPids)) continue;
-    list.push(reapCandidate(info, record, now));
+    rows.push({ info, record });
   }
-  return list.sort((a, b) => b.privateMb - a.privateMb);
+  const reasons = keepOf === undefined || rows.length === 0 ? new Map<number, KeepReason>() : keepOf(rows);
+  const candidates: ReapCandidate[] = [];
+  const kept: KeptProcess[] = [];
+  for (const { info, record } of rows) {
+    const candidate = reapCandidate(info, record, now);
+    const keep = reasons.get(info.pid);
+    if (keep === undefined) candidates.push(candidate);
+    else kept.push({ ...candidate, keep });
+  }
+  return { candidates: candidates.sort((a, b) => b.privateMb - a.privateMb), kept: kept.sort((a, b) => b.privateMb - a.privateMb) };
 }
 
 /** This function gives the children of each process ID of a read. */

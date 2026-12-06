@@ -29,7 +29,8 @@
  * - `headroom reboot-plan [--json]`: the reboot budget: the kernel pools, a waiting Windows update, the uptime and a recommendation (H34).
  * - `headroom drain --at <HH:MM|now> [--until <HH:MM>]` and `headroom drain --cancel`: a planned drain for a reboot (H34).
  * - `headroom cancel <id> | --job <name> [--holder <h>] [--all]`: take a waiting lease off the queue. Its job does not start.
- * - `headroom reap [--all] | <pid> | --shadow | --log`: the processes whose parent is proven gone, and a stop of a process of the own session (H183).
+ * - `headroom reap [--all] | --kept | <pid> | --shadow | --log`: the processes whose parent is proven gone, and a stop of a process of the own session (H183).
+ *   A process of the system or of a known app is not a reap case (H214).
  * - `headroom config reap-auto on|off`: the setting of a later automatic reap. In this version it stops no process (H183).
  * - `headroom config start-cap <steps>|off`: the cap on the process starts at the grant of a lease (H197).
  * - `headroom report leases [--days 7] [--json]`: how well the leases ask for the memory of their jobs, with a walk-forward replay of the rule (H78).
@@ -293,9 +294,12 @@ const HELP = `headroom: the memory and job broker of this computer
                A running job does not change: headroom release <id> ends its lease. No match: exit 3.
   ${REAP_USAGE}
                With no pid: each process whose parent is proven gone, with its memory, age, session and command.
-               --all also lists the orphans that no session started.
+               --all also lists the orphans that no session started. A service, a protected process, a program
+               of a known app (OneDrive, the AMD software) or a program of Windows is not a reap case: the
+               list names each such process with its reason. --kept lists only them.
                <pid>: a process of your session gets a stop. For a process of another session, headroom records
                a request and shows it in headroom alerts. It does not stop it. No process: exit 3.
+               A process that is not a reap case gets a refusal with its reason and exit 1.
                --shadow: the processes that a later automatic rule stops. No rule stops a process now.
                --log: the stops and the requests.
   headroom resume-plan

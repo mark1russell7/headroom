@@ -40,18 +40,22 @@ import {
   REAP_KEEP_MS,
   REAP_NOTICE_MS,
   reapCandidate,
-  reapCandidates,
   reapNotice,
+  reapSplit,
   reapStep,
   READER_PROGRAMS,
   SHADOW_MIN_MB,
   SHADOW_MIN_MS,
   ShadowTracker,
+  type KeptProcess,
+  type OrphanRow,
   type ReapCandidate,
   type ReapEntry,
   type ReapResult,
+  type ReapSplit,
   type ShadowView,
 } from "./reap.ts";
+import { keepReason, readImageSubsystem, systemRootOf, type KeepReason } from "./reap-class.ts";
 import { HandleTracker, handleStatus, type HandleStatus } from "./handles.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
@@ -193,6 +197,13 @@ export interface EngineOptions {
    * The default is `process.kill(pid)`. The tests give a fake.
    */
   readonly stopProcess?: ((pid: number) => void) | undefined;
+  /**
+   * The Windows folder of the keep rule of `headroom reap` (H214). The default comes from the environment on Windows, and
+   * is `null` on Linux. The tests give a folder.
+   */
+  readonly systemRoot?: string | null | undefined;
+  /** The read of the PE subsystem of a program (H214). The default reads the file. The tests give a fake. */
+  readonly imageSubsystem?: ((image: string) => number | null) | undefined;
   /**
    * The file of the start log (H193). The start trace writes each start and each exit to it, with the command line and the
    * creation time. The rows stay after a bugcheck. `null` or no value writes no log.
@@ -714,6 +725,12 @@ export class Engine {
   readonly #sessionKeys = new Set<string>();
   /** The stop of one process for `headroom reap <pid>` (H183). */
   readonly #stopProcess: (pid: number) => void;
+  /** The Windows folder of the keep rule (H214), or `null` on Linux. */
+  readonly #systemRoot: string | null;
+  /** The read of the PE subsystem of a program (H214). */
+  readonly #imageSubsystem: (image: string) => number | null;
+  /** The PE subsystem of each program that the keep rule read (H214). A program file keeps its subsystem. */
+  readonly #subsystems = new Map<string, number | null>();
   /** The role registry: `resources.peer` (H46) and the owners of the containers (H38) read it. */
   readonly #roles: RoleBook;
   /** The source of the reads of the Docker engine (H38), the owners of the containers, and the last read with its owners. */
@@ -752,6 +769,8 @@ export class Engine {
     this.#peers = this.#peerResolver(this.#roles);
     this.#dockerSource = options.docker ?? (() => undefined);
     this.#stopProcess = options.stopProcess ?? ((pid) => process.kill(pid));
+    this.#systemRoot = options.systemRoot === undefined ? systemRootOf() : options.systemRoot;
+    this.#imageSubsystem = options.imageSubsystem ?? readImageSubsystem;
     this.#usage = new UsageReader(options.readUsage);
     this.#broker = new Broker({
       now: this.#now,
@@ -1329,10 +1348,53 @@ export class Engine {
   /**
    * This function lists the processes whose parent is proven gone (H183), from the last read of the processes. By default
    * the list has only the processes of a session. `all` also lists the orphans that no session started. The processes of
-   * the sessions, the daemon and the clients of the active leases are not in the list.
+   * the sessions, the daemon and the clients of the active leases are not in the list. A process of the system or of a
+   * known app is not in the list either (H214). `reapKept()` gives them with their reasons.
    */
   reapList(all = false): ReapCandidate[] {
-    return reapCandidates(this.#processes, (info) => this.#records.get(info), this.#now(), all, new Set([...this.#sessionPids(), ...this.#headroomPids()]));
+    return this.#reapSplit(all).candidates;
+  }
+
+  /**
+   * This function lists the orphans that the keep rule keeps out of `reapList()` (H214), with the reason of each: a
+   * service, a protected process, a program of a known app, or a program of Windows.
+   */
+  reapKept(all = false): KeptProcess[] {
+    return this.#reapSplit(all).kept;
+  }
+
+  /** This function splits the orphans of the last read into the reap cases and the kept processes (H214). */
+  #reapSplit(all: boolean): ReapSplit {
+    const kept = new Set([...this.#sessionPids(), ...this.#headroomPids()]);
+    return reapSplit(this.#processes, (info) => this.#records.get(info), this.#now(), all, kept, (rows) => this.#keepReasons(rows));
+  }
+
+  /**
+   * This function gives the reason that keeps each orphan of `rows` out of the reap list (H214). It reads the services one
+   * time, and the program of each orphan. A read that the sampler does not have skips its rule.
+   */
+  #keepReasons(rows: readonly OrphanRow[]): ReadonlyMap<number, KeepReason> {
+    const services = this.#sampler.services?.(rows.map((row) => row.info.pid));
+    const reasons = new Map<number, KeepReason>();
+    for (const { info, record } of rows) {
+      const image = this.#sampler.imagePath === undefined ? undefined : this.#sampler.imagePath(info.pid);
+      const facts = { name: info.name, command: record.command, image, services: services === undefined ? undefined : (services.get(info.pid) ?? []) };
+      const reason = keepReason(facts, { systemRoot: this.#systemRoot, subsystemOf: (path) => this.#subsystemOf(path) });
+      if (reason !== null) reasons.set(info.pid, reason);
+    }
+    return reasons;
+  }
+
+  /** This function gives the PE subsystem of a program, from the cache or from one read of the file (H214). */
+  #subsystemOf(image: string): number | null {
+    const key = image.toLowerCase();
+    const known = this.#subsystems.get(key);
+    if (known !== undefined || this.#subsystems.has(key)) return known ?? null;
+    // The cache holds the programs of the orphans of the Windows folder. A full cache starts again, so it does not grow.
+    if (this.#subsystems.size >= 1024) this.#subsystems.clear();
+    const subsystem = this.#imageSubsystem(image);
+    this.#subsystems.set(key, subsystem);
+    return subsystem;
   }
 
   /**
@@ -1408,6 +1470,11 @@ export class Engine {
       return { pid, outcome: "not-orphan", process: null, message: `The parent of ${info.name} (pid ${pid}) is not proven gone, so headroom does not reap it.`, notice: null };
     }
     const target = reapCandidate(info, record, now);
+    // H214: a process of the system or of a known app is no reap case, also when its parent is proven gone.
+    const keep = this.#keepReasons([{ info, record }]).get(pid);
+    if (keep !== undefined) {
+      return { pid, outcome: "kept", process: target, message: `${info.name} (pid ${pid}) is ${keep.text}. headroom reap does not stop it.`, notice: null };
+    }
     // Only the running session of the record can get a stop, and only when it is the caller.
     const step = reapStep(record, caller, liveSession(record, this.#sessions, this.#processes));
     const entry = {

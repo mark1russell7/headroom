@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync, readlinkSync, statfsSync, statSy
 import { homedir, uptime } from "node:os";
 import { parseNetDev, parsePortRange, parseProcTcp } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
+import { serviceOfCgroup } from "./reap-class.ts";
 import { MB, type Sampler } from "./sampler.ts";
 import type { DiskSpace, NetAdapter, ProcessInfo, SystemMemory, TcpTable } from "./types.ts";
 
@@ -190,7 +191,48 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     }
   }
 
-  return { memory, processes, commandLine, processStart, stdoutKind, disks: () => linuxDisks(), network, tcp, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
+  /**
+   * This function reads the program of a process from the link `/proc/<pid>/exe` (H214). The kernel adds " (deleted)" to
+   * the path of a program file that a new version replaced.
+   */
+  function imagePath(pid: number): string | null {
+    try {
+      const link = readlinkSync(`${root}/${pid}/exe`);
+      return link.endsWith(" (deleted)") ? link.slice(0, -" (deleted)".length) : link;
+    } catch {
+      // The process ended, it belongs to another user, or it is a thread of the kernel.
+      return null;
+    }
+  }
+
+  /** This function reads the service of each process from the file `/proc/<pid>/cgroup` (H214). */
+  function services(pids: readonly number[]): ReadonlyMap<number, readonly string[]> {
+    const found = new Map<number, readonly string[]>();
+    for (const pid of pids) {
+      try {
+        const service = serviceOfCgroup(readFileSync(`${root}/${pid}/cgroup`, "utf8"));
+        if (service !== null) found.set(pid, [service]);
+      } catch {
+        // The process ended. Its next read decides.
+      }
+    }
+    return found;
+  }
+
+  return {
+    memory,
+    processes,
+    commandLine,
+    processStart,
+    stdoutKind,
+    imagePath,
+    services,
+    disks: () => linuxDisks(),
+    network,
+    tcp,
+    bootedAt: () => Date.now() - uptime() * 1000,
+    close: () => {},
+  };
 }
 
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */

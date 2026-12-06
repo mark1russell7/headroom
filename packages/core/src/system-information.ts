@@ -1,6 +1,6 @@
 /**
- * The parsers of two reads of `NtQuerySystemInformation` (H49). They read a buffer and load no library, so the tests run
- * on each platform. `windows.ts` makes the reads.
+ * The parsers of two reads of `NtQuerySystemInformation` (H49), and a reader of UTF-16 names in a buffer. They read a
+ * buffer and load no library, so the tests run on each platform. `windows.ts` makes the reads.
  *
  * - `SystemProcessInformation` gives one entry for each process: its memory, its times, its I/O bytes and its handles.
  *   The read opens no process, so it also gives the memory of the protected processes and of the minimal processes.
@@ -118,4 +118,15 @@ export function parseResident(buffer: Buffer, length: number, pageBytes: number)
     driverLockedMb: large(PERF_MDL_PAGES),
     pageTablesMb: large(PERF_SYSTEM_PAGE_TABLES),
   };
+}
+
+/**
+ * This function reads a string of UTF-16 code units that ends with 0, from an offset in a buffer. It gives an empty text
+ * for an offset outside the buffer. The reads of PDH and of the services give names that point into their buffer.
+ */
+export function wideAt(from: Buffer, offset: number): string {
+  if (offset < 0 || offset >= from.length) return "";
+  let end = offset;
+  while (end + 1 < from.length && from.readUInt16LE(end) !== 0) end += 2;
+  return from.toString("utf16le", offset, end);
 }

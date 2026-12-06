@@ -9,6 +9,7 @@
  */
 
 import koffi, { type LibraryHandle } from "koffi";
+import { wideAt } from "./system-information.ts";
 import type { CounterItem } from "./thermal.ts";
 
 /** The counters of the query, by name. The English names work in each language of Windows. */
@@ -128,14 +129,6 @@ export function collectPdh(now: number = performance.now()): number {
     if (open.collected) open.collections += 1;
   }
   return open.collected ? open.collections : 0;
-}
-
-/** This function reads a string of UTF-16 code units that ends with 0, from an offset in a buffer. */
-function wideAt(from: Buffer, offset: number): string {
-  if (offset < 0 || offset >= from.length) return "";
-  let end = offset;
-  while (end + 1 < from.length && from.readUInt16LE(end) !== 0) end += 2;
-  return from.toString("utf16le", offset, end);
 }
 
 /**

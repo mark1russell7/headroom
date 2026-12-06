@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, JOB_KINDS, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, JOB_KINDS, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type KeptProcess, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
@@ -762,6 +762,20 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (input: ReapListInput): Promise<ReapCandidate[]> => engine.reapList(input.all))
     .build() as AnyProcedure;
 
+  const reapKept = createProcedure()
+    .path(["resources", "reapKept"])
+    .input(zodAdapter<ReapListInput>(ReapListInput))
+    .output(anything<KeptProcess[]>())
+    .meta({
+      description:
+        "List the processes whose parent is proven gone that are no reap case (H214), with the reason of each: a service, a protected process, a program of a known app, or a program of Windows. By default only the processes of a session.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom", "process"], writes: [], destructive: false },
+    })
+    .handler(async (input: ReapListInput): Promise<KeptProcess[]> => engine.reapKept(input.all))
+    .build() as AnyProcedure;
+
   const reap = createProcedure()
     .path(["resources", "reap"])
     .input(zodAdapter<ReapInput>(ReapInput))
@@ -803,7 +817,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<ReapEntry[]> => engine.reapLog())
     .build() as AnyProcedure;
 
-  return [status, lease, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog];
+  return [status, lease, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapLog];
 }
 
 const RestartWhenIdleInput = z.object({
