@@ -359,6 +359,22 @@ describe("scanWorktrees", () => {
     expect(summarize(scan).counts).toMatchObject({ orphan: 2, removable: 1 });
   });
 
+  it("reads only the main checkouts of the option mains, with their trees and orphans (h265)", async () => {
+    const fake = new Fake().repo("app", [{ path: `${ROOT}/app-wt/one`, branch: "one" }]).repo("lib", [{ path: `${ROOT}/lib-wt/two`, branch: "two" }]);
+    fake.add(`${ROOT}/app-wt/left/README.md`);
+    fake.add(`${ROOT}/lib-wt/left/README.md`);
+    const all = await scanWorktrees(options(fake));
+    expect(all.mains.map(key).sort()).toEqual([`${ROOT}/app`, `${ROOT}/lib`]);
+    const before = fake.gitCalls.length;
+    const one = await scanWorktrees({ ...options(fake), mains: [`${ROOT}/lib`, `${ROOT}/lib`] });
+    expect(one.mains.map(key)).toEqual([`${ROOT}/lib`]);
+    expect(one.trees.map((tree) => key(tree.path))).toEqual([`${ROOT}/lib-wt/two`]);
+    expect(one.trees[0]?.inRoots).toBe(true);
+    expect(one.orphans.map((orphan) => key(orphan.path))).toEqual([`${ROOT}/lib-wt/left`]);
+    // No git command reads the main checkout app.
+    expect(fake.gitCalls.slice(before).some((call) => call.join(" ").includes(`${ROOT}/app`))).toBe(false);
+  });
+
   it("waits the git gap before the start of each git command, and gives the same states as a scan with no wait (H198)", async () => {
     const make = (): Fake => {
       const fake = new Fake().repo("app", [

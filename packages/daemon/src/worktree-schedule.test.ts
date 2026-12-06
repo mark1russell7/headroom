@@ -222,6 +222,16 @@ describe("worktreeRulesKey", () => {
     expect(worktreeRulesKey({ ...settings, idleMs: 12 * HOUR }, rules)).not.toBe(key);
   });
 
+  it("keeps the key of a plan with no --repo, and gives a new key for each set of repositories (h265)", () => {
+    const rules = "export function classifyWorktree() { return 'keep'; }";
+    const key = worktreeRulesKey(settings, rules);
+    expect(worktreeRulesKey({ ...settings, repos: [] }, rules)).toBe(key);
+    const app = worktreeRulesKey({ ...settings, repos: ["D:\\git\\app"] }, rules);
+    expect(app).not.toBe(key);
+    expect(worktreeRulesKey({ ...settings, repos: ["D:/git/app/"] }, rules)).toBe(app);
+    expect(worktreeRulesKey({ ...settings, repos: ["D:/git/lib"] }, rules)).not.toBe(app);
+  });
+
   it("reads the rules from the core module when no text is given", () => {
     expect(worktreeRulesKey(settings)).toBe(worktreeRulesKey(settings));
     expect(worktreeRulesKey(settings)).not.toBe(worktreeRulesKey(settings, ""));

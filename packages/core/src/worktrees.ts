@@ -212,6 +212,11 @@ export interface ScanOptions {
    * before each main checkout, each tree and each orphan. It throws to stop the walk. Without it, the walk does not wait.
    */
   readonly gate?: (() => Promise<void>) | undefined;
+  /**
+   * The main checkouts to read (h265). Without it, the scan reads each main checkout directly under a root. With it, the
+   * scan reads only these, so one batch walks the trees of one repository. The roots still set `inRoots` of each tree.
+   */
+  readonly mains?: readonly string[] | undefined;
 }
 
 /** The gap between the starts of two git commands in a scan that the daemon starts: 500 ms, thus at most 2 git commands each second. */
@@ -461,6 +466,13 @@ export function findMains(roots: readonly string[], runner: WorktreeRunner, plat
       if (runner.stat(join(path, ".git"))?.kind === "dir" && !seen.has(pathKey(path, platform))) seen.set(pathKey(path, platform), path);
     }
   }
+  return [...seen.values()];
+}
+
+/** This function gives the paths with no second path of the same key, in their order. */
+function uniquePaths(paths: readonly string[], platform: NodeJS.Platform): string[] {
+  const seen = new Map<string, string>();
+  for (const path of paths) if (!seen.has(pathKey(path, platform))) seen.set(pathKey(path, platform), path);
   return [...seen.values()];
 }
 
@@ -946,7 +958,7 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
   const platform = options.platform ?? process.platform;
   const now = options.now ?? Date.now();
   const idleMs = options.idleMs ?? WORKTREE_IDLE_MS;
-  const mains = findMains(roots, runner, platform);
+  const mains = options.mains === undefined ? findMains(roots, runner, platform) : uniquePaths(options.mains, platform);
   const errors: string[] = [];
   const entries: { entry: PorcelainEntry; main: string }[] = [];
   const known = new Set<string>();
