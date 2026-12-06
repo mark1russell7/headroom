@@ -521,6 +521,11 @@ Each linked worktree has one state:
 
 - The changes come from `git status --porcelain --untracked-files=normal`. The ignored files, for example `node_modules`, do not count.
 - The commits that are not on a remote come from one `git rev-list --parents <the HEAD of each tree> --not --remotes` for each main checkout (H242). The scan starts `git status` only in an idle tree.
+- The scan reads these facts from the files of git first (H245), so a walk of N trees starts no git process for each tree. The reader is the entry `/repo-files` of `@procedures/git`:
+  - The list of the trees comes from the folders in `.git/worktrees`, with their `gitdir`, `HEAD` and `locked` files.
+  - The commits come from the loose objects and the pack files. A walk of at most 5,000 commits from the remote refs counts the commits that are not on a remote.
+  - A tree is clean when three facts are true. The cache tree of its index is the tree of HEAD. Each tracked file has the data of the index. Each other file matches a rule of `.gitignore` or `info/exclude`.
+  - When the files do not make a fact sure, the scan asks git as before. For example, a file with new data can have the same content, so `git status` decides.
 - When git cannot give a fact, the tree is `keep`.
 - The removal keeps the local branch.
 
