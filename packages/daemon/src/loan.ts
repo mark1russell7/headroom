@@ -77,9 +77,9 @@ export function loanText(lease: Lease, now: number): string | null {
 }
 
 /**
- * This function stops the processes of a job at the end of its loan (H219). It stops each process except `self`, the
- * client. A process that already ended gives an error, and the function continues with the next one. It gives the count
- * of processes that it stopped.
+ * This function stops the processes of a job at the end of its loan (H219), and after the end of its command (H262). It
+ * stops each process except `self`, the client. A process that already ended gives an error, and the function continues
+ * with the next one. It gives the count of processes that it stopped.
  */
 export function stopJobProcesses(pids: readonly number[], self: number, kill: (pid: number) => void): number {
   let count = 0;
@@ -93,6 +93,14 @@ export function stopJobProcesses(pids: readonly number[], self: number, kill: (p
     }
   }
   return count;
+}
+
+/**
+ * This function gives the part of the end line for the processes that the client stopped after the end of the command
+ * (H262). An example is " It stopped 1 process that the command left.". With no such process, the text is empty.
+ */
+export function leftText(count: number): string {
+  return count <= 0 ? "" : ` It stopped ${count} ${count === 1 ? "process" : "processes"} that the command left.`;
 }
 
 /** The options of `watchLoan()` (H219). */

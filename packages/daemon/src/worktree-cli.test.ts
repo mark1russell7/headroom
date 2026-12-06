@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -147,5 +147,53 @@ describe.skipIf(!hasGit)("headroom worktree remove (H257)", () => {
     expect(lines).toHaveLength(2);
     expect(lines[0]).toMatch(new RegExp(`^\\S+ remove-refused failed ${escape(tree)} \\S`));
     expect(lines[1]).toMatch(new RegExp(`^\\S+ remove ok ${escape(tree)}`));
+  });
+});
+
+// H262: only Windows refuses the delete of a file that a live process holds open.
+describe.skipIf(!hasGit || process.platform !== "win32")("headroom worktree remove of a held tree (H262)", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-held-")));
+  afterAll(() => {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it("fails, and names the pid and the program of the process that holds a file, never its command line", { timeout: 90_000 }, async () => {
+    const empty = join(base, "empty.gitconfig");
+    writeFileSync(empty, "");
+    for (const [name, value] of Object.entries({ HEADROOM_HOME: join(base, "home"), GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" })) vi.stubEnv(name, value);
+    const git = (cwd: string, ...args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8" });
+    const root = join(base, "git");
+    mkdirSync(root);
+    git(base, "init", "-q", "--bare", "-b", "main", "origin.git");
+    git(base, "clone", "-q", join(base, "origin.git"), join(root, "app"));
+    const app = join(root, "app");
+    writeFileSync(join(app, ".gitignore"), "held/\n");
+    git(app, "add", ".");
+    git(app, "commit", "-q", "-m", "first");
+    git(app, "push", "-q", "origin", "HEAD:main");
+    const tree = join(root, "app-wt", "t");
+    git(app, "worktree", "add", "-q", "-b", "t", tree);
+    // The holder opens a file of the tree with no share mode, as a compiler that reads a file can.
+    mkdirSync(join(tree, "held"));
+    const script = join(tree, "held", "hold.cjs");
+    writeFileSync(script, 'const fs = require("node:fs");\nfs.openSync(__dirname + "/x.txt", fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.UV_FS_O_EXLOCK);\nprocess.stdout.write("ready\\n");\nsetTimeout(() => {}, 60000);\n');
+    const holder = spawn(process.execPath, [script], { cwd: join(tree, "held"), stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.on("data", (chunk: Buffer) => chunk.toString("utf8").includes("ready") && resolve());
+        holder.once("exit", () => reject(new Error("the holder ended before it held the file")));
+      });
+      const lines: string[] = [];
+      const output: WorktreeOutput = { out: (text) => void lines.push(text), err: (text) => void lines.push(text) };
+      const code = await worktreeCommand(["remove", tree, "--root", root], { output, runner: nodeRunner(), cwd: base, memory: async () => () => null, commandLines: async () => [], connect: () => null, outerLease: undefined });
+      const text = lines.join("\n");
+      expect(code).toBe(1);
+      expect(text).toContain(`Process ${holder.pid} (owner `);
+      expect(text).toContain(`Its program is ${process.execPath}.`);
+      expect(text).not.toContain("hold.cjs");
+    } finally {
+      holder.kill();
+    }
   });
 });

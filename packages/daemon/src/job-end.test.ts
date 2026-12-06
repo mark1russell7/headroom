@@ -1,0 +1,173 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { leftText } from "./loan.ts";
+
+// H262: the end of a job whose command left a process. The command itself, started as a user starts it.
+const cli = join(import.meta.dirname, "cli.ts");
+
+/** The drain time of the client (`LOG_DRAIN_MS` of `cli.ts`), and a margin for the start of the processes. */
+const DRAIN_MS = 2000;
+const MARGIN_MS = 6000;
+/** The grandchild waits much longer than the drain, so a client that waits for it fails the test. */
+const GRANDCHILD_MS = 30_000;
+
+/**
+ * The script of a command that starts a grandchild, writes its pid and exits. The grandchild gets the stdout and the
+ * stderr of the command, so it holds the pipes of the client. With `fill`, the command then fills its memory until an
+ * allocation fails. Node then exits with code 3, or V8 stops it.
+ *
+ * libuv puts each child of Node in a job of its own, and that job stops the child at the exit of Node. A detached child
+ * stays, as the children of git stay. Thus the grandchild is detached.
+ */
+const command = (fill: boolean): string => `
+const { spawn } = require("node:child_process");
+const { writeSync } = require("node:fs");
+const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, ${GRANDCHILD_MS})"], { stdio: "inherit", detached: true });
+writeSync(1, "grandchild " + child.pid + "\\n");
+${fill ? 'const keep = []; try { for (;;) keep.push(Buffer.alloc(1 << 20, 1)); } catch { writeSync(2, "the allocation failed\\n"); process.exit(3); }' : "process.exit(0);"}
+`;
+
+interface Ended {
+  readonly code: number | null;
+  readonly err: string;
+  /** The pid of the grandchild, or 0 when the command wrote none. */
+  readonly grandchild: number;
+  /** The time from the line of the grandchild to the end of the client, in ms. */
+  readonly afterLineMs: number;
+}
+
+/** This function starts `headroom run` and waits for its end. */
+function headroom(home: string, args: readonly string[]): Promise<Ended> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [cli, ...args], { cwd: home, env: { ...process.env, HEADROOM_HOME: home, HEADROOM_HOLDER: "tests" }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    let grandchild = 0;
+    let lineAt = 0;
+    child.stdout.on("data", (chunk: Buffer) => {
+      out += chunk.toString("utf8");
+      const match = /grandchild (\d+)/.exec(out);
+      if (match !== null && grandchild === 0) {
+        grandchild = Number(match[1]);
+        lineAt = Date.now();
+      }
+    });
+    child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString("utf8")));
+    child.on("close", (code) => resolve({ code, err, grandchild, afterLineMs: lineAt === 0 ? Number.NaN : Date.now() - lineAt }));
+  });
+}
+
+/** This function tells if a process is alive. */
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** This function waits until a process ends, at most `ms`, and tells if it ended. */
+async function ends(pid: number, ms = 3000): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (alive(pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+  return !alive(pid);
+}
+
+/** This function stops a grandchild that a failed test left. */
+const cleanUp = (pid: number): void => {
+  if (pid > 0 && alive(pid)) process.kill(pid);
+};
+
+const freePort = (): Promise<number> =>
+  new Promise((resolve) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => resolve(typeof address === "object" && address !== null ? address.port : 0));
+    });
+  });
+
+describe("the text of the processes that the client stopped (H262)", () => {
+  it("is empty with no process, and names 1 process or more", () => {
+    expect(leftText(0)).toBe("");
+    expect(leftText(1)).toBe(" It stopped 1 process that the command left.");
+    expect(leftText(3)).toBe(" It stopped 3 processes that the command left.");
+  });
+});
+
+// Only Windows has the job object, so only Windows has the end line of a job.
+describe.skipIf(process.platform !== "win32")("the end of a job with no daemon (H262)", () => {
+  let home = "";
+  beforeAll(() => {
+    home = mkdtempSync(join(tmpdir(), "headroom-end-"));
+  });
+  afterAll(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+
+  it("stops a grandchild that holds the stdout of the client, ends within the drain time, and says so", { timeout: 60_000 }, async () => {
+    const ended = await headroom(home, ["run", "--job", "left", "--log", join(home, "left.log"), "--", process.execPath, "-e", command(false)]);
+    try {
+      expect(ended.grandchild).toBeGreaterThan(0);
+      expect(ended.code).toBe(0);
+      expect(ended.afterLineMs).toBeLessThan(DRAIN_MS + MARGIN_MS);
+      expect(await ends(ended.grandchild)).toBe(true);
+      expect(ended.err).toMatch(/the job used at most .* It stopped 1 process that the command left\./);
+    } finally {
+      cleanUp(ended.grandchild);
+    }
+  });
+
+  it("keeps the end line as it is when each process of the job ends", { timeout: 60_000 }, async () => {
+    const ended = await headroom(home, ["run", "--job", "plain", "--log", join(home, "plain.log"), "--", process.execPath, "-e", "process.exit(0)"]);
+    expect(ended.code).toBe(0);
+    expect(ended.err).toMatch(/headroom: the job used at most .*It started 1 process, and used .* on average\.\r?\n/);
+    expect(ended.err).not.toMatch(/It stopped/);
+  });
+});
+
+describe.skipIf(process.platform !== "win32")("the end of a job at its memory limit (H262)", () => {
+  let home = "";
+  let daemon: ChildProcess;
+
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), "headroom-end-limit-"));
+    const port = await freePort();
+    daemon = spawn(process.execPath, [cli, "serve", "--port", String(port), "--reserve", "0m"], { env: { ...process.env, HEADROOM_HOME: home }, stdio: "ignore" });
+    const deadline = Date.now() + 40_000;
+    for (;;) {
+      const status = await new Promise<number | null>((resolve) => {
+        const probe = spawn(process.execPath, [cli, "status", "--json"], { env: { ...process.env, HEADROOM_HOME: home }, stdio: "ignore" });
+        probe.on("close", resolve);
+      });
+      if (status === 0) break;
+      if (Date.now() > deadline) throw new Error("the test daemon did not answer");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }, 60_000);
+
+  afterAll(async () => {
+    const stopped = new Promise((resolve) => daemon.once("close", resolve));
+    daemon.kill();
+    await stopped;
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  }, 30_000);
+
+  it("stops the grandchild of a command that failed at its memory limit, and says so", { timeout: 90_000 }, async () => {
+    const args = ["run", "--mem", "200m", "--limit", "--wait", "30s", "--job", "full", "--log", join(home, "full.log"), "--", process.execPath, "-e", command(true)];
+    const ended = await headroom(home, args);
+    try {
+      expect(ended.grandchild).toBeGreaterThan(0);
+      expect(ended.code).not.toBe(0);
+      expect(ended.afterLineMs).toBeLessThan(DRAIN_MS + MARGIN_MS);
+      expect(await ends(ended.grandchild)).toBe(true);
+      expect(ended.err).toMatch(/It stopped 1 process that the command left\./);
+      expect(ended.err).toContain("the job reached its memory limit");
+    } finally {
+      cleanUp(ended.grandchild);
+    }
+  });
+});

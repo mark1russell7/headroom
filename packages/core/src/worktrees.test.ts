@@ -36,6 +36,8 @@ import {
   scanWorktrees,
   sharedReads,
   summarize,
+  treeProcesses,
+  treeProcessSteps,
   unpushedByHead,
   worktreeRulesSource,
   WORKTREE_CLEAN_EVERY_MS,
@@ -736,6 +738,23 @@ describe("removeWorktree", () => {
     expect(windows).toMatch(/working folder in the tree/);
     expect(windows).toMatch(/After that process ends, run headroom worktree remove D:\/git\/app-wt\/t again/);
     expect(deleteFailureSteps("/r/git/app-wt/t", busy, "linux").join(" ")).not.toMatch(/working folder/);
+  });
+
+  it("names the pid, the owner and the program of each process that uses a held tree, once (H262)", async () => {
+    const fake = make();
+    fake.removeMode = "partial";
+    fake.add(`${tree}/docs/a.md`);
+    lockFor(fake, 100, "EPERM");
+    let reads = 0;
+    const holders = async (path: string) => {
+      reads += 1;
+      expect(path).toBe(tree);
+      return [{ pid: 4321, image: `${tree}/bin/tool.exe`, owner: "tests", imageInTree: true }];
+    };
+    const result = await removeWorktree(tree, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main: `${ROOT}/app`, platform: "win32", record, sleep: fake.sleep, holders });
+    expect(result.ok).toBe(false);
+    expect(reads).toBe(1);
+    expect(result.steps).toContain(`Process 4321 (owner tests) uses the tree: its program ${tree}/bin/tool.exe is in the tree.`);
   });
 
   it("changes nothing in a dry run", async () => {
@@ -1630,5 +1649,38 @@ describe("trimEndSlashes", () => {
   it("ends on many slashes that are not at the end", () => {
     const path = `${"/".repeat(200_000)}x`;
     expect(trimEndSlashes(path)).toBe(path);
+  });
+});
+
+describe("the processes that use a tree (H262)", () => {
+  const tree = "D:/git/app-wt/t";
+  const facts = (pid: number, ppid: number, image: string | null, command: string | null) => ({ pid, ppid, image, command, owner: "tests" });
+
+  it("finds a process by its program or its command line, and skips this process and its parents", () => {
+    const processes = [
+      facts(10, 1, "C:/Windows/explorer.exe", "explorer.exe"),
+      facts(20, 10, "C:/node/node.exe", String.raw`node D:\git\app-wt\t\held\hold.cjs --secret`),
+      facts(30, 20, "D:/git/app-wt/t/node_modules/.bin/tool.exe", null),
+      facts(40, 41, "C:/node/node.exe", "node D:/git/app-wt/t/x.js"),
+      facts(41, 1, "C:/bash.exe", "bash -c \"cd D:/git/app-wt/t\""),
+      facts(50, 1, "C:/node/node.exe", "node D:/git/app-wt/two/x.js"),
+    ];
+    expect(treeProcesses(tree, processes, 40, "win32")).toEqual([
+      { pid: 20, image: "C:/node/node.exe", owner: "tests", imageInTree: false },
+      { pid: 30, image: "D:/git/app-wt/t/node_modules/.bin/tool.exe", owner: "tests", imageInTree: true },
+    ]);
+  });
+
+  it("gives the pid, the owner and the program, and never the command line", () => {
+    const steps = treeProcessSteps([
+      { pid: 20, image: "C:/node/node.exe", owner: "tests", imageInTree: false },
+      { pid: 30, image: null, owner: "tests", imageInTree: false },
+    ]);
+    expect(steps).toEqual([
+      "Process 20 (owner tests) uses the tree: its command line names the tree. Its program is C:/node/node.exe.",
+      "Process 30 (owner tests) uses the tree: its command line names the tree. Its program is a program that headroom cannot read.",
+    ]);
+    expect(treeProcessSteps([])[0]).toMatch(/No live process/);
+    expect(treeProcessSteps(null)[0]).toMatch(/could not read the list of the processes/);
   });
 });

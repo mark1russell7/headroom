@@ -99,6 +99,8 @@ export interface ProcessRow {
   readonly ppid: number;
   readonly name: string;
   readonly command: string;
+  /** The full path of the program (H262). It is absent on Linux, and when Windows does not give it. */
+  readonly image?: string | undefined;
 }
 
 /** The start and the end of the name of a trace file of Node: `node_trace.<n>.log`. */
@@ -269,8 +271,11 @@ export function pnpmProcesses(rows: readonly ProcessRow[], self: number): Proces
   return rows.filter((row) => !mine.has(row.pid) && isPnpmProcess(row));
 }
 
-/** The PowerShell script that lists the processes with their command lines, one process for each line. */
-const PROCESS_SCRIPT = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.CommandLine)\" }";
+/**
+ * The PowerShell script that lists the processes with their programs and their command lines, one process for each line.
+ * The command line is last, because it can hold a tab.
+ */
+const PROCESS_SCRIPT = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.ExecutablePath)`t$($_.CommandLine)\" }";
 
 /** This function reads the process list with the command lines, or gives `null` when it cannot. */
 export async function listProcesses(platform: NodeJS.Platform = process.platform): Promise<ProcessRow[] | null> {
@@ -279,9 +284,10 @@ export async function listProcesses(platform: NodeJS.Platform = process.platform
     const output = await runProgram("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], { timeoutMs: 30_000 });
     if (output === null) return null;
     return output.split(/\r?\n/).flatMap((line) => {
-      const [pid, ppid, name, ...rest] = line.split("\t");
+      const [pid, ppid, name, image, ...rest] = line.split("\t");
       const id = Number(pid);
-      return Number.isInteger(id) && id > 0 && name !== undefined ? [{ pid: id, ppid: Number(ppid), name, command: rest.join("\t") }] : [];
+      if (!Number.isInteger(id) || id <= 0 || name === undefined) return [];
+      return [{ pid: id, ppid: Number(ppid), name, command: rest.join("\t"), ...(image === undefined || image === "" ? {} : { image }) }];
     });
   }
   const output = await runProgram("ps", ["-eo", "pid=,ppid=,comm=,args="]);
