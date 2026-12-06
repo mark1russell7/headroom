@@ -19,7 +19,7 @@
  * `worktreeAutoClean` is on.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -67,7 +67,7 @@ import { headroomHome, worktreeLogPath, worktreePlanPath, worktreeRemovalsPath, 
 import { takeWalkGuard, WALK_WAIT_MS, WalkHeldError } from "./walk-guard.ts";
 
 export const WORKTREE_USAGE =
-  "headroom worktree list [--root <folder>]... [--idle 24h] [--git-gap 0ms] [--sizes] [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--git-gap 0ms] [--root <folder>]... [--json] [--wait 30m] [--holder <name>] | clean --orphans [--dry-run] [--max 20] [--idle 7d] [--sizes] [--root <folder>]... [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | remove <path> [--root <folder>]...";
+  "headroom worktree list [--root <folder>]... [--repo <main checkout>]... [--idle 24h] [--git-gap 0ms] [--sizes] [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--git-gap 0ms] [--root <folder>]... [--repo <main checkout>]... [--json] [--wait 30m] [--holder <name>] | clean --orphans [--dry-run] [--max 20] [--idle 7d] [--sizes] [--root <folder>]... [--repo <main checkout>]... [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | remove <path> [--root <folder>]...";
 
 /** The outputs of the command. The tests replace them. */
 export interface WorktreeOutput {
@@ -119,6 +119,8 @@ export function worktreeVersion(): string {
 /** The settings of a scan that change its plan. */
 export interface RulesSettings {
   readonly roots: readonly string[];
+  /** The main checkouts of `--repo` (h265). Empty or absent: each main checkout under the roots. */
+  readonly repos?: readonly string[] | undefined;
   readonly idleMs: number;
 }
 
@@ -128,7 +130,10 @@ export interface RulesSettings {
  * a restart or an update starts no new dry run. A change of a rule, of a root or of the idle time gives a new key.
  */
 export function worktreeRulesKey(settings: RulesSettings, rules: string = worktreeRulesSource()): string {
-  return canonicalHash({ rules, roots: settings.roots.map((root) => pathKey(root)), idleMs: settings.idleMs }).slice(0, 16);
+  const repos = settings.repos ?? [];
+  // A plan with no --repo keeps the key of a plan from before h265.
+  const scope = repos.length === 0 ? {} : { repos: repos.map((repo) => pathKey(repo)) };
+  return canonicalHash({ rules, roots: settings.roots.map((root) => pathKey(root)), idleMs: settings.idleMs, ...scope }).slice(0, 16);
 }
 
 /** This function gives the default root: the real folder of `~/git`, or no root. */
@@ -346,19 +351,26 @@ function record(scan: WorktreeScan, result: CleanResult): void {
 /** The options of `list` and `clean`. */
 interface ScanArgs extends RulesSettings {
   readonly roots: string[];
+  /** The main checkouts of `--repo`, or `undefined` for each main checkout under the roots. */
+  readonly mains: string[] | undefined;
   readonly gitGapMs: number;
 }
 
-/** This function reads `--root`, `--idle` and `--git-gap`, or gives the message of an error. */
-function scanArgs(values: { root?: string[] | undefined; idle?: string | undefined; "git-gap"?: string | undefined }): ScanArgs | string {
+/** This function reads `--root`, `--repo`, `--idle` and `--git-gap`, or gives the message of an error. */
+function scanArgs(values: { root?: string[] | undefined; repo?: string[] | undefined; idle?: string | undefined; "git-gap"?: string | undefined }): ScanArgs | string {
   const roots = (values.root ?? []).length > 0 ? (values.root ?? []).map(realOrAbsolute) : defaultRoots();
   if (roots.length === 0) return "No root. Give a folder of repositories with --root.";
   const missing = roots.filter((root) => !existsSync(root));
   if (missing.length > 0) return `The root ${missing.join(", ")} does not exist.`;
+  const repos = (values.repo ?? []).map(realOrAbsolute);
+  // h265: a --repo is a main checkout, with a .git folder. A linked worktree has a .git file.
+  const notMain = repos.filter((repo) => !statSync(join(repo, ".git"), { throwIfNoEntry: false })?.isDirectory());
+  if (notMain.length > 0) return `${notMain.join(", ")} is not a main checkout: it has no .git folder.`;
+  const mains = repos.length === 0 ? undefined : repos;
   try {
     const idleMs = values.idle === undefined ? WORKTREE_IDLE_MS : parseTime(values.idle);
     const gitGapMs = values["git-gap"] === undefined ? 0 : parseTime(values["git-gap"]);
-    return { roots, idleMs, gitGapMs };
+    return { roots, repos, mains, idleMs, gitGapMs };
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -366,6 +378,7 @@ function scanArgs(values: { root?: string[] | undefined; idle?: string | undefin
 
 const SCAN_OPTIONS = {
   root: { type: "string", multiple: true },
+  repo: { type: "string", multiple: true },
   idle: { type: "string" },
   "git-gap": { type: "string" },
   json: { type: "boolean" },
@@ -433,7 +446,7 @@ async function listCommand(argv: readonly string[], deps: WorktreeDeps): Promise
   const args = scanArgs(values);
   if (typeof args === "string") return (output.err(`headroom worktree list: ${args}`), 2);
   return guarded("headroom worktree list", "worktree list", values, deps, async (gate) => {
-    const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
+    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
     if (values.json === true) output.out(JSON.stringify({ summary: summarize(scan), ...scan }, null, 2));
     else for (const line of listLines(scan)) output.out(line);
     return 0;
@@ -480,6 +493,7 @@ function batchArgs(values: { max?: string | undefined; "min-free-mem"?: string |
 async function orphansCommand(
   values: GuardValues & {
     root?: string[] | undefined;
+    repo?: string[] | undefined;
     idle?: string | undefined;
     "git-gap"?: string | undefined;
     max?: string | undefined;
@@ -503,7 +517,7 @@ async function orphansCommand(
   const dryRun = values["dry-run"] === true;
   const command = `headroom worktree clean --orphans${dryRun ? " --dry-run" : ""}`;
   return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
-    const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
+    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
     const hooks = hooksFor(args.roots, runner, scan.mains);
     const result = await cleanOrphans(scan, { runner, dryRun, commandLines: await commandLines(), max: limits.max, idleMs, gate, hooks });
     if (!dryRun) {
@@ -536,7 +550,7 @@ async function cleanCommand(argv: readonly string[], deps: WorktreeDeps): Promis
   const command = `headroom worktree clean${dryRun ? " --dry-run" : ""}`;
   return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
     const availableMb = dryRun ? undefined : await memory();
-    const scan = await scanWorktrees({ roots: args.roots, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, gate });
+    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, gate });
     const hooks = hooksFor(args.roots, runner, scan.mains);
     const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate, hooks });
     if (!dryRun) record(scan, result);

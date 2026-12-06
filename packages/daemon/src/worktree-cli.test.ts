@@ -58,6 +58,25 @@ describe("headroom worktree clean --orphans", () => {
     expect(existsSync(join(orphan, "src", "a.ts"))).toBe(true);
   });
 
+  it("walks only the main checkout of --repo, and refuses a --repo with no .git folder (h265)", async () => {
+    const { root, orphan } = make("repo");
+    mkdirSync(join(root, "lib", ".git"), { recursive: true });
+    const all = capture();
+    expect(await run(["list", "--root", root, "--json"], all, [])).toBe(0);
+    const mains = (output: { lines: string[] }): string[] => (JSON.parse(output.lines.join("\n")) as { mains: string[] }).mains;
+    expect(mains(all).sort()).toEqual([join(root, "app"), join(root, "lib")].sort());
+    const one = capture();
+    expect(await run(["list", "--root", root, "--repo", join(root, "lib"), "--json"], one, [])).toBe(0);
+    expect(mains(one)).toEqual([join(root, "lib")]);
+    // The orphan app-old is next to the main checkout app, so a dry run of lib alone has no action.
+    const dry = capture();
+    expect(await run(["clean", "--orphans", "--dry-run", "--root", root, "--repo", join(root, "lib"), "--json"], dry, [])).toBe(0);
+    expect(JSON.parse(dry.lines.join("\n"))).toMatchObject({ actions: [] });
+    const wrong = capture();
+    expect(await run(["list", "--root", root, "--repo", orphan], wrong, [])).toBe(2);
+    expect(wrong.errors.join("\n")).toContain("is not a main checkout");
+  });
+
   it("skips an orphan that a running process names, and refuses a wrong --idle", async () => {
     const { root, orphan } = make("named");
     const output = capture();

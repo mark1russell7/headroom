@@ -497,6 +497,7 @@ headroom worktree remove <path>            # remove one tree after its merge
 
 - The default root is the real folder of `~/git`. `--root <folder>` sets a different root. You can give more than one.
 - For each main checkout directly under a root, `git worktree list --porcelain` gives its worktrees. These can be in any folder.
+- `--repo <main checkout>` reads only the worktrees and orphans of that main checkout, not each main checkout under a root (H265). You can give more than one. With `--max`, one batch then walks the trees of one repository. The roots still decide which trees a cleanup can remove.
 - A tree is idle when its top entries, its git `HEAD` and its git `index` did not change in 24 hours. `--idle` sets a different time. `node_modules` does not count.
 
 A walk of all the worktrees reads many files, and Windows keeps them in its file cache. On 2026-11-08 and two times on 2026-12-01, a walk took the available memory under 1 GB. A run in `headroom run --slot files` did not prevent it, because the walk is in the command itself. Thus `list`, `clean` and `clean --orphans`, also with `--dry-run`, take a guard themselves (H245):
