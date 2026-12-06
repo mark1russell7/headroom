@@ -143,7 +143,7 @@ import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOpti
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
 import { RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
-import { LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
+import { leftText, LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
 import { shellWatch, writeCommandFile } from "./shell-gone.ts";
@@ -514,7 +514,10 @@ interface CommandEnd {
   readonly exit: JobExit;
 }
 
-/** The longest wait for the last output of a job with a log after its exit. A process that the job left can keep the pipes open. */
+/**
+ * The longest wait for the last output of a job with a log after its exit. A process that the job left can keep the pipes
+ * open. After the wait, the pipes close, and the client stops that process (H262).
+ */
 const LOG_DRAIN_MS = 2000;
 
 /**
@@ -553,6 +556,10 @@ function runCommand(
       if (done) return;
       done = true;
       stop?.removeEventListener("abort", halt);
+      // H262: a process that the command left can keep the pipes open. An open pipe keeps this process alive, and the job
+      // object stops its processes only when this process exits. Thus the pipes close at the end of the drain.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       if (sink === null || sink.closed) return resolve(end);
       sink.once("close", () => resolve(end));
       sink.end();
@@ -636,6 +643,10 @@ interface EnforcedEnd extends CommandEnd {
  * EcoQoS, unless --no-eco. The first report comes after 3 seconds.
  *
  * When `stop` aborts, the function stops each process of the job, but not this process (H219). The end of a loan does so.
+ *
+ * After the command exits and its output drains, the function stops each process of the job that is still alive, but not
+ * this process (H262). The end line gives their count. Without this stop, such a process can hold the pipes of this
+ * process. Then this process does not exit, its job object stays open, and the process keeps files of the job open.
  */
 async function runEnforced(
   command: readonly string[],
@@ -729,6 +740,9 @@ async function runEnforced(
   }
   const { code, exit } = end;
   if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null };
+  // H262: a process that the command left, for example a child of a git hook, can hold files of the job. The job object
+  // stops it only at the exit of this process. Thus the client stops each such process after the drain, as the stop of H219 does.
+  const left = stopJobProcesses(job.pids(), process.pid, (pid) => process.kill(pid));
   const peakMb = Math.max(0, job.peakMb() - base);
   const processes = started();
   // H23: the processor time of the job object, also of the processes that ended. The daemon keeps the average as a peak.
@@ -736,7 +750,7 @@ async function runEnforced(
   const ranMs = Math.max(1, Date.now() - startedAt);
   const of = enforcement.leaseMb === null ? "" : ` of its lease of ${mb(enforcement.leaseMb)}`;
   console.error(
-    `headroom: the job used at most ${mb(peakMb)}${of}. It started ${processes} ${processes === 1 ? "process" : "processes"}, and used ${coresText(cpuMs / ranMs)} on average.`,
+    `headroom: the job used at most ${mb(peakMb)}${of}. It started ${processes} ${processes === 1 ? "process" : "processes"}, and used ${coresText(cpuMs / ranMs)} on average.${leftText(left)}`,
   );
   if (budget !== null && processes > budget) {
     console.error(`headroom: the job started more processes than its start budget of ${budget} (--starts). Each start leaks kernel memory.`);

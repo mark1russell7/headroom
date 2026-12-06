@@ -25,6 +25,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { canonicalHash } from "@mark1russell7/rigor-generators";
 import {
+  attribute,
   cleanOrphans,
   cleanWorktrees,
   createSampler,
@@ -37,11 +38,13 @@ import {
   ORPHAN_IDLE_MS,
   pathKey,
   readHooks,
+  readSessions,
   recordedMain,
   removeWorktree,
   samePath,
   scanWorktrees,
   summarize,
+  treeProcesses,
   WORKTREE_BATCH_MAX,
   WORKTREE_IDLE_MS,
   WORKTREE_MIN_FREE_MB,
@@ -54,6 +57,7 @@ import {
   type HookFile,
   type Orphan,
   type OrphanCleanResult,
+  type TreeProcess,
   type WorktreeRunner,
   type WorktreeScan,
   type WorktreeSummary,
@@ -289,6 +293,21 @@ export async function systemCommandLines(): Promise<readonly string[] | null> {
   const rows = await listProcesses();
   // An empty list is a failed read too: this process runs, so a true list has at least one row.
   return rows === null || rows.length === 0 ? null : rows.map((row) => row.command);
+}
+
+/**
+ * This function gives the live processes that use a tree (H262). These are the processes with their program in the tree,
+ * or with a command line that names the tree. The owner of each comes from the owners of the memory. With no process list, it gives `null`.
+ */
+export async function systemTreeProcesses(path: string): Promise<readonly TreeProcess[] | null> {
+  const rows = await listProcesses();
+  if (rows === null || rows.length === 0) return null;
+  const { ownerOf } = attribute(
+    rows.map((row) => ({ pid: row.pid, ppid: row.ppid, name: row.name, privateMb: 0, workingMb: 0 })),
+    readSessions(),
+  );
+  const facts = rows.map((row) => ({ pid: row.pid, ppid: row.ppid, image: row.image ?? null, command: row.command === "" ? null : row.command, owner: ownerOf.get(row.pid) ?? "other" }));
+  return treeProcesses(path, facts, process.pid);
 }
 
 /** This function counts the actions of a kind that are ok. */
@@ -581,7 +600,8 @@ async function mainOf(path: string, runner: WorktreeRunner, record: string): Pro
 }
 
 /** This function gives the output of `headroom worktree remove <path>`, and its exit code: 0 when the tree is gone, else 1. */
-async function removeCommand(argv: readonly string[], runner: WorktreeRunner, output: WorktreeOutput, cwd: string): Promise<number> {
+async function removeCommand(argv: readonly string[], deps: WorktreeDeps): Promise<number> {
+  const { runner, output, cwd } = deps;
   const { values, positionals } = parseArgs({ args: [...argv], options: { root: SCAN_OPTIONS.root }, allowPositionals: true });
   const [given] = positionals;
   if (given === undefined || positionals.length > 1) return (output.err(`Usage: ${WORKTREE_USAGE}`), 2);
@@ -602,7 +622,7 @@ async function removeCommand(argv: readonly string[], runner: WorktreeRunner, ou
   const before = freeSpace(args.roots, runner);
   const mains = [...findMains(args.roots, runner), main];
   const hooks = hooksFor(args.roots, runner, mains);
-  const result = await removeWorktree(path, { roots: args.roots, mains, runner, main, record, hooks });
+  const result = await removeWorktree(path, { roots: args.roots, mains, runner, main, record, hooks, holders: deps.treeProcesses ?? systemTreeProcesses });
   // H257: each outcome of a removal has a line in the worktree log, also with --root outside the default roots. The
   // record of removals in flight (H235) is empty again after a removal by design.
   // H260: each link that the removal unlinked before git ran gets its own line.
@@ -640,6 +660,8 @@ export interface WorktreeDeps {
   readonly outerLease: string | undefined;
   /** This function waits during a memory hold. The tests replace it. */
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
+  /** This function gives the live processes that use a tree (H262). The default is {@link systemTreeProcesses}. */
+  readonly treeProcesses?: ((path: string) => Promise<readonly TreeProcess[] | null>) | undefined;
 }
 
 /** This function gives the parts of this computer. */
@@ -659,11 +681,11 @@ function systemDeps(): WorktreeDeps {
 /** This function gives the output of `headroom worktree list|clean|remove`, and its exit code. */
 export async function worktreeCommand(argv: readonly string[], given: Partial<WorktreeDeps> = {}): Promise<number> {
   const deps: WorktreeDeps = { ...systemDeps(), ...given };
-  const { output, runner, cwd } = deps;
+  const { output } = deps;
   const [action, ...rest] = argv;
   if (action === "list") return listCommand(rest, deps);
   if (action === "clean") return cleanCommand(rest, deps);
-  if (action === "remove") return removeCommand(rest, runner, output, cwd);
+  if (action === "remove") return removeCommand(rest, deps);
   output.err(`Usage: ${WORKTREE_USAGE}`);
   return 2;
 }

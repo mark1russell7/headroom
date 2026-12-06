@@ -1081,6 +1081,11 @@ export interface RemoveOptions extends SafetyContext {
   readonly backup?: boolean | undefined;
   /** The time of the stamp of a backup name, in ms since the epoch. The default is the time of the call. */
   readonly now?: number | undefined;
+  /**
+   * This function gives the live processes that use the tree, or `null` when it cannot read them (H262). When a file of
+   * the tree is held (EPERM or EBUSY), the steps name these processes. Without it, the steps name no process.
+   */
+  readonly holders?: ((path: string) => Promise<readonly TreeProcess[] | null>) | undefined;
 }
 
 /** The git reads that the removals of one run share (h242). */
@@ -1254,6 +1259,13 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   const platform = options.platform ?? process.platform;
   const steps: string[] = [];
   const refuse = (reason: string): RemoveResult => ({ path, ok: false, refused: reason, steps, nodeModules: [] });
+  // H262: a held file names the processes that use the tree, one time for each removal.
+  let holdersNamed = false;
+  const nameHolders = async (): Promise<string[]> => {
+    if (holdersNamed || options.holders === undefined) return [];
+    holdersNamed = true;
+    return treeProcessSteps(await options.holders(path).catch(() => null));
+  };
   const unsafe = refusal(path, options);
   if (unsafe !== null) return refuse(unsafe);
   const listed = await listedEntry(options.main, path, options, options.reads);
@@ -1284,7 +1296,7 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
       steps.push("A dry run: the removal changed nothing.");
       return { path, ok: true, refused: null, steps, nodeModules: [] };
     }
-    const rest = await deleteRest(path, options, steps);
+    const rest = await deleteRest(path, options, steps, nameHolders);
     const gone = rest.after === 0;
     steps.push(gone ? "The rest of the folder was deleted, links first." : "The rest of the folder is still there.");
     if (gone) keep(null);
@@ -1367,6 +1379,8 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   if (removed.code !== 0) steps.push(`git worktree remove failed: ${message || `code ${removed.code}`}`);
   const after = await listedEntry(options.main, path, options);
   if (after === null || after.entry !== undefined) {
+    // H262: git could not delete a file of the tree. A process can hold it.
+    if (/failed to delete/i.test(removed.stderr)) steps.push(...(await nameHolders()));
     steps.push("git still lists the tree, so the removal stops. Nothing else changed.");
     // A tree that git still lists keeps its git folder. The next run examines it again, so the entry goes.
     if (after !== null) keep(null);
@@ -1377,7 +1391,7 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     steps.push(`The rest of the folder stays: ${again}`);
     return { path, ok: false, refused: null, steps, nodeModules: modules.removed, ...withBackup, ...unlinked };
   }
-  const rest = await deleteRest(path, options, steps);
+  const rest = await deleteRest(path, options, steps, nameHolders);
   const gone = rest.after === 0;
   steps.push(gone ? "git did not list the tree any more, so the rest of the folder was deleted, links first." : "The rest of the folder is still there.");
   if (gone) keep(null);
@@ -1514,7 +1528,7 @@ export function countRest(path: string, runner: Pick<WorktreeRunner, "entries">)
  *
  * The steps give the count of the entries that the delete removed, and the cause of a lock. The counts include the folder itself.
  */
-async function deleteRest(path: string, options: RemoveOptions, steps: string[]): Promise<RestCount> {
+async function deleteRest(path: string, options: RemoveOptions, steps: string[], nameHolders: () => Promise<string[]> = async () => []): Promise<RestCount> {
   const runner = options.runner;
   const platform = options.platform ?? process.platform;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
@@ -1542,17 +1556,19 @@ async function deleteRest(path: string, options: RemoveOptions, steps: string[])
     // The `.git` file of the tree goes last (removeLinksFirst), so it is no file of the lock.
     const dotGit = runner.stat(join(path, ".git"))?.kind === "file" ? 1 : 0;
     const cause: LockCause = !lock ? "none" : count.files - dotGit === 0 ? "folders" : "files";
-    const stop = (): RestCount => {
+    const stop = async (): Promise<RestCount> => {
       steps.push(...deleteFailureSteps(path, error ?? new Error("the folder is still there after the delete"), platform, cause));
+      // H262: a held file (EPERM or EBUSY) names the processes that use the tree.
+      if (code === "EPERM" || code === "EBUSY") steps.push(...(await nameHolders()));
       steps.push(`The delete removed ${start - now} of ${start} entries in ${tries} ${tries === 1 ? "try" : "tries"}. ${now} ${now === 1 ? "entry is" : "entries are"} left.`);
       return { before: start, after: now };
     };
-    if (!lock) return stop();
+    if (!lock) return await stop();
     // On Windows, a working folder in the tree keeps its folder and each folder above it. No wait ends that lock.
-    if (platform === "win32" && cause === "folders" && code !== "ENOTEMPTY") return stop();
+    if (platform === "win32" && cause === "folders" && code !== "ENOTEMPTY") return await stop();
     misses = now < left ? 0 : misses + 1;
     left = now;
-    if (misses > DELETE_RETRY_MS.length) return stop();
+    if (misses > DELETE_RETRY_MS.length) return await stop();
     const wait = DELETE_RETRY_MS[Math.max(0, misses - 1)] as number;
     steps.push(`The delete stopped with ${code}, and ${now} ${now === 1 ? "entry is" : "entries are"} left. It tries again in ${wait / 1000} s.`);
     await sleep(wait);
@@ -1871,6 +1887,65 @@ export function namedByProcess(path: string, commandLines: readonly string[], pl
       if (next === undefined || !/[\p{L}\p{N}._~+-]/u.test(next)) return true;
     }
     return false;
+  });
+}
+
+/** The facts of one live process for {@link treeProcesses} (H262). */
+export interface TreeProcessFacts {
+  readonly pid: number;
+  readonly ppid: number;
+  /** The full path of the program of the process, or `null` when it is not known. */
+  readonly image: string | null;
+  /** The command line of the process, or `null`. Only the compare uses it. No output shows it. */
+  readonly command: string | null;
+  /** The owner of the process, for example `session:shop`, `editor` or `other`. */
+  readonly owner: string;
+}
+
+/** A live process that uses a tree (H262): its program is in the tree, or its command line names the tree. */
+export interface TreeProcess {
+  readonly pid: number;
+  /** The full path of the program of the process, or `null` when it is not known. */
+  readonly image: string | null;
+  readonly owner: string;
+  /** True: the program of the process is in the tree. False: only the command line of the process names the tree. */
+  readonly imageInTree: boolean;
+}
+
+/**
+ * This function gives the live processes that use a tree (H262). These are the processes with their program in the tree,
+ * or with a command line that names the tree. It skips `self` and each ancestor of `self`. The command line of the removal names
+ * the tree, and so do the command lines of the shells above it.
+ */
+export function treeProcesses(path: string, processes: readonly TreeProcessFacts[], self: number, platform: NodeJS.Platform = process.platform): TreeProcess[] {
+  const byPid = new Map(processes.map((each) => [each.pid, each]));
+  const skip = new Set<number>();
+  for (let at: TreeProcessFacts | undefined = byPid.get(self) ?? { pid: self, ppid: 0, image: null, command: null, owner: "" }; at !== undefined && !skip.has(at.pid); at = byPid.get(at.ppid)) {
+    skip.add(at.pid);
+  }
+  const found: TreeProcess[] = [];
+  for (const each of processes) {
+    if (skip.has(each.pid)) continue;
+    const imageInTree = each.image !== null && isInside(path, each.image, platform);
+    if (imageInTree || (each.command !== null && namedByProcess(path, [each.command], platform))) {
+      found.push({ pid: each.pid, image: each.image, owner: each.owner, imageInTree });
+    }
+  }
+  return found.sort((a, b) => a.pid - b.pid);
+}
+
+/**
+ * This function gives the steps that name the processes that use a tree (H262), with the pid, the owner and the program
+ * of each. They do not show a command line at any time. `null` is a process list that headroom could not read.
+ */
+export function treeProcessSteps(found: readonly TreeProcess[] | null): string[] {
+  if (found === null) return ["headroom could not read the list of the processes, so it cannot name the process that holds the tree."];
+  if (found.length === 0) return ["No live process has its program or its command line in the tree. A process with its working folder in the tree can hold it."];
+  return found.map((each) => {
+    const program = each.image ?? "a program that headroom cannot read";
+    return each.imageInTree
+      ? `Process ${each.pid} (owner ${each.owner}) uses the tree: its program ${program} is in the tree.`
+      : `Process ${each.pid} (owner ${each.owner}) uses the tree: its command line names the tree. Its program is ${program}.`;
   });
 }
 
