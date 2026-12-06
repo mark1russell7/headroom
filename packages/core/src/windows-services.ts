@@ -1,9 +1,9 @@
 /**
  * The Windows services and their processes, from the Service Control Manager, through the FFI of koffi (H266).
  *
- * A user with no admin rights cannot open the process of a service that runs as `LocalSystem`, so it cannot read its
- * program or its account from the process. The Service Control Manager gives the two facts to each user: the process ID of
- * each running service, and the program and the account of its configuration. Only an administrator can change them.
+ * A user with no admin rights cannot open the process of a `LocalSystem` service. Thus the user cannot read the program
+ * or the account of the service from its process. The Service Control Manager gives these facts to each user: the process
+ * ID of each running service, and the program and the account of its configuration. Only an administrator can change them.
  *
  * Only `createSampler()` on Windows imports this file.
  */
