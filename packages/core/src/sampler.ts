@@ -21,6 +21,7 @@ import type {
   SystemMemory,
   TcpEndpoints,
   TcpTable,
+  WindowsService,
 } from "./types.ts";
 
 /** A sampler of one platform. */
@@ -70,6 +71,8 @@ export interface Sampler {
   processTree?(): ProcessLink[];
   /** This function gives the start of a live process, or `undefined` when the process ended or is protected (H46). */
   processStart?(pid: number): number | undefined;
+  /** This function gives the Windows services that run in a process (H266). Only Windows has it. */
+  servicesOfProcess?(pid: number): WindowsService[];
   /**
    * This function gives the start of the computer, in milliseconds since the epoch. The engine compares no pool tags
    * and no kernel pools across a start, because a start empties the pools.

@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { attribute, childrenOf, fileTimeMs, isParent, jobTreeMb, kernelOwners, liveSessions, readSessions, titleOf, treeMb, unattributedMb, unattributedRow } from "./owners.ts";
+import { attribute, childrenOf, fileTimeMs, isParent, jobTreeMb, kernelOwners, liveSessions, programOfCommand, readSessions, titleOf, treeMb, unattributedMb, unattributedRow } from "./owners.ts";
 import type { ProcessInfo } from "./types.ts";
 
 const p = (pid: number, ppid: number, name: string, privateMb: number): ProcessInfo => ({ pid, ppid, name, privateMb, workingMb: privateMb / 2 });
@@ -346,5 +346,17 @@ describe("readSessions", () => {
     expect(sessions[0]?.startedAt).toBe(fileTimeMs(134373587570538346n));
     expect(sessions[0]?.startedAt).toBe(1_792_885_157_054);
     expect(sessions[1]?.startedAt).toBeUndefined();
+  });
+});
+
+describe("programOfCommand (H266)", () => {
+  it("gives the quoted program, or the text up to .exe, of the command line of a service", () => {
+    expect(programOfCommand('"C:\Program Files\Tailscale\tailscaled.exe"')).toBe("C:\Program Files\Tailscale\tailscaled.exe");
+    expect(programOfCommand('  "C:\Program Files\A B\b.exe" --flag "x y"')).toBe("C:\Program Files\A B\b.exe");
+    expect(programOfCommand("C:\Windows\system32\svchost.exe -k rpcss -p")).toBe("C:\Windows\system32\svchost.exe");
+    expect(programOfCommand("C:\Program Files\NoQuote\svc.EXE /run")).toBe("C:\Program Files\NoQuote\svc.EXE");
+    expect(programOfCommand("driver.sys arg")).toBe("driver.sys");
+    expect(programOfCommand('"unclosed')).toBeNull();
+    expect(programOfCommand("   ")).toBeNull();
   });
 });

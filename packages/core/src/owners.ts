@@ -125,6 +125,21 @@ export function programName(name: string): string {
 }
 
 /**
+ * This function gives the program of the command line of a service: the quoted path, or the text up to `.exe`. It gives
+ * `null` for an empty command line.
+ */
+export function programOfCommand(command: string): string | null {
+  const text = command.trim();
+  if (text === "") return null;
+  if (text.startsWith('"')) {
+    const end = text.indexOf('"', 1);
+    return end > 1 ? text.slice(1, end) : null;
+  }
+  const exe = text.toLowerCase().indexOf(".exe");
+  return exe >= 0 ? text.slice(0, exe + 4) : (text.split(/\s/)[0] ?? null);
+}
+
+/**
  * This function tells if a process can be the parent of another process. The parent must start at or before the child.
  * A parent that started later is a new process with the ID of the real parent, which ended (H29).
  *
