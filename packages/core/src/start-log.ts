@@ -40,6 +40,7 @@ import {
   type HistogramBucket,
 } from "@mark1russell7/rigor-statistics";
 import { migrate, openDatabase, transaction, type Migration } from "@mark1russell7/sqlite";
+import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { redactCommand } from "./redact.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
 import { commandProgram, PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
@@ -452,7 +453,7 @@ export class StartLogWriter {
     this.#monotonic = options.monotonic ?? (() => performance.now());
     this.#keepMs = options.keepMs ?? START_LOG_KEEP_MS;
     this.#periodSince = this.#now();
-    this.#db = openDatabase(path, { synchronous: "FULL", busyTimeoutMs: 1000, makeFolder: true });
+    this.#db = openDatabase(path, { synchronous: "FULL", busyTimeoutMs: 1000, makeFolder: true, trace: sqliteTrace() });
     // A step of the migration or a statement can fail. Then the writer closes the file, so the file is not held open.
     try {
       migrate(this.#db, MIGRATIONS);

@@ -9,6 +9,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
+import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
 import { isActive, type Lease, type LeaseState, type Loan } from "./broker.ts";
 import type { CounterRow, ProcessReads } from "./counters.ts";
@@ -610,7 +611,7 @@ export class Store {
   #slowestSyncMs = 0;
 
   constructor(path: string) {
-    this.#db = openDatabase(path, { synchronous: "NORMAL", busyTimeoutMs: 5000, makeFolder: true });
+    this.#db = openDatabase(path, { synchronous: "NORMAL", busyTimeoutMs: 5000, makeFolder: true, trace: sqliteTrace() });
     // A step of the migration can fail. Then the store closes the file, so the file is not held open.
     try {
       migrate(this.#db, MIGRATIONS, { name: "headroom" });
