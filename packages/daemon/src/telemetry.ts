@@ -10,6 +10,7 @@
  * - The host starts the context before its listeners, and its last stop phase, `flush the output`, stops it.
  * - Each procedure call is a span of the host (`tracingInterceptor` of `@procedures/client`, in `daemonPolicy`).
  * - Each call of the hook is a span (`inRequestSpan`), in the trace of the `traceparent` header of its caller.
+ * - In a span of the host, a lease decision, a job start and a write of a lease row are child spans (`spans.ts`).
  * - Each line of the log of the daemon in a span gets the trace id and the span id of that span (`withTraceIds`).
  * - A test gives a span processor with the exporter of its capture.
  */
@@ -19,9 +20,10 @@ import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace } from "@o
 import { incomingContext } from "@mark1russell7/otel-ts/context";
 import { startNodeContext, type NodeContext, type NodeContextOptions } from "@mark1russell7/otel-ts/node/context";
 import { loadOtelEnv, meterProviderFromEnv, spanProcessorsFromEnv, withRuntimeMetrics, type StoppableTelemetry } from "@mark1russell7/otel-ts/node/env";
+import { SERVICE_NAME } from "./spans.ts";
 
 /** The name of the service in the resource of each span, and the name of the tracer of the daemon. */
-export const SERVICE_NAME = "headroom";
+export { SERVICE_NAME };
 
 /** This function gives the version of the daemon package, from its `package.json`. */
 export function daemonVersion(): string {

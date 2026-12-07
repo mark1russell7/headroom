@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { uptime as systemUptime } from "node:os";
-import { createSampler, DockerReader, Engine, ServiceMonitor, Store, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
+import { createSampler, DockerReader, Engine, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -24,6 +24,7 @@ import { readSummary } from "./disk-report.ts";
 import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath } from "./paths.ts";
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
+import { TracedStore } from "./spans.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
 import { IdleRestart } from "./restart.ts";
@@ -118,7 +119,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const earlyAfterBoot = systemUptime();
   if (early instanceof Error) log(`The early listener did not bind ${host}:${port}: ${early.message}. The port answers when the daemon runs.`);
 
-  const store = new Store(databasePath());
+  // In a span of the host, each write of a lease row is a child span.
+  const store = new TracedStore(databasePath());
   const gateway = new McpGateway({ specs: () => store.mcpServers(), log });
   // H27: Docker, the URLs of the setting health, the MCP servers of the gateway and the hook (H194), every 30 seconds.
   // H194: the check of the hook compares the port of the hook of each install of the plugin with the port of this daemon.

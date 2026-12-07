@@ -124,7 +124,7 @@ import {
 } from "@headroom/core";
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
-import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, waitForGrant, type Connection } from "./client.ts";
+import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, jobTraceEnv, waitForGrant, type Connection } from "./client.ts";
 import { DEFAULT_PORT, fileLog, serve } from "./daemon.ts";
 import { stableCli } from "./deploy.ts";
 import { DEPLOY_USAGE, deployCommand } from "./deploy-cli.ts";
@@ -1177,7 +1177,8 @@ async function run(argv: string[]): Promise<number> {
   });
   try {
     // H62: a compose file can give its containers the label `headroom.lease` from this variable.
-    result = await runEnforced(positionals, enforcement, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id }, sink, report, loanStop.signal);
+    // The job gets the span of its job start as TRACEPARENT, so its work joins the trace of its lease.
+    result = await runEnforced(positionals, enforcement, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, ...jobTraceEnv(lease) }, sink, report, loanStop.signal);
   } finally {
     unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);

@@ -3,6 +3,9 @@
  */
 
 import { PEAK_FLOOR_CODE, processIsAlive, type Lease } from "@headroom/core";
+import { callTrace } from "@mark1russell7/otel-ts/call-trace";
+import { defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, trace } from "@opentelemetry/api";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { Client, HttpTransport } from "@procedures/client";
 import { readDiscovery, type Discovery } from "./paths.ts";
 import { SHELL_WATCH_MS } from "./shell-gone.ts";
@@ -14,8 +17,54 @@ export interface Connection {
   call<T>(path: readonly string[], input: unknown): Promise<T>;
 }
 
-/** This function connects to the daemon that a discovery file names. */
-export function connectTo(discovery: Discovery): Connection {
+/**
+ * A lease in an answer of the daemon. A granted lease of `resources.lease` or `resources.wait` has the `traceparent` of the
+ * span of its job start. A daemon of an older version, or a daemon with no context of OpenTelemetry, gives none.
+ */
+export interface AdmittedLease extends Lease {
+  readonly traceparent?: string | undefined;
+}
+
+/** The propagator of the W3C trace context. It reads a `traceparent` with no propagator of the process. */
+const W3C = new W3CTraceContextPropagator();
+
+/** This function gives a valid W3C `traceparent` in the form of version `00`, or `undefined`. */
+function validTraceparent(value: unknown): string | undefined {
+  if (typeof value !== "string" || value === "") return undefined;
+  const from = W3C.extract(ROOT_CONTEXT, { traceparent: value }, defaultTextMapGetter);
+  const span = trace.getSpanContext(from);
+  return span !== undefined && isSpanContextValid(span) ? callTrace({ from }).traceparent : undefined;
+}
+
+/** The root of the trace of the calls of this process, when the environment gives no trace. */
+let processRoot: string | undefined;
+
+/**
+ * This function gives the `traceparent` of each call of this process to the daemon. A session or a job sets the variable
+ * `TRACEPARENT`, and each call then joins its trace. Without a valid variable, the calls of this process share one new
+ * root. The function starts no process, and it sends no baggage.
+ */
+export function callerTraceparent(env: NodeJS.ProcessEnv = process.env): string {
+  const given = validTraceparent(env["TRACEPARENT"]);
+  if (given !== undefined) return given;
+  processRoot ??= callTrace({ from: ROOT_CONTEXT }).traceparent;
+  return processRoot;
+}
+
+/**
+ * This function gives the variable `TRACEPARENT` of the job of a granted lease: the span of its job start in the daemon.
+ * Thus the work of the job joins the trace of the lease that admitted it. A lease with no valid `traceparent` gives none.
+ */
+export function jobTraceEnv(lease: AdmittedLease): Record<string, string> {
+  const traceparent = validTraceparent(lease.traceparent);
+  return traceparent === undefined ? {} : { TRACEPARENT: traceparent };
+}
+
+/**
+ * This function connects to the daemon that a discovery file names. Each call sends the `traceparent` of
+ * `callerTraceparent(env)`. With an active span of OpenTelemetry in this process, the client sends that span instead.
+ */
+export function connectTo(discovery: Discovery, env: NodeJS.ProcessEnv = process.env): Connection {
   const transport = new HttpTransport({ baseUrl: discovery.endpoint, defaultHeaders: { Authorization: `Bearer ${discovery.token}` } });
   const client = new Client({ transport });
   return {
@@ -23,7 +72,7 @@ export function connectTo(discovery: Discovery): Connection {
     async call<T>(path: readonly string[], input: unknown): Promise<T> {
       const method = { service: path.slice(0, -1).join("."), operation: path[path.length - 1] ?? "" };
       let last: { value: unknown } | undefined;
-      for await (const item of client.stream(method, input)) last = { value: item };
+      for await (const item of client.stream(method, input, { metadata: { traceparent: callerTraceparent(env) } })) last = { value: item };
       if (!last) throw new Error(`headroom gave no answer to ${path.join(".")}`);
       return last.value as T;
     },
