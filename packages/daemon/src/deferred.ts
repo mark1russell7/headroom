@@ -11,6 +11,8 @@
 import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, openSync } from "node:fs";
 import type { Lease } from "@headroom/core";
+import { context, type Context } from "@opentelemetry/api";
+import { jobStartTrace } from "./spans.ts";
 
 /** The title of a client that the daemon starts. */
 export const CLIENT_TITLE = "headroom-client";
@@ -47,7 +49,19 @@ export interface DeferredOptions {
 interface Entry {
   readonly start: DeferredStart;
   readonly deadline: number;
+  /** The context of the request of the job. The job start at the grant is a child span of its span. */
+  readonly parent: Context;
   said: string;
+}
+
+/**
+ * This function gives the environment of a client with the variable `TRACEPARENT`. On Windows, the names have no case, so
+ * each other spelling of the name goes first.
+ */
+export function withTraceparent(env: Readonly<Record<string, string>>, traceparent: string | undefined): Readonly<Record<string, string>> {
+  if (traceparent === undefined) return env;
+  const kept = Object.entries(env).filter(([name]) => name.toUpperCase() !== "TRACEPARENT");
+  return { ...Object.fromEntries(kept), TRACEPARENT: traceparent };
 }
 
 /** This function adds one line to a log. A log that cannot be written does not stop the queue. */
@@ -81,7 +95,7 @@ export class DeferredStarts {
 
   /** This function adds a job of a lease. Then it examines the queue, because the lease can have its grant already. */
   add(id: string, start: DeferredStart): void {
-    this.#entries.set(id, { start, deadline: this.#now() + start.waitMs, said: "" });
+    this.#entries.set(id, { start, deadline: this.#now() + start.waitMs, parent: context.active(), said: "" });
     this.tick();
   }
 
@@ -112,7 +126,9 @@ export class DeferredStarts {
     if (lease.state === "granted") {
       this.#entries.delete(id);
       this.#leases.renew(id);
-      this.#launch(id, entry.start, (reason) => {
+      // The client and its job join the trace of the request through the span of the job start.
+      const start = { ...entry.start, env: withTraceparent(entry.start.env, jobStartTrace(lease, entry.parent)) };
+      this.#launch(id, start, (reason) => {
         this.#write(log, `headroom: the client of the job did not start: ${reason}`);
         this.#leases.release(id, `the client did not start: ${reason}`);
       });

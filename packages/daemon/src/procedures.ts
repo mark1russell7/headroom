@@ -3,11 +3,13 @@
  */
 
 import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
 import { longPathRefusal, nativeLongPath, refusalRow, type NativeImages } from "./native-paths.ts";
 import type { IdleRestart, IdleRestartState, PendingRestart } from "./restart.ts";
+import { inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
 
@@ -424,6 +426,19 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     if (!lease) throw new Error(`No lease has the id ${id}`);
     return lease;
   };
+  // In a span of the host, the decision of the engine is a child span with the state of the lease.
+  const decide = (request: () => Lease): Lease =>
+    inChildSpan(LEASE_DECISION_SPAN, {}, (span) => {
+      const decided = request();
+      span?.setAttributes(leaseAttributes(decided));
+      return decided;
+    });
+  // The client of a granted lease starts its job. The answer gives it the span of the job start (`TRACEPARENT` of the job).
+  const admitted = (lease: Lease): AdmittedLease => {
+    if (lease.state !== "granted") return lease;
+    const traceparent = jobStartTrace(lease);
+    return traceparent === undefined ? lease : { ...lease, traceparent };
+  };
 
   const status = createProcedure()
     .path(["resources", "status"])
@@ -451,27 +466,32 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false },
     })
-    .handler(async (input: LeaseInput): Promise<Lease> =>
-      engine.request({
-        holder: input.holder,
-        job: input.job,
-        amounts: input.amounts,
-        priority: input.priority,
-        pid: input.pid,
-        ttlMs: input.ttlMs,
-        log: input.log,
-        spawnHeavy: input.spawnHeavy,
-        when: input.when,
-        timing: input.timing,
-        batteryOk: input.batteryOk,
-        duringDrain: input.duringDrain,
-        ignorePresence: input.ignorePresence,
-        cpuCap: input.cpuCap,
-        key: input.key,
-        folder: input.folder,
-        belowPeak: input.belowPeak,
-        loanMs: input.loanMs,
-        startBudget: input.startBudget,
+    .handler(async (input: LeaseInput): Promise<AdmittedLease> =>
+      inChildSpan(LEASE_DECISION_SPAN, {}, (span) => {
+        const decided = engine.request({
+          holder: input.holder,
+          job: input.job,
+          amounts: input.amounts,
+          priority: input.priority,
+          pid: input.pid,
+          ttlMs: input.ttlMs,
+          log: input.log,
+          spawnHeavy: input.spawnHeavy,
+          when: input.when,
+          timing: input.timing,
+          batteryOk: input.batteryOk,
+          duringDrain: input.duringDrain,
+          ignorePresence: input.ignorePresence,
+          cpuCap: input.cpuCap,
+          key: input.key,
+          folder: input.folder,
+          belowPeak: input.belowPeak,
+          loanMs: input.loanMs,
+          startBudget: input.startBudget,
+        });
+        span?.setAttributes(leaseAttributes(decided));
+        // The job start is a child of the decision, because the decision admitted the job.
+        return admitted(decided);
       }),
     )
     .build() as AnyProcedure;
@@ -517,9 +537,12 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (input: DeferInput): Promise<Lease> => {
       if (deferred === null) throw new Error("This host has no queue of detached jobs");
       const { start, ...request } = input;
-      const lease = engine.request(request);
-      deferred.add(lease.id, { ...start, log: input.log });
-      return engine.get(lease.id) ?? lease;
+      // The queue keeps the context of the decision. The daemon starts the client at the grant, in a job start span below it.
+      return decide(() => {
+        const lease = engine.request(request);
+        deferred.add(lease.id, { ...start, log: input.log });
+        return engine.get(lease.id) ?? lease;
+      });
     })
     .build() as AnyProcedure;
 
@@ -546,8 +569,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
     })
-    .handler(async (input: WaitInput, ctx?: ProcedureContext): Promise<Lease> =>
-      engine.waitFor(input.id, { signal: ctx?.signal, timeoutMs: input.timeoutMs }),
+    .handler(async (input: WaitInput, ctx?: ProcedureContext): Promise<AdmittedLease> =>
+      admitted(await engine.waitFor(input.id, { signal: ctx?.signal, timeoutMs: input.timeoutMs })),
     )
     .build() as AnyProcedure;
 
