@@ -219,11 +219,14 @@ importers:
         specifier: ^0.2.9
         version: 0.2.19
       '@mark1russell7/sqlite':
-        specifier: ^0.8.0
-        version: 0.8.0
+        specifier: ^0.8.1
+        version: 0.8.1(@opentelemetry/api@1.10.0)
       '@mark1russell7/text':
         specifier: ^0.0.37
         version: 0.0.37
+      '@opentelemetry/api':
+        specifier: ^1.10.0
+        version: 1.10.0
       '@procedures/git':
         specifier: ^0.70.7
         version: 0.70.7(@mark1russell7/otel-ts@0.12.6(@opentelemetry/context-async-hooks@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-metrics-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(express@5.3.0)
@@ -978,9 +981,14 @@ packages:
       react:
         optional: true
 
-  '@mark1russell7/sqlite@0.8.0':
-    resolution: {integrity: sha512-eHJFsiUpHqSaPHD98kiip4TwihECpoih5nhHPGc9HiuB1HJz7VQ17UC+IdzVj2C1RHT6ewRG7FHAJAPpv0zzGQ==}
+  '@mark1russell7/sqlite@0.8.1':
+    resolution: {integrity: sha512-hEAIwzhLMehBnxGoCUV17sDGc75aBmP4E3ciY7jAFQr4CpKkddqnl/IfgFug83kcbpvUDMt3v8eHFrfnTPYjiw==}
     engines: {node: '>=22.13'}
+    peerDependencies:
+      '@opentelemetry/api': ^1.9.0
+    peerDependenciesMeta:
+      '@opentelemetry/api':
+        optional: true
 
   '@mark1russell7/ste-lint@0.12.0':
     resolution: {integrity: sha512-zeD3SmwOtjOyM3BEfL2h1ltyU4BkYcZ4YoFgciHf/CgChaoCO74uUIjho3YKBC4agWrqiuQwrv91AvL3LeKu3g==}
@@ -2471,7 +2479,9 @@ snapshots:
       '@mark1russell7/rigor-statistics': 0.2.19
       '@mark1russell7/text': 0.0.37
 
-  '@mark1russell7/sqlite@0.8.0': {}
+  '@mark1russell7/sqlite@0.8.1(@opentelemetry/api@1.10.0)':
+    optionalDependencies:
+      '@opentelemetry/api': 1.10.0
 
   '@mark1russell7/ste-lint@0.12.0':
     dependencies:
