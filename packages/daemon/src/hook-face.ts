@@ -21,7 +21,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { hostNameOf, isLoopbackHost } from "@procedures/client";
 import type { HostFaceFactory } from "@procedures/peer";
+import { SpanStatusCode } from "@opentelemetry/api";
 import { denied, hookOutput, type Status } from "./hook-rating.ts";
+import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync } from "./spans.ts";
 import { inRequestSpan } from "./telemetry.ts";
 
 /** The path of the route of the hook. */
@@ -95,24 +97,36 @@ export function hookAnswer(body: string, status: () => Status | null): { readonl
 /**
  * This function gives the verdict for the body of one request. The gates come before the rating of memory: first the
  * gate of long native paths (H203), then the gate of links between checkouts (H223). A failure of a gate lets the command go on.
+ * The rating and each gate are child spans of the active span, so the trace of a hook shows where its time goes.
  */
 export async function hookVerdict(
   body: string,
   options: Pick<HookFaceOptions, "status" | "native" | "links">,
 ): Promise<{ readonly code: number; readonly json: string }> {
-  const rated = hookAnswer(body, options.status);
-  const gates = [options.native, options.links].filter((gate) => gate !== undefined);
+  const rated = inChildSpan(HOOK_RATING_SPAN, {}, () => hookAnswer(body, options.status));
+  type Gate = NonNullable<HookFaceOptions["native"]>;
+  const gates: (readonly [string, Gate])[] = [];
+  if (options.native !== undefined) gates.push(["native-paths", options.native]);
+  if (options.links !== undefined) gates.push(["links", options.links]);
   if (rated.code !== 200 || gates.length === 0) return rated;
   const event = JSON.parse(body === "" ? "{}" : body) as { tool_input?: { command?: unknown }; cwd?: unknown; session_id?: unknown } | null;
   const command = event?.tool_input?.command;
   if (typeof command !== "string" || command.trim() === "") return rated;
   const cwd = typeof event?.cwd === "string" && event.cwd !== "" ? event.cwd : null;
   const sessionId = typeof event?.session_id === "string" && event.session_id !== "" ? event.session_id : null;
-  for (const gate of gates) {
-    // A gate that throws, also before its promise, lets the command go on.
-    const refusal = await Promise.resolve()
-      .then(() => gate(command, cwd, sessionId))
-      .catch(() => null);
+  for (const [name, gate] of gates) {
+    // A gate that throws, also before its promise, lets the command go on. Its span then has the status error.
+    const refusal = await inChildSpanAsync(HOOK_GATE_SPAN, { "headroom.hook.gate": name }, async (span) => {
+      try {
+        const found = await Promise.resolve().then(() => gate(command, cwd, sessionId));
+        span?.setAttribute("headroom.hook.refused", found !== null);
+        return found;
+      } catch (error) {
+        span?.recordException(error instanceof Error ? error : String(error));
+        span?.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
+        return null;
+      }
+    });
     if (refusal !== null) return { code: 200, json: JSON.stringify(denied(refusal)) };
   }
   return rated;

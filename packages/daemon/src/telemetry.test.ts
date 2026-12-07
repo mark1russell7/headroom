@@ -12,6 +12,7 @@ import { connectTo } from "./client.ts";
 import { DEFAULT_PORT, daemonPolicy, daemonRegistry, withFaces } from "./daemon.ts";
 import { HOOK_CLIENT, HOOK_HEADER, HOOK_PATH, hookFace } from "./hook-face.ts";
 import { diskProcedures } from "./procedures.ts";
+import { HOOK_GATE_SPAN } from "./spans.ts";
 import { daemonVersion, exportProcessors, SERVICE_NAME, startTelemetry, traceWords, withTraceIds } from "./telemetry.ts";
 
 /** The trace of the caller, in the `traceparent` header of a call of the hook. */
@@ -86,7 +87,10 @@ describe("the traces of the daemon", () => {
     expect(hook!.resource.attributes).toMatchObject({ "service.name": SERVICE_NAME, "service.version": "0.0.0-test" });
     expect(hook!.spanContext().traceId).toBe(TRACE_ID);
     expect(hook!.parentSpanContext?.spanId).toBe(CALLER_SPAN_ID);
-    expect(lines).toEqual([`The hook refused the command ls. trace_id=${TRACE_ID} span_id=${hook!.spanContext().spanId}`]);
+    // The line of the refusal has the ids of the span of the gate that refused, a child of the span of the request.
+    const gate = spans.find((span) => span.name === HOOK_GATE_SPAN);
+    expect(gate?.parentSpanContext?.spanId).toBe(hook!.spanContext().spanId);
+    expect(lines).toEqual([`The hook refused the command ls. trace_id=${TRACE_ID} span_id=${gate!.spanContext().spanId}`]);
   });
 
   it("makes a span of the host for each procedure call, in the trace of the caller", async () => {
