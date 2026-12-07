@@ -12,8 +12,9 @@ import { callerTraceparent, connectTo, jobTraceEnv, type AdmittedLease } from ".
 import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./daemon.ts";
 import { DeferredStarts, withTraceparent, type DeferredStart } from "./deferred.ts";
 import { resourceProcedures } from "./procedures.ts";
-import { JOB_START_SPAN, LEASE_DECISION_SPAN, TracedStore } from "./spans.ts";
-import { startTelemetry } from "./telemetry.ts";
+import { HOOK_PATH, hookVerdict } from "./hook-face.ts";
+import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, JOB_START_SPAN, LEASE_DECISION_SPAN, TracedStore } from "./spans.ts";
+import { inRequestSpan, startTelemetry } from "./telemetry.ts";
 
 const TOKEN = "trace-propagation-test-token";
 const TRACEPARENT_FORM = /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/;
@@ -180,5 +181,49 @@ describe("the job start of a detached job", () => {
 
   it("keeps the environment when no span gives a TRACEPARENT", () => {
     expect(withTraceparent(START.env, undefined)).toBe(START.env);
+  });
+});
+
+describe("the trace of the hook route", () => {
+  const body = JSON.stringify({ session_id: "s1", cwd: "/w", tool_name: "Bash", tool_input: { command: "pnpm install" } });
+
+  it("gives the rating and each gate a child span of the span of the request", async () => {
+    const capture = capturedContext();
+    const verdict = await inRequestSpan(`POST ${HOOK_PATH}`, {}, () =>
+      hookVerdict(body, { status: () => null, native: async () => null, links: async () => "the install breaks a link" }),
+    );
+    expect(verdict.json).toContain("deny");
+
+    const spans = await capture.spans();
+    const request = spans.find((span) => span.name === `POST ${HOOK_PATH}`);
+    const children = spans.filter((span) => span.parentSpanContext?.spanId === request?.spanContext().spanId);
+    expect(children.map((span) => span.name)).toEqual([HOOK_RATING_SPAN, HOOK_GATE_SPAN, HOOK_GATE_SPAN]);
+    expect(children.slice(1).map((span) => span.attributes)).toEqual([
+      { "headroom.hook.gate": "native-paths", "headroom.hook.refused": false },
+      { "headroom.hook.gate": "links", "headroom.hook.refused": true },
+    ]);
+    expect(new Set(spans.map((span) => span.spanContext().traceId)).size).toBe(1);
+  });
+
+  it("marks a gate that throws as an error and lets the command go on", async () => {
+    const capture = capturedContext();
+    const verdict = await inRequestSpan(`POST ${HOOK_PATH}`, {}, () =>
+      hookVerdict(body, {
+        status: () => null,
+        native: () => {
+          throw new Error("no disk");
+        },
+      }),
+    );
+    expect(verdict.json).not.toContain("deny");
+    const gate = (await capture.spans()).find((span) => span.name === HOOK_GATE_SPAN);
+    expect(gate?.status.message).toBe("no disk");
+    expect(gate?.attributes).toEqual({ "headroom.hook.gate": "native-paths" });
+  });
+
+  it("starts no span with no active span", async () => {
+    const capture = capturedContext();
+    await hookVerdict(body, { status: () => null, native: async () => null });
+    expect(await capture.spans()).toEqual([]);
   });
 });

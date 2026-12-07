@@ -16,6 +16,12 @@ export const LEASE_DECISION_SPAN = "lease decision";
 /** The name of the span of a job start: the daemon admits the job of a granted lease. */
 export const JOB_START_SPAN = "job start";
 
+/** The name of the span of the rating of memory on the hook route: the free memory and the leases give the verdict. */
+export const HOOK_RATING_SPAN = "hook rating";
+
+/** The name of the span of one gate on the hook route. Its attribute `headroom.hook.gate` names the gate. */
+export const HOOK_GATE_SPAN = "hook gate";
+
 /** This function tells if `from` has a valid span. */
 function hasSpan(from: Context): boolean {
   const span = trace.getSpanContext(from);
@@ -36,6 +42,25 @@ export function inChildSpan<T>(name: string, attributes: Attributes, work: (span
   return trace.getTracer(SERVICE_NAME).startActiveSpan(name, { kind: SpanKind.INTERNAL, attributes }, (span) => {
     try {
       return work(span);
+    } catch (error) {
+      span.recordException(error instanceof Error ? error : String(error));
+      span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
+      throw error;
+    } finally {
+      span.end();
+    }
+  });
+}
+
+/**
+ * This function runs the asynchronous `work` in a child span of the active span, and gives its value. With no active span,
+ * it runs `work` with no span. The span ends when the promise of `work` settles. A rejection gives the span the status `error`.
+ */
+export async function inChildSpanAsync<T>(name: string, attributes: Attributes, work: (span: Span | undefined) => Promise<T>): Promise<T> {
+  if (!hasSpan(context.active())) return work(undefined);
+  return trace.getTracer(SERVICE_NAME).startActiveSpan(name, { kind: SpanKind.INTERNAL, attributes }, async (span) => {
+    try {
+      return await work(span);
     } catch (error) {
       span.recordException(error instanceof Error ? error : String(error));
       span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
