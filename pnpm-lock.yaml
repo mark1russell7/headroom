@@ -187,10 +187,10 @@ importers:
     devDependencies:
       '@mark1russell7/api-report':
         specifier: ^0.5.0
-        version: 0.5.36
+        version: 0.5.37
       '@mark1russell7/conventions':
-        specifier: ^0.66.0
-        version: 0.66.0
+        specifier: ^0.67.0
+        version: 0.67.0
       '@mark1russell7/cue':
         specifier: ^2.1.5
         version: 2.1.5
@@ -222,8 +222,8 @@ importers:
         specifier: ^0.8.0
         version: 0.8.0
       '@mark1russell7/text':
-        specifier: ^0.0.36
-        version: 0.0.36
+        specifier: ^0.0.37
+        version: 0.0.37
       '@procedures/git':
         specifier: ^0.70.7
         version: 0.70.7(@mark1russell7/otel-ts@0.12.6(@opentelemetry/context-async-hooks@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/core@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-metrics-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(express@5.3.0)
@@ -265,8 +265,8 @@ importers:
         specifier: ^0.2.9
         version: 0.2.19
       '@mark1russell7/text':
-        specifier: ^0.0.36
-        version: 0.0.36
+        specifier: ^0.0.37
+        version: 0.0.37
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.1
         version: 1.32.2(zod@4.6.7)
@@ -341,15 +341,15 @@ importers:
         specifier: workspace:*
         version: link:../core
       '@mark1russell7/text':
-        specifier: ^0.0.36
-        version: 0.0.36
+        specifier: ^0.0.37
+        version: 0.0.37
     devDependencies:
       '@mark1russell7/cue':
         specifier: ^2.1.5
         version: 2.1.5
       '@mark1russell7/site-pages':
         specifier: ^0.9.2
-        version: 0.9.3
+        version: 0.9.4
       '@types/node':
         specifier: ^26.6.4
         version: 26.6.11
@@ -684,8 +684,8 @@ packages:
       zod:
         optional: true
 
-  '@mark1russell7/api-report@0.5.36':
-    resolution: {integrity: sha512-e0VWhlqcXn3iH8SzfB15cjT4D6Ro4NW+tdriXb+9u1Atqr4MR7v9VtwbCFVABGiYKLZL5kDORqfXTW5Jp9DrJg==}
+  '@mark1russell7/api-report@0.5.37':
+    resolution: {integrity: sha512-2B6fZ6oUcmQj8umm2gVfbk+hmrYQ4Cp0Xt2l9OWb9xBR2lZyRrVv6K9xiua7lFuN5P4uW47ODWXfQRSDFsV0hg==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -707,8 +707,8 @@ packages:
     resolution: {integrity: sha512-KKAYIACji5XtOpbE3fIX4D3aVd0oddyM9dU+Pk+lXpgYOh6VTVoa/0yzwDTipZ42RKp+6BG+LSkLjCe/FjCHFA==}
     engines: {node: '>=22.12'}
 
-  '@mark1russell7/conventions@0.66.0':
-    resolution: {integrity: sha512-a4SuhSqwV9SbD28+EXKYwvS6tpXviGpNsHkVC7fHCOfVpMdeXCnESGoBELFQK9Q0fQvnOMGPuYXxfNJCYmkDSA==}
+  '@mark1russell7/conventions@0.67.0':
+    resolution: {integrity: sha512-v0NRA5OLMjCrjL3wEI+Zx7P4l88igBaZaLAU3mG/6/74y+5MQY/3Rw2N4YlA5WP+8P7WaV/JNwdZ/6fXr+7HLg==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -965,8 +965,8 @@ packages:
       zod:
         optional: true
 
-  '@mark1russell7/site-pages@0.9.3':
-    resolution: {integrity: sha512-gwo2zxCUDB7gQtXfGDrulxbzbFYfkVCKOsuKx4tyUQFmU3kH9ygC6J8V/vlR6W2VXdHXIjQ3HD0/50QIDKuIeg==}
+  '@mark1russell7/site-pages@0.9.4':
+    resolution: {integrity: sha512-XqzxAAV5v6fwp60Sg8TZGd91UCiHTFr9GgRN68E/D0pzPFJGdTf3N9rtdRPCs06vhfjf9wKWt3fSL/BTkOy4uw==}
     engines: {node: '>=22'}
     hasBin: true
     peerDependencies:
@@ -996,12 +996,8 @@ packages:
     resolution: {integrity: sha512-Y0ZNBrHHeIo9LPJc0dWJrhjQUoK+PQHgotitEaJo3J6xppYPIBqJ0AXQBHjzpdoL7xUWYCqriFNe+WA/4S15KQ==}
     engines: {node: '>=22.12'}
 
-  '@mark1russell7/text@0.0.35':
-    resolution: {integrity: sha512-x6vrJCnxFwesvCGyQGyx0V4Wqcv+fJwSPx9578vIBb+BZo6JDJo5zl5vzWWC0O92lWN166DMHG8d5MCQS8x9mw==}
-    engines: {node: '>=22.12'}
-
-  '@mark1russell7/text@0.0.36':
-    resolution: {integrity: sha512-sbIsh2yR80momNH4/fxqo2aY/RuhpanAdxKhSffEABAmtEyM55dJH/CHanL/up/kMFWiZFa+zEZg6zY+DBiI+Q==}
+  '@mark1russell7/text@0.0.37':
+    resolution: {integrity: sha512-6fxRkLsuc6QtBWcCZWrWOLoVrP49TzzB6kRzKx2xaDCbkK5NHjBPMBtI8rLxN98b1Z0oL0vVGQkOOY2jG1OzSg==}
     engines: {node: '>=22.12'}
 
   '@mark1russell7/text@0.0.6':
@@ -2325,9 +2321,9 @@ snapshots:
     optionalDependencies:
       zod: 4.6.7
 
-  '@mark1russell7/api-report@0.5.36':
+  '@mark1russell7/api-report@0.5.37':
     dependencies:
-      '@mark1russell7/conventions': 0.66.0
+      '@mark1russell7/conventions': 0.67.0
 
   '@mark1russell7/code-shape@0.0.2': {}
 
@@ -2361,10 +2357,10 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
-  '@mark1russell7/conventions@0.66.0':
+  '@mark1russell7/conventions@0.67.0':
     dependencies:
       '@mark1russell7/code-shape': 0.0.2
-      '@mark1russell7/text': 0.0.35
+      '@mark1russell7/text': 0.0.37
       yaml: 2.9.1
 
   '@mark1russell7/cue@2.1.5': {}
@@ -2468,12 +2464,12 @@ snapshots:
       ws: 8.23.0
       zod: 4.6.7
 
-  '@mark1russell7/site-pages@0.9.3':
+  '@mark1russell7/site-pages@0.9.4':
     dependencies:
       '@mark1russell7/files': 0.0.13
       '@mark1russell7/optional': 1.6.0
       '@mark1russell7/rigor-statistics': 0.2.19
-      '@mark1russell7/text': 0.0.35
+      '@mark1russell7/text': 0.0.37
 
   '@mark1russell7/sqlite@0.8.0': {}
 
@@ -2488,9 +2484,7 @@ snapshots:
 
   '@mark1russell7/text@0.0.21': {}
 
-  '@mark1russell7/text@0.0.35': {}
-
-  '@mark1russell7/text@0.0.36': {}
+  '@mark1russell7/text@0.0.37': {}
 
   '@mark1russell7/text@0.0.6': {}
 
