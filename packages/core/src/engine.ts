@@ -2503,16 +2503,11 @@ export class Engine {
   }
 
   /**
-   * This function gives the start rate that keeps each kernel pool under its alert level for the horizon (H233 step 3).
-   * It gives `null` with no cost of a start or no growth of a pool.
+   * This function gives the start rate that keeps the two kernel pools under the level of the automatic drain for the
+   * horizon (H233 step 3, H278). It gives `null` with no cost of a start or with the automatic drain off.
    */
   #forecastRate(): number | null {
-    const rules = this.#alertRules;
-    const pools: PoolBudget[] = [
-      { id: "pool:nonpaged", usedMb: this.#memory.kernelNonpagedMb, alertMb: rules.poolMb, growthMbPerHour: this.#poolGrowth.nonpaged, growthLimitMb: rules.poolGrowthMb, forecast: null },
-      { id: "pool:paged", usedMb: this.#memory.kernelPagedMb, alertMb: rules.pagedMb, growthMbPerHour: this.#poolGrowth.paged, growthLimitMb: rules.pagedGrowthMb, forecast: null },
-    ];
-    return machineStartRate(pools, this.#startCost)?.perMinute ?? null;
+    return machineStartRate({ levelMb: this.#autoDrainMb, poolsMb: this.#poolsMb() }, this.#startCost)?.perMinute ?? null;
   }
 
   /**
@@ -2837,6 +2832,7 @@ export class Engine {
       drain: this.drain(),
       resumePlan: plan,
       startCost: this.#startCost,
+      failedStartsPerMinute: this.#starts.traced?.failedPerMinute ?? null,
       overBudget: jobsOverBudget(this.#broker.leases(), (lease) => this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET),
     });
   }

@@ -1060,7 +1060,7 @@ Mark approved this item on 2026-10-24. Each resource gets a time to a limit from
 | Kind | Targets |
 |---|---|
 | `disk` | 20 GB free and 5 GB free (20% and 5% on a small drive), and full |
-| `pool` | the alert level of each pool: 3 GB non-paged, 4 GB paged |
+| `pool` | the warning level of each pool: 3 GB non-paged, 4 GB paged. Since H278 a warning level alone does not tell Mark to reboot. |
 | `commit` | 90% of the commit limit |
 | `memory` | 1 GB available |
 | `ports` | 80% and 95% of the dynamic ports |
@@ -1161,18 +1161,32 @@ Mark approved this item on 2026-10-24. The AMD display driver leaks kernel memor
 
 **The module.** `reboot.ts` has pure functions. The engine gives them the time and the reads.
 
-- `rebootAdvice()` gives the level and the text of the recommendation. The rules go in this order:
-  1. A pool at its alert level, or the two pools at the automatic level, give `overdue`.
-  2. A forecast to an alert level or to the automatic level within 24 hours gives `soon`.
-  3. A growth of 500 MB in one hour gives `plan`.
-  4. A waiting update alone gives `update`. Else the level is `none`.
+- `rebootAdvice()` gives the level and the text of the recommendation. Since H278 the rules read effects, not the level of one pool. The rules go in this order:
+  1. An effect gives `overdue`. There are two effects:
+     - The two pools together are at or above the level of the automatic drain.
+     - Traced process starts fail with 0xC0000142 at `FAILED_STARTS_REBOOT_PER_MINUTE` (0.1 a minute, the mean of 10 minutes) or more, while a pool is above its warning level.
+  2. A forecast of the two pools to the level of the automatic drain within 24 hours gives `soon`.
+  3. A waiting update alone gives `update`. Else the level is `none`.
+  4. A pool above its warning level with no effect gives `none`. The text tells the level of the pool, and that it has no effect.
+
+**H278: reboot by effect.** On 2026-12-08 the paged pool was at 4.4 GB, above its warning level of 4.0 GB. The two pools were at 7.4 GB together, under the level of the automatic drain (13 GB). No process start failed. The old rule 1 still told Mark to reboot soon. The start budget was 0, so the start cap of the computer stayed at its floor.
+
+Mark said that the computer has a lot of memory, and that the pools did not cause a problem. The data agrees:
+
+- The test of H188 had no failed start in 543,711 process exits before the bugchecks.
+- On 2026-10-24 new processes failed when the two pools were at approximately 6.3 GB together. On 2026-10-25 the browsers failed at approximately 1,108 starts in one minute.
+- H197 found that the 5 bugchecks came at a high start rate. The non-paged pool had ranks at chance at the same times.
+
+So a level of one pool is a warning only. The reboot advice and the start budget read two effects. The first is the failed starts in the trace of starts (`#starts.traced.failedPerMinute`). The second is the sum of the two pools against the level of the automatic drain.
+
+**The start budget (H233, H278).** `machineStartRate()` gives the start rate that keeps the two pools under the level of the automatic drain for 24 hours. The room is the level less the two pools. The rate is the room divided by the bytes of one start and by 1,440 minutes. Before H278 the room was the room of the first pool to its warning level. With the automatic drain off, the start budget gives no rate, and `forecastCap()` keeps the step cap.
 - `windowsReboot()` reads the two keys of `REBOOT_KEYS` through a probe. The probe of the sampler is `registryKey()`: `RegOpenKeyExW` with the right to read values only. A key that refuses the read exists. A failed read is `unknown`.
 - `drainWait()` gives the reason of a held lease, and `drainStatus()` the state of the drain. `drainLine()` and `drainAlerts()` give its status line and its alerts.
 - `nextClock()` gives the next time of a local clock for `--at` and `--until`.
 
 **The budget.** `Status.reboot` has the type `RebootBudget`: `{ at, advice, pools, windows, bootedAt, uptimeMinutes, drain, resumePlan, autoDrain }`.
 
-- Each pool has its level, its alert level, its growth over the last hour, its growth limit and its forecast to the alert level (H32).
+- Each pool has its level, its warning level, its growth over the last hour, its growth limit and its forecast to the warning level (H32).
 - The growth comes from the same hour as the pool alert. The hour starts after the start of the computer or the last wake, and needs 50 minutes of history.
 - The engine reads the registry at most one time in 5 minutes.
 

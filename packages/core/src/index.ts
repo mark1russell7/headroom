@@ -375,6 +375,7 @@ export {
   drainReason,
   drainStatus,
   drainWait,
+  FAILED_STARTS_REBOOT_PER_MINUTE,
   isDrainActive,
   nextClock,
   parseDrain,
@@ -683,7 +684,7 @@ export {
   startStateOf,
   statedStartBudget,
 } from "./start-budget.ts";
-export type { JobOverBudget, MachineStartRate, PaceStep, StartBudget, StartReads, StartPaceRule, StartRung, StartSlow, StartState } from "./start-budget.ts";
+export type { JobOverBudget, MachineStartRate, PaceStep, StartBudget, StartLimit, StartReads, StartPaceRule, StartRung, StartSlow, StartState } from "./start-budget.ts";
 export { isOver, leaseUse, overText } from "./lease-use.ts";
 export type { LeaseUse, OverRules } from "./lease-use.ts";
 export { leaseContainers, leaseMemoryMb } from "./lease-containers.ts";

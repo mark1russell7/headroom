@@ -776,7 +776,7 @@ function renderNow() {
 }
 
 // ---- the reboot budget (H34): the recommendation, the kernel pools against their alert levels, the drain ----
-const REBOOT_STATE = { overdue: "down", soon: "slow", plan: "slow", update: "slow", none: "ok" };
+const REBOOT_STATE = { overdue: "down", soon: "slow", update: "slow", none: "ok" };
 function drainText(d) {
   if (!d) return null;
   const when = clock(d.at), until = d.until ? ` It ends at ${clock(d.until)} if no reboot comes.` : "";

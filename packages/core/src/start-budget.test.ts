@@ -112,45 +112,45 @@ describe("jobsOverBudget (H233)", () => {
   });
 });
 
-describe("machineStartRate (H233)", () => {
+describe("machineStartRate (H233, H278)", () => {
   // 60 minutes, 66,000 starts, 473 MB of growth: the readings of 11-28 at 22:36 UTC.
   const cost = startCost(60, 473, 66_000);
 
-  it("gives the start rate that keeps the first pool under its alert level for 24 h", () => {
-    const pools = [pool("pool:nonpaged", 2200, 3072, 473), pool("pool:paged", 2100, 4096, 0)];
-    const rate = machineStartRate(pools, cost);
+  it("gives the start rate that keeps the two pools under the level of the automatic drain for 24 h", () => {
+    const rate = machineStartRate({ levelMb: 6144, poolsMb: 4300 }, cost);
     expect(rate).not.toBeNull();
-    // 872 MB of room, at 473 MB for 66,000 starts, gives approximately 121,700 starts in 1,440 minutes.
-    expect(rate!.pool).toBe("pool:nonpaged");
-    expect(rate!.perMinute).toBe(84);
+    // 1,844 MB of room, at 473 MB for 66,000 starts, gives approximately 257,300 starts in 1,440 minutes.
+    expect(rate!.levelMb).toBe(6144);
+    expect(rate!.perMinute).toBe(178);
     expect(rate!.nowPerMinute).toBe(1100);
     expect(machineStartRateText(rate!)).toBe(
-      "Start budget: at most 84 starts a minute keep the non-paged pool under its alert level for 24 h. The last 60 minutes had 1,100 a minute, 13.1 times the budget.",
+      "Start budget: at most 178 starts a minute keep the kernel pools under the level of the automatic drain (6.0 GB) for 24 h. The last 60 minutes had 1,100 a minute, 6.2 times the budget.",
     );
   });
 
-  it("splits the cost of a start by the share of each pool in the growth", () => {
-    // The paged pool has less room and half of the growth, so it sets the rate.
-    const pools = [pool("pool:nonpaged", 1000, 3072, 200), pool("pool:paged", 3900, 4096, 200)];
-    const rate = machineStartRate(pools, startCost(60, 400, 60_000), 60);
-    expect(rate!.pool).toBe("pool:paged");
-    // 196 MB of room at 200 MB for 60,000 starts gives 58,800 starts in 60 minutes. The rate rounds down.
-    expect(rate!.perMinute).toBeGreaterThanOrEqual(979);
-    expect(rate!.perMinute).toBeLessThanOrEqual(980);
+  it("gives a budget for the case of 2026-12-08: one pool above its warning level, the pools far under the level", () => {
+    // Before H278 the paged pool at 4.4 GB, above its warning level of 4.0 GB, gave a budget of 0. Now the room is 13 GB less 7.4 GB.
+    const rate = machineStartRate({ levelMb: 13 * 1024, poolsMb: 7560 }, cost);
+    expect(rate!.perMinute).toBeGreaterThan(0);
+    expect(rate!.perMinute).toBe(557);
+    expect(machineStartRateText(rate!)).toBe(
+      "Start budget: at most 557 starts a minute keep the kernel pools under the level of the automatic drain (13.0 GB) for 24 h. The last 60 minutes had 1,100 a minute, 2.0 times the budget.",
+    );
   });
 
-  it("gives 0 at the alert level", () => {
-    const rate = machineStartRate([pool("pool:nonpaged", 3100, 3072, 100)], cost);
+  it("gives 0 at the level of the automatic drain", () => {
+    const rate = machineStartRate({ levelMb: 6144, poolsMb: 6300 }, cost);
     expect(rate!.perMinute).toBe(0);
-    expect(machineStartRateText(rate!)).toBe("Start budget: 0. The non-paged pool is at its alert level. The last 60 minutes had 1,100 a minute.");
+    expect(machineStartRateText(rate!)).toBe("Start budget: 0. The kernel pools are at the level of the automatic drain (6.0 GB). The last 60 minutes had 1,100 a minute.");
   });
 
-  it("gives no rate with no cost, no growth or a fall", () => {
-    const pools = [pool("pool:nonpaged", 2200, 3072, 473)];
-    expect(machineStartRate(pools, null)).toBeNull();
-    expect(machineStartRate(pools, startCost(60, 0, 1000))).toBeNull();
-    expect(machineStartRate([pool("pool:nonpaged", 2200, 3072, -20)], cost)).toBeNull();
-    expect(machineStartRate([pool("pool:nonpaged", 2200, 3072, null)], cost)).toBeNull();
+  it("gives no rate with no limit, the rule off, no cost or no growth", () => {
+    const limit = { levelMb: 6144, poolsMb: 4300 };
+    expect(machineStartRate(null, cost)).toBeNull();
+    expect(machineStartRate({ ...limit, levelMb: 0 }, cost)).toBeNull();
+    expect(machineStartRate(limit, null)).toBeNull();
+    expect(machineStartRate(limit, startCost(60, 0, 1000))).toBeNull();
+    expect(machineStartRate(limit, startCost(60, -20, 1000))).toBeNull();
   });
 });
 
@@ -159,7 +159,8 @@ describe("the start budget on the reboot budget (H233)", () => {
 
   it("writes the rate and the jobs over their budget on the lines of the status and of reboot-plan", () => {
     const over = jobsOverBudget([lease({ processes: 421 })], () => budget(60));
-    const result = rebootBudget({ ...base, pools: [pool("pool:nonpaged", 2200, 3072, 473)], startCost: startCost(60, 473, 66_000), overBudget: over });
+    const autoDrain = { levelMb: 6144, poolsMb: 4300, forecast: null };
+    const result = rebootBudget({ ...base, pools: [pool("pool:nonpaged", 2200, 3072, 473)], autoDrain, startCost: startCost(60, 473, 66_000), overBudget: over });
     const lines = startBudgetLines(result);
     expect(lines).toHaveLength(2);
     expect(lines[1]).toBe("Jobs over their start budget: git push of session-b: 421 starts, budget 60 (from 12 of the runs of its key).");
@@ -305,10 +306,10 @@ describe("the gate of H233 step 3: a job over its budget is warned, then slowed"
   const process = (pid: number, ppid: number, name: string, startedAt: number): ProcessInfo => ({ pid, ppid, name, privateMb: 1, workingMb: 1, startedAt });
 
   /** An engine whose non-paged pool and process count the test sets at each step. */
-  function engineAt(): { engine: Engine; step: (ms: number, starts: number, nonpagedMb?: number) => void } {
+  function engineAt(nonpagedStartMb = 1000): { engine: Engine; step: (ms: number, starts: number, nonpagedMb?: number) => void } {
     let now = 1_000_000;
     let sequence = 5000;
-    let nonpaged = 1000;
+    let nonpaged = nonpagedStartMb;
     let list: ProcessInfo[] = [process(4, 0, "System", 0)];
     const sampler: Sampler = {
       memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: nonpaged }),
@@ -359,15 +360,16 @@ describe("the gate of H233 step 3: a job over its budget is warned, then slowed"
   });
 
   it("moves the start cap of the computer with the forecast of the kernel pools", () => {
-    const { engine, step } = engineAt();
+    // H278: the limit is the level of the automatic drain (6 GB). The pools start at 4.3 GB, 1.8 GB under it.
+    const { engine, step } = engineAt(3444);
     // One hour of 1,000 starts a minute while the non-paged pool grows 0.5 MB a minute: the cost of a start is known.
-    for (let minute = 1; minute <= 61; minute++) step(60_000, 1000, 1000 + minute / 2);
+    for (let minute = 1; minute <= 61; minute++) step(60_000, 1000, 3444 + minute / 2);
     const first = engine.status().startCap;
     expect(first?.forecast).not.toBeNull();
     expect(first?.cap).toBe(forecastCap(3500, first?.forecast ?? null));
     expect(first?.cap).toBeLessThan(3500);
-    // The pool jumps near its alert level: less room gives a lower forecast and a lower cap.
-    step(60_000, 1000, 2900);
+    // The pool jumps nearer the level of the automatic drain: less room gives a lower forecast and a lower cap.
+    step(60_000, 1000, 4600);
     const second = engine.status().startCap;
     expect(second?.forecast ?? Infinity).toBeLessThan(first?.forecast ?? 0);
     expect(second?.cap ?? Infinity).toBeLessThan(first?.cap ?? 0);

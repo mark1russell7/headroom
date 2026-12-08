@@ -14,6 +14,7 @@ import {
   parseDrain,
   poolsPoints,
   REBOOT_KEYS,
+  FAILED_STARTS_REBOOT_PER_MINUTE,
   rebootAdvice,
   rebootBudget,
   rebootLines,
@@ -41,66 +42,81 @@ function pools(nonpaged: Partial<PoolBudget> = {}, paged: Partial<PoolBudget> = 
 const NO_UPDATE = { pending: false, sources: [] };
 const UPDATE = { pending: true, sources: ["Windows Update"] };
 
-describe("rebootAdvice (H34)", () => {
-  it("tells to reboot within the hours of a near forecast, at the time of the forecast", () => {
-    const advice = rebootAdvice(pools({ forecast: forecastIn(6 * 60 + 20, 3072) }), NO_UPDATE, { clock });
-    expect(advice).toEqual({ level: "soon", by: NOW + 380 * 60_000, text: "Reboot within 6 hours: the non-paged pool reaches its alert level at 08:00." });
-    expect(rebootAdvice(pools({ forecast: forecastIn(50, 3072) }), NO_UPDATE, { clock }).text).toBe("Reboot within 50 minutes: the non-paged pool reaches its alert level at 02:30.");
+describe("rebootAdvice (H34, H278)", () => {
+  const AUTO = { levelMb: 13 * 1024, poolsMb: 7560, forecast: null };
+
+  it("gives no reboot for the case of 2026-12-08: the paged pool above its warning level with no effect", () => {
+    // The paged pool at 4.4 GB, above its warning level of 4.0 GB. No failed start, the pools under the level of the drain.
+    const advice = rebootAdvice(pools({ usedMb: 3020 }, { usedMb: 4540, forecast: forecastIn(60, 4096) }), NO_UPDATE, { clock, auto: AUTO, failedStartsPerMinute: 0 });
+    expect(advice.level).toBe("none");
+    expect(advice.text).toBe(
+      "No reboot needed. The paged pool is at 4.4 GB, above its warning level of 4.0 GB, with no effect: no failed start, and the pools are under the level of the automatic drain.",
+    );
   });
 
-  it("names the nearest pool when both pools have a forecast", () => {
-    const advice = rebootAdvice(pools({ forecast: forecastIn(600, 3072) }, { forecast: forecastIn(180, 4096) }), NO_UPDATE, { clock });
-    expect(advice.text).toBe("Reboot within 3 hours: the paged pool reaches its alert level at 04:40.");
-  });
-
-  it("gives no reboot for a far forecast, and names the time", () => {
-    const advice = rebootAdvice(pools({ forecast: forecastIn(3 * 24 * 60, 3072) }), NO_UPDATE, { clock });
-    expect(advice).toEqual({ level: "none", by: null, text: "No reboot needed. The non-paged pool reaches its alert level in 3 days." });
+  it("gives no level for the forecast or the growth of one pool", () => {
+    const one = rebootAdvice(pools({ forecast: forecastIn(50, 3072), growthMbPerHour: 620 }), NO_UPDATE, { clock, auto: AUTO });
+    expect(one).toEqual({ level: "none", by: null, text: "No reboot needed." });
+    expect(rebootAdvice(pools({ usedMb: 4710 }), NO_UPDATE, { clock }).text).toBe(
+      "No reboot needed. The non-paged pool is at 4.6 GB, above its warning level of 3.0 GB, with no effect: no failed start, and the pools are under the level of the automatic drain.",
+    );
   });
 
   it("gives no reboot with no forecast and no update", () => {
     expect(rebootAdvice(pools(), NO_UPDATE, { clock })).toEqual({ level: "none", by: null, text: "No reboot needed." });
-    expect(rebootAdvice(pools(), null, { clock }).text).toBe("No reboot needed.");
+    expect(rebootAdvice(pools(), null, { clock, auto: AUTO }).text).toBe("No reboot needed.");
   });
 
-  it("tells about a pending update alone, and adds it to a pool reason", () => {
-    expect(rebootAdvice(pools(), UPDATE, { clock })).toEqual({ level: "update", by: null, text: "Reboot when it suits you: a Windows update waits for a reboot." });
-    expect(rebootAdvice(pools({ forecast: forecastIn(6 * 60, 3072) }), UPDATE, { clock }).text).toBe(
-      "Reboot within 6 hours: the non-paged pool reaches its alert level at 07:40. A Windows update waits for a reboot too.",
-    );
-  });
-
-  it("tells to reboot soon for a pool above its alert level, before each forecast", () => {
-    const one = rebootAdvice(pools({ usedMb: 4710, forecast: forecastIn(30, 3072) }), NO_UPDATE, { clock });
-    expect(one).toEqual({ level: "overdue", by: null, text: "Reboot soon: the non-paged pool is at 4.6 GB, above its alert level of 3.0 GB." });
-    const two = rebootAdvice(pools({ usedMb: 4710 }, { usedMb: 4300 }), UPDATE, { clock });
-    expect(two.text).toBe("Reboot soon: the non-paged pool (4.6 GB) and the paged pool (4.2 GB) are above their alert levels. A Windows update waits for a reboot too.");
-  });
-
-  it("tells to plan a reboot for a fast growth with no forecast", () => {
-    expect(rebootAdvice(pools({ growthMbPerHour: 620 }), NO_UPDATE, { clock })).toEqual({ level: "plan", by: null, text: "Plan a reboot: the non-paged pool grows 620 MB an hour." });
-  });
-
-  it("counts the level of the automatic drain as one more limit", () => {
+  it("tells to reboot within the hours of a near forecast to the level of the automatic drain", () => {
     const auto = { levelMb: 6144, poolsMb: 5000, forecast: forecastIn(120, 6144) };
-    // The forecast to the automatic level comes before the forecast of a pool.
-    const soon = rebootAdvice(pools({ forecast: forecastIn(300, 3072) }), NO_UPDATE, { clock, auto });
+    const soon = rebootAdvice(pools(), NO_UPDATE, { clock, auto });
     expect(soon).toEqual({ level: "soon", by: NOW + 120 * 60_000, text: "Reboot within 2 hours: the kernel pools reach the level of the automatic drain (6.0 GB) at 03:40." });
-    expect(rebootAdvice(pools({ forecast: forecastIn(60, 3072) }), NO_UPDATE, { clock, auto }).text).toBe("Reboot within 60 minutes: the non-paged pool reaches its alert level at 02:40.");
+    expect(rebootAdvice(pools(), UPDATE, { clock, auto: { ...auto, forecast: forecastIn(6 * 60, 6144) } }).text).toBe(
+      "Reboot within 6 hours: the kernel pools reach the level of the automatic drain (6.0 GB) at 07:40. A Windows update waits for a reboot too.",
+    );
     const far = rebootAdvice(pools(), NO_UPDATE, { clock, auto: { ...auto, forecast: forecastIn(3 * 24 * 60, 6144) } });
-    expect(far.text).toBe("No reboot needed. The kernel pools reach the level of the automatic drain (6.0 GB) in 3 days.");
-    // The pools at or above the level give overdue, alone or after a pool above its alert level.
+    expect(far).toEqual({ level: "none", by: null, text: "No reboot needed. The kernel pools reach the level of the automatic drain (6.0 GB) in 3 days." });
+  });
+
+  it("tells about a pending update alone", () => {
+    expect(rebootAdvice(pools(), UPDATE, { clock })).toEqual({ level: "update", by: null, text: "Reboot when it suits you: a Windows update waits for a reboot." });
+    expect(rebootAdvice(pools({ usedMb: 4710 }), UPDATE, { clock, auto: AUTO }).level).toBe("update");
+  });
+
+  it("tells to reboot soon for the pools at or above the level of the automatic drain", () => {
     const over = { levelMb: 6144, poolsMb: 6300, forecast: null };
     expect(rebootAdvice(pools(), NO_UPDATE, { clock, auto: over })).toEqual({
       level: "overdue",
       by: null,
       text: "Reboot soon: the kernel pools are at 6.2 GB, at or above the level of the automatic drain (6.0 GB).",
     });
-    expect(rebootAdvice(pools({ usedMb: 4710 }), UPDATE, { clock, auto: over }).text).toBe(
-      "Reboot soon: the non-paged pool is at 4.6 GB, above its alert level of 3.0 GB. The kernel pools are at 6.2 GB, at or above the level of the automatic drain (6.0 GB). A Windows update waits for a reboot too.",
+    expect(rebootAdvice(pools(), UPDATE, { clock, auto: over }).text).toBe(
+      "Reboot soon: the kernel pools are at 6.2 GB, at or above the level of the automatic drain (6.0 GB). A Windows update waits for a reboot too.",
     );
     // With the rule off, the level is not a limit.
     expect(rebootAdvice(pools(), NO_UPDATE, { clock, auto: { ...over, levelMb: 0 } }).text).toBe("No reboot needed.");
+  });
+
+  it("tells to reboot soon for failed starts while a pool is above its warning level", () => {
+    const failed = rebootAdvice(pools({}, { usedMb: 4500 }), NO_UPDATE, { clock, auto: AUTO, failedStartsPerMinute: 0.4 });
+    expect(failed).toEqual({
+      level: "overdue",
+      by: null,
+      text: "Reboot soon: 0.4 process starts a minute failed with 0xC0000142 in the last 10 minutes, and the paged pool is at 4.4 GB, above its warning level of 4.0 GB.",
+    });
+    // Both effects: the level of the drain first.
+    const both = rebootAdvice(pools({ usedMb: 4710 }), NO_UPDATE, { clock, auto: { levelMb: 6144, poolsMb: 6300, forecast: null }, failedStartsPerMinute: 12 });
+    expect(both.text).toBe(
+      "Reboot soon: the kernel pools are at 6.2 GB, at or above the level of the automatic drain (6.0 GB). 12 process starts a minute failed with 0xC0000142 in the last 10 minutes, and the non-paged pool is at 4.6 GB, above its warning level of 3.0 GB.",
+    );
+  });
+
+  it("gives no reboot for failed starts with no grown pool, or under the threshold", () => {
+    // A burst of starts makes failed starts too (2026-10-25). A reboot does not stop it.
+    expect(rebootAdvice(pools(), NO_UPDATE, { clock, auto: AUTO, failedStartsPerMinute: 30 }).level).toBe("none");
+    expect(rebootAdvice(pools({ usedMb: 4710 }), NO_UPDATE, { clock, auto: AUTO, failedStartsPerMinute: 0 }).level).toBe("none");
+    expect(rebootAdvice(pools({ usedMb: 4710 }), NO_UPDATE, { clock, auto: AUTO, failedStartsPerMinute: null }).level).toBe("none");
+    expect(rebootAdvice(pools({ usedMb: 4710 }), NO_UPDATE, { clock, auto: AUTO, failedStartsPerMinute: FAILED_STARTS_REBOOT_PER_MINUTE }).level).toBe("overdue");
   });
 
   it("adds the two pools at the same times", () => {
@@ -234,13 +250,16 @@ describe("rebootBudget and rebootLines (H34)", () => {
       bootedAt,
       drain: null,
       resumePlan: { path: "C:\\Users\\<you>\\.headroom\\resume-plan.md", at: NOW - 25 * 60_000 },
+      failedStartsPerMinute: 2,
       clock,
     });
     expect(budget.uptimeMinutes).toBe(3 * 24 * 60 + 70);
     expect(budget.advice.level).toBe("overdue");
     const lines = rebootLines(budget, clock);
-    expect(lines[0]).toBe("Reboot: Reboot soon: the non-paged pool is at 4.6 GB, above its alert level of 3.0 GB. A Windows update waits for a reboot too.");
-    expect(lines[1]).toBe("Kernel pools: non-paged 4.6 GB (alert level 3.0 GB, +120 MB in the last hour), paged 1.2 GB (alert level 4.0 GB, at its alert level in 10 h).");
+    expect(lines[0]).toBe(
+      "Reboot: Reboot soon: 2 process starts a minute failed with 0xC0000142 in the last 10 minutes, and the non-paged pool is at 4.6 GB, above its warning level of 3.0 GB. A Windows update waits for a reboot too.",
+    );
+    expect(lines[1]).toBe("Kernel pools: non-paged 4.6 GB (warning level 3.0 GB, +120 MB in the last hour), paged 1.2 GB (warning level 4.0 GB, at its warning level in 10 h).");
     expect(lines[2]).toBe("Windows: an update waits for a reboot (Windows Update).");
     expect(lines[3]).toMatch(/^Uptime: 3 days, since \d+ Oct \d\d:\d\d\.$/);
     expect(lines[4]).toBe("Drain: none. `headroom drain --at 02:30` plans one.");
@@ -248,7 +267,7 @@ describe("rebootBudget and rebootLines (H34)", () => {
     const bare = rebootLines(rebootBudget({ at: NOW, pools: pools(), windows: null, bootedAt: null, drain: null, resumePlan: null, clock }), clock);
     expect(bare).toEqual([
       "Reboot: No reboot needed.",
-      "Kernel pools: non-paged 1.5 GB (alert level 3.0 GB, +40 MB in the last hour), paged 1.2 GB (alert level 4.0 GB, +5 MB in the last hour).",
+      "Kernel pools: non-paged 1.5 GB (warning level 3.0 GB, +40 MB in the last hour), paged 1.2 GB (warning level 4.0 GB, +5 MB in the last hour).",
       "Windows: headroom cannot read the reboot state of Windows.",
       "Drain: none. `headroom drain --at 02:30` plans one.",
       "Resume plan: none yet. `headroom resume-plan` writes it, and a drain writes it at its start.",
@@ -276,8 +295,11 @@ describe("rebootBudget and rebootLines (H34)", () => {
     expect(lines[3]).toBe(
       "Process starts: 84,214 in the last 60 minutes. The kernel pools grew 310 MB in that time, 3.8 KB for each start. Fewer starts slow this growth with no reboot.",
     );
-    // H233: the start rate that keeps the pools under their alert levels comes after the cost.
-    expect(lines[4]).toMatch(/^Start budget: at most [0-9,]+ starts a minute keep the /);
+    // H233, H278: the start rate that keeps the pools under the level of the automatic drain comes after the cost.
+    // The room is 6,144 - 5,300 = 844 MB, at 3,862 bytes a start over 1,440 minutes: 159 starts a minute.
+    expect(lines[4]).toBe(
+      "Start budget: at most 159 starts a minute keep the kernel pools under the level of the automatic drain (6.0 GB) for 24 h. The last 60 minutes had 1,404 a minute, 8.8 times the budget.",
+    );
     expect(lines[5]).toBe("Windows: headroom cannot read the reboot state of Windows.");
     // A budget with no history gives no line, and a daemon of an older version gives no field.
     const bare = rebootBudget({ at: NOW, pools: pools(), windows: null, bootedAt: null, drain: null, resumePlan: null, clock });

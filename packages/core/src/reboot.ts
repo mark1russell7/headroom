@@ -5,6 +5,10 @@
  * The budget tells when a reboot is due. It reads the levels of the kernel pools, their growth, their forecast (H32), a
  * Windows update that waits for a reboot, and the uptime.
  *
+ * The advice reads effects, not the level of one pool (H278). An effect is a process start that fails with 0xC0000142, or
+ * the two pools together at the level of the automatic drain. On 2026-12-08 the paged pool was at 4.4 GB, above its warning
+ * level of 4.0 GB, with no failed start and 25 GB of free commit. The advice told Mark to reboot soon, but the computer had no problem.
+ *
  * The drain prepares a planned reboot. From its time, new leases wait, and the running leases finish. headroom does not
  * reboot the computer and does not log off. Only Mark does these actions.
  *
@@ -72,28 +76,44 @@ export type PoolId = "pool:nonpaged" | "pool:paged";
 export interface PoolBudget {
   readonly id: PoolId;
   readonly usedMb: number;
-  /** The alert level of the pool: 3 GB for the non-paged pool and 4 GB for the paged pool. */
+  /**
+   * The warning level of the pool: 3 GB for the non-paged pool and 4 GB for the paged pool. A pool above it starts a
+   * warning. It alone gives no reboot advice (H278).
+   */
   readonly alertMb: number;
   /** The growth over the last hour, or `null` with less than 50 minutes of history since the start or the last wake. */
   readonly growthMbPerHour: number | null;
   /** The growth in one hour that starts the alert of the pool: 500 MB. */
   readonly growthLimitMb: number;
-  /** The forecast of the pool to its alert level (H32), or `null` with no clear trend. */
+  /** The forecast of the pool to its warning level (H32), or `null` with no clear trend. */
   readonly forecast: Forecast | null;
 }
 
 /**
- * The level of a recommendation. `overdue`: a pool is at or above its alert level. `soon`: a pool reaches it within the
- * horizon. `plan`: a pool grows fast with no forecast. `update`: only a Windows update waits. `none`: no reboot is due.
+ * The level of a recommendation (H278). `overdue`: an effect is there. Process starts fail with 0xC0000142 while a pool is
+ * above its warning level, or the two pools are at the level of the automatic drain. `soon`: the forecast of the two pools
+ * reaches that level within the horizon. `update`: only a Windows update waits. `none`: no reboot is due. The level `plan`
+ * (a fast growth) is gone: a growth is no effect.
  */
-export type RebootLevel = "overdue" | "soon" | "plan" | "update" | "none";
+export type RebootLevel = "overdue" | "soon" | "update" | "none";
+
+/**
+ * The failed starts in one minute that give the level `overdue` when a pool is above its warning level. The rate is the mean
+ * of the 10 minutes of the trace. The value 0.1 is one failed start in 10 minutes. The start log of H188 had no such failure in 543,711 exits, so
+ * one failed start is a clear effect. A failed start with no grown pool gives no advice: a reboot does not stop a burst of
+ * starts (2026-10-25: 1,108 starts in one minute).
+ */
+export const FAILED_STARTS_REBOOT_PER_MINUTE = 0.1;
 
 /** The recommendation of the reboot budget. */
 export interface RebootAdvice {
   readonly level: RebootLevel;
   /** The latest time for the reboot, in ms since the epoch: the time of the nearest forecast. Other levels have `null`. */
   readonly by: number | null;
-  /** The recommendation for a person, for example "Reboot within 6 hours: the non-paged pool reaches its alert level at 07:40." */
+  /**
+   * The recommendation for a person, for example "Reboot within 6 hours: the kernel pools reach the level of the automatic
+   * drain (13.0 GB) at 07:40."
+   */
   readonly text: string;
 }
 
@@ -124,8 +144,13 @@ export interface AdviceOptions {
   readonly horizonMinutes?: number | undefined;
   /** This function writes a time for a person. The default writes the local clock: "07:40". */
   readonly clock?: ((at: number) => string) | undefined;
-  /** The automatic drain. Its level counts as one more limit for the levels `overdue` and `soon`. */
+  /** The automatic drain. Its level is the limit of the levels `overdue` and `soon`. */
   readonly auto?: AutoDrainBudget | null | undefined;
+  /**
+   * The traced starts that failed with 0xC0000142 in one minute (H188), or `null` with no start trace. At
+   * `FAILED_STARTS_REBOOT_PER_MINUTE` or more, the level is `overdue`.
+   */
+  readonly failedStartsPerMinute?: number | null | undefined;
 }
 
 /**
@@ -160,13 +185,16 @@ function withinText(minutes: number): string {
 }
 
 /**
- * This function gives the recommendation of the reboot budget. The rules go in this order, and the first rule that applies
- * gives the level. A waiting Windows update adds one sentence to each level that is not `update`.
+ * This function gives the recommendation of the reboot budget (H278). The rules go in this order, and the first rule that
+ * applies gives the level. A waiting Windows update adds one sentence to each level that is not `update`.
  *
- * - A pool at or above its alert level, or the two pools at or above the automatic level, give `overdue`.
- * - A forecast to an alert level or to the automatic level within the horizon gives `soon`.
- * - A growth at or above the growth limit gives `plan`.
+ * - An effect gives `overdue`. One effect is the two pools at or above the level of the automatic drain. The other effect
+ *   is failed starts (`FAILED_STARTS_REBOOT_PER_MINUTE` or more) while a pool is above its warning level.
+ * - The forecast of the two pools to the level of the automatic drain within the horizon gives `soon`.
  * - A Windows update alone gives `update`. Else the level is `none`.
+ *
+ * A pool above its warning level, a forecast of one pool, or a fast growth gives no level. They only add a fact to the text
+ * of `none`, because on 2026-12-08 they told Mark to reboot with no effect on the computer.
  */
 export function rebootAdvice(pools: readonly PoolBudget[], windows: WindowsReboot | null, options: AdviceOptions = {}): RebootAdvice {
   const clock = options.clock ?? localClock;
@@ -175,34 +203,35 @@ export function rebootAdvice(pools: readonly PoolBudget[], windows: WindowsReboo
   const update = windows?.pending === true;
   const tail = update ? " A Windows update waits for a reboot too." : "";
   const over = pools.filter((pool) => pool.usedMb >= pool.alertMb);
-  const first = over[0];
-  const autoOver =
-    auto !== null && auto.poolsMb >= auto.levelMb ? `the kernel pools are at ${gb(auto.poolsMb)}, at or above the level of the automatic drain (${gb(auto.levelMb)})` : null;
-  if (first !== undefined || autoOver !== null) {
-    const what =
-      first === undefined
-        ? null
-        : over.length === 1
-          ? `${poolName(first.id)} is at ${gb(first.usedMb)}, above its alert level of ${gb(first.alertMb)}`
-          : `${over.map((pool) => `${poolName(pool.id)} (${gb(pool.usedMb)})`).join(" and ")} are above their alert levels`;
-    const text = what === null ? `${autoOver ?? ""}.` : `${what}.${autoOver === null ? "" : ` ${capital(autoOver)}.`}`;
-    return { level: "overdue", by: null, text: `Reboot soon: ${text}${tail}` };
+  const [first] = over;
+  const overText =
+    first === undefined
+      ? null
+      : over.length === 1
+        ? `${poolName(first.id)} is at ${gb(first.usedMb)}, above its warning level of ${gb(first.alertMb)}`
+        : `${over.map((pool) => `${poolName(pool.id)} (${gb(pool.usedMb)})`).join(" and ")} are above their warning levels`;
+  const failed = options.failedStartsPerMinute ?? null;
+  const effects: string[] = [];
+  if (auto !== null && auto.poolsMb >= auto.levelMb) effects.push(`the kernel pools are at ${gb(auto.poolsMb)}, at or above the level of the automatic drain (${gb(auto.levelMb)})`);
+  if (failed !== null && failed >= FAILED_STARTS_REBOOT_PER_MINUTE && overText !== null) {
+    effects.push(`${failedText(failed)} process starts a minute failed with 0xC0000142 in the last 10 minutes, and ${overText}`);
   }
-  // Each forecast to a limit: the alert level of each pool, and the automatic level of the two pools together.
-  const limits = pools.flatMap((pool) => (pool.forecast === null ? [] : [{ forecast: pool.forecast, what: `${poolName(pool.id)} reaches its alert level` }]));
-  if (auto?.forecast) limits.push({ forecast: auto.forecast, what: `the kernel pools reach the level of the automatic drain (${gb(auto.levelMb)})` });
-  const nearest = limits.sort((a, b) => a.forecast.minutes - b.forecast.minutes)[0];
-  if (nearest !== undefined && nearest.forecast.minutes <= horizon) {
-    const { minutes, at } = nearest.forecast;
-    return { level: "soon", by: at, text: `Reboot within ${withinText(minutes)}: ${nearest.what} at ${clock(at)}.${tail}` };
-  }
-  const fast = pools.filter((pool) => (pool.growthMbPerHour ?? 0) >= pool.growthLimitMb).sort((a, b) => (b.growthMbPerHour ?? 0) - (a.growthMbPerHour ?? 0))[0];
-  if (fast !== undefined) {
-    return { level: "plan", by: null, text: `Plan a reboot: ${poolName(fast.id)} grows ${Math.round(fast.growthMbPerHour ?? 0)} MB an hour.${tail}` };
+  if (effects.length > 0) return { level: "overdue", by: null, text: `Reboot soon: ${effects.map((each, index) => (index === 0 ? each : capital(each))).join(". ")}.${tail}` };
+  const forecast = auto?.forecast ?? null;
+  const what = auto === null ? "" : `the kernel pools reach the level of the automatic drain (${gb(auto.levelMb)})`;
+  if (forecast !== null && forecast.minutes <= horizon) {
+    return { level: "soon", by: forecast.at, text: `Reboot within ${withinText(forecast.minutes)}: ${what} at ${clock(forecast.at)}.${tail}` };
   }
   if (update) return { level: "update", by: null, text: "Reboot when it suits you: a Windows update waits for a reboot." };
-  if (nearest !== undefined) return { level: "none", by: null, text: `No reboot needed. ${capital(nearest.what)} in ${spanText(nearest.forecast.minutes)}.` };
-  return { level: "none", by: null, text: "No reboot needed." };
+  const facts: string[] = [];
+  if (overText !== null) facts.push(`${capital(overText)}, with no effect: no failed start, and the pools are under the level of the automatic drain.`);
+  if (forecast !== null) facts.push(`${capital(what)} in ${spanText(forecast.minutes)}.`);
+  return { level: "none", by: null, text: ["No reboot needed.", ...facts].join(" ") };
+}
+
+/** This function writes a rate of failed starts: "0.4" under 10, else a whole number: "12". */
+function failedText(perMinute: number): string {
+  return perMinute < 10 ? `${Math.round(perMinute * 10) / 10}` : Math.round(perMinute).toLocaleString("en-US");
 }
 
 /** A planned drain for a reboot (H34), as the settings keep it. The times are in ms since the epoch. */
@@ -454,8 +483,8 @@ export interface RebootBudget {
    */
   readonly startCost?: StartCost | null | undefined;
   /**
-   * The start rate of the computer that keeps the kernel pools under their alert levels for 24 h (H233), or `null` with no
-   * start cost. A daemon of an older version gives no field.
+   * The start rate of the computer that keeps the two kernel pools under the level of the automatic drain for 24 h (H233,
+   * H278). It is `null` with no start cost or with the automatic drain off. A daemon of an older version gives no field.
    */
   readonly startRate?: MachineStartRate | null | undefined;
   /** The granted jobs that started more processes than their start budget (H233). A daemon of an older version gives no field. */
@@ -472,6 +501,8 @@ export interface BudgetInput {
   readonly resumePlan: ResumePlanFile | null;
   readonly autoDrain?: AutoDrainBudget | null | undefined;
   readonly startCost?: StartCost | null | undefined;
+  /** The traced starts that failed with 0xC0000142 in one minute (H188), or `null` with no start trace. */
+  readonly failedStartsPerMinute?: number | null | undefined;
   readonly overBudget?: readonly JobOverBudget[] | undefined;
   readonly clock?: ((at: number) => string) | undefined;
 }
@@ -482,7 +513,7 @@ export function rebootBudget(input: BudgetInput): RebootBudget {
   const autoDrain = input.autoDrain ?? null;
   return {
     at,
-    advice: rebootAdvice(pools, windows, { clock: input.clock, auto: autoDrain }),
+    advice: rebootAdvice(pools, windows, { clock: input.clock, auto: autoDrain, failedStartsPerMinute: input.failedStartsPerMinute ?? null }),
     pools,
     windows,
     bootedAt,
@@ -491,7 +522,7 @@ export function rebootBudget(input: BudgetInput): RebootBudget {
     resumePlan,
     autoDrain,
     startCost: input.startCost ?? null,
-    startRate: machineStartRate(pools, input.startCost ?? null),
+    startRate: machineStartRate(autoDrain, input.startCost ?? null),
     overBudget: input.overBudget ?? [],
   };
 }
@@ -504,11 +535,11 @@ function dayText(at: number, clock: (at: number) => string): string {
   return `${date.getDate()} ${MONTHS[date.getMonth()] ?? ""} ${clock(at)}`;
 }
 
-/** This function writes one pool for `headroom reboot-plan`: "non-paged 4.6 GB (alert level 3.0 GB, +120 MB in the last hour)". */
+/** This function writes one pool for `headroom reboot-plan`: "non-paged 4.6 GB (warning level 3.0 GB, +120 MB in the last hour)". */
 function poolText(pool: PoolBudget): string {
-  const parts = [`alert level ${gb(pool.alertMb)}`];
+  const parts = [`warning level ${gb(pool.alertMb)}`];
   if (pool.growthMbPerHour !== null) parts.push(`${pool.growthMbPerHour >= 0 ? "+" : ""}${Math.round(pool.growthMbPerHour)} MB in the last hour`);
-  if (pool.forecast !== null) parts.push(`at its alert level in ${spanText(pool.forecast.minutes)}`);
+  if (pool.forecast !== null) parts.push(`at its warning level in ${spanText(pool.forecast.minutes)}`);
   return `${pool.id === "pool:nonpaged" ? "non-paged" : "paged"} ${gb(pool.usedMb)} (${parts.join(", ")})`;
 }
 
