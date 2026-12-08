@@ -1318,7 +1318,7 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 - The walk reads the name, the parent and the start of each process from `/proc/<pid>/stat`. The fields start after the last `)`, because a name can hold spaces and parentheses.
 - The program of Claude Code is `claude`. Node.js 26 gives the name `node-MainThread` to its main thread, so a peer of `node` has this name.
 - The session files and the roles are the same as on Windows. A Linux session file gives no start, so a session matches only by its process ID.
-- On the VM `agents` on 2026-12-08, the read of the rows and the links took approximately 6 ms, with 262 processes. A call with a fresh read of the processes took approximately 23 ms.
+- On a Linux VM with 16 processors on 2026-12-08, the read of the rows and the links took approximately 6 ms, with 262 processes. A call with a fresh read of the processes took approximately 23 ms.
 
 **The command.** `headroom peer <localPort> <remotePort> [--json]` gives the answer for a check by hand. An error gives the exit code 3.
 
