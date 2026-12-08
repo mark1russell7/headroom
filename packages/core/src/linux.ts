@@ -32,15 +32,42 @@ export function parseSocketInode(link: string): number | undefined {
   return match?.[1] === undefined ? undefined : Number(match[1]);
 }
 
+/** A process that holds a socket (H272), with its start while it held the socket (H273). */
+export interface SocketHolder {
+  readonly pid: number;
+  /**
+   * The start of the process in clock ticks after the start of the computer: the field 22 of `/proc/<pid>/stat`. The value
+   * `null` tells that the process ended, closed the socket, or gave its process ID to a new process during the read.
+   */
+  readonly startTicks: number | null;
+}
+
+/** This function gives the start of a live process in clock ticks, from `/proc/<pid>/stat`. An ended process or a zombie gives `undefined`. */
+function startTicksOf(root: string, pid: number, files: ProcFiles): number | undefined {
+  let text: string;
+  try {
+    text = files.readFile(`${root}/${pid}/stat`);
+  } catch {
+    // The process ended.
+    return undefined;
+  }
+  return isEnded(text) ? undefined : parseStat(text)?.startTicks;
+}
+
 /**
  * This function finds the processes that hold each socket inode (H272). It reads the links in `/proc/<pid>/fd` of each process.
  *
  * - Only the owner of a process and `root` can read its folder `fd`. Thus a process of another user holds no socket here.
  * - A process that ends during the read holds no socket. A process with two links to one socket counts one time.
  * - The read continues after the first holder, because a socket of two processes must give two holders.
+ *
+ * A process can end after the read of its links, and a new process can get its process ID (H273). Thus the function
+ * examines each holder again. It reads the start of the holder, then its links to the socket again, then its start again.
+ * The holder keeps its start only when the two starts are equal and each link still points to the socket. Then that
+ * process held the socket between the two reads of its start. Each other holder gets the start `null`.
  */
-export function socketHolders(inodes: ReadonlySet<number>, root = "/proc", files: ProcFiles = NODE_FILES): Map<number, number[]> {
-  const holders = new Map<number, number[]>();
+export function socketHolders(inodes: ReadonlySet<number>, root = "/proc", files: ProcFiles = NODE_FILES): Map<number, SocketHolder[]> {
+  const holders = new Map<number, SocketHolder[]>();
   if (inodes.size === 0) return holders;
   let dirs: readonly string[];
   try {
@@ -57,7 +84,8 @@ export function socketHolders(inodes: ReadonlySet<number>, root = "/proc", files
       // The process ended, or it belongs to another user.
       continue;
     }
-    const pid = Number(dir);
+    // The links of this process to each wanted socket, by inode.
+    const links = new Map<number, string[]>();
     for (const fd of fds) {
       let link: string;
       try {
@@ -69,12 +97,31 @@ export function socketHolders(inodes: ReadonlySet<number>, root = "/proc", files
       if (!link.startsWith("socket:[")) continue;
       const inode = parseSocketInode(link);
       if (inode === undefined || !inodes.has(inode)) continue;
-      const pids = holders.get(inode) ?? [];
-      if (!pids.includes(pid)) pids.push(pid);
-      holders.set(inode, pids);
+      links.set(inode, [...(links.get(inode) ?? []), fd]);
+    }
+    if (links.size === 0) continue;
+    const pid = Number(dir);
+    const before = startTicksOf(root, pid, files);
+    const still = new Set<number>();
+    for (const [inode, list] of links) {
+      if (list.every((fd) => linkOf(`${root}/${dir}/fd/${fd}`, files) === `socket:[${inode}]`)) still.add(inode);
+    }
+    const after = startTicksOf(root, pid, files);
+    const same = before !== undefined && before === after;
+    for (const inode of links.keys()) {
+      holders.set(inode, [...(holders.get(inode) ?? []), { pid, startTicks: same && still.has(inode) ? before : null }]);
     }
   }
   return holders;
+}
+
+/** This function gives the target of a link, or `undefined` when the read fails. */
+function linkOf(path: string, files: ProcFiles): string | undefined {
+  try {
+    return files.readlink(path);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -84,6 +131,8 @@ export function socketHolders(inodes: ReadonlySet<number>, root = "/proc", files
  * - A socket of two processes gives one row for each process. Thus `resources.peer` fails closed.
  * - A row with no process gets the process 0. Examples are a row in TIME_WAIT, a socket of another user and a process that ended.
  * - A missing file, for example `tcp6` on a computer with no IPv6, gives no rows.
+ * - Each row with a process has the start of that process while it held the socket (H273). `processStart()` gives the same value.
+ *   A holder with no such start gets `null`, and also each holder of a computer with no start time in `/proc/stat`.
  */
 export function linuxTcpEndpoints(localPort: number, remotePort: number, root = "/proc", files: ProcFiles = NODE_FILES): TcpEndpoints[] {
   const rows: ProcTcpEndpoints[] = [];
@@ -97,10 +146,29 @@ export function linuxTcpEndpoints(localPort: number, remotePort: number, root = 
     rows.push(...parseProcTcpEndpoints(text, localPort, remotePort));
   }
   const holders = socketHolders(new Set(rows.flatMap((row) => (row.inode === 0 ? [] : [row.inode]))), root, files);
+  let bootAt: number | undefined;
+  if (holders.size > 0) {
+    try {
+      bootAt = parseBootTime(files.readFile(`${root}/stat`));
+    } catch {
+      // Without the start of the computer, no holder has a start.
+    }
+  }
+  const startOf = (ticks: number | null): number | null => (ticks === null || bootAt === undefined ? null : bootAt + (ticks * 1000) / CLOCK_TICKS);
   return rows.flatMap(({ inode, ...row }): TcpEndpoints[] => {
-    const pids = inode === 0 ? undefined : holders.get(inode);
-    return pids === undefined ? [{ ...row, pid: 0 }] : pids.map((pid) => ({ ...row, pid }));
+    const list = inode === 0 ? undefined : holders.get(inode);
+    return list === undefined ? [{ ...row, pid: 0 }] : list.map((holder) => ({ ...row, pid: holder.pid, startedAt: startOf(holder.startTicks) }));
   });
+}
+
+/**
+ * This function gives the path of the program of a process (H274): the target of the link `/proc/<pid>/exe`. The kernel
+ * adds ` (deleted)` when the file was removed after the start, and the function removes it. A failed read gives `undefined`.
+ * Only the owner of a process and `root` can read the link.
+ */
+export function linuxProgramPath(pid: number, root = "/proc", files: ProcFiles = NODE_FILES): string | undefined {
+  const target = linkOf(`${root}/${pid}/exe`, files);
+  return target?.replace(/ \(deleted\)$/, "");
 }
 
 /** This function reads the fields of `/proc/meminfo` or of `/proc/<pid>/status`, in kB. */
@@ -289,7 +357,12 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     return linuxTcpEndpoints(localPort, remotePort, root);
   }
 
-  return { memory, processes, commandLine, processStart, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
+  /** This function reads the path of the program of a process, for `resources.peer` (H274). */
+  function programPath(pid: number): string | undefined {
+    return linuxProgramPath(pid, root);
+  }
+
+  return { memory, processes, commandLine, processStart, programPath, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
 }
 
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */

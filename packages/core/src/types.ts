@@ -224,6 +224,11 @@ export interface TcpEndpoints {
   readonly state: TcpState;
   /** The process that holds the connection, or 0 without a process: TIME_WAIT on Windows. */
   readonly pid: number;
+  /**
+   * The start of the process `pid` while it held the socket, in milliseconds since the epoch (H273). Only Linux gives it.
+   * The value `null` tells that the process ended, or closed the socket, during the read. A row of Windows has no start.
+   */
+  readonly startedAt?: number | null | undefined;
 }
 
 /** The dynamic (ephemeral) TCP ports: the first port and the count of ports. The Windows default is 49152 and 16384. */

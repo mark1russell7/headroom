@@ -1,11 +1,12 @@
 /**
  * The peer of a local TCP connection (H46). The peer is the process at the client end of the connection. This file also
  * finds the nearest `claude.exe` above the peer, with the session and the role of that `claude.exe`. On Linux, the program is `claude` (H272).
+ * On Linux, the path of the program also shows Claude Code, because its name can be its version (H274).
  * A local site uses `resources.peer` one time for each MCP session or each keep-alive connection.
  *
  * The limit: this attribution is as strong as "the same user". It is not a security boundary. On Windows, a process of that
  * user can choose its parent with `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`. On Linux, it can change its name to `claude`
- * with `prctl`. It can also write a session file.
+ * with `prctl`, or start a program from a path that ends in `/claude`. It can also write a session file.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -274,6 +275,8 @@ export interface PeerSources {
   readonly freshProcesses: () => readonly ProcessLink[];
   /** The start of a live process, or `undefined` when it ended or is protected. Without it, the snapshot decides. */
   readonly processStart?: ((pid: number) => number | undefined) | undefined;
+  /** The path of the program of a live process, or `undefined` (H274). Linux gives it. Without it, only the name shows Claude Code. */
+  readonly programPath?: ((pid: number) => string | undefined) | undefined;
   /** The Windows services of a process (H266). Without it, a peer has no services. */
   readonly servicesOfProcess?: ((pid: number) => readonly WindowsService[]) | undefined;
   /** The sessions of the daemon, from its last read of the session files. A new read gives a new array. */
@@ -326,9 +329,19 @@ function find(list: readonly ProcessLink[], pid: number, start: number | undefin
   return sameStart(entry.startedAt, start) ? entry : undefined;
 }
 
-/** This function tells if a process is a `claude.exe`. */
-function isClaude(info: ProcessLink): boolean {
-  return programName(info.name) === "claude";
+/**
+ * The end of the path of the program of Claude Code on Linux (H274). The native installer puts each version at
+ * `~/.local/share/claude/versions/<version>`, and the link `~/.local/bin/claude` points to it. Another install can put
+ * the program at a path that ends in `/claude`.
+ */
+const CLAUDE_PROGRAM = /\/claude(?:\/versions\/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)?$/;
+
+/**
+ * This function tells if the path of a program is a path of Claude Code (H274): it ends in `/claude`, or in
+ * `/claude/versions/<version>`, for example `/home/me/.local/share/claude/versions/2.1.312`.
+ */
+export function isClaudeProgram(path: string): boolean {
+  return CLAUDE_PROGRAM.test(path);
 }
 
 /**
@@ -365,7 +378,9 @@ export class PeerResolver {
    *
    * 1. It finds the client row in the IPv4 and the IPv6 table: loopback at the two ends, with a process. No row gives
    *    `NO_CONNECTION`. Rows of two processes also give `NO_CONNECTION`, because the call fails closed.
-   * 2. It finds the peer process with its live start. A peer that ended gives `PEER_GONE`.
+   * 2. It finds the peer process with its live start. A peer that ended gives `PEER_GONE`. On Linux, the row has the
+   *    start of the process that held the socket (H273). A different live start shows a new process with the same
+   *    process ID, so it also gives `PEER_GONE`.
    * 3. It walks up at most 16 parents to the nearest `claude.exe`. Each parent must start at or before its child.
    * 4. It gives the session of that `claude.exe` and the role of the session. Without a `claude.exe`, the peer is anonymous.
    *
@@ -374,14 +389,16 @@ export class PeerResolver {
   resolve(input: PeerInput): Peer {
     const read = this.#sources.tcpEndpoints;
     if (read === undefined) throw new PeerError("NOT_SUPPORTED", "This platform gives no process for a TCP connection, so headroom finds no peer");
-    const pid = ownerOf(read(input.remotePort, input.localPort), input);
+    const owner = ownerOf(read(input.remotePort, input.localPort), input);
+    const pid = owner.pid;
     const snapshot = this.#sources.processes();
     if (snapshot !== this.#snapshot) {
       this.#prune(snapshot);
       this.#snapshot = snapshot;
     }
     const verify = this.#sources.processStart;
-    const start = verify?.(pid);
+    // The live start comes after the read of the socket, so it shows if the holder still runs (H273).
+    const start = peerStart(owner, verify?.(pid), verify !== undefined);
     const key = start === undefined ? undefined : `${pid}@${start}`;
     let chain = key === undefined ? undefined : this.#chains.get(key);
     if (chain === undefined) {
@@ -436,13 +453,13 @@ export class PeerResolver {
     const parent = up !== undefined && startedFirst(up, peer) ? up.pid : undefined;
     const via = [peer.pid];
     let at = peer;
-    let claude = isClaude(peer) ? peer : undefined;
+    let claude = this.#isClaude(peer) ? peer : undefined;
     for (let depth = 0; claude === undefined && depth < PEER_MAX_DEPTH; depth++) {
       const parent = byPid.get(at.ppid);
       if (parent === undefined || !startedFirst(parent, at)) break;
       via.push(parent.pid);
       at = parent;
-      if (isClaude(at)) claude = at;
+      if (this.#isClaude(at)) claude = at;
     }
     return {
       pid,
@@ -452,6 +469,24 @@ export class PeerResolver {
       claude: claude === undefined ? undefined : { pid: claude.pid, startedAt: claude.startedAt },
       parent,
     };
+  }
+
+  /**
+   * This function tells if a process is Claude Code. The name `claude.exe`, or `claude` on Linux, shows it. On Linux, the
+   * path of the program also shows it (H274). A process from the path `.../claude/versions/2.1.312` has the name `2.1.312`.
+   *
+   * - A name that looks like a version does not count alone, because each program can have such a name.
+   * - The read of the path comes after the read of the process list. Thus the process must still have the start of the
+   *   list after the read of the path (H273). Otherwise the path can be of a new process with the same process ID.
+   */
+  #isClaude(info: ProcessLink): boolean {
+    if (programName(info.name) === "claude") return true;
+    const path = this.#sources.programPath?.(info.pid);
+    if (path === undefined || !isClaudeProgram(path)) return false;
+    const verify = this.#sources.processStart;
+    if (verify === undefined) return true;
+    const live = verify(info.pid);
+    return live !== undefined && info.startedAt !== undefined && sameStart(live, info.startedAt);
   }
 
   /** This function gives the answer of a walk, with the session and the role of a live `claude.exe`. */
@@ -520,14 +555,44 @@ export class PeerResolver {
   }
 }
 
-/** This function gives the process of the client row of a connection, or an error that fails closed. */
-function ownerOf(rows: readonly TcpEndpoints[], input: PeerInput): number {
-  const pids = new Set<number>();
+/** The process of the client row of a connection, with its start while it held the socket (H273). */
+interface Owner {
+  readonly pid: number;
+  /** The start from the row: a number, `null` for a holder that ended during the read, or `undefined` for a row with no start. */
+  readonly startedAt: number | null | undefined;
+}
+
+/**
+ * This function gives the process of the client row of a connection, or an error that fails closed. Two rows of one
+ * process with different starts give the start `null`.
+ */
+function ownerOf(rows: readonly TcpEndpoints[], input: PeerInput): Owner {
+  const owners = new Map<number, number | null | undefined>();
   for (const row of rows) {
-    if (row.pid !== 0 && row.state !== "listen" && isLoopback(row.localAddress) && isLoopback(row.remoteAddress)) pids.add(row.pid);
+    if (row.pid === 0 || row.state === "listen" || !isLoopback(row.localAddress) || !isLoopback(row.remoteAddress)) continue;
+    const start = row.startedAt;
+    owners.set(row.pid, !owners.has(row.pid) || owners.get(row.pid) === start ? start : null);
   }
-  const [pid] = pids;
-  if (pid === undefined) throw new PeerError("NO_CONNECTION", `No loopback connection from the port ${input.remotePort} to the port ${input.localPort} has a process`);
-  if (pids.size > 1) throw new PeerError("NO_CONNECTION", `The processes ${[...pids].join(", ")} each hold a connection from the port ${input.remotePort} to the port ${input.localPort}`);
-  return pid;
+  const [owner] = owners;
+  if (owner === undefined) throw new PeerError("NO_CONNECTION", `No loopback connection from the port ${input.remotePort} to the port ${input.localPort} has a process`);
+  if (owners.size > 1) throw new PeerError("NO_CONNECTION", `The processes ${[...owners.keys()].join(", ")} each hold a connection from the port ${input.remotePort} to the port ${input.localPort}`);
+  return { pid: owner[0], startedAt: owner[1] };
+}
+
+/**
+ * This function gives the start of the peer (H273). A row with no start, as on Windows, takes the live start.
+ *
+ * - A row with a start names the process that held the socket. The live start must be equal to it.
+ * - A different live start, or no live start, shows that the holder ended. A new process can have its process ID.
+ * - A holder that ended during the read of the socket has the start `null`. Each of these cases gives `PEER_GONE`.
+ */
+function peerStart(owner: Owner, live: number | undefined, verified: boolean): number | undefined {
+  if (owner.startedAt === undefined) return live;
+  if (owner.startedAt === null) {
+    throw new PeerError("PEER_GONE", `The process ${owner.pid} of the connection ended, or closed the socket, during the read of the socket`);
+  }
+  if (verified && (live === undefined || !sameStart(live, owner.startedAt))) {
+    throw new PeerError("PEER_GONE", `The process ${owner.pid} of the connection ended after the read of the socket. A new process can have the process ID ${owner.pid}`);
+  }
+  return owner.startedAt;
 }
