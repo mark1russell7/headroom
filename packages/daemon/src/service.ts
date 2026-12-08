@@ -10,9 +10,9 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { processIsAlive, startOutsideJob, waitsForRoom, type Lease, type Status } from "@headroom/core";
 import { answers, connect, connectTo, isNetworkError } from "./client.ts";
 import { killTree } from "./gateway.ts";
@@ -20,7 +20,8 @@ import { headroomHome, logPath, readDiscovery, takePlannedStop, writePlannedStop
 import { stableCli } from "./deploy.ts";
 import type { DaemonStatus } from "./procedures.ts";
 import type { IdleRestartState, PendingRestart } from "./restart.ts";
-import { escapeAttribute as xml } from "@mark1russell7/text";
+import { SERVICE_NAME, windowsArg, type ServiceCommand } from "./service-definition.ts";
+import { serviceManagerOf, type ExecResult, type ServiceHost, type ServiceManager } from "./service-manager.ts";
 
 /**
  * The title of the daemon process. The command line of the daemon contains it. Thus a search can find
@@ -28,17 +29,7 @@ import { escapeAttribute as xml } from "@mark1russell7/text";
  */
 export const DAEMON_TITLE = "headroom-daemon";
 
-/** The name of the scheduled task and of the systemd unit. */
-export const SERVICE_NAME = "headroom";
-
-/** The command that the service starts. */
-export interface ServiceCommand {
-  readonly node: string;
-  /** The options of Node before the script, for example the title that marks the process. */
-  readonly nodeOptions: readonly string[];
-  readonly cli: string;
-  readonly args: readonly string[];
-}
+export { argsAfterCli, SERVICE_NAME, systemdArg, systemdArgs, systemdUnit, windowsArg, windowsArgs, windowsTaskXml, type ServiceCommand } from "./service-definition.ts";
 
 /**
  * This function gives the command of the service: this Node and a CLI, with the arguments of `serve`. The default CLI
@@ -49,228 +40,6 @@ export function serviceCommand(serveArgs: readonly string[] = [], cli: string = 
   return { node: process.execPath, nodeOptions: [`--title=${DAEMON_TITLE}`], cli, args: ["serve", "--background", "--log", logPath(), ...serveArgs] };
 }
 
-/**
- * This function splits a Windows command line into its arguments, by the rules of `CommandLineToArgvW`: it is the
- * inverse of {@link windowsArg}.
- */
-export function windowsArgs(line: string): string[] {
-  const args: string[] = [];
-  let current = "";
-  let quoted = false;
-  let started = false;
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index] ?? "";
-    if (char === "\\") {
-      let slashes = 0;
-      while (line[index] === "\\") {
-        slashes += 1;
-        index += 1;
-      }
-      if (line[index] === '"') {
-        current += "\\".repeat(Math.floor(slashes / 2));
-        if (slashes % 2 === 1) current += '"';
-        else quoted = !quoted;
-      } else {
-        current += "\\".repeat(slashes);
-        index -= 1;
-      }
-      started = true;
-    } else if (char === '"') {
-      quoted = !quoted;
-      started = true;
-    } else if (/\s/.test(char) && !quoted) {
-      if (started) args.push(current);
-      current = "";
-      started = false;
-    } else {
-      current += char;
-      started = true;
-    }
-  }
-  if (started) args.push(current);
-  return args;
-}
-
-/** This function splits the `ExecStart` line of a systemd unit into its arguments: it is the inverse of {@link systemdArg}. */
-export function systemdArgs(line: string): string[] {
-  const args: string[] = [];
-  const pattern = /"((?:[^"\\]|\\.)*)"|(\S+)/g;
-  for (const match of line.matchAll(pattern)) {
-    const value = match[1] === undefined ? (match[2] ?? "") : match[1].replace(/\\(.)/g, "$1");
-    args.push(value.replace(/%%/g, "%"));
-  }
-  return args;
-}
-
-/** This function gives the text of an XML file of Task Scheduler, which is UTF-16 with a byte order mark, or UTF-8. */
-function readTaskFile(file: string): string {
-  const bytes = readFileSync(file);
-  return bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.subarray(2).toString("utf16le") : bytes.toString("utf8");
-}
-
-/** This function reverses the escapes of an XML text. */
-function unxml(text: string): string {
-  return text.replace(/&(lt|gt|quot|apos|amp);/g, (_, name: string) => ({ lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" })[name] ?? "");
-}
-
-/**
- * This function gives the arguments after the CLI in the command of a service definition, or `null` when the
- * definition has no CLI. Thus a new CLI path keeps the options of the install, for example `--port`.
- */
-export function argsAfterCli(args: readonly string[]): string[] | null {
-  const index = args.findIndex((arg) => arg.endsWith("cli.ts"));
-  return index < 0 ? null : args.slice(index + 1);
-}
-
-/** This function gives the arguments of the registered service after its CLI, or `null` when no definition is found. */
-export function registeredArgs(): string[] | null {
-  try {
-    if (process.platform === "win32") {
-      const text = readTaskFile(join(headroomHome(), "service.xml"));
-      const match = /<Arguments>([\s\S]*?)<\/Arguments>/.exec(text);
-      return match?.[1] === undefined ? null : argsAfterCli(windowsArgs(unxml(match[1])));
-    }
-    if (process.platform === "linux") {
-      const match = /^ExecStart=(.*)$/m.exec(readFileSync(unitPath(), "utf8"));
-      return match?.[1] === undefined ? null : argsAfterCli(systemdArgs(match[1]));
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-/**
- * This function registers the service again with another CLI, and keeps the arguments of the definition. It does not
- * start or stop the daemon: the next start uses the new CLI. With no registered service, it changes nothing.
- */
-export function pointTo(cli: string): { readonly code: number; readonly out: string } {
-  const args = registeredArgs();
-  if (args === null) return { code: 0, out: "headroom: no service definition is registered, so only the command file changed." };
-  const command: ServiceCommand = { ...serviceCommand([], cli), args };
-  if (process.platform === "win32") {
-    const file = join(headroomHome(), "service.xml");
-    writeFileSync(file, Buffer.from(`\ufeff${windowsTaskXml(command, windowsUser())}`, "utf16le"));
-    const created = exec("schtasks", ["/Create", "/TN", SERVICE_NAME, "/XML", file, "/F"], true);
-    return created.code === 0 ? { code: 0, out: `headroom: the task "${SERVICE_NAME}" starts ${cli}.` } : created;
-  }
-  if (process.platform === "linux") {
-    if (!existsSync(unitPath())) return { code: 0, out: "headroom: no unit is registered." };
-    writeFileSync(unitPath(), systemdUnit(command));
-    const reloaded = exec("systemctl", ["--user", "daemon-reload"], true);
-    return reloaded.code === 0 ? { code: 0, out: `headroom: the unit starts ${cli}.` } : reloaded;
-  }
-  return { code: 0, out: "" };
-}
-
-/**
- * This function quotes one argument for a Windows command line. Backslashes before a quote and at the end are doubled.
- * One pass over the characters keeps the time linear, also for a long run of backslashes.
- */
-export function windowsArg(arg: string): string {
-  if (arg !== "" && !/[\s"]/.test(arg)) return arg;
-  let quoted = '"';
-  let slashes = 0;
-  for (const char of arg) {
-    if (char === "\\") {
-      slashes += 1;
-      continue;
-    }
-    quoted += char === '"' ? `${"\\".repeat(slashes * 2 + 1)}"` : `${"\\".repeat(slashes)}${char}`;
-    slashes = 0;
-  }
-  return `${quoted}${"\\".repeat(slashes * 2)}"`;
-}
-
-/**
- * This function gives the definition of the scheduled task for a user, for example `HOST\name`. One trigger
- * starts the task at logon. A second trigger starts it every few minutes from the time of the install. When the
- * daemon runs, the task ignores the second start.
- */
-export function windowsTaskXml(command: ServiceCommand, user: string, everyMinutes: number = 2, from: Date = new Date()): string {
-  const conhost = join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "conhost.exe");
-  const args = ["--headless", command.node, ...command.nodeOptions, command.cli, ...command.args].map(windowsArg).join(" ");
-  return `<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo>
-    <Description>headroom: the memory and job broker of this computer. https://github.com/mark1russell7/headroom</Description>
-    <URI>\\${SERVICE_NAME}</URI>
-  </RegistrationInfo>
-  <Triggers>
-    <LogonTrigger>
-      <Enabled>true</Enabled>
-      <UserId>${xml(user)}</UserId>
-    </LogonTrigger>
-    <TimeTrigger>
-      <Enabled>true</Enabled>
-      <StartBoundary>${from.toISOString().slice(0, 19)}Z</StartBoundary>
-      <Repetition>
-        <Interval>PT${everyMinutes}M</Interval>
-        <StopAtDurationEnd>false</StopAtDurationEnd>
-      </Repetition>
-    </TimeTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <UserId>${xml(user)}</UserId>
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
-    <IdleSettings>
-      <StopOnIdleEnd>false</StopOnIdleEnd>
-      <RestartOnIdle>false</RestartOnIdle>
-    </IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
-    <Hidden>false</Hidden>
-    <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>5</Priority>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>${xml(conhost)}</Command>
-      <Arguments>${xml(args)}</Arguments>
-      <WorkingDirectory>${xml(headroomHome())}</WorkingDirectory>
-    </Exec>
-  </Actions>
-</Task>
-`;
-}
-
-/** This function quotes one argument for the `ExecStart` line of a systemd unit. */
-export function systemdArg(arg: string): string {
-  const escaped = arg.replace(/%/g, "%%");
-  return /[\s"'\\]/.test(escaped) || escaped === "" ? `"${escaped.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : escaped;
-}
-
-/** This function gives the systemd user unit. */
-export function systemdUnit(command: ServiceCommand): string {
-  const exec = [command.node, ...command.nodeOptions, command.cli, ...command.args].map(systemdArg).join(" ");
-  return `[Unit]
-Description=headroom: the memory and job broker of this computer
-Documentation=https://github.com/mark1russell7/headroom
-
-[Service]
-ExecStart=${exec}
-Restart=on-failure
-RestartSec=10
-KillMode=process
-
-[Install]
-WantedBy=default.target
-`;
-}
-
 function unitPath(): string {
   return join(process.env["XDG_CONFIG_HOME"] ?? join(homedir(), ".config"), "systemd", "user", `${SERVICE_NAME}.service`);
 }
@@ -278,11 +47,11 @@ function unitPath(): string {
 function windowsUser(): string {
   const domain = process.env["USERDOMAIN"];
   const name = userInfo().username;
-  return domain ? `${domain}\\${name}` : name;
+  return domain ? `${domain}\${name}` : name;
 }
 
 /** This function starts a program, prints what it writes, and gives its exit code. */
-function exec(file: string, args: readonly string[], quiet: boolean = false): { code: number; out: string } {
+function exec(file: string, args: readonly string[], quiet: boolean = false): ExecResult {
   const result = spawnSync(file, args, { encoding: "utf8", windowsHide: true });
   const out = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
   if (result.error) return { code: 127, out: result.error.message };
@@ -290,35 +59,62 @@ function exec(file: string, args: readonly string[], quiet: boolean = false): { 
   return { code: result.status ?? 1, out };
 }
 
+/** This function gives the host of this computer for a service manager. */
+function thisHost(): ServiceHost {
+  return {
+    exec,
+    home: headroomHome(),
+    logPath: logPath(),
+    unitPath: unitPath(),
+    taskUser: windowsUser(),
+    userName: userInfo().username,
+    daemonPid: () => readDiscovery()?.pid ?? null,
+    isAlive: processIsAlive,
+    stopDaemon: (pid) => {
+      writePlannedStop(pid);
+      killTree(pid);
+    },
+    planStop: writePlannedStop,
+    unplanStop: () => void takePlannedStop(),
+    startOutsideJob: (commandLine, cwd) => startOutsideJob(commandLine, cwd),
+    say: (line) => console.log(line),
+    fail: (line) => console.error(line),
+  };
+}
+
+/** This function gives the service manager of this computer, or `null` when headroom has no service on its platform. */
+function manager(print: Partial<Pick<ServiceHost, "say" | "fail">> = {}): ServiceManager | null {
+  return serviceManagerOf(process.platform, { ...thisHost(), ...print });
+}
+
 function unsupported(): number {
   console.error(`headroom service supports Windows and Linux, not ${process.platform}.`);
   return 1;
 }
 
+/** This function gives the arguments of the registered service after its CLI, or `null` when no definition is found. */
+export function registeredArgs(): string[] | null {
+  return manager()?.registeredArgs() ?? null;
+}
+
+/**
+ * This function registers the service again with another CLI, and keeps the arguments of the definition. It does not
+ * start or stop the daemon: the next start uses the new CLI. With no registered service, it changes nothing.
+ */
+export function pointTo(cli: string): ExecResult {
+  const service = manager();
+  const args = service?.registeredArgs() ?? null;
+  if (service === null || args === null) return { code: 0, out: "headroom: no service definition is registered, so only the command file changed." };
+  const defined = service.define({ ...serviceCommand([], cli), args }, true);
+  return defined.code === 0 ? { code: 0, out: `headroom: ${service.label} starts ${cli}.` } : defined;
+}
+
 /** This function registers the service and starts it. It gives the exit code. */
 export function install(serveArgs: readonly string[] = []): number {
-  const command = serviceCommand(serveArgs);
+  const service = manager();
+  if (service === null) return unsupported();
   mkdirSync(headroomHome(), { recursive: true });
-  if (process.platform === "win32") {
-    const file = join(headroomHome(), "service.xml");
-    // Task Scheduler reads the definition as UTF-16 with a byte order mark.
-    writeFileSync(file, Buffer.from(`\ufeff${windowsTaskXml(command, windowsUser())}`, "utf16le"));
-    const created = exec("schtasks", ["/Create", "/TN", SERVICE_NAME, "/XML", file, "/F"]);
-    if (created.code !== 0) return created.code;
-    const started = exec("schtasks", ["/Run", "/TN", SERVICE_NAME]);
-    if (started.code === 0) console.log(`The task "${SERVICE_NAME}" starts headroom at logon. The log is ${logPath()}.`);
-    return started.code;
-  }
-  if (process.platform === "linux") {
-    mkdirSync(dirname(unitPath()), { recursive: true });
-    writeFileSync(unitPath(), systemdUnit(command));
-    const reloaded = exec("systemctl", ["--user", "daemon-reload"]);
-    if (reloaded.code !== 0) return reloaded.code;
-    const enabled = exec("systemctl", ["--user", "enable", "--now", `${SERVICE_NAME}.service`]);
-    if (enabled.code === 0) console.log(`The unit ${unitPath()} starts headroom at login. Its log: journalctl --user -u ${SERVICE_NAME}`);
-    return enabled.code;
-  }
-  return unsupported();
+  return service.install(serviceCommand(serveArgs));
 }
 
 /** The options of `restart()`. */
@@ -395,6 +191,8 @@ async function exited(pid: number, timeoutMs: number): Promise<boolean> {
 export async function restart(options: RestartOptions = {}): Promise<number> {
   const say = options.log ?? ((line: string) => console.log(line));
   const fail = options.log ?? ((line: string) => console.error(line));
+  const service = manager({ say, fail });
+  if (service === null) return unsupported();
   const deadline = Date.now() + (options.waitMs ?? 3_600_000);
   while (!options.now && options.after === undefined) {
     const connection = connect();
@@ -425,20 +223,8 @@ export async function restart(options: RestartOptions = {}): Promise<number> {
       }
     }
   }
-  if (process.platform === "linux") {
-    // systemd stops the daemon with a signal, so the daemon stops cleanly and the stop is not reported.
-    const code = exec("systemctl", ["--user", "restart", `${SERVICE_NAME}.service`]).code;
-    if (code !== 0) return code;
-  } else if (process.platform === "win32") {
-    if (options.after === undefined && oldPid !== null && processIsAlive(oldPid)) {
-      writePlannedStop(oldPid);
-      killTree(oldPid);
-    }
-    const code = exec("schtasks", ["/Run", "/TN", SERVICE_NAME], true).code;
-    if (code !== 0) return (fail(`The task "${SERVICE_NAME}" did not start. Register it with: headroom service install`), code);
-  } else {
-    return unsupported();
-  }
+  const code = service.restart(oldPid, options.after !== undefined);
+  if (code !== 0) return code;
   for (let attempt = 1; attempt <= 60; attempt++) {
     await sleep(1000);
     const fresh = readDiscovery();
@@ -448,8 +234,7 @@ export async function restart(options: RestartOptions = {}): Promise<number> {
       if (after !== null) say(after);
       return 0;
     }
-    // The task ignores a start while its old instance still ends (IgnoreNew). Thus the restart starts the task again.
-    if (process.platform === "win32" && attempt % 10 === 0) exec("schtasks", ["/Run", "/TN", SERVICE_NAME], true);
+    service.kick(attempt);
   }
   fail("headroom did not answer 60 s after the restart. Look at the log: headroom service status");
   return 1;
@@ -483,24 +268,9 @@ export function helperCommandLine(pid: number, command: ServiceCommand = service
  * On Linux, `systemctl --no-block restart` gives the restart to systemd. systemd stops the daemon with a signal.
  */
 export async function restartFromDaemon(pid: number, log: (line: string) => void): Promise<boolean> {
-  if (process.platform === "linux") {
-    writePlannedStop(pid);
-    const result = exec("systemctl", ["--user", "--no-block", "restart", `${SERVICE_NAME}.service`], true);
-    if (result.code === 0) return false;
-    takePlannedStop();
-    throw new Error(`systemctl did not restart the unit: ${result.out}`);
-  }
-  if (process.platform !== "win32") throw new Error(`headroom service supports Windows and Linux, not ${process.platform}`);
-  writePlannedStop(pid);
-  try {
-    const helper = await startOutsideJob(helperCommandLine(pid), headroomHome());
-    const job = helper.jobFlags === null ? "The daemon is in no job." : `The job of the daemon has the limit flags 0x${helper.jobFlags.toString(16)}.`;
-    const where = helper.breakaway ? "outside the job of the task" : "in the job of the task, because the job refused a breakaway";
-    log(`The helper (process ${helper.pid}) runs ${where}. It starts the task after this daemon stops. ${job}`);
-  } catch (error) {
-    log(`The helper did not start: ${error instanceof Error ? error.message : String(error)}. The task starts the daemon in 2 minutes or less.`);
-  }
-  return true;
+  const service = manager();
+  if (service === null) throw new Error(`headroom service supports Windows and Linux, not ${process.platform}`);
+  return service.restartFromDaemon(pid, helperCommandLine(pid), log);
 }
 
 /** The options of `restartWhenIdle()`. */
@@ -550,41 +320,19 @@ export async function restartWhenIdle(options: RestartWhenIdleOptions = {}): Pro
  * On Windows it disables the task, so the trigger of every 2 minutes does not start the daemon again.
  */
 export function stop(): number {
-  if (process.platform === "linux") return exec("systemctl", ["--user", "stop", `${SERVICE_NAME}.service`]).code;
-  if (process.platform !== "win32") return unsupported();
-  const disabled = exec("schtasks", ["/Change", "/TN", SERVICE_NAME, "/DISABLE"], true).code;
-  if (disabled !== 0) return (console.error(`The task "${SERVICE_NAME}" is not registered.`), disabled);
-  const running = readDiscovery();
-  if (running && processIsAlive(running.pid)) {
-    writePlannedStop(running.pid);
-    killTree(running.pid);
-  }
-  console.log(`headroom stopped. The task "${SERVICE_NAME}" is disabled until: headroom service start`);
-  return 0;
+  return manager()?.stop() ?? unsupported();
 }
 
 /** This function enables the service again and starts the daemon. It gives the exit code. */
 export function start(): number {
-  if (process.platform === "linux") return exec("systemctl", ["--user", "start", `${SERVICE_NAME}.service`]).code;
-  if (process.platform !== "win32") return unsupported();
-  const enabled = exec("schtasks", ["/Change", "/TN", SERVICE_NAME, "/ENABLE"], true).code;
-  if (enabled !== 0) return (console.error(`The task "${SERVICE_NAME}" is not registered. Register it with: headroom service install`), enabled);
-  return exec("schtasks", ["/Run", "/TN", SERVICE_NAME]).code;
+  return manager()?.start() ?? unsupported();
 }
 
 /** This function stops the daemon and removes the service. It gives the exit code. */
 export function uninstall(): number {
-  let code: number;
-  if (process.platform === "win32") {
-    exec("schtasks", ["/End", "/TN", SERVICE_NAME], true);
-    code = exec("schtasks", ["/Delete", "/TN", SERVICE_NAME, "/F"]).code;
-  } else if (process.platform === "linux") {
-    code = exec("systemctl", ["--user", "disable", "--now", `${SERVICE_NAME}.service`]).code;
-    rmSync(unitPath(), { force: true });
-    exec("systemctl", ["--user", "daemon-reload"], true);
-  } else {
-    return unsupported();
-  }
+  const service = manager();
+  if (service === null) return unsupported();
+  const code = service.remove();
   // The end of the task can leave the Node process of the daemon. This stops it.
   const running = readDiscovery();
   if (running && processIsAlive(running.pid)) {
@@ -600,20 +348,9 @@ export function uninstall(): number {
 
 /** This function prints the state of the service and tells if the daemon answers. */
 export async function status(): Promise<number> {
-  if (process.platform === "win32") {
-    const query = exec("schtasks", ["/Query", "/TN", SERVICE_NAME, "/V", "/FO", "LIST"], true);
-    if (query.code !== 0) console.log(`The task "${SERVICE_NAME}" is not registered. Register it with: headroom service install`);
-    else {
-      const keys = /^(Status|Last Run Time|Last Result|Next Run Time|Task To Run):/;
-      // The list has one record for each trigger, so the same line can come twice.
-      const lines = [...new Set(query.out.split(/\r?\n/).filter((line) => keys.test(line)))];
-      console.log((lines.length > 0 ? lines : query.out.split(/\r?\n/)).join("\n"));
-    }
-  } else if (process.platform === "linux") {
-    exec("systemctl", ["--user", "status", `${SERVICE_NAME}.service`, "--no-pager"]);
-  } else {
-    return unsupported();
-  }
+  const service = manager();
+  if (service === null) return unsupported();
+  service.status();
   const running = readDiscovery();
   const live = running !== null && (await answers(running));
   console.log(live && running ? `The daemon answers at ${running.endpoint} (process ${running.pid}).` : "The daemon does not answer.");

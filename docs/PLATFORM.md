@@ -70,7 +70,7 @@ After a change to the data, write the output of `platformTable()` between the tw
 | job | `close` | CloseHandle of the job (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) | `core/src/jobs.ts` | cgroup.kill | planned | H7 |
 | start | `startOutsideJob` | CreateProcessW with CREATE_BREAKAWAY_FROM_JOB | `core/src/jobs.ts` | not needed: the systemd unit has KillMode=process, so a restart keeps the jobs | not needed | - |
 | start | `startUnderShell` | CreateProcessW with the shell as the parent (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS) | `core/src/jobs.ts` | not needed: no editor job holds a process on Linux | not needed | - |
-| daemon | `service` | schtasks and a task XML | `daemon/src/service.ts` | a systemd user unit | done | - |
+| daemon | `service` | schtasks and a task XML | `daemon/src/service-manager.ts` | a systemd user unit, with linger | done | - |
 | daemon | `killTree` | taskkill /T /F | `daemon/src/gateway.ts` | ps -A -o pid=,ppid= and SIGTERM | done | - |
 | daemon | `listProcesses` | a PowerShell CIM query | `daemon/src/disk-clean.ts` | ps -eo | done | - |
 | daemon | `relayPipePath` | a named pipe | `daemon/src/detach.ts` | a Unix socket in the temp folder | done | - |
