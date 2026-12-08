@@ -4,9 +4,9 @@
  * of the caller.
  *
  * - Windows: the sampler of `windows.ts`, the job objects and the process starts of `jobs.ts`.
- * - Linux: the sampler of `linux.ts`. Linux has no limits yet: H7 adds a cgroup v2 scope for each lease here. The daemon
- *   is a systemd unit with `KillMode=process`. A restart of the unit does not stop the jobs that the daemon started, so
- *   Linux needs no start outside the limits of the caller.
+ * - Linux: the sampler of `linux.ts`, and a cgroup v2 scope of the systemd user manager for each lease (`cgroup.ts`, H7).
+ *   The daemon is a systemd unit with `KillMode=process`. A restart of the unit does not stop the jobs that the daemon
+ *   started, so Linux needs no start outside the limits of the caller.
  *
  * Each record loads the code of its platform only at the first use. Thus a Linux computer does not load a Windows library.
  * The survey of each Windows function and its Linux form is in `platform-survey.ts` and in `docs/PLATFORM.md`.
@@ -25,10 +25,7 @@ export interface Platform {
   readonly name: PlatformName;
   /** This function makes the sampler: the readings of the computer and the process table. */
   createSampler(): Promise<Sampler>;
-  /**
-   * This function puts the current process and its future children under the limits of a lease. On a platform with no
-   * limits yet, it gives `null`.
-   */
+  /** This function puts the current process and its future children under the limits of a lease. */
   createJob(limits: JobLimits): Promise<Job | null>;
   /** This function starts a command line outside the limits of the current process. It throws on a platform that has no such start. */
   startOutsideJob(commandLine: string, cwd: string | null): Promise<StartedProcess>;
@@ -62,8 +59,10 @@ const linuxPlatform: Platform = {
     const { linuxSampler } = await import("./linux.ts");
     return linuxSampler();
   },
-  // H7: a cgroup v2 scope for each lease.
-  createJob: async () => null,
+  async createJob(limits) {
+    const { createLinuxJob, linuxCgroupHost } = await import("./cgroup.ts");
+    return createLinuxJob(limits, linuxCgroupHost());
+  },
   startOutsideJob: async () => {
     throw new Error("startOutsideJob is for Windows, not linux");
   },

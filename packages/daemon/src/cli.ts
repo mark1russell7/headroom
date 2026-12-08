@@ -633,6 +633,11 @@ interface EnforcedEnd extends CommandEnd {
   readonly cpuMs: number | null;
 }
 
+/** This function gives the name of the system that holds the limits of a job: Windows, or the Linux user manager of systemd (H7). */
+function systemName(): string {
+  return process.platform === "win32" ? "Windows" : "systemd";
+}
+
 /**
  * This function runs a command in a job object (H6, Windows). When this process exits, Windows stops each process of the
  * job that still runs, so no process of the job stays as an orphan. With --limit, the job cannot commit more memory than
@@ -670,7 +675,7 @@ async function runEnforced(
     if (held !== null && limits.cpuRate !== undefined) {
       console.error(
         held.cpu === null
-          ? `headroom: Windows refused the CPU cap (${held.cpuError ?? "no reason"}). The job runs without it.`
+          ? `headroom: ${systemName()} refused the CPU cap (${held.cpuError ?? "no reason"}). The job runs without it.`
           : `headroom: the job cannot use more than ${coresText(enforcement.leaseCores ?? 0)} (--limit).`,
       );
     }
@@ -704,7 +709,7 @@ async function runEnforced(
         if (!lower) console.error(
           capped
             ? `headroom: ${slow.reason}. The job slows to ${coresText(slow.cores)} until it ends.`
-            : `headroom: ${slow.reason}. Windows refused the CPU cap.`,
+            : `headroom: ${slow.reason}. ${systemName()} refused the CPU cap.`,
         );
       }
       if (enforcement.noEco === true) return;

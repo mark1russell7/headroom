@@ -85,6 +85,43 @@ jobs:
           if ($version -notmatch '2\.52\.0') { exit 1 }
           pnpm exec vitest run src/worktrees-links.test.ts
 
+  # The leases of Linux in real cgroup v2 scopes (H7): cgroup.linux.test.ts. The runner has no login session, so the job
+  # turns on linger for the user of the runner. Then systemd starts the user manager of that user, and busctl --user
+  # reaches it.
+  linux-leases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mark1russell7/template/.github/actions/setup-pnpm@07b6c23e2b9df1b144b41e230bf37f70a1f86c2c # main
+        with:
+          package-json-file: package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: The user manager of systemd
+        run: |
+          uid="$(id -u)"
+          sudo loginctl enable-linger "$(id -un)"
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          for _ in $(seq 1 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+          XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user is-system-running || true
+          echo "The controllers of the user manager:"
+          cat "/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/cgroup.controllers"
+          uname -r
+      - name: The lease tests in real cgroups
+        working-directory: packages/core
+        env:
+          HEADROOM_CGROUP_TEST: "1"
+        run: pnpm exec vitest run src/cgroup.linux.test.ts
+
   # The site of .github/site.json: the build, the site check and the probe, with no deploy (CI.md of the
   # template, "The site config"). The Pages workflow deploys the same site from main.
   site:
@@ -99,7 +136,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: ${{ !cancelled() }}
-    needs: [ci, windows, windows-git-252, site]
+    needs: [ci, windows, windows-git-252, linux-leases, site]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}

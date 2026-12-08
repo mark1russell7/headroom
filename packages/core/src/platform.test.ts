@@ -67,8 +67,7 @@ describe("the platform record (H283)", () => {
     await expect(startUnderShell("x", ".", {}, "darwin")).resolves.toEqual({ kind: "unavailable", reason: "the start under the shell is for Windows, not darwin" });
   });
 
-  it("keeps the answers of the entry points on Linux until H7", async () => {
-    await expect(createJob({ memoryMb: 100 }, "linux")).resolves.toBeNull();
+  it("keeps the answers of the starts outside a job on Linux", async () => {
     await expect(startOutsideJob("x", null, "linux")).rejects.toThrow("startOutsideJob is for Windows, not linux");
     await expect(startUnderShell("x", ".", {}, "linux")).resolves.toEqual({ kind: "unavailable", reason: "the start under the shell is for Windows, not linux" });
   });
