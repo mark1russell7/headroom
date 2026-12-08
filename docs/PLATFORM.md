@@ -57,17 +57,17 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `presence` | GetLastInputInfo and SHQueryUserNotificationState | `core/src/windows-presence.ts` | IdleHint of logind | not needed | - |
 | sampler | `calls` | RegEnumKeyExW and RegGetValueW (the use of the microphone) | `core/src/windows-presence.ts` | no calls on the VM | not needed | - |
 | sampler | `close` | PowerClearRequest and the end of the power watch | `core/src/windows-power.ts` | nothing to close | done | - |
-| job | `limitMb` | SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION) | `core/src/jobs.ts` | memory.max of a cgroup v2 scope | planned | H7 |
-| job | `cpu` | SetInformationJobObject (JOBOBJECT_CPU_RATE_CONTROL_INFORMATION) | `core/src/jobs.ts` | cpu.max and cpu.weight | planned | H7 |
-| job | `cpuError` | the error of the CPU rate control | `core/src/jobs.ts` | the error of the write to cpu.max | planned | H7 |
-| job | `cpuMs` | QueryInformationJobObject (the basic accounting) | `core/src/jobs.ts` | usage_usec of cpu.stat | planned | H7 |
-| job | `peakMb` | QueryInformationJobObject (PeakJobMemoryUsed) | `core/src/jobs.ts` | memory.peak | planned | H7 |
-| job | `processes` | QueryInformationJobObject (TotalProcesses) | `core/src/jobs.ts` | a count of the forks seen in cgroup.procs (cgroup v2 keeps no total) | planned | H7 |
-| job | `pids` | QueryInformationJobObject (JobObjectBasicProcessIdList) | `core/src/jobs.ts` | cgroup.procs | planned | H7 |
-| job | `eco` | SetProcessInformation (ProcessPowerThrottling) | `core/src/jobs.ts` | cpu.idle | planned | H7 |
-| job | `capCpu` | SetInformationJobObject (the CPU rate) | `core/src/jobs.ts` | cpu.max | planned | H7 |
-| job | `suspend` | NtSuspendProcess and NtResumeProcess | `core/src/jobs.ts` | cgroup.freeze | planned | H7 |
-| job | `close` | CloseHandle of the job (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) | `core/src/jobs.ts` | cgroup.kill | planned | H7 |
+| job | `limitMb` | SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION) | `core/src/jobs.ts` | MemoryMax, MemoryHigh and MemorySwapMax=0 of a systemd user scope (cgroup.ts) | done | - |
+| job | `cpu` | SetInformationJobObject (JOBOBJECT_CPU_RATE_CONTROL_INFORMATION) | `core/src/jobs.ts` | CPUQuota or CPUWeight of the scope | done | - |
+| job | `cpuError` | the error of the CPU rate control | `core/src/jobs.ts` | a missing cpu controller in the scope (Delegate= of user@.service) | done | - |
+| job | `cpuMs` | QueryInformationJobObject (the basic accounting) | `core/src/jobs.ts` | usage_usec of cpu.stat | done | - |
+| job | `peakMb` | QueryInformationJobObject (PeakJobMemoryUsed) | `core/src/jobs.ts` | memory.peak, or the highest memory.current | done | - |
+| job | `processes` | QueryInformationJobObject (TotalProcesses) | `core/src/jobs.ts` | a count of the processes seen in cgroup.procs (cgroup v2 keeps no total, H285) | done | - |
+| job | `pids` | QueryInformationJobObject (JobObjectBasicProcessIdList) | `core/src/jobs.ts` | cgroup.procs | done | - |
+| job | `eco` | SetProcessInformation (ProcessPowerThrottling) | `core/src/jobs.ts` | CPUWeight=1 of the scope | done | - |
+| job | `capCpu` | SetInformationJobObject (the CPU rate) | `core/src/jobs.ts` | CPUQuota of systemctl set-property | done | - |
+| job | `suspend` | NtSuspendProcess and NtResumeProcess | `core/src/jobs.ts` | SIGSTOP and SIGCONT to each other process | done | - |
+| job | `close` | CloseHandle of the job (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) | `core/src/jobs.ts` | cgroup.kill | done | - |
 | start | `startOutsideJob` | CreateProcessW with CREATE_BREAKAWAY_FROM_JOB | `core/src/jobs.ts` | not needed: the systemd unit has KillMode=process, so a restart keeps the jobs | not needed | - |
 | start | `startUnderShell` | CreateProcessW with the shell as the parent (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS) | `core/src/jobs.ts` | not needed: no editor job holds a process on Linux | not needed | - |
 | daemon | `service` | schtasks and a task XML | `daemon/src/service-manager.ts` | a systemd user unit, with linger | done | - |

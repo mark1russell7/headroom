@@ -1,6 +1,6 @@
 /**
- * The enforcement of a lease on each platform (H6, H7). On Windows, a job object holds the job. Linux
- * (cgroups, H7) has no enforcement yet, so `createJob()` gives `null` there. The platform record (H283) picks the code.
+ * The enforcement of a lease on each platform (H6, H7). On Windows, a job object holds the job. On Linux, a cgroup v2
+ * scope of the systemd user manager holds it. The platform record (H283) picks the code.
  */
 
 import { platformOf } from "./platform.ts";
