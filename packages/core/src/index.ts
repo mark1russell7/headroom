@@ -337,6 +337,10 @@ export {
 export type { Flow, Flows, ListeningPort, OwnerConnections, ProcTcpEndpoints, TcpPorts, TcpSummary } from "./network.ts";
 export { createJob, environmentBlock, startOutsideJob, startUnderShell } from "./enforce.ts";
 export type { Job, JobLimits, ShellStart, StartedProcess } from "./enforce.ts";
+export { platformOf } from "./platform.ts";
+export type { Platform, PlatformName } from "./platform.ts";
+export { PLATFORM_PARTS, platformTable } from "./platform-survey.ts";
+export type { LinuxState, PlatformArea, PlatformPart } from "./platform-survey.ts";
 export {
   fitTrend,
   forecast,

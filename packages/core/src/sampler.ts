@@ -2,6 +2,7 @@
  * The sampler reads the memory of the computer and of its processes. Each platform has its own sampler.
  */
 
+import { platformOf } from "./platform.ts";
 import type { GpuSample } from "./gpu.ts";
 import type { PowerEvent } from "./power.ts";
 import type { CallRead, PresenceRead } from "./presence.ts";
@@ -137,17 +138,11 @@ export function takeSample(sampler: Sampler, options: { readonly processes?: boo
   };
 }
 
-/** This function makes the sampler of the platform where it runs. */
+/** This function makes the sampler of the platform where it runs. The platform record (H283) picks the code. */
 export async function createSampler(platform: NodeJS.Platform = process.platform): Promise<Sampler> {
-  if (platform === "win32") {
-    const { windowsSampler } = await import("./windows.ts");
-    return windowsSampler();
-  }
-  if (platform === "linux") {
-    const { linuxSampler } = await import("./linux.ts");
-    return linuxSampler();
-  }
-  throw new Error(`headroom has no sampler for the platform ${platform} yet`);
+  const record = platformOf(platform);
+  if (record === null) throw new Error(`headroom has no sampler for the platform ${platform} yet`);
+  return record.createSampler();
 }
 
 /** The number of bytes in one MB. */

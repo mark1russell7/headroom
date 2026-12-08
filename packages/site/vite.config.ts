@@ -7,8 +7,9 @@ const base = env["SITE_BASE"] ? `${env["SITE_BASE"].replace(/\/$/, "")}/` : "/";
 const shim = fileURLToPath(new URL("./src/node-shim.ts", import.meta.url));
 
 /**
- * The sampler of the core loads its Windows or Linux part only when the daemon starts it. The Windows part loads a native
- * library. This plugin gives the browser an empty module for each part, so the bundle has no native code.
+ * The platform record of the core (`platform.ts`, H283) loads its Windows or Linux part only when the daemon starts it.
+ * These parts are the sampler and the job objects of `jobs.ts`. The Windows parts load a native library. This plugin gives the browser
+ * an empty module for each part, so the bundle has no native code.
  */
 function noSampler(): Plugin {
   const id = "\0headroom-no-sampler";
@@ -17,7 +18,7 @@ function noSampler(): Plugin {
     enforce: "pre",
     resolveId(source, importer) {
       const from = importer?.replace(/\\/g, "/") ?? "";
-      if (from.endsWith("/core/src/sampler.ts") && /^\.\/(windows|linux)\.ts$/.test(source)) return id;
+      if (from.endsWith("/core/src/platform.ts") && /^\.\/(windows|linux|jobs)\.ts$/.test(source)) return id;
       return null;
     },
     load(name) {

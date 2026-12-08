@@ -1,0 +1,78 @@
+# headroom on each platform
+
+headroom operates on Windows and on Linux. The parts that differ by operating system go through one platform record: `platformOf()` of `packages/core/src/platform.ts` (H283). The record has four parts:
+
+1. `createSampler()`: the readings of the computer and the process table.
+2. `createJob(limits)`: the limits of a lease. Windows uses a job object. Linux gives `null` until H7 adds a cgroup v2 scope for each lease.
+3. `startOutsideJob()`: a start outside the limits of the caller. Only Windows needs it.
+4. `startUnderShell()`: a start with the shell of the desktop as the parent (H190). Only Windows needs it.
+
+Each record loads the code of its platform only at the first use. Thus a Linux computer does not load a Windows library.
+
+## The survey
+
+The table gives each part that differs by operating system: the Windows call and its file, the Linux form, and the state on Linux. The states:
+
+- `done`: Linux has it.
+- `planned`: a tracker item adds it.
+- `gap`: headroom works without it, with less information. A tracker item adds it.
+- `not needed`: a headless Linux computer has no use for it.
+
+The table is the data `PLATFORM_PARTS` of `packages/core/src/platform-survey.ts`. The test `platform.test.ts` fails when the table and the code differ:
+
+- A member of `Sampler` or `Job` has no row, or a row has no member.
+- A sampler row is `done`, but the Linux sampler does not have the member, or the reverse.
+- A `planned` or `gap` row names no item.
+- This page is not the output of `platformTable()`.
+
+After a change to the data, write the output of `platformTable()` between the two markers.
+
+<!-- platform-table:start -->
+| Area | Part | Windows call | Windows file | Linux form | Linux state | Item |
+| --- | --- | --- | --- | --- | --- | --- |
+| sampler | `memory` | K32GetPerformanceInfo, NtQuerySystemInformation | `core/src/windows.ts` | /proc/meminfo | done | - |
+| sampler | `processes` | NtQuerySystemInformation (SystemProcessInformation) | `core/src/windows.ts` | /proc/\<pid\>/stat and status | done | - |
+| sampler | `commandLine` | NtQueryInformationProcess | `core/src/windows.ts` | /proc/\<pid\>/cmdline | done | - |
+| sampler | `stdoutKind` | - | - | /proc/\<pid\>/fd/1 | done | - |
+| sampler | `processSequence` | NtQuerySystemInformation (the start sequence of each process) | `core/src/windows.ts` | the processes line of /proc/stat | gap | H268 |
+| sampler | `startTrace` | CreateIoCompletionPort and a job object for each start | `core/src/trace-windows.ts` | the process connector of netlink, or cgroup.procs | gap | H285 |
+| sampler | `poolTags` | NtQuerySystemInformation (the pool tags) | `core/src/windows.ts` | /proc/slabinfo (it needs root) | not needed | - |
+| sampler | `gui` | GetGuiResources | `core/src/windows.ts` | no desktop objects | not needed | - |
+| sampler | `disks` | GetLogicalDrives, GetDriveTypeW, statfs | `core/src/windows.ts` | statfs of each mount | done | - |
+| sampler | `network` | GetIfTable2 | `core/src/windows.ts` | /proc/net/dev and /sys/class/net | done | - |
+| sampler | `tcp` | GetExtendedTcpTable | `core/src/windows.ts` | /proc/net/tcp and tcp6 | done | - |
+| sampler | `tcpEndpoints` | GetExtendedTcpTable (the owner of each row) | `core/src/windows.ts` | the socket inodes of /proc/\<pid\>/fd (H272) | done | - |
+| sampler | `processTree` | CreateToolhelp32Snapshot, Process32FirstW and Process32NextW | `core/src/windows.ts` | the parents in /proc/\<pid\>/stat. Until then, the engine uses the last process sample | gap | H268 |
+| sampler | `processStart` | GetProcessTimes | `core/src/windows.ts` | field 22 of /proc/\<pid\>/stat | done | - |
+| sampler | `programPath` | - | - | /proc/\<pid\>/exe (H274) | done | - |
+| sampler | `servicesOfProcess` | OpenSCManagerW, EnumServicesStatusExW and QueryServiceConfigW | `core/src/windows-services.ts` | the systemd unit in /proc/\<pid\>/cgroup | gap | H284 |
+| sampler | `bootedAt` | GetTickCount64 | `core/src/windows.ts` | os.uptime() | done | - |
+| sampler | `battery` | CallNtPowerInformation | `core/src/windows-power.ts` | /sys/class/power_supply | not needed | - |
+| sampler | `power` | PDH energy meters | `core/src/windows-power.ts` | /sys/class/powercap (RAPL) | not needed | - |
+| sampler | `thermal` | PDH thermal counters | `core/src/windows-power.ts` | /sys/class/thermal | not needed | - |
+| sampler | `gpu` | CreateDXGIFactory1 and PDH GPU counters | `core/src/windows-gpu.ts` | no GPU on the VM | not needed | - |
+| sampler | `watchPower` | PowerRegisterSuspendResumeNotification and PowerSettingRegisterNotification | `core/src/windows-power.ts` | PrepareForSleep of logind | not needed | - |
+| sampler | `keepAwake` | PowerCreateRequest, PowerSetRequest and PowerClearRequest | `core/src/windows-power.ts` | systemd-inhibit | not needed | - |
+| sampler | `registryKey` | RegOpenKeyExW (the keys of a reboot that waits) | `core/src/windows.ts` | /var/run/reboot-required | gap | H284 |
+| sampler | `presence` | GetLastInputInfo and SHQueryUserNotificationState | `core/src/windows-presence.ts` | IdleHint of logind | not needed | - |
+| sampler | `calls` | RegEnumKeyExW and RegGetValueW (the use of the microphone) | `core/src/windows-presence.ts` | no calls on the VM | not needed | - |
+| sampler | `close` | PowerClearRequest and the end of the power watch | `core/src/windows-power.ts` | nothing to close | done | - |
+| job | `limitMb` | SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION) | `core/src/jobs.ts` | memory.max of a cgroup v2 scope | planned | H7 |
+| job | `cpu` | SetInformationJobObject (JOBOBJECT_CPU_RATE_CONTROL_INFORMATION) | `core/src/jobs.ts` | cpu.max and cpu.weight | planned | H7 |
+| job | `cpuError` | the error of the CPU rate control | `core/src/jobs.ts` | the error of the write to cpu.max | planned | H7 |
+| job | `cpuMs` | QueryInformationJobObject (the basic accounting) | `core/src/jobs.ts` | usage_usec of cpu.stat | planned | H7 |
+| job | `peakMb` | QueryInformationJobObject (PeakJobMemoryUsed) | `core/src/jobs.ts` | memory.peak | planned | H7 |
+| job | `processes` | QueryInformationJobObject (TotalProcesses) | `core/src/jobs.ts` | a count of the forks seen in cgroup.procs (cgroup v2 keeps no total) | planned | H7 |
+| job | `pids` | QueryInformationJobObject (JobObjectBasicProcessIdList) | `core/src/jobs.ts` | cgroup.procs | planned | H7 |
+| job | `eco` | SetProcessInformation (ProcessPowerThrottling) | `core/src/jobs.ts` | cpu.idle | planned | H7 |
+| job | `capCpu` | SetInformationJobObject (the CPU rate) | `core/src/jobs.ts` | cpu.max | planned | H7 |
+| job | `suspend` | NtSuspendProcess and NtResumeProcess | `core/src/jobs.ts` | cgroup.freeze | planned | H7 |
+| job | `close` | CloseHandle of the job (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) | `core/src/jobs.ts` | cgroup.kill | planned | H7 |
+| start | `startOutsideJob` | CreateProcessW with CREATE_BREAKAWAY_FROM_JOB | `core/src/jobs.ts` | not needed: the systemd unit has KillMode=process, so a restart keeps the jobs | not needed | - |
+| start | `startUnderShell` | CreateProcessW with the shell as the parent (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS) | `core/src/jobs.ts` | not needed: no editor job holds a process on Linux | not needed | - |
+| daemon | `service` | schtasks and a task XML | `daemon/src/service.ts` | a systemd user unit | done | - |
+| daemon | `killTree` | taskkill /T /F | `daemon/src/gateway.ts` | ps -A -o pid=,ppid= and SIGTERM | done | - |
+| daemon | `listProcesses` | a PowerShell CIM query | `daemon/src/disk-clean.ts` | ps -eo | done | - |
+| daemon | `relayPipePath` | a named pipe | `daemon/src/detach.ts` | a Unix socket in the temp folder | done | - |
+| daemon | `links` | junctions | `core/src/worktrees.ts` | symlinks | done | - |
+<!-- platform-table:end -->
