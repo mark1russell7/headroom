@@ -76,7 +76,7 @@ export const PLATFORM_PARTS: readonly PlatformPart[] = [
   { area: "job", part: "close", windows: "CloseHandle of the job (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)", file: "core/src/jobs.ts", linux: "cgroup.kill", state: "done" },
   { area: "start", part: "startOutsideJob", windows: "CreateProcessW with CREATE_BREAKAWAY_FROM_JOB", file: "core/src/jobs.ts", linux: "not needed: the systemd unit has KillMode=process, so a restart keeps the jobs", state: "not needed" },
   { area: "start", part: "startUnderShell", windows: "CreateProcessW with the shell as the parent (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS)", file: "core/src/jobs.ts", linux: "not needed: no editor job holds a process on Linux", state: "not needed" },
-  { area: "daemon", part: "service", windows: "schtasks and a task XML", file: "daemon/src/service.ts", linux: "a systemd user unit", state: "done" },
+  { area: "daemon", part: "service", windows: "schtasks and a task XML", file: "daemon/src/service-manager.ts", linux: "a systemd user unit, with linger", state: "done" },
   { area: "daemon", part: "killTree", windows: "taskkill /T /F", file: "daemon/src/gateway.ts", linux: "ps -A -o pid=,ppid= and SIGTERM", state: "done" },
   { area: "daemon", part: "listProcesses", windows: "a PowerShell CIM query", file: "daemon/src/disk-clean.ts", linux: "ps -eo", state: "done" },
   { area: "daemon", part: "relayPipePath", windows: "a named pipe", file: "daemon/src/detach.ts", linux: "a Unix socket in the temp folder", state: "done" },
