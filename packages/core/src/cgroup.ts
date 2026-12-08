@@ -97,11 +97,18 @@ export function cpuQuotaPercentOf(rate: number, processors: number): number {
   return Math.max(1, Math.round((rate * processors) / 100));
 }
 
-/** This function gives the properties of the scope of a lease. A cap wins over a weight, as on Windows. */
+/**
+ * This function gives the properties of the scope of a lease. A cap wins over a weight, as on Windows.
+ *
+ * `OOMPolicy=continue`: the OOM killer of the kernel stops the largest process of a scope over its limit, and the other
+ * processes go on. On Windows, an allocation over the limit of a job fails, and the job goes on too. From systemd 253, the
+ * default policy of a scope is `stop`, which stops all the processes of the scope, the holder too.
+ */
 export function scopeProperties(limits: JobLimits, processors: number): UnitProperty[] {
   const properties: UnitProperty[] = [
     ["Description", "s", "a lease of headroom"],
     ["CollectMode", "s", "inactive-or-failed"],
+    ["OOMPolicy", "s", "continue"],
   ];
   if (limits.memoryMb !== undefined) {
     const max = Math.round(limits.memoryMb * MB);
@@ -157,8 +164,8 @@ export function pidsOf(procs: string): number[] {
     .filter((pid) => Number.isInteger(pid) && pid > 0);
 }
 
-/** This function gives the number in the text of a cgroup file, or `null` for no text or for `max`. */
-function numberOf(text: string | null): number | null {
+/** This function gives the number of bytes in the text of a cgroup file, or `null` for no text or for `max`. */
+function cgroupBytesOf(text: string | null): number | null {
   if (text === null) return null;
   const value = Number(text.trim());
   return text.trim() === "" || !Number.isFinite(value) ? null : value;
@@ -183,7 +190,12 @@ export async function createLinuxJob(limits: JobLimits, host: CgroupHost): Promi
   const outer = from.split("/").pop() ?? "";
   if (outer.startsWith(SCOPE_PREFIX)) throw new Error(`the process runs in the lease ${outer} already, and keeps its limits (H286)`);
   const unit = `${SCOPE_PREFIX}${host.pid}-${host.now().toString(36)}.scope`;
-  const started = host.exec("busctl", startScopeArgs(unit, host.pid, scopeProperties(limits, host.processors)));
+  const properties = scopeProperties(limits, host.processors);
+  let started = host.exec("busctl", startScopeArgs(unit, host.pid, properties));
+  if (started.code !== 0 && started.err.includes("OOMPolicy")) {
+    // systemd before 253 has no OOMPolicy for a scope. Its scopes do not stop at an OOM kill, so the result is the same.
+    started = host.exec("busctl", startScopeArgs(unit, host.pid, properties.filter(([name]) => name !== "OOMPolicy")));
+  }
   if (started.code !== 0) {
     throw new Error(`the user manager of systemd refused the scope (${firstLine(started.err) || `busctl exit code ${started.code}`})`);
   }
@@ -225,7 +237,7 @@ function linuxJob(limits: JobLimits, host: CgroupHost, unit: string, dir: string
     cpuError,
     cpuMs: () => usageMsOf(host.read(`${dir}/cpu.stat`) ?? ""),
     peakMb: () => {
-      peakBytes = Math.max(peakBytes, numberOf(host.read(`${dir}/memory.peak`)) ?? 0, numberOf(host.read(`${dir}/memory.current`)) ?? 0);
+      peakBytes = Math.max(peakBytes, cgroupBytesOf(host.read(`${dir}/memory.peak`)) ?? 0, cgroupBytesOf(host.read(`${dir}/memory.current`)) ?? 0);
       return peakBytes / MB;
     },
     processes: () => {

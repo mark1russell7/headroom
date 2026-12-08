@@ -20,6 +20,8 @@ const APP = "/user.slice/user-1000.slice/user@1000.service/app.slice";
 interface FakeOptions {
   readonly from?: string | null;
   readonly busctl?: { code: number; err: string };
+  /** False: the fake is a systemd before 253, which refuses the property OOMPolicy of a scope. */
+  readonly oomPolicy?: boolean;
   readonly moves?: boolean;
   readonly controllers?: string;
   readonly killFile?: boolean;
@@ -40,7 +42,8 @@ function fakeHost(options: FakeOptions = {}) {
     exec(file, args) {
       steps.push(`${file} ${args.join(" ")}`);
       if (file === "busctl") {
-        const answer = options.busctl ?? { code: 0, err: "" };
+        const old = options.oomPolicy === false && args.includes("OOMPolicy");
+        const answer = old ? { code: 1, err: "Call failed: Cannot set property OOMPolicy, or unknown property." } : (options.busctl ?? { code: 0, err: "" });
         if (answer.code === 0 && options.moves !== false) {
           const unit = args[7];
           const dir = `/sys/fs/cgroup${APP}/${unit}`;
@@ -85,6 +88,7 @@ describe("the properties of the scope of a lease (H7)", () => {
     expect(scopeProperties({ memoryMb: 100 }, 16)).toEqual([
       ["Description", "s", "a lease of headroom"],
       ["CollectMode", "s", "inactive-or-failed"],
+      ["OOMPolicy", "s", "continue"],
       ["MemoryMax", "t", 104_857_600],
       ["MemoryHigh", "t", 94_371_840],
       ["MemorySwapMax", "t", 0],
@@ -92,8 +96,8 @@ describe("the properties of the scope of a lease (H7)", () => {
   });
 
   it("gives a CPU cap in µs for each second, and a cap wins over a weight", () => {
-    expect(scopeProperties({ cpuRate: 1250, cpuWeight: 9 }, 16).slice(2)).toEqual([["CPUQuotaPerSecUSec", "t", 2_000_000]]);
-    expect(scopeProperties({ cpuWeight: 5 }, 16).slice(2)).toEqual([["CPUWeight", "t", 100]]);
+    expect(scopeProperties({ cpuRate: 1250, cpuWeight: 9 }, 16).slice(3)).toEqual([["CPUQuotaPerSecUSec", "t", 2_000_000]]);
+    expect(scopeProperties({ cpuWeight: 5 }, 16).slice(3)).toEqual([["CPUWeight", "t", 100]]);
   });
 
   it("maps the Windows weights and rates to systemd", () => {
@@ -106,7 +110,7 @@ describe("the properties of the scope of a lease (H7)", () => {
 
   it("keeps the high mark under the limit, and the quota at 1 % or more, for each limit", () => {
     for (let mb = 1; mb <= 70_000; mb = Math.ceil(mb * 1.7)) {
-      const [, , max, high] = scopeProperties({ memoryMb: mb }, 8).map((property) => Number(property[2]));
+      const [, , , max, high] = scopeProperties({ memoryMb: mb }, 8).map((property) => Number(property[2]));
       expect(high).toBeLessThan(max ?? 0);
     }
     for (let rate = 1; rate <= 10_000; rate += 333) {
@@ -164,8 +168,8 @@ describe("createLinuxJob", () => {
     const job = await createLinuxJob({ memoryMb: 100, cpuRate: 1250 }, fake.host);
     expect(fake.steps[0]).toBe(
       "busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit " +
-        "ssa(sv)a(sa(sv)) headroom-job-4242-lfls.scope fail 7 PIDs au 1 4242 Description s a lease of headroom " +
-        "CollectMode s inactive-or-failed MemoryMax t 104857600 MemoryHigh t 94371840 MemorySwapMax t 0 CPUQuotaPerSecUSec t 2000000 0",
+        "ssa(sv)a(sa(sv)) headroom-job-4242-lfls.scope fail 8 PIDs au 1 4242 Description s a lease of headroom " +
+        "CollectMode s inactive-or-failed OOMPolicy s continue MemoryMax t 104857600 MemoryHigh t 94371840 MemorySwapMax t 0 CPUQuotaPerSecUSec t 2000000 0",
     );
     expect(job.limitMb).toBe(100);
     expect(job.cpu).toEqual({ mode: "cap", rate: 1250 });
@@ -262,5 +266,18 @@ describe("createLinuxJob", () => {
     await expect(createLinuxJob({}, refused.host)).rejects.toThrow("the user manager of systemd refused the scope (Failed to connect to bus: No medium found)");
     await expect(createLinuxJob({}, fakeHost({ busctl: { code: 3, err: "" } }).host)).rejects.toThrow("(busctl exit code 3)");
     await expect(createLinuxJob({}, fakeHost({ moves: false }).host)).rejects.toThrow("the process did not move into the scope headroom-job-4242-lfls.scope");
+    // Only a refusal of OOMPolicy starts a second call.
+    expect(refused.steps.filter((step) => step.startsWith("busctl"))).toHaveLength(1);
+  });
+
+  it("starts the scope again with no OOMPolicy on a systemd before 253", async () => {
+    const old = fakeHost({ oomPolicy: false });
+    const job = await createLinuxJob({ memoryMb: 100 }, old.host);
+    const calls = old.steps.filter((step) => step.startsWith("busctl"));
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toContain("fail 7 PIDs au 1 4242 Description s a lease of headroom CollectMode s inactive-or-failed OOMPolicy s continue MemoryMax");
+    expect(calls[1]).toContain("fail 6 PIDs au 1 4242 Description s a lease of headroom CollectMode s inactive-or-failed MemoryMax");
+    expect(job.limitMb).toBe(100);
+    job.close();
   });
 });
