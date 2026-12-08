@@ -8,12 +8,11 @@
  * - The budget of a job: the most starts of its last runs, times `START_BUDGET_FACTOR`. The runs come from the first
  *   rung of a ladder with a run. The first rung is the runs of the job by the holder. Then come all runs of the job,
  *   then the runs of its key, its repo and its kind (H78). Most jobs have a new name, so the key decides most budgets.
- * - The rate of the computer: the start rate that keeps each kernel pool under its alert level for the horizon. It comes
- *   from the cost of a start in the last hour (H63) and the share of each pool in the growth of that hour.
+ * - The rate of the computer: the start rate that keeps the two kernel pools under the level of the automatic drain for
+ *   the horizon (H278). It comes from the cost of a start in the last hour (H63).
  */
 
 import type { Lease } from "./broker.ts";
-import type { PoolBudget } from "./reboot.ts";
 import { countText, type StartCost } from "./starts.ts";
 
 /** The budget is this factor times the most starts of the past runs. Start counts change more than memory peaks between runs. */
@@ -110,12 +109,24 @@ export function jobOverBudgetText(over: JobOverBudget): string {
   return `${over.job} of ${over.holder}: ${countText(over.processes)} starts, budget ${countText(budget.budget ?? 0)} (from ${budgetSource(budget)})`;
 }
 
-/** The start rate of the computer that keeps the kernel pools under their alert levels for the horizon. */
+/**
+ * The limit of the start rate of the computer (H278): the level of the automatic drain and the two kernel pools together.
+ * Before H278 the limit was the warning level of each pool. On 2026-12-08 the paged pool was above its warning level with no
+ * effect. The start budget was 0, so the forecast cap held the starts at its floor for no gain.
+ */
+export interface StartLimit {
+  /** The level of the automatic drain in MB. 0 turns the rule off, and the rate is `null`. */
+  readonly levelMb: number;
+  /** The non-paged pool and the paged pool together, in MB. */
+  readonly poolsMb: number;
+}
+
+/** The start rate of the computer that keeps the two kernel pools under the level of the automatic drain for the horizon. */
 export interface MachineStartRate {
-  /** The most starts in one minute that keep each pool under its alert level for the horizon. 0 when a pool is at its level. */
+  /** The most starts in one minute that keep the two pools under the level for the horizon. 0 when the pools are at the level. */
   readonly perMinute: number;
-  /** The pool that sets the rate: the first to reach its level. */
-  readonly pool: PoolBudget["id"];
+  /** The level of the automatic drain in MB: the limit of the rate. */
+  readonly levelMb: number;
   /** The starts in one minute over the window of the cost. */
   readonly nowPerMinute: number;
   /** The length in minutes of the window of the cost: the last hour, or less after a boot or a wake. */
@@ -124,36 +135,32 @@ export interface MachineStartRate {
 }
 
 /**
- * This function gives the start rate of the computer that keeps each kernel pool under its alert level for the horizon.
- * The cost of one start in both pools comes from H63. The cost in one pool is that cost times the share of the pool in
- * the growth of the hour. It gives `null` with no cost, no growth, or no pool that grew.
+ * This function gives the start rate of the computer for the horizon (H278). The rate keeps the two kernel pools under the
+ * level of the automatic drain. The cost of one start in the two pools comes from H63. It gives `null` with no limit, a level of 0
+ * (the rule is off), no cost, or a cost of 0 or less.
  */
-export function machineStartRate(pools: readonly PoolBudget[], cost: StartCost | null, horizonMinutes: number = START_HORIZON_MINUTES): MachineStartRate | null {
-  if (cost === null || cost.bytesPerStart === null || cost.minutes <= 0 || horizonMinutes <= 0) return null;
-  const grew = pools.filter((pool) => pool.growthMbPerHour !== null && pool.growthMbPerHour > 0);
-  const total = grew.reduce((sum, pool) => sum + (pool.growthMbPerHour ?? 0), 0);
-  if (total <= 0) return null;
-  let best: { perMinute: number; pool: PoolBudget["id"] } | null = null;
-  for (const pool of grew) {
-    const bytesPerStart = (cost.bytesPerStart * (pool.growthMbPerHour ?? 0)) / total;
-    const roomBytes = Math.max(0, pool.alertMb - pool.usedMb) * 1_048_576;
-    const perMinute = Math.floor(roomBytes / bytesPerStart / horizonMinutes);
-    if (best === null || perMinute < best.perMinute) best = { perMinute, pool: pool.id };
-  }
-  if (best === null) return null;
-  return { ...best, nowPerMinute: Math.round(cost.starts / cost.minutes), windowMinutes: cost.minutes, horizonMinutes };
+export function machineStartRate(limit: StartLimit | null, cost: StartCost | null, horizonMinutes: number = START_HORIZON_MINUTES): MachineStartRate | null {
+  if (limit === null || limit.levelMb <= 0 || cost === null || cost.bytesPerStart === null || cost.bytesPerStart <= 0 || cost.minutes <= 0 || horizonMinutes <= 0) return null;
+  const roomBytes = Math.max(0, limit.levelMb - limit.poolsMb) * 1_048_576;
+  const perMinute = Math.floor(roomBytes / cost.bytesPerStart / horizonMinutes);
+  return { perMinute, levelMb: limit.levelMb, nowPerMinute: Math.round(cost.starts / cost.minutes), windowMinutes: cost.minutes, horizonMinutes };
+}
+
+/** This function writes an amount in MB as GB with one decimal: "13.0 GB". */
+function gbText(mb: number): string {
+  return `${(mb / 1024).toFixed(1)} GB`;
 }
 
 /**
- * This function writes the rate of the computer, for example "Start budget: at most 140 starts a minute keep the
- * non-paged pool under its alert level for 24 h. The last 60 minutes had 1,100 a minute, 7.9 times the budget."
+ * This function writes the rate of the computer, for example "Start budget: at most 4,100 starts a minute keep the kernel
+ * pools under the level of the automatic drain (13.0 GB) for 24 h. The last 60 minutes had 1,100 a minute."
  */
 export function machineStartRateText(rate: MachineStartRate): string {
-  const pool = rate.pool === "pool:nonpaged" ? "non-paged" : "paged";
   const hours = rate.horizonMinutes % 60 === 0 ? `${rate.horizonMinutes / 60} h` : `${rate.horizonMinutes} min`;
+  const level = `the level of the automatic drain (${gbText(rate.levelMb)})`;
   const head = rate.perMinute === 0
-    ? `Start budget: 0. The ${pool} pool is at its alert level.`
-    : `Start budget: at most ${countText(rate.perMinute)} starts a minute keep the ${pool} pool under its alert level for ${hours}.`;
+    ? `Start budget: 0. The kernel pools are at ${level}.`
+    : `Start budget: at most ${countText(rate.perMinute)} starts a minute keep the kernel pools under ${level} for ${hours}.`;
   const times = rate.perMinute > 0 && rate.nowPerMinute > rate.perMinute ? `, ${(rate.nowPerMinute / rate.perMinute).toFixed(1)} times the budget` : "";
   return `${head} The last ${rate.windowMinutes} minutes had ${countText(rate.nowPerMinute)} a minute${times}.`;
 }

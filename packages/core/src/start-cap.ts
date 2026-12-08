@@ -154,8 +154,8 @@ export interface StartCapFacts {
   /** After this wait, a lease stops counting its own rate (the head wait of H178). */
   readonly progressMs: number;
   /**
-   * The start rate that keeps the kernel pools under their alert levels for the horizon (H233 step 3), or `null` with no
-   * forecast. A lower rate lowers the cap, to `START_FORECAST_FLOOR` at the lowest.
+   * The start rate that keeps the kernel pools under the level of the automatic drain for the horizon (H233 step 3, H278),
+   * or `null` with no forecast. A lower rate lowers the cap, to `START_FORECAST_FLOOR` at the lowest.
    */
   readonly forecast?: number | null | undefined;
 }

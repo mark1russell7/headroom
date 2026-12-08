@@ -54,7 +54,8 @@ describe("Engine drain for a reboot (H34)", () => {
       expect(ask(first, "vex", "vitest").state).toBe("granted");
       expect(started).toBe(0);
       const status = first.status();
-      expect(status.reboot).toMatchObject({ advice: { level: "overdue" }, windows: { pending: true, sources: ["Windows Update"] }, uptimeMinutes: 3 * 24 * 60 });
+      // H278: the non-paged pool above its warning level, with no failed start and under the level of the drain, gives no reboot. Only the update waits.
+      expect(status.reboot).toMatchObject({ advice: { level: "update" }, windows: { pending: true, sources: ["Windows Update"] }, uptimeMinutes: 3 * 24 * 60 });
       expect(status.reboot.pools.map((pool) => [pool.id, pool.usedMb, pool.alertMb])).toEqual([["pool:nonpaged", 4710, 3072], ["pool:paged", 1200, 4096]]);
       expect(status.reboot.resumePlan).toEqual({ path: "resume-plan.md", at: START - HOUR });
       // The registry read stays for 5 minutes.
