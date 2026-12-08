@@ -64,7 +64,7 @@ export interface Sampler {
   tcp?(): TcpTable;
   /**
    * This function reads the TCP rows of IPv4 and IPv6 with this local port and this remote port, with their addresses and
-   * processes (H46). Only Windows has it, because the files of Linux give no process.
+   * processes (H46). Windows reads the process of each row from its TCP table. Linux finds it from the socket inode of the row (H272).
    */
   tcpEndpoints?(localPort: number, remotePort: number): TcpEndpoints[];
   /** This function reads the process ID, the parent, the name and the start of each process, with no read of the memory (H46). */

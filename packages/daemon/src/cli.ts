@@ -85,6 +85,7 @@ import {
   elapsedText,
   presenceHistoryLines,
   presenceLine,
+  programName,
   stateText,
   readSessions,
   removeLeaseEnd,
@@ -1387,9 +1388,9 @@ async function showPeer(argv: string[]): Promise<number> {
     return 0;
   }
   console.log(`Peer: ${peer.exe} (process ${peer.pid})`);
-  if (peer.via.length > 1) console.log(`Via: ${peer.via.join(" > ")} (the last is claude.exe)`);
+  if (peer.via.length > 1) console.log(`Via: ${peer.via.join(" > ")} (the last is Claude Code)`);
   if (peer.session === undefined) {
-    console.log(peer.via.length > 1 || peer.exe.toLowerCase() === "claude.exe" ? "Session: none (this claude.exe has no session file)" : "Session: none (no claude.exe above the peer: anonymous)");
+    console.log(peer.via.length > 1 || programName(peer.exe) === "claude" ? "Session: none (this Claude Code process has no session file)" : "Session: none (no Claude Code process above the peer: anonymous)");
     return 0;
   }
   console.log(`Session: ${peer.session}${peer.sessionId === undefined ? "" : ` (${peer.sessionId})`}`);

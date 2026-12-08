@@ -1307,7 +1307,18 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 
 **The depth.** On 2026-10-24, the Bash tool put 3 `bash.exe` processes between `claude.exe` and its command. A `timeout` and a pipe put more processes in the chain. In one check, a walk of 8 parents did not get to `claude.exe`. Thus the limit is 16 parents.
 
-**Linux.** `/proc/net/tcp` gives no process for a row, so Linux gives the error `NOT_SUPPORTED`. A read of the socket inodes of each process is a later step.
+**Linux (H272).** The daemon finds the client row and its process in `/proc`. It starts no process.
+
+- `/proc/net/tcp` and `/proc/net/tcp6` give the client row with its two addresses and the inode of its socket. A row in TIME_WAIT has no socket.
+- An address is in words of 32 bits with the low byte first. `::ffff:7f00:1` is `127.0.0.1` mapped into IPv6, so it is a loopback address.
+- The links in `/proc/<pid>/fd` give the processes of the socket, for example `socket:[43470]`. The read continues after the first process.
+- A socket of two processes gives two rows, so the call gives `NO_CONNECTION`. The call fails closed, as on Windows.
+- Only the owner of a process and `root` can read its links. The daemon has the user of the sessions, so it finds their sockets.
+- A socket of another user has no process for the daemon. The call then gives `NO_CONNECTION`.
+- The walk reads the name, the parent and the start of each process from `/proc/<pid>/stat`. The fields start after the last `)`, because a name can hold spaces and parentheses.
+- The program of Claude Code is `claude`. Node.js 26 gives the name `node-MainThread` to its main thread, so a peer of `node` has this name.
+- The session files and the roles are the same as on Windows. A Linux session file gives no start, so a session matches only by its process ID.
+- On a Linux VM with 16 processors on 2026-12-08, the read of the rows and the links took approximately 6 ms, with 262 processes. A call with a fresh read of the processes took approximately 23 ms.
 
 **The command.** `headroom peer <localPort> <remotePort> [--json]` gives the answer for a check by hand. An error gives the exit code 3.
 

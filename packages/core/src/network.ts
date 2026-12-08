@@ -363,3 +363,43 @@ export function parseProcTcp(text: string): TcpConnection[] {
   }
   return list;
 }
+
+/** One row of `/proc/net/tcp` or `/proc/net/tcp6` with its two ends and the inode of its socket (H272). */
+export interface ProcTcpEndpoints extends Omit<TcpEndpoints, "pid"> {
+  /** The inode of the socket. The links in `/proc/<pid>/fd` give its processes. A row with no socket, for example in TIME_WAIT, has the inode 0. */
+  readonly inode: number;
+}
+
+/** An end of a row of `/proc/net/tcp` or `/proc/net/tcp6`: 8 or 32 hexadecimal digits, a colon and a port of 4 hexadecimal digits. */
+const PROC_END = /^([0-9A-Fa-f]{8}|[0-9A-Fa-f]{32}):([0-9A-Fa-f]{4})$/;
+
+/**
+ * This function reads the rows of one connection from the text of `/proc/net/tcp` or `/proc/net/tcp6` (H272). It keeps
+ * the rows with this local port and this remote port, with their two addresses and the inode of the socket.
+ *
+ * - The first columns are the slot, the local end, the remote end and the state. The tenth column is the inode.
+ * - An address is in words of 32 bits with the low byte first. `::ffff:7f00:1` is `127.0.0.1` mapped into IPv6.
+ * - A line that does not have this form makes no row.
+ */
+export function parseProcTcpEndpoints(text: string, localPort: number, remotePort: number): ProcTcpEndpoints[] {
+  const list: ProcTcpEndpoints[] = [];
+  for (const line of text.split("\n").slice(1)) {
+    const fields = line.trim().split(/\s+/);
+    const local = PROC_END.exec(fields[1] ?? "");
+    const remote = PROC_END.exec(fields[2] ?? "");
+    const st = fields[3];
+    const inodeText = fields[9];
+    if (local?.[1] === undefined || local[2] === undefined || remote?.[1] === undefined || remote[2] === undefined || st === undefined || inodeText === undefined) continue;
+    if (Number.parseInt(local[2], 16) !== localPort || Number.parseInt(remote[2], 16) !== remotePort) continue;
+    if (!/^\d+$/.test(inodeText)) continue;
+    list.push({
+      localAddress: linuxAddress(local[1]),
+      localPort,
+      remoteAddress: linuxAddress(remote[1]),
+      remotePort,
+      state: LINUX_STATES[st.toUpperCase()] ?? "other",
+      inode: Number(inodeText),
+    });
+  }
+  return list;
+}
