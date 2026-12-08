@@ -8,6 +8,21 @@ export type Amounts = Readonly<Record<string, number>>;
 /** The resource name of the memory. Its capacity is measured, not configured. */
 export const MEMORY = "memory";
 
+/**
+ * The memory stalls of the pressure stall information of Linux (PSI, H268), in percent of the time. `some`: at least one
+ * task waited for memory. `full`: all the tasks that were not idle waited at the same time, so no work went on.
+ */
+export interface MemoryPressure {
+  /** The percent of the last 10 s in which at least one task waited for memory. */
+  readonly someAvg10: number;
+  /** The percent of the last 60 s in which at least one task waited for memory. */
+  readonly someAvg60: number;
+  /** The percent of the last 10 s in which all the tasks that were not idle waited for memory. */
+  readonly fullAvg10: number;
+  /** The percent of the last 60 s in which all the tasks that were not idle waited for memory. */
+  readonly fullAvg60: number;
+}
+
 /** The memory of the computer, in MB. */
 export interface SystemMemory {
   readonly totalMb: number;
@@ -40,6 +55,12 @@ export interface SystemMemory {
    * later give it: `MdlPagesAllocated` of `SystemPerformanceInformation`.
    */
   readonly driverLockedMb?: number | undefined;
+  /**
+   * The memory stalls of Linux (PSI, H268): the part of the time in which tasks waited for memory. It is an effect of a
+   * memory shortage. A level of free memory is no effect. Only Linux gives it, from `/proc/pressure/memory`, on a kernel
+   * with PSI.
+   */
+  readonly pressure?: MemoryPressure | undefined;
   /**
    * The page tables of the system address space (H49). Only Windows 11 22H2 and later give it:
    * `SystemPageTableCommittedPages` of `SystemPerformanceInformation`.

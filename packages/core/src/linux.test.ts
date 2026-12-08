@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { random } from "@mark1russell7/rigor-generators";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { linuxSampler } from "./linux.ts";
+import { linuxSampler, parsePressure } from "./linux.ts";
 
 /** The start of the computer in the fixture: `btime` in seconds. */
 const BOOT_S = 1_761_300_000;
@@ -56,4 +57,60 @@ describe("the Linux sampler with a fixture of /proc", () => {
     writeFileSync(join(root, "4242", "fd", "1"), "");
     expect(sampler.stdoutKind?.(4242)).toBe("unknown");
   });
+
+  it("reads the process tree from the stat files only, with the parent, the name and the start (H268)", () => {
+    const tree = linuxSampler(root, root).processTree?.() ?? [];
+    expect(tree.sort((a, b) => a.pid - b.pid)).toEqual([
+      { pid: 4242, ppid: 1, name: "grep", startedAt: BOOT_S * 1000 + 3_600_000 },
+      { pid: 4343, ppid: 1, name: "sort", startedAt: BOOT_S * 1000 + 3_605_000 },
+    ]);
+    // No status file and no io file: the tree reads only the stat file. A computer with no start gives no start.
+    writeFileSync(join(root, "stat"), "cpu  1 2 3\n");
+    expect(linuxSampler(root, root).processTree?.().map((link) => link.startedAt)).toEqual([undefined, undefined]);
+  });
+
+  it("gives the memory stalls of PSI with the memory, and no stalls on a kernel with no PSI (H268)", () => {
+    writeFileSync(join(root, "meminfo"), "MemTotal: 16384000 kB\nMemAvailable: 8192000 kB\n");
+    expect(linuxSampler(root, root).memory().pressure).toBeUndefined();
+    mkdirSync(join(root, "pressure"));
+    writeFileSync(join(root, "pressure", "memory"), "some avg10=1.50 avg60=0.75 avg300=0.10 total=123456\nfull avg10=0.25 avg60=0.05 avg300=0.00 total=2345\n");
+    const memory = linuxSampler(root, root).memory();
+    expect(memory.totalMb).toBe(16_000);
+    expect(memory.pressure).toEqual({ someAvg10: 1.5, someAvg60: 0.75, fullAvg10: 0.25, fullAvg60: 0.05 });
+  });
+
+  it("gives no sequence of process starts, because the processes line of /proc/stat counts threads too (H268)", () => {
+    expect(linuxSampler(root, root).processSequence).toBeUndefined();
+  });
 });
+
+describe("parsePressure", () => {
+  it("reads the some line and the full line, and gives a full of 0 on an old kernel", () => {
+    expect(parsePressure("some avg10=0.00 avg60=2.00 avg300=1.00 total=9\n")).toEqual({ someAvg10: 0, someAvg60: 2, fullAvg10: 0, fullAvg60: 0 });
+    expect(parsePressure("full avg10=5.00 avg60=4.00 avg300=3.00 total=1\nsome avg10=9.10 avg60=8.20 avg300=7.30 total=2")).toEqual({
+      someAvg10: 9.1,
+      someAvg60: 8.2,
+      fullAvg10: 5,
+      fullAvg60: 4,
+    });
+  });
+
+  it("gives undefined for a text with no some line or with a broken value", () => {
+    expect(parsePressure("")).toBeUndefined();
+    expect(parsePressure("full avg10=1.00 avg60=1.00 avg300=1.00 total=1\n")).toBeUndefined();
+    expect(parsePressure("some avg10=x avg60=1.00\n")).toBeUndefined();
+  });
+
+  it("gives back each value of a text in any order of the lines, for 300 seeded texts", () => {
+    for (let seed = 1; seed <= 300; seed += 1) {
+      const draw = random(`h268-psi-${seed}`);
+      const value = (): number => draw.int(0, 10_000) / 100;
+      const want = { someAvg10: value(), someAvg60: value(), fullAvg10: value(), fullAvg60: value() };
+      const some = `some avg10=${want.someAvg10.toFixed(2)} avg60=${want.someAvg60.toFixed(2)} avg300=${value().toFixed(2)} total=${draw.int(0, 1e9)}`;
+      const full = `full avg10=${want.fullAvg10.toFixed(2)} avg60=${want.fullAvg60.toFixed(2)} avg300=${value().toFixed(2)} total=${draw.int(0, 1e9)}`;
+      const text = draw.chance(0.5) ? `${some}\n${full}\n` : `${full}\n${some}`;
+      expect(parsePressure(text)).toEqual(want);
+    }
+  });
+});
+

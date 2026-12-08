@@ -1,6 +1,18 @@
 import { Engine, NO_USAGE_FILE_WAIT, Store, type Sampler } from "@headroom/core";
 import { describe, expect, it } from "vitest";
-import { leaseRow, leaseUseText, problemLines, rolesFileLine, usageFileLine } from "./status-lines.ts";
+import { leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, usageFileLine } from "./status-lines.ts";
+
+describe("the memory stalls of Linux in `headroom status` (H268)", () => {
+  it("gives no text with no reading, as on Windows", () => {
+    expect(memoryStallsText(undefined)).toBe("");
+  });
+
+  it("gives the stalls of some tasks and of all tasks, for 10 s and for a minute", () => {
+    expect(memoryStallsText({ someAvg10: 1.5, someAvg60: 0.75, fullAvg10: 0.25, fullAvg60: 0 })).toBe(
+      " Stalls: 1.5 % of the last 10 s (all tasks 0.25 %), 0.75 % of the last minute (all tasks 0 %).",
+    );
+  });
+});
 
 const sampler: Sampler = {
   memory: () => ({ totalMb: 28_000, availableMb: 20_000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
