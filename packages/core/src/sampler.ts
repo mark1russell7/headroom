@@ -71,6 +71,11 @@ export interface Sampler {
   processTree?(): ProcessLink[];
   /** This function gives the start of a live process, or `undefined` when the process ended or is protected (H46). */
   processStart?(pid: number): number | undefined;
+  /**
+   * This function gives the path of the program of a live process, or `undefined` when the read fails (H274). Only Linux
+   * has it: the target of the link `/proc/<pid>/exe`.
+   */
+  programPath?(pid: number): string | undefined;
   /** This function gives the Windows services that run in a process (H266). Only Windows has it. */
   servicesOfProcess?(pid: number): WindowsService[];
   /**
