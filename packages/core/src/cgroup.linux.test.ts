@@ -23,7 +23,8 @@ import { readFileSync } from "node:fs";
 import { createLinuxJob, linuxCgroupHost } from ${JSON.stringify(cgroupModule)};
 const [memoryMb, close] = [Number(process.argv[2]), process.argv[3] === "close"];
 const read = (path) => { try { return readFileSync(path, "utf8").trim(); } catch { return null; } };
-const step = (name) => process.stderr.write("step " + name + "\\n");
+const t0 = Date.now();
+const step = (name) => process.stderr.write("step " + (Date.now() - t0) + " ms " + name + "\\n");
 step("start");
 const job = await createLinuxJob({ memoryMb, cpuRate: 5000 }, linuxCgroupHost());
 const path = read("/proc/self/cgroup").split("\\n").find((line) => line.startsWith("0::")).slice(3);
@@ -36,7 +37,14 @@ step("small " + small.status);
 const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
 await new Promise((resolve) => setTimeout(resolve, 600));
 const stopped = job.suspend(true);
-const state = read("/proc/" + sleeper.pid + "/stat")?.split(") ")[1]?.[0];
+// SIGSTOP comes to the sleeper a short time after the kill call. Until then its state is S or R, so read it again.
+const stateOf = () => read("/proc/" + sleeper.pid + "/stat")?.split(") ")[1]?.[0];
+let state = stateOf();
+for (let reads = 0; reads < 40 && state !== "T"; reads += 1) {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  state = stateOf();
+}
+step("suspend " + state);
 const resumed = job.suspend(false);
 const eco = job.eco(true);
 const weight = read(dir + "/cpu.weight");
@@ -52,7 +60,9 @@ if (close) job.close();
 else { sleeper.kill(); }
 `;
 
-describe.runIf(enabled)("a lease in a real cgroup v2 scope (H7)", () => {
+// A fixture run takes about 40 s on a CI runner: MemoryHigh slows the child over the limit before the OOM killer stops it.
+// The run blocks the event loop, so a short timeout of vitest fires after the run and hides its result.
+describe.runIf(enabled)("a lease in a real cgroup v2 scope (H7)", { timeout: 90_000 }, () => {
   let folder: string | null = null;
   const script = (): string => {
     folder ??= mkdtempSync(join(tmpdir(), "headroom-cgroup-"));
@@ -90,7 +100,7 @@ describe.runIf(enabled)("a lease in a real cgroup v2 scope (H7)", () => {
     expect(facts["processes"]).toBeGreaterThanOrEqual(2);
     expect(facts["pids"]).toEqual(expect.arrayContaining([facts["self"], facts["sleeper"]]));
     expect(facts["stopped"]).toBe(1);
-    expect(facts["state"]).toBe("T");
+    expect(facts["state"], result.stderr).toBe("T");
     expect(facts["resumed"]).toBe(1);
     expect(facts["eco"]).toBe(1);
     if (facts["cpu"] === null) {
