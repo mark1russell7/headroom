@@ -36,11 +36,11 @@ const W = "core/src/windows.ts";
 
 /** The survey: one row for each part. */
 export const PLATFORM_PARTS: readonly PlatformPart[] = [
-  { area: "sampler", part: "memory", windows: "K32GetPerformanceInfo, NtQuerySystemInformation", file: W, linux: "/proc/meminfo", state: "done" },
+  { area: "sampler", part: "memory", windows: "K32GetPerformanceInfo, NtQuerySystemInformation", file: W, linux: "/proc/meminfo, and the memory stalls of /proc/pressure/memory (PSI), which Windows does not give", state: "done" },
   { area: "sampler", part: "processes", windows: "NtQuerySystemInformation (SystemProcessInformation)", file: W, linux: "/proc/<pid>/stat and status", state: "done" },
   { area: "sampler", part: "commandLine", windows: "NtQueryInformationProcess", file: W, linux: "/proc/<pid>/cmdline", state: "done" },
   { area: "sampler", part: "stdoutKind", windows: null, file: null, linux: "/proc/<pid>/fd/1", state: "done" },
-  { area: "sampler", part: "processSequence", windows: "NtQuerySystemInformation (the start sequence of each process)", file: W, linux: "the processes line of /proc/stat", state: "gap", item: "H268" },
+  { area: "sampler", part: "processSequence", windows: "NtQuerySystemInformation (the start sequence of each process)", file: W, linux: "the start trace. The processes line of /proc/stat counts each new thread too, so it is no count of starts", state: "gap", item: "H285" },
   { area: "sampler", part: "startTrace", windows: "CreateIoCompletionPort and a job object for each start", file: "core/src/trace-windows.ts", linux: "the process connector of netlink, or cgroup.procs", state: "gap", item: "H285" },
   { area: "sampler", part: "poolTags", windows: "NtQuerySystemInformation (the pool tags)", file: W, linux: "/proc/slabinfo (it needs root)", state: "not needed" },
   { area: "sampler", part: "gui", windows: "GetGuiResources", file: W, linux: "no desktop objects", state: "not needed" },
@@ -48,7 +48,7 @@ export const PLATFORM_PARTS: readonly PlatformPart[] = [
   { area: "sampler", part: "network", windows: "GetIfTable2", file: W, linux: "/proc/net/dev and /sys/class/net", state: "done" },
   { area: "sampler", part: "tcp", windows: "GetExtendedTcpTable", file: W, linux: "/proc/net/tcp and tcp6", state: "done" },
   { area: "sampler", part: "tcpEndpoints", windows: "GetExtendedTcpTable (the owner of each row)", file: W, linux: "the socket inodes of /proc/<pid>/fd (H272)", state: "done" },
-  { area: "sampler", part: "processTree", windows: "CreateToolhelp32Snapshot, Process32FirstW and Process32NextW", file: W, linux: "the parents in /proc/<pid>/stat. Until then, the engine uses the last process sample", state: "gap", item: "H268" },
+  { area: "sampler", part: "processTree", windows: "CreateToolhelp32Snapshot, Process32FirstW and Process32NextW", file: W, linux: "the parent, the name and the start time in /proc/<pid>/stat", state: "done" },
   { area: "sampler", part: "processStart", windows: "GetProcessTimes", file: W, linux: "field 22 of /proc/<pid>/stat", state: "done" },
   { area: "sampler", part: "programPath", windows: null, file: null, linux: "/proc/<pid>/exe (H274)", state: "done" },
   { area: "sampler", part: "servicesOfProcess", windows: "OpenSCManagerW, EnumServicesStatusExW and QueryServiceConfigW", file: "core/src/windows-services.ts", linux: "the systemd unit in /proc/<pid>/cgroup", state: "gap", item: "H284" },

@@ -30,11 +30,11 @@ After a change to the data, write the output of `platformTable()` between the tw
 <!-- platform-table:start -->
 | Area | Part | Windows call | Windows file | Linux form | Linux state | Item |
 | --- | --- | --- | --- | --- | --- | --- |
-| sampler | `memory` | K32GetPerformanceInfo, NtQuerySystemInformation | `core/src/windows.ts` | /proc/meminfo | done | - |
+| sampler | `memory` | K32GetPerformanceInfo, NtQuerySystemInformation | `core/src/windows.ts` | /proc/meminfo, and the memory stalls of /proc/pressure/memory (PSI), which Windows does not give | done | - |
 | sampler | `processes` | NtQuerySystemInformation (SystemProcessInformation) | `core/src/windows.ts` | /proc/\<pid\>/stat and status | done | - |
 | sampler | `commandLine` | NtQueryInformationProcess | `core/src/windows.ts` | /proc/\<pid\>/cmdline | done | - |
 | sampler | `stdoutKind` | - | - | /proc/\<pid\>/fd/1 | done | - |
-| sampler | `processSequence` | NtQuerySystemInformation (the start sequence of each process) | `core/src/windows.ts` | the processes line of /proc/stat | gap | H268 |
+| sampler | `processSequence` | NtQuerySystemInformation (the start sequence of each process) | `core/src/windows.ts` | the start trace. The processes line of /proc/stat counts each new thread too, so it is no count of starts | gap | H285 |
 | sampler | `startTrace` | CreateIoCompletionPort and a job object for each start | `core/src/trace-windows.ts` | the process connector of netlink, or cgroup.procs | gap | H285 |
 | sampler | `poolTags` | NtQuerySystemInformation (the pool tags) | `core/src/windows.ts` | /proc/slabinfo (it needs root) | not needed | - |
 | sampler | `gui` | GetGuiResources | `core/src/windows.ts` | no desktop objects | not needed | - |
@@ -42,7 +42,7 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `network` | GetIfTable2 | `core/src/windows.ts` | /proc/net/dev and /sys/class/net | done | - |
 | sampler | `tcp` | GetExtendedTcpTable | `core/src/windows.ts` | /proc/net/tcp and tcp6 | done | - |
 | sampler | `tcpEndpoints` | GetExtendedTcpTable (the owner of each row) | `core/src/windows.ts` | the socket inodes of /proc/\<pid\>/fd (H272) | done | - |
-| sampler | `processTree` | CreateToolhelp32Snapshot, Process32FirstW and Process32NextW | `core/src/windows.ts` | the parents in /proc/\<pid\>/stat. Until then, the engine uses the last process sample | gap | H268 |
+| sampler | `processTree` | CreateToolhelp32Snapshot, Process32FirstW and Process32NextW | `core/src/windows.ts` | the parent, the name and the start time in /proc/\<pid\>/stat | done | - |
 | sampler | `processStart` | GetProcessTimes | `core/src/windows.ts` | field 22 of /proc/\<pid\>/stat | done | - |
 | sampler | `programPath` | - | - | /proc/\<pid\>/exe (H274) | done | - |
 | sampler | `servicesOfProcess` | OpenSCManagerW, EnumServicesStatusExW and QueryServiceConfigW | `core/src/windows-services.ts` | the systemd unit in /proc/\<pid\>/cgroup | gap | H284 |

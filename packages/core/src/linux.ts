@@ -7,7 +7,7 @@ import { homedir, uptime } from "node:os";
 import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
 import { MB, type Sampler } from "./sampler.ts";
-import type { DiskSpace, NetAdapter, ProcessInfo, SystemMemory, TcpEndpoints, TcpTable } from "./types.ts";
+import type { DiskSpace, MemoryPressure, NetAdapter, ProcessInfo, ProcessLink, SystemMemory, TcpEndpoints, TcpTable } from "./types.ts";
 
 /** The reads of `/proc` that the search for the process of a socket uses (H272). A test gives a fake file system. */
 export interface ProcFiles {
@@ -195,6 +195,29 @@ export function parseMeminfo(text: string): SystemMemory {
   };
 }
 
+/**
+ * This function reads the memory stalls from the text of `/proc/pressure/memory` (PSI, H268). Each line is `some` or
+ * `full`, with `avg10=`, `avg60=`, `avg300=` and `total=`. A text with no `some` line gives `undefined`. An old
+ * kernel has no `full` line, so `full` is then 0.
+ */
+export function parsePressure(text: string): MemoryPressure | undefined {
+  const lines = new Map<string, Map<string, number>>();
+  for (const line of text.split("\n")) {
+    const [kind, ...pairs] = line.trim().split(/\s+/);
+    if (kind !== "some" && kind !== "full") continue;
+    const values = new Map<string, number>();
+    for (const pair of pairs) {
+      const [key, value] = pair.split("=");
+      if (key !== undefined && value !== undefined && Number.isFinite(Number(value))) values.set(key, Number(value));
+    }
+    lines.set(kind, values);
+  }
+  const some = lines.get("some");
+  if (some?.get("avg10") === undefined || some.get("avg60") === undefined) return undefined;
+  const full = lines.get("full");
+  return { someAvg10: some.get("avg10") ?? 0, someAvg60: some.get("avg60") ?? 0, fullAvg10: full?.get("avg10") ?? 0, fullAvg60: full?.get("avg60") ?? 0 };
+}
+
 /** The parent, the name, the processor time and the start of a process, from `/proc/<pid>/stat`. */
 export interface StatLine {
   readonly ppid: number;
@@ -252,20 +275,63 @@ function ioOf(path: string): { readonly readBytes?: number | undefined; readonly
   }
 }
 
-/** This function makes the sampler of Linux. `root` is the folder of `/proc`, and `sys` is the folder of `/sys`. */
+/**
+ * This function makes the sampler of Linux. `root` is the folder of `/proc`, and `sys` is the folder of `/sys`.
+ *
+ * The sampler gives no `processSequence`. The `processes` line of `/proc/stat` is `total_forks` of the kernel, and
+ * `copy_process` adds 1 to it for each new thread too. Thus it is no count of process starts. With it, the churn rule
+ * counts the threads of a busy program as starts. The count of starts on Linux is H285.
+ */
 export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
   function memory(): SystemMemory {
-    return parseMeminfo(readFileSync(`${root}/meminfo`, "utf8"));
+    const memory = parseMeminfo(readFileSync(`${root}/meminfo`, "utf8"));
+    let pressure: MemoryPressure | undefined;
+    try {
+      pressure = parsePressure(readFileSync(`${root}/pressure/memory`, "utf8"));
+    } catch {
+      // A kernel with no PSI (CONFIG_PSI off, or psi=0 at the start) has no file, or refuses the read.
+    }
+    return pressure === undefined ? memory : { ...memory, pressure };
+  }
+
+  /** This function gives the start of the computer from `/proc/stat`, or `undefined` when the read fails. */
+  function bootTime(): number | undefined {
+    try {
+      return parseBootTime(readFileSync(`${root}/stat`, "utf8"));
+    } catch {
+      // Without the start of the computer, the processes have no start.
+      return undefined;
+    }
+  }
+
+  /**
+   * This function reads the process tree from `/proc/<pid>/stat` only (H268): the parent, the name and the start of
+   * each process. It reads no memory and no I/O. A lease stops its tree on a fresh read of it.
+   */
+  function processTree(): ProcessLink[] {
+    const bootAt = bootTime();
+    const list: ProcessLink[] = [];
+    for (const dir of readdirSync(root)) {
+      if (!/^\d+$/.test(dir)) continue;
+      try {
+        const stat = parseStat(readFileSync(`${root}/${dir}/stat`, "utf8"));
+        if (!stat) continue;
+        list.push({
+          pid: Number(dir),
+          ppid: stat.ppid,
+          name: stat.name,
+          startedAt: bootAt === undefined || stat.startTicks === undefined ? undefined : bootAt + (stat.startTicks * 1000) / CLOCK_TICKS,
+        });
+      } catch {
+        // The process ended while its file was read.
+      }
+    }
+    return list;
   }
 
   function processes(): ProcessInfo[] {
     const list: ProcessInfo[] = [];
-    let bootAt: number | undefined;
-    try {
-      bootAt = parseBootTime(readFileSync(`${root}/stat`, "utf8"));
-    } catch {
-      // Without the start of the computer, the processes have no start.
-    }
+    const bootAt = bootTime();
     for (const dir of readdirSync(root)) {
       if (!/^\d+$/.test(dir)) continue;
       try {
@@ -362,7 +428,7 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     return linuxProgramPath(pid, root);
   }
 
-  return { memory, processes, commandLine, processStart, programPath, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
+  return { memory, processes, processTree, commandLine, processStart, programPath, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
 }
 
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */

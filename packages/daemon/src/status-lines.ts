@@ -3,7 +3,7 @@
  * file because `cli.ts` starts its command at each import, so a test cannot import it.
  */
 
-import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseUse } from "@headroom/core";
+import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseUse, type MemoryPressure } from "@headroom/core";
 import { loanText } from "./loan.ts";
 
 /** The command that sets the registry of the roles, as an instruction. */
@@ -46,6 +46,18 @@ export function leaseUseText(use: LeaseUse | undefined): string | null {
 /** This function gives the line of the setting `usageFile` for `headroom config`. */
 export function usageFileLine(file: string | null): string {
   return file === null ? "usage-file: not set. A job with the condition usage<N waits. Set it with: headroom config usage-file <path>" : `usage-file: ${file}. The condition usage<N reads it.`;
+}
+
+/**
+ * This function gives the memory stalls of Linux (PSI, H268) as the end of the `Memory:` line, or an empty text with no
+ * reading. A stall is an effect of a shortage. A level of free memory is not an effect (H279).
+ */
+export function memoryStallsText(pressure: MemoryPressure | undefined): string {
+  if (pressure === undefined) return "";
+  return (
+    ` Stalls: ${pressure.someAvg10} % of the last 10 s (all tasks ${pressure.fullAvg10} %),` +
+    ` ${pressure.someAvg60} % of the last minute (all tasks ${pressure.fullAvg60} %).`
+  );
 }
 
 /** This function gives the line of the setting `rolesFile` for `headroom config`. */

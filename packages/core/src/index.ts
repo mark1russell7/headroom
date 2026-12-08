@@ -800,6 +800,7 @@ export type {
   BatteryRead,
   DiskSpace,
   McpServerSpec,
+  MemoryPressure,
   NetAdapter,
   NetRead,
   OwnerKind,
