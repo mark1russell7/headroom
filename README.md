@@ -420,15 +420,15 @@ headroom tells the time until each resource reaches a limit, so the sessions act
 
 - **The fit**: the daemon fits a robust line to the points of each instance at each sample, one time each minute. The slope is the median of the slopes of all the pairs of points (Theil–Sen), so one outlier does not move it.
 - **The confidence**: Kendall's tau of the points, from 0 to 1. A fit below 0.5 gives no forecast. A fit also needs 30 minutes of points. A sleep, a restart of the computer or a gap of more than 5 minutes starts the fit again.
-- **The targets**: the limits of the alerts. A drive gets 20 GB free, 5 GB free and full. A kernel pool gets its alert level. The commit charge gets 90% of its limit. The memory gets 1 GB available. The TCP ports get 80% and 95%.
+- **The targets**: the limits of the alerts. A drive gets 20 GB free, 5 GB free and full. A kernel pool gets its warning level. The commit charge gets 90% of its limit. The memory gets 1 GB available. The TCP ports get 80% and 95%.
 - **The battery**: on battery, the forecast is the time left that Windows estimates, with no fit.
 - The processors, the network, the process starts and the slots have no forecast. A target more than 30 days away gives no forecast.
 
 `headroom forecast` lists the forecast of each instance to its nearest limit, for example `Drive D: 20 GB free in 4 days (at 1.1 GB an hour, confidence 0.65).` `--json` gives the data. `headroom status` adds the line `Forecast (24 h)` with the forecasts under 24 hours. Each card of the dashboard shows its forecast in one line, and `Status.resources` gives the field `forecast`.
 
-- **Alerts** (kind `forecast`): a warning before a limit. A drive reaches its critical level within 24 hours, a kernel pool its alert level within 2 hours, or the commit charge 90% within 30 minutes.
+- **Alerts** (kind `forecast`): a warning before a limit. A drive reaches its critical level within 24 hours, or the commit charge 90% within 30 minutes. The two kernel pools together reach the level of the automatic drain within 2 hours (H279). The forecast of one pool to its warning level gives no alert.
 - The message names the rate and the time, for example `Drive C: loses 4.1 GB an hour. At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC. Most writes in the last hour: session:shop 3.2 GB.` A drive message ends with the hint of H21.
-- A pool alert names the owners with the most process starts and the pool tags that grow. A commit alert names the owners with the most private memory.
+- The forecast alert of the non-paged pool names the owners with the most process starts. A pool alert names the pool tags that grow. A commit alert names the owners with the most private memory.
 - An active forecast alert ends past 1.25 times its horizon, so a small change of the rate does not end it and start it again.
 
 ### The alert limits (H179)
@@ -717,8 +717,8 @@ headroom does not reboot the computer, and it does not log off. Only Mark does t
 **The budget.** `headroom reboot-plan` gives the facts and a recommendation. `--json` gives the data, and `Status.reboot` has the same data.
 
 ```text
-Reboot: Reboot within 6 hours: the non-paged pool reaches its alert level at 07:40. A Windows update waits for a reboot too.
-Kernel pools: non-paged 2.6 GB (alert level 3.0 GB, +80 MB in the last hour, at its alert level in 6 h 10 min), paged 2.6 GB (alert level 4.0 GB, +10 MB in the last hour).
+Reboot: Reboot within 8 hours: the kernel pools reach the level of the automatic drain (6.0 GB) at 11:20. A Windows update waits for a reboot too.
+Kernel pools: non-paged 2.6 GB (warning level 3.0 GB, +80 MB in the last hour, at its warning level in 6 h 10 min), paged 2.6 GB (warning level 4.0 GB, +10 MB in the last hour).
 Automatic drain: at 6.0 GB of the kernel pools together, now 5.2 GB. The forecast reaches it at 25 Oct 11:20, in 8 h 40 min.
 Windows: an update waits for a reboot (Windows Update).
 Uptime: 3 days, since 22 Oct 21:10.
@@ -728,11 +728,12 @@ Resume plan: C:\Users\<you>\.headroom\resume-plan.md, written 2 h 10 min ago (25
 
 The rules of the recommendation go in this order:
 
-1. A kernel pool at or above its alert level (3 GB non-paged, 4 GB paged), or the two pools at or above the automatic level: "Reboot soon".
-2. A forecast (H32) of a pool to its alert level, or of the two pools to the automatic level, within 24 hours: "Reboot within N hours", with the time.
-3. A pool that grows 500 MB or more in one hour, with no forecast: "Plan a reboot".
-4. Only a waiting Windows update: "Reboot when it suits you". With another rule, the update adds one sentence.
-5. Else: "No reboot needed", with the time of a far forecast.
+1. An effect (H278): the two pools at or above the level of the automatic drain. Or process starts fail with 0xC0000142, 0.1 a minute or more, while a pool is above its warning level (3 GB non-paged, 4 GB paged). The level is "Reboot soon".
+2. A forecast (H32) of the two pools to the level of the automatic drain within 24 hours: "Reboot within N hours", with the time.
+3. Only a waiting Windows update: "Reboot when it suits you". With another rule, the update adds one sentence.
+4. Else: "No reboot needed". A pool above its warning level with no effect, or a far forecast, adds a fact.
+
+A pool above its warning level, a fast growth or the forecast of one pool alone gives no advice and no alert. The pool alerts read the same effects (H279).
 
 headroom reads two registry keys, and writes none: `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired` and `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending`.
 
@@ -937,7 +938,7 @@ The alerts tell about a problem before the memory runs out. `headroom status` sh
 | `reader` | An owner of the kind `system` or `other`, for example Windows Search, read 50 GB or more in the last hour, and less than 2 GB of memory is available. The alert names its processes of the last minute and the next step (H192). |
 | `commit` | The commit charge is above 90% of its limit. |
 | `desktop` | More than 1000 processes run in the session. The desktop heap can run out, and new processes then fail at their start. |
-| `pool` | The non-paged kernel pool is above 3 GB, or the paged pool is above 4 GB, or one of them grew more than 500 MB in one hour. The alert names the pool tags that grow. |
+| `pool` | The kernel pools have an effect (H279): the two pools together are at the level of the automatic drain, or process starts fail with 0xC0000142 while the non-paged pool is above 3 GB or the paged pool above 4 GB. A pool level or a growth alone gives no alert. The alert names the size, the growth and the pool tags that grow. |
 | `disk` | A fixed drive has less than 20 GB free (a warning), or less than 5 GB free (critical). The alert gives the free space that the drive lost in the last hour. It names the 3 owners that wrote most in the last hour, each above 100 MB, for example `Most writes in the last hour: session:shop 31.2 GB, mcp:vex 2.1 GB.` It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. A drive smaller than 100 GB uses 20% and 5% of its size. |
 | `ports` | More than 80% of the dynamic TCP ports are in use (a warning), or more than 95% (critical). When no dynamic port is free, new connections fail. The alert names the 3 owners with the most connections, and the count in `TIME_WAIT`. |
 | `service` | A shared service does not answer for 2 checks in a row (one minute): critical for Docker and the MCP servers, a warning for a URL of the setting `health`. An answer after more than 1 second for 3 checks in a row is a warning. The id is `service:<name>`, for example `The Docker engine does not answer since 18:42 UTC (3 min). Containers such as Mongo and the test databases need it. headroom does not restart it.` An idle MCP server and an absent Docker engine give no alert. |

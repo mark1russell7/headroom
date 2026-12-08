@@ -10,7 +10,10 @@
  *   50 GB or more in the last hour, and less than 2 GB of memory is available. The message names its processes of the
  *   last minute and the next step. headroom does not stop them.
  * - `commit`: a commit charge near its limit.
- * - `pool`: a large kernel pool (non-paged or paged), or a pool that grows fast. A driver leak shows here.
+ * - `pool`: a kernel pool (non-paged or paged) with an effect (H279). One effect is the two pools at the level of the
+ *   automatic drain. The other is failed starts (0xC0000142) while a pool is above its warning level. A pool above its
+ *   warning level, or a pool that grows fast, alone gives no alert. `rebootAdvice()` reads the same effects. The message
+ *   names the size, the growth and the tags that grow, so a driver leak shows here.
  * - `desktop`: many processes in the session. The desktop heap can run out, and new processes then fail at their start.
  * - `disk`: little free space on a fixed drive. A full drive stops the builds, the tests and git of all the sessions.
  *   The message names the owners that wrote most in the last hour (H20).
@@ -30,8 +33,8 @@
  * - `gpu`: the GPU memory of an adapter stays above 90% of its limits for 2 minutes (H36). The message names the 3 owners
  *   with the most GPU memory, and the shared part in the RAM. The alert ends after one minute below the limit.
  * - `forecast`: the fit of the history of an instance reaches a limit soon (H32). A drive reaches its critical level within
- *   24 hours, a kernel pool its alert level within 2 hours, or the commit charge 90% within 30 minutes. The message names
- *   the rate, the time and the owners that the model has.
+ *   24 hours, or the commit charge 90% within 30 minutes. The two kernel pools reach the level of the automatic drain within
+ *   2 hours (H279). The message names the rate, the time and the owners that the model has.
  * - `handles`: one process holds more than 100,000 handles, or gains more than 20,000 handles in 5 minutes (H48). It is
  *   critical above 500,000. The message names the owner from the record of the process, also after its parent ended, and
  *   the command line. The alert ends when the process ends, or after 2 minutes under the line.
@@ -78,6 +81,7 @@ import {
   type TrailRule,
 } from "./resources.ts";
 import type { ProcessRecord } from "./orphans.ts";
+import type { AutoDrainBudget } from "./reboot.ts";
 import { isOrphan } from "./owners.ts";
 import type { ServiceHealth } from "./services.ts";
 import type { ProcessStarts } from "./starts.ts";
@@ -152,13 +156,13 @@ export interface AlertRules {
   readonly readerAvailableMb: number;
   /** A commit charge above this part of its limit starts an alert. The default is 0.9. */
   readonly commitRatio: number;
-  /** A non-paged pool above this size, in MB, starts an alert. The default is 3072. */
+  /** The warning level of the non-paged pool, in MB. Above it, failed starts are an effect and start an alert (H279). The default is 3072. */
   readonly poolMb: number;
-  /** A non-paged pool that grows more than this in one hour, in MB, starts an alert. The default is 500. */
+  /** The fast growth of the non-paged pool in one hour, in MB. Since H279 it starts no alert, because a growth is no effect. The default is 500. */
   readonly poolGrowthMb: number;
-  /** A paged pool above this size, in MB, starts an alert. The default is 4096. */
+  /** The warning level of the paged pool, in MB. Above it, failed starts are an effect and start an alert (H279). The default is 4096. */
   readonly pagedMb: number;
-  /** A paged pool that grows more than this in one hour, in MB, starts an alert. The default is 500. */
+  /** The fast growth of the paged pool in one hour, in MB. Since H279 it starts no alert, because a growth is no effect. The default is 500. */
   readonly pagedGrowthMb: number;
   /** More processes than this in the session start an alert. The default is 1000. */
   readonly processes: number;
@@ -200,7 +204,10 @@ export interface AlertRules {
   readonly heatClearMs: number;
   /** A forecast of a drive at its critical level within this time, in ms, starts a forecast warning (H32). The default is 24 hours. */
   readonly forecastDiskMs: number;
-  /** A forecast of a kernel pool at its alert level within this time, in ms, starts a forecast warning. The default is 2 hours. */
+  /**
+   * A forecast of the two kernel pools at the level of the automatic drain within this time, in ms, starts a forecast
+   * warning (H279). The default is 2 hours.
+   */
   readonly forecastPoolMs: number;
   /** A forecast of the commit charge at 90% of its limit within this time, in ms, starts a forecast warning. The default is 30 minutes. */
   readonly forecastCommitMs: number;
@@ -389,6 +396,11 @@ export interface AlertInput {
   readonly services?: readonly ServiceHealth[] | undefined;
   /** The process starts of the computer, of each owner and of each leased job (H29). */
   readonly starts?: ProcessStarts | undefined;
+  /**
+   * The automatic drain: its level, the two pools together, and the forecast to the level (H279). The pool alerts read it.
+   * Without it, only failed starts give a pool alert.
+   */
+  readonly autoDrain?: AutoDrainBudget | null | undefined;
   /** The battery (H30). The battery alerts need it. */
   readonly battery?: BatteryRead | undefined;
   /** The counter set "Energy Meter" (H30). The battery alert names the owners that use the most power. */
@@ -435,7 +447,7 @@ const HOUR_MS = 3_600_000;
 function readingsOf(
   input: Pick<
     AlertInput,
-    | "memory" | "processes" | "load" | "disks" | "writes" | "reads" | "readers" | "tcp" | "services" | "starts" | "battery" | "meters" | "gpu" | "cores" | "at" | "processors"
+    | "memory" | "processes" | "load" | "disks" | "writes" | "reads" | "readers" | "tcp" | "services" | "starts" | "autoDrain" | "battery" | "meters" | "gpu" | "cores" | "at" | "processors"
     | "trails" | "trees" | "leaseCores" | "forecasts" | "thermal" | "handles" | "leasePeaks" | "leaseContainers" | "leaseStartBudgets"
   > & {
     readonly leases?: readonly Lease[] | undefined;
@@ -444,6 +456,7 @@ function readingsOf(
   return {
     at: input.at ?? 0, memory: input.memory, processes: input.processes, previous: [], disks: input.disks ?? [], load: input.load ?? NO_LOAD,
     processors: input.processors ?? 0, pools: {}, granted: {}, writes: input.writes, reads: input.reads, readers: input.readers, tcp: input.tcp, services: input.services, starts: input.starts,
+    autoDrain: input.autoDrain,
     battery: input.battery, meters: input.meters, gpu: input.gpu, cores: input.cores, leases: input.leases?.filter((lease) => lease.state === "granted"),
     trails: input.trails, trees: input.trees, leaseCores: input.leaseCores, forecasts: input.forecasts, thermal: input.thermal, handles: input.handles,
     leasePeaks: input.leasePeaks, leaseContainers: input.leaseContainers, leaseStartBudgets: input.leaseStartBudgets,

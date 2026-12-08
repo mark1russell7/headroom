@@ -237,7 +237,7 @@ function subjectOf(id: string, kind: ResourceKind): string {
 /** This function gives the state of an instance at a target for a person: "full", "5 GB free" or "90% of its limit". */
 function stateAt(entry: ForecastEntry, target: ForecastTarget): string {
   if (target.name === "empty") return entry.kind === "disk" ? "full" : "empty";
-  if (entry.kind === "pool") return `${gb(target.amount)} (its alert level)`;
+  if (entry.kind === "pool") return `${gb(target.amount)} (its warning level)`;
   if (target.on === "used" && entry.capacity !== null && entry.capacity > 0) {
     const percent = Math.round((target.amount / entry.capacity) * 100);
     return entry.kind === "commit" ? `${percent}% of its limit` : `${percent}% in use`;

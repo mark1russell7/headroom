@@ -229,8 +229,8 @@ The alerts of today go onto the rules with no change to their ids, kinds, messag
 | `cache` | `memory` | Check (H50): the system file cache at 4096 MB or more, with less than 6144 MB available. Critical below 1024 MB available. Clear below 3072 MB of cache, or above 8192 MB available. |
 | `reader` | `memory` | Check (H192): an owner of the kind `system` or `other` with 51200 MB or more of reads in the last hour, with less than 2048 MB available. Clear below 38400 MB of reads, or above 2731 MB available. A `readerMb` of 0 turns it off. |
 | `commit` | `commit` | Level on used: above 90% of the commit limit. |
-| `pool` | `pool` (`pool:nonpaged`) | Level on used: above 3072 MB. Growth of used: more than 500 MB in one hour. |
-| `pool:paged` | `pool` (`pool:paged`) | Level on used: above 4096 MB. Growth of used: more than 500 MB in one hour. |
+| `pool` | `pool` (`pool:nonpaged`) | Check (H279): an effect of the pools. The two pools are at the level of the automatic drain, or failed starts come while the pool is above 3072 MB. A level or a growth alone gives no alert. |
+| `pool:paged` | `pool` (`pool:paged`) | Check (H279): the same effects, with the warning level 4096 MB. |
 | `desktop` | `desktop` | Level on used: above 1000 processes. |
 | `disk:<mount>` | `disk` | Level on free: a warning below 20 GB or 20%, critical below 5 GB or 5%. |
 | `runaway:<pid>` | `memory` | Outlier: a process above 4096 MB, with no lease. Docker, the system and the kernel are not examined. |
@@ -393,7 +393,7 @@ The enforce part works in the process of `headroom run`, not in the daemon. The 
 |---|---|---|---|---|---|
 | `memory` (MB) | Capacity: the physical memory. Free: the available memory. | The private bytes of each process tree. | Level: free below 1 GB. Outliers: `runaway` and `orphan`. Check: `cache`, a large system file cache with little available memory (H50). | Measured. Reserve: 1024 MB. A lease keeps its amount less the private bytes of its tree. | `JOB_OBJECT_LIMIT_JOB_MEMORY` with `--limit`. Report: the peak. |
 | `commit` (MB) | Capacity: the commit limit. Used: the commit charge. | The private bytes of `memory`. They are the commit of each process. | Level: used above 90%. | None. A memory lease covers it. | The memory limit of a job is a commit limit. |
-| `pool:nonpaged`, `pool:paged` (MB) | Used only. Windows tells no capacity. | By pool tag, not by process. A tag names its driver. | Level: used above 3 GB or 4 GB. Growth: 500 MB in one hour. | None. | None. Report only. |
+| `pool:nonpaged`, `pool:paged` (MB) | Used only. Windows tells no capacity. | By pool tag, not by process. A tag names its driver. | Check (H279): an effect only. The warning levels are 3 GB and 4 GB. | None. | None. Report only. |
 | `desktop` (count) | Used: the processes of the session, and the USER and GDI objects. | The processes of each owner. | Level: used above 1000 processes. | None. The `browser` slot limits the largest cause. | Later: `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`. |
 | `disk:<mount>` (MB) | One instance for each fixed drive. Capacity: the size. Free: the space for this user. | H20: the bytes that each owner writes, in MB/h. The counters do not name the drive. | Level on free: a warning below 20 GB or 20%, critical below 5 GB or 5%. Outlier: an owner writes more than 20 GB in one hour. | Measured. Reserve: the critical limit. Gate: at critical, no job starts. | No quota. H19: `TEMP` and `TMP` of the job on `D:`. Report: the bytes written. |
 | `cpu` (cores) | H23. Capacity: the logical processors. Used: the cores in use, as a 1-minute average. | The processor time of each owner, of each leased job and of each process tree with no lease. | Level `cpu`: used above 85% (warning) or 95% (critical) for 5 minutes, clear after 2 minutes below. Outlier: a process tree above 4 cores for 10 minutes with no lease. | Counted. Reserve: 2 cores for Mark, from `headroom config cpu-reserve`. A configured pool `cpu` is a cap. | With `--limit`: a hard cap of the CPU rate on the job object. Without it: the weight 5 of 9. Report: the processor time and the peak cores. |
@@ -452,7 +452,7 @@ Steps 1 to 4 shipped in #29, #30 and #31. The code in `packages/core/src/resourc
 - `Readings` has `processors`, the count of logical processors, and `granted`, the sum of the granted amounts of each id.
 - `cpu` is counted, with the count of processors as its capacity. H23 keeps it counted and adds a reserve of 2 cores for Mark.
 - `detect()` gives at most one alert for each process, and one alert for each alert id. The first rule wins.
-- `Alert.rule` gives the type of the rule that started the alert (H180): `level`, `growth`, `health`, `check`, `outlier` or `trail`. The id `pool` has a level rule and a growth rule, and the level rule goes first. So `rule` tells a pool above `poolMb` from a pool that grows more than `poolGrowthMb` in one hour. A Docker alert comes from no rule of a resource kind, and has no `rule`.
+- `Alert.rule` gives the type of the rule that started the alert (H180): `level`, `growth`, `health`, `check`, `outlier` or `trail`. Before H279 the id `pool` had a level rule and a growth rule. Since H279 it has one check rule of effects, so its `rule` is `check`. A Docker alert comes from no rule of a resource kind, and has no `rule`.
 - `explain()` has no implementation yet. The engine still adds the pool tags and the large files to the messages.
 
 ### What steps 5 and 6 changed
@@ -1060,7 +1060,7 @@ Mark approved this item on 2026-10-24. Each resource gets a time to a limit from
 | Kind | Targets |
 |---|---|
 | `disk` | 20 GB free and 5 GB free (20% and 5% on a small drive), and full |
-| `pool` | the warning level of each pool: 3 GB non-paged, 4 GB paged. Since H278 a warning level alone does not tell Mark to reboot. |
+| `pool` | the warning level of each pool: 3 GB non-paged, 4 GB paged. The forecast part gives them, because the kind has no level rule since H279. They start no alert. |
 | `commit` | 90% of the commit limit |
 | `memory` | 1 GB available |
 | `ports` | 80% and 95% of the dynamic ports |
@@ -1096,7 +1096,7 @@ The processors, the network, the process starts, the services, the power, the de
 **Alert.** The kind `forecast` has a check rule in the alert part of three kinds. The id is `forecast:<instance>`, and the level is `warning`.
 
 - A drive reaches its critical level within 24 hours (`forecastDiskMs`). The message names the loss in one hour, the time, and the top writers of the last hour.
-- A kernel pool reaches its alert level within 2 hours (`forecastPoolMs`). The message of the non-paged pool names the owners with the most process starts. The engine adds the pool tags that grow.
+- The two kernel pools together reach the level of the automatic drain within 2 hours (`forecastPoolMs`, H279). The forecast of one pool to its warning level gives no alert. The alert goes on the pools above their warning levels, else on the pool nearest to its warning level. The message of the non-paged pool names the owners with the most process starts. The engine adds the pool tags that grow.
 - The commit charge reaches 90% of its limit within 30 minutes (`forecastCommitMs`). The message names the owners with the most private memory.
 - An active forecast alert ends past 1.25 times its horizon, so a small change of the rate does not end it and start it again. The check rule reads the level of the active alert from the field `active` of the facts.
 
@@ -1178,6 +1178,10 @@ Mark said that the computer has a lot of memory, and that the pools did not caus
 - H197 found that the 5 bugchecks came at a high start rate. The non-paged pool had ranks at chance at the same times.
 
 So a level of one pool is a warning only. The reboot advice and the start budget read two effects. The first is the failed starts in the trace of starts (`#starts.traced.failedPerMinute`). The second is the sum of the two pools against the level of the automatic drain.
+
+**H279: pool alerts by effect.** After H278 the pool alerts still read a level, a growth and a forecast of one pool. On 2026-12-08 the paged pool gave an alert, and the advice gave no reboot. With H279, `poolEffects()` in `reboot.ts` is the one rule of the two.
+
+The alert `pool` or `pool:paged` comes only for an effect, on each pool that the rule names. The forecast alert reads the forecast of the two pools to the level of the automatic drain, because the drain then holds the heavy jobs. The texts say "warning level", not "alert level".
 
 **The start budget (H233, H278).** `machineStartRate()` gives the start rate that keeps the two pools under the level of the automatic drain for 24 hours. The room is the level less the two pools. The rate is the room divided by the bytes of one start and by 1,440 minutes. Before H278 the room was the room of the first pool to its warning level. With the automatic drain off, the start budget gives no rate, and `forecastCap()` keeps the step cap.
 - `windowsReboot()` reads the two keys of `REBOOT_KEYS` through a probe. The probe of the sampler is `registryKey()`: `RegOpenKeyExW` with the right to read values only. A key that refuses the read exists. A failed read is `unknown`.

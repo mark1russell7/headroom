@@ -100,9 +100,11 @@ import {
   drainName,
   drainStatus,
   drainWait,
+  poolLevels,
   poolsPoints,
   rebootBudget,
   windowsReboot,
+  type AutoDrainBudget,
   type Drain,
   type DrainStatus,
   type PoolBudget,
@@ -2050,6 +2052,8 @@ export class Engine {
       {
         memory: this.#memory, processes: this.#processes, ownerOf, kindOf, leases: this.#broker.leases(), poolHourAgoMb, pagedHourAgoMb,
         load: this.#load, disks, writes: this.#writes, reads: this.#reads, readers: this.#readers, tcp: this.#tcp, services: this.#services(), starts: this.#starts,
+        // H279: the pool alerts read the effects of the reboot advice: the level of the automatic drain and the failed starts.
+        autoDrain: this.#autoDrainBudget(now),
         battery: this.#battery, meters: this.#meters, cores: this.#cores, thermal: this.#thermal.state(now) ?? undefined, gpu: this.#gpu,
         // H23: the CPU rules read the trails of the counter tracker, and an active alert ends only after its clear time.
         // H36: the GPU rule reads the trail of the used part of each adapter.
@@ -2802,31 +2806,39 @@ export class Engine {
     return value;
   }
 
+  /**
+   * This function gives the automatic drain at a time: its level, the two pools together, and the forecast of the pools to
+   * the level. The reboot budget and the pool alerts read it (H279), so the two see the same effect.
+   */
+  #autoDrainBudget(now: number): AutoDrainBudget {
+    const level = this.#autoDrainMb;
+    const poolsMb = Math.round(this.#poolsMb());
+    const trend = this.#poolsTrend;
+    const forecast = level > 0 && trend !== null ? forecastFrom(trend, { on: "used", amount: level, name: "critical" }, now, poolsMb) : null;
+    return { levelMb: level, poolsMb, forecast };
+  }
+
   /** This function gives the reboot budget at a time (H34), from the memory, the forecasts of the last sample and the drain. */
   #rebootBudget(now: number, forecasts: ReadonlyMap<ResourceId, readonly Forecast[]>): RebootBudget {
     const rules = this.#alertRules;
-    const pool = (id: PoolBudget["id"], usedMb: number, alertMb: number, growth: number | null, growthLimitMb: number): PoolBudget => {
-      const list = forecasts.get(id) ?? [];
-      const forecast = list.find((each) => each.target.on === "used" && each.target.amount === alertMb) ?? list[0] ?? null;
-      return { id, usedMb: Math.round(usedMb), alertMb, growthMbPerHour: growth, growthLimitMb, forecast };
-    };
+    const growth = { "pool:nonpaged": [this.#poolGrowth.nonpaged, rules.poolGrowthMb], "pool:paged": [this.#poolGrowth.paged, rules.pagedGrowthMb] } as const;
+    // H279: the pools come from `poolLevels()`, as the pool alerts do.
+    const pools = poolLevels(this.#memory, rules).map((level): PoolBudget => {
+      const list = forecasts.get(level.id) ?? [];
+      const forecast = list.find((each) => each.target.on === "used" && each.target.amount === level.alertMb) ?? list[0] ?? null;
+      const [growthMbPerHour, growthLimitMb] = growth[level.id];
+      return { ...level, growthMbPerHour, growthLimitMb, forecast };
+    });
     let plan: ResumePlanFile | null = null;
     try {
       plan = this.#resumePlan();
     } catch {
       plan = null;
     }
-    const level = this.#autoDrainMb;
-    const poolsMb = Math.round(this.#poolsMb());
-    const trend = this.#poolsTrend;
-    const autoForecast = level > 0 && trend !== null ? forecastFrom(trend, { on: "used", amount: level, name: "critical" }, now, poolsMb) : null;
     return rebootBudget({
       at: now,
-      autoDrain: { levelMb: level, poolsMb, forecast: autoForecast },
-      pools: [
-        pool("pool:nonpaged", this.#memory.kernelNonpagedMb, rules.poolMb, this.#poolGrowth.nonpaged, rules.poolGrowthMb),
-        pool("pool:paged", this.#memory.kernelPagedMb, rules.pagedMb, this.#poolGrowth.paged, rules.pagedGrowthMb),
-      ],
+      autoDrain: this.#autoDrainBudget(now),
+      pools,
       windows: this.#windowsRebootRead(now),
       bootedAt: this.#bootedAt > 0 ? this.#bootedAt : null,
       drain: this.drain(),

@@ -8,6 +8,7 @@
  * The advice reads effects, not the level of one pool (H278). An effect is a process start that fails with 0xC0000142, or
  * the two pools together at the level of the automatic drain. On 2026-12-08 the paged pool was at 4.4 GB, above its warning
  * level of 4.0 GB, with no failed start and 25 GB of free commit. The advice told Mark to reboot soon, but the computer had no problem.
+ * The pool alerts read the same effects through `poolEffects()` (H279), so the alerts and the advice agree.
  *
  * The drain prepares a planned reboot. From its time, new leases wait, and the running leases finish. headroom does not
  * reboot the computer and does not log off. Only Mark does these actions.
@@ -18,13 +19,14 @@
  * The functions of this module are pure. The engine gives them the time and the reads.
  */
 
-import type { Alert } from "./alerts.ts";
+import type { Alert, AlertRules } from "./alerts.ts";
 import type { Lease } from "./broker.ts";
 import { heavyWhy, localClock } from "./conditions.ts";
 import { coresText } from "./cpu.ts";
 import { spanText, type Forecast, type ResourcePoint } from "./forecast.ts";
 import { jobOverBudgetText, machineStartRate, machineStartRateText, type JobOverBudget, type MachineStartRate } from "./start-budget.ts";
 import { startCostText, type StartCost } from "./starts.ts";
+import type { SystemMemory } from "./types.ts";
 import { gb } from "./units.ts";
 
 /** The state of one registry key at a read: it exists, it does not exist, or the read failed. */
@@ -77,13 +79,13 @@ export interface PoolBudget {
   readonly id: PoolId;
   readonly usedMb: number;
   /**
-   * The warning level of the pool: 3 GB for the non-paged pool and 4 GB for the paged pool. A pool above it starts a
-   * warning. It alone gives no reboot advice (H278).
+   * The warning level of the pool: 3 GB for the non-paged pool and 4 GB for the paged pool. A pool above it alone gives no
+   * reboot advice (H278) and no alert (H279). With failed starts, it is an effect.
    */
   readonly alertMb: number;
   /** The growth over the last hour, or `null` with less than 50 minutes of history since the start or the last wake. */
   readonly growthMbPerHour: number | null;
-  /** The growth in one hour that starts the alert of the pool: 500 MB. */
+  /** The fast growth in one hour: 500 MB. Since H279 it starts no alert: a growth is no effect. */
   readonly growthLimitMb: number;
   /** The forecast of the pool to its warning level (H32), or `null` with no clear trend. */
   readonly forecast: Forecast | null;
@@ -167,6 +169,91 @@ export function poolsPoints(nonpaged: readonly ResourcePoint[], paged: readonly 
   return points;
 }
 
+/** A kernel pool against its warning level (H279): the part of `PoolBudget` that the effect rule reads. */
+export type PoolLevel = Pick<PoolBudget, "id" | "usedMb" | "alertMb">;
+
+/**
+ * This function gives the two kernel pools of a read of the memory against their warning levels (H279), in whole MB. The
+ * reboot budget and the pool alerts use it, so the two compare the same amounts.
+ */
+export function poolLevels(memory: Pick<SystemMemory, "kernelNonpagedMb" | "kernelPagedMb">, limits: Pick<AlertRules, "poolMb" | "pagedMb">): PoolLevel[] {
+  return [
+    { id: "pool:nonpaged", usedMb: Math.round(memory.kernelNonpagedMb), alertMb: limits.poolMb },
+    { id: "pool:paged", usedMb: Math.round(memory.kernelPagedMb), alertMb: limits.pagedMb },
+  ];
+}
+
+/** The facts of the effect rule of the kernel pools (H279). */
+export interface EffectFacts {
+  readonly pools: readonly PoolLevel[];
+  /** The automatic drain, or `null` when it is not known. A level of 0 turns its effect off. */
+  readonly auto?: AutoDrainBudget | null | undefined;
+  /** The traced starts that failed with 0xC0000142 in one minute (H188), or `null` with no start trace. */
+  readonly failedStartsPerMinute?: number | null | undefined;
+}
+
+/**
+ * The effects of the kernel pools (H279). The reboot advice and the pool alerts read this one rule, so they cannot tell
+ * different things.
+ */
+export interface PoolEffects {
+  /** The pools at or above their warning levels. */
+  readonly over: readonly PoolLevel[];
+  /** The automatic drain when its rule is on, else `null`. */
+  readonly auto: AutoDrainBudget | null;
+  /** True when the two pools together are at or above the level of the automatic drain. */
+  readonly atDrain: boolean;
+  /**
+   * The rate of the failed starts when it is an effect: `FAILED_STARTS_REBOOT_PER_MINUTE` or more while a pool is at or
+   * above its warning level. Else `null`.
+   */
+  readonly failed: number | null;
+  /**
+   * The pools that carry an alert of the pools: each pool at or above its warning level. When no pool is at its warning
+   * level, the list holds the pool nearest to its warning level. The forecast alert of the drain level goes on them too.
+   */
+  readonly carriers: readonly PoolId[];
+  /** The pools that carry a pool alert: `carriers` when there is an effect, else none. */
+  readonly alerted: readonly PoolId[];
+}
+
+/**
+ * This function gives the effects of the kernel pools (H279). One effect is the two pools at or above the level of the
+ * automatic drain. The other is failed starts while a pool is at or above its warning level. A pool level, a growth or a
+ * forecast alone is no effect. On 2026-12-08 the paged pool was above its warning level, and the computer had no problem.
+ */
+export function poolEffects(facts: EffectFacts): PoolEffects {
+  const auto = facts.auto !== undefined && facts.auto !== null && facts.auto.levelMb > 0 ? facts.auto : null;
+  const over = facts.pools.filter((pool) => pool.usedMb >= pool.alertMb);
+  const rate = facts.failedStartsPerMinute ?? null;
+  const atDrain = auto !== null && auto.poolsMb >= auto.levelMb;
+  const failed = rate !== null && rate >= FAILED_STARTS_REBOOT_PER_MINUTE && over.length > 0 ? rate : null;
+  const nearest = [...facts.pools].sort((a, b) => b.usedMb / b.alertMb - a.usedMb / a.alertMb)[0];
+  const carriers = over.length > 0 ? over.map((pool) => pool.id) : nearest === undefined ? [] : [nearest.id];
+  return { over, auto, atDrain, failed, carriers, alerted: atDrain || failed !== null ? carriers : [] };
+}
+
+/** This function gives the effect of the automatic drain in a sentence: "the kernel pools are at 13.2 GB, at or above ...". */
+function drainEffectText(auto: AutoDrainBudget): string {
+  return `the kernel pools are at ${gb(auto.poolsMb)}, at or above the level of the automatic drain (${gb(auto.levelMb)})`;
+}
+
+/** This function gives the effect of the failed starts in a sentence: "0.4 process starts a minute failed with ...". */
+function failedEffectText(perMinute: number): string {
+  return `${failedText(perMinute)} process starts a minute failed with 0xC0000142 in the last 10 minutes`;
+}
+
+/**
+ * This function gives each effect as one sentence for an alert (H279), for example "The kernel pools are at 13.2 GB, at or
+ * above the level of the automatic drain (13.0 GB)." With no effect, the list is empty.
+ */
+export function effectSentences(effects: PoolEffects): string[] {
+  const sentences: string[] = [];
+  if (effects.atDrain && effects.auto !== null) sentences.push(`${capital(drainEffectText(effects.auto))}.`);
+  if (effects.failed !== null) sentences.push(`${capital(failedEffectText(effects.failed))}.`);
+  return sentences;
+}
+
 /** This function gives the name of a pool in a sentence. */
 function poolName(id: PoolId): string {
   return id === "pool:nonpaged" ? "the non-paged pool" : "the paged pool";
@@ -194,15 +281,16 @@ function withinText(minutes: number): string {
  * - A Windows update alone gives `update`. Else the level is `none`.
  *
  * A pool above its warning level, a forecast of one pool, or a fast growth gives no level. They only add a fact to the text
- * of `none`, because on 2026-12-08 they told Mark to reboot with no effect on the computer.
+ * of `none`, because on 2026-12-08 they told Mark to reboot with no effect on the computer. The effects come from
+ * `poolEffects()`, the rule of the pool alerts too (H279).
  */
 export function rebootAdvice(pools: readonly PoolBudget[], windows: WindowsReboot | null, options: AdviceOptions = {}): RebootAdvice {
   const clock = options.clock ?? localClock;
   const horizon = options.horizonMinutes ?? REBOOT_HORIZON_MINUTES;
-  const auto = options.auto !== undefined && options.auto !== null && options.auto.levelMb > 0 ? options.auto : null;
+  const found = poolEffects({ pools, auto: options.auto, failedStartsPerMinute: options.failedStartsPerMinute });
+  const { auto, over } = found;
   const update = windows?.pending === true;
   const tail = update ? " A Windows update waits for a reboot too." : "";
-  const over = pools.filter((pool) => pool.usedMb >= pool.alertMb);
   const [first] = over;
   const overText =
     first === undefined
@@ -210,12 +298,9 @@ export function rebootAdvice(pools: readonly PoolBudget[], windows: WindowsReboo
       : over.length === 1
         ? `${poolName(first.id)} is at ${gb(first.usedMb)}, above its warning level of ${gb(first.alertMb)}`
         : `${over.map((pool) => `${poolName(pool.id)} (${gb(pool.usedMb)})`).join(" and ")} are above their warning levels`;
-  const failed = options.failedStartsPerMinute ?? null;
   const effects: string[] = [];
-  if (auto !== null && auto.poolsMb >= auto.levelMb) effects.push(`the kernel pools are at ${gb(auto.poolsMb)}, at or above the level of the automatic drain (${gb(auto.levelMb)})`);
-  if (failed !== null && failed >= FAILED_STARTS_REBOOT_PER_MINUTE && overText !== null) {
-    effects.push(`${failedText(failed)} process starts a minute failed with 0xC0000142 in the last 10 minutes, and ${overText}`);
-  }
+  if (found.atDrain && auto !== null) effects.push(drainEffectText(auto));
+  if (found.failed !== null && overText !== null) effects.push(`${failedEffectText(found.failed)}, and ${overText}`);
   if (effects.length > 0) return { level: "overdue", by: null, text: `Reboot soon: ${effects.map((each, index) => (index === 0 ? each : capital(each))).join(". ")}.${tail}` };
   const forecast = auto?.forecast ?? null;
   const what = auto === null ? "" : `the kernel pools reach the level of the automatic drain (${gb(auto.levelMb)})`;
