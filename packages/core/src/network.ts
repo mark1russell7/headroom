@@ -377,7 +377,7 @@ const PROC_END = /^([0-9A-Fa-f]{8}|[0-9A-Fa-f]{32}):([0-9A-Fa-f]{4})$/;
  * This function reads the rows of one connection from the text of `/proc/net/tcp` or `/proc/net/tcp6` (H272). It keeps
  * the rows with this local port and this remote port, with their two addresses and the inode of the socket.
  *
- * - The columns are the slot, the local end, the remote end, the state, the queues, the timer, the retransmits, the user, the time-out and the inode.
+ * - The first columns are the slot, the local end, the remote end and the state. The tenth column is the inode.
  * - An address is in words of 32 bits with the low byte first. `::ffff:7f00:1` is `127.0.0.1` mapped into IPv6.
  * - A line that does not have this form makes no row.
  */

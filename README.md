@@ -110,7 +110,8 @@ The local site serves its procedures as MCP tools to `claude.exe`. Each call nee
 - The daemon reads the client row of the connection from the IPv4 and the IPv6 table. The two ends must be loopback addresses.
 - The output is `{ pid, exe, via, sessionId?, session?, role?, rolesUnknown? }`. `via` gives the process IDs from the peer up to the nearest `claude.exe`.
 - A peer with no `claude.exe` above it is anonymous. It has no session and no role. This is not an error.
-- The errors are `NO_CONNECTION` (no row for the two ports) and `PEER_GONE` (the process ended before the walk). Linux gives `NOT_SUPPORTED`.
+- The errors are `NO_CONNECTION` (no row for the two ports) and `PEER_GONE` (the process ended before the walk). A platform with no read of the TCP processes gives `NOT_SUPPORTED`.
+- On Linux, the daemon finds the peer from the socket inode in `/proc/net/tcp` and the links in `/proc/<pid>/fd` (H272). There, the program of Claude Code is `claude`.
 - The role comes from the role registry: first by the session ID, then by the session name.
 - The registry has the role files and `roles.json`. The file of a role wins over its entry in `roles.json`.
 - The registry has no default. `headroom config roles-file <path>` sets it. With no setting, the state is `roles unknown`: the output has `rolesUnknown: true` and no role.
