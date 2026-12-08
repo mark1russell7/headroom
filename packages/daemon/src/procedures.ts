@@ -731,7 +731,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Peer>())
     .meta({
       description:
-        "Give the process at the other end of a loopback TCP connection, the nearest claude.exe (claude on Linux, H272) above it, its session and its role (H46), and on Windows the services of the process and of its parent, with their program and account (H266). Errors: NO_CONNECTION, PEER_GONE, NOT_SUPPORTED.",
+        "Give the process at the other end of a loopback TCP connection, the nearest claude.exe (on Linux claude, or a program at .../claude/versions/<version>: H272, H274) above it, its session and its role (H46), and on Windows the services of the process and of its parent, with their program and account (H266). Errors: NO_CONNECTION, PEER_GONE, NOT_SUPPORTED.",
       args: ["localPort", "remotePort"],
       output: "json",
       effects: { reads: ["headroom", "process"], writes: [], destructive: false },

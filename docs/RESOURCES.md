@@ -1330,9 +1330,14 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 - Only the owner of a process and `root` can read its links. The daemon has the user of the sessions, so it finds their sockets.
 - A socket of another user has no process for the daemon. The call then gives `NO_CONNECTION`.
 - The walk reads the name, the parent and the start of each process from `/proc/<pid>/stat`. The fields start after the last `)`, because a name can hold spaces and parentheses.
-- The program of Claude Code is `claude`. Node.js 26 gives the name `node-MainThread` to its main thread, so a peer of `node` has this name.
+- A process ends at any time. After the read of its socket, a new process then gets its process ID at times (H273). Thus the daemon examines each holder again. It reads the start of the holder, its links to the socket, and its start again. The row keeps the start only when the two starts are equal and each link still points to the socket. A different live start, no live start, or a row with no start then gives `PEER_GONE`.
+- The start in `/proc/<pid>/stat` has clock ticks of 10 ms. A new process with the same process ID in the same tick has the same start, so the check does not see it. The kernel gives the process IDs in sequence, and it goes back to the first ID only at the limit `pid_max`. Thus a new process with the same ID in one tick is improbable.
+- Claude Code has the name `claude`, or the name of its version (H274). The native installer starts `~/.local/share/claude/versions/<version>` through the link `~/.local/bin/claude` ([the setup of Claude Code](https://code.claude.com/docs/en/setup)). The kernel gives a process the last part of the path that started it. Thus a start through the link gives the name `claude`. A start from the path of the version gives the name of the version, for example `2.1.312`.
+- Thus the walk also reads the link `/proc/<pid>/exe`. A path that ends in `/claude` or in `/claude/versions/<version>` shows Claude Code. The kernel adds ` (deleted)` after an update removes the program, and the walk ignores it. A name that looks like a version does not count alone. After the read of the path, the walk compares the live start of the process with the start in the list (H273).
+- Node.js 26 gives the name `node-MainThread` to its main thread, so a peer of `node` has this name.
 - The session files and the roles are the same as on Windows. A Linux session file gives no start, so a session matches only by its process ID.
 - On a Linux VM with 16 processors on 2026-12-08, the read of the rows and the links took approximately 6 ms, with 262 processes. A call with a fresh read of the processes took approximately 23 ms.
+- H273 adds two reads of `stat` and one more read of each link for each holder, and one read of `/proc/stat`. H274 adds one read of the link `exe` for each process of the walk below Claude Code.
 
 **The command.** `headroom peer <localPort> <remotePort> [--json]` gives the answer for a check by hand. An error gives the exit code 3.
 
