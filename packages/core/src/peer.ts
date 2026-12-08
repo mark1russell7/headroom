@@ -1,10 +1,11 @@
 /**
  * The peer of a local TCP connection (H46). The peer is the process at the client end of the connection. This file also
- * finds the nearest `claude.exe` above the peer, with the session and the role of that `claude.exe`.
+ * finds the nearest `claude.exe` above the peer, with the session and the role of that `claude.exe`. On Linux, the program is `claude` (H272).
  * A local site uses `resources.peer` one time for each MCP session or each keep-alive connection.
  *
- * The limit: this attribution is as strong as "the same Windows user". It is not a security boundary. A process of that
- * user can choose its parent with `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`, and it can write a session file.
+ * The limit: this attribution is as strong as "the same user". It is not a security boundary. On Windows, a process of that
+ * user can choose its parent with `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`. On Linux, it can change its name to `claude`
+ * with `prctl`. It can also write a session file.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -24,7 +25,7 @@ export interface PeerInput {
 export interface Peer {
   /** The process that holds the client end of the connection. */
   readonly pid: number;
-  /** The image name of that process, for example `node.exe`. */
+  /** The image name of that process, for example `node.exe`. On Linux, the name in `/proc/<pid>/stat`, for example `node`. */
   readonly exe: string;
   /** The process IDs from the peer up to the nearest `claude.exe`, with the two ends. Without a live `claude.exe`, only the peer. */
   readonly via: readonly number[];
@@ -368,7 +369,7 @@ export class PeerResolver {
    * 3. It walks up at most 16 parents to the nearest `claude.exe`. Each parent must start at or before its child.
    * 4. It gives the session of that `claude.exe` and the role of the session. Without a `claude.exe`, the peer is anonymous.
    *
-   * A platform with no read of the TCP processes gives `NOT_SUPPORTED`. Linux gives no process in `/proc/net/tcp`.
+   * A platform with no read of the TCP processes gives `NOT_SUPPORTED`. Windows and Linux (H272) have this read.
    */
   resolve(input: PeerInput): Peer {
     const read = this.#sources.tcpEndpoints;

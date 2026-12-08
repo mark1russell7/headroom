@@ -328,12 +328,13 @@ export {
   parseNetDev,
   parsePortRange,
   parseProcTcp,
+  parseProcTcpEndpoints,
   parseTcpEndpoints,
   parseTcpTable,
   tcpByOwner,
   tcpSummary,
 } from "./network.ts";
-export type { Flow, Flows, ListeningPort, OwnerConnections, TcpPorts, TcpSummary } from "./network.ts";
+export type { Flow, Flows, ListeningPort, OwnerConnections, ProcTcpEndpoints, TcpPorts, TcpSummary } from "./network.ts";
 export { createJob, environmentBlock, startOutsideJob, startUnderShell } from "./enforce.ts";
 export type { Job, JobLimits, ShellStart, StartedProcess } from "./enforce.ts";
 export {

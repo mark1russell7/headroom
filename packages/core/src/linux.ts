@@ -4,10 +4,104 @@
 
 import { existsSync, readdirSync, readFileSync, readlinkSync, statfsSync, statSync } from "node:fs";
 import { homedir, uptime } from "node:os";
-import { parseNetDev, parsePortRange, parseProcTcp } from "./network.ts";
+import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
 import { MB, type Sampler } from "./sampler.ts";
-import type { DiskSpace, NetAdapter, ProcessInfo, SystemMemory, TcpTable } from "./types.ts";
+import type { DiskSpace, NetAdapter, ProcessInfo, SystemMemory, TcpEndpoints, TcpTable } from "./types.ts";
+
+/** The reads of `/proc` that the search for the process of a socket uses (H272). A test gives a fake file system. */
+export interface ProcFiles {
+  /** This function gives the text of a file. */
+  readonly readFile: (path: string) => string;
+  /** This function gives the names in a folder. */
+  readonly readdir: (path: string) => readonly string[];
+  /** This function gives the target of a symbolic link. */
+  readonly readlink: (path: string) => string;
+}
+
+/** The reads of the real file system. */
+const NODE_FILES: ProcFiles = {
+  readFile: (path) => readFileSync(path, "utf8"),
+  readdir: (path) => readdirSync(path),
+  readlink: (path) => readlinkSync(path),
+};
+
+/** This function gives the inode of a socket link of `/proc/<pid>/fd`, for example `socket:[43470]`. Another link gives `undefined`. */
+export function parseSocketInode(link: string): number | undefined {
+  const match = /^socket:\[(\d+)\]$/.exec(link);
+  return match?.[1] === undefined ? undefined : Number(match[1]);
+}
+
+/**
+ * This function finds the processes that hold each socket inode (H272). It reads the links in `/proc/<pid>/fd` of each process.
+ *
+ * - Only the owner of a process and `root` can read its folder `fd`. Thus a process of another user holds no socket here.
+ * - A process that ends during the read holds no socket. A process with two links to one socket counts one time.
+ * - The read continues after the first holder, because a socket of two processes must give two holders.
+ */
+export function socketHolders(inodes: ReadonlySet<number>, root = "/proc", files: ProcFiles = NODE_FILES): Map<number, number[]> {
+  const holders = new Map<number, number[]>();
+  if (inodes.size === 0) return holders;
+  let dirs: readonly string[];
+  try {
+    dirs = files.readdir(root);
+  } catch {
+    return holders;
+  }
+  for (const dir of dirs) {
+    if (!/^\d+$/.test(dir)) continue;
+    let fds: readonly string[];
+    try {
+      fds = files.readdir(`${root}/${dir}/fd`);
+    } catch {
+      // The process ended, or it belongs to another user.
+      continue;
+    }
+    const pid = Number(dir);
+    for (const fd of fds) {
+      let link: string;
+      try {
+        link = files.readlink(`${root}/${dir}/fd/${fd}`);
+      } catch {
+        // The file closed during the read.
+        continue;
+      }
+      if (!link.startsWith("socket:[")) continue;
+      const inode = parseSocketInode(link);
+      if (inode === undefined || !inodes.has(inode)) continue;
+      const pids = holders.get(inode) ?? [];
+      if (!pids.includes(pid)) pids.push(pid);
+      holders.set(inode, pids);
+    }
+  }
+  return holders;
+}
+
+/**
+ * This function reads the TCP rows of IPv4 and IPv6 with this local port and this remote port, with their addresses and
+ * processes (H272). `/proc/net/tcp` and `/proc/net/tcp6` give the inode of each socket. The links in `/proc/<pid>/fd` give its processes.
+ *
+ * - A socket of two processes gives one row for each process. Thus `resources.peer` fails closed.
+ * - A row with no process gets the process 0. Examples are a row in TIME_WAIT, a socket of another user and a process that ended.
+ * - A missing file, for example `tcp6` on a computer with no IPv6, gives no rows.
+ */
+export function linuxTcpEndpoints(localPort: number, remotePort: number, root = "/proc", files: ProcFiles = NODE_FILES): TcpEndpoints[] {
+  const rows: ProcTcpEndpoints[] = [];
+  for (const name of ["tcp", "tcp6"]) {
+    let text: string;
+    try {
+      text = files.readFile(`${root}/net/${name}`);
+    } catch {
+      continue;
+    }
+    rows.push(...parseProcTcpEndpoints(text, localPort, remotePort));
+  }
+  const holders = socketHolders(new Set(rows.flatMap((row) => (row.inode === 0 ? [] : [row.inode]))), root, files);
+  return rows.flatMap(({ inode, ...row }): TcpEndpoints[] => {
+    const pids = inode === 0 ? undefined : holders.get(inode);
+    return pids === undefined ? [{ ...row, pid: 0 }] : pids.map((pid) => ({ ...row, pid }));
+  });
+}
 
 /** This function reads the fields of `/proc/meminfo` or of `/proc/<pid>/status`, in kB. */
 export function parseKb(text: string): Map<string, number> {
@@ -190,7 +284,12 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     }
   }
 
-  return { memory, processes, commandLine, processStart, stdoutKind, disks: () => linuxDisks(), network, tcp, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
+  /** This function reads the rows of one connection with their processes, for `resources.peer` (H272). */
+  function tcpEndpoints(localPort: number, remotePort: number): TcpEndpoints[] {
+    return linuxTcpEndpoints(localPort, remotePort, root);
+  }
+
+  return { memory, processes, commandLine, processStart, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
 }
 
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */
