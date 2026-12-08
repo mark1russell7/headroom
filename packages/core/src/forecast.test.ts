@@ -203,7 +203,7 @@ describe("the text of a forecast", () => {
     const drive = entry("disk:C:", "disk", f(9 * 1440, { on: "free", amount: 0, name: "empty" }, -1.5 * 1024 / 24), 974_848);
     expect(forecastText(drive)).toBe("Drive C: full in 9 days (at 1.5 GB a day, confidence 0.82).");
     const pool = entry("pool:nonpaged", "pool", f(360, { on: "used", amount: 3072, name: "warning" }, 45));
-    expect(forecastText(pool)).toBe("Non-paged pool: 3.0 GB (its alert level) in 6 h (at 1.1 GB a day, confidence 0.82).");
+    expect(forecastText(pool)).toBe("Non-paged pool: 3.0 GB (its warning level) in 6 h (at 1.1 GB a day, confidence 0.82).");
     const commit = entry("commit", "commit", f(25, { on: "used", amount: 72_000, name: "warning" }, 1200), 80_000);
     expect(forecastText(commit)).toBe("Commit charge: 90% of its limit in 25 min (at 1.2 GB an hour, confidence 0.82).");
     const battery = entry("battery", "battery", f(110, { on: "free", amount: 0, name: "empty" }, -15.2, "windows"));
@@ -213,7 +213,7 @@ describe("the text of a forecast", () => {
     const memory = entry("memory", "memory", f(40, { on: "free", amount: 1024, name: "warning" }, -1300), 28_000);
     expect(forecastText(memory)).toBe("Memory: 1 GB available in 40 min (at 1.3 GB an hour, confidence 0.82).");
     expect(forecastLine([drive, pool, battery, commit])).toBe(
-      "Forecast (24 h): Commit charge: 90% of its limit in 25 min, Battery: empty in 1 h 50 min, Non-paged pool: 3.0 GB (its alert level) in 6 h.",
+      "Forecast (24 h): Commit charge: 90% of its limit in 25 min, Battery: empty in 1 h 50 min, Non-paged pool: 3.0 GB (its warning level) in 6 h.",
     );
     expect(forecastLine([drive])).toBeNull();
   });
@@ -258,14 +258,26 @@ describe("the forecast alerts", () => {
     expect(forecastAlerts(detect(input({ "disk:C:": [toCritical(31 * 60)] }, { active })))).toEqual([]);
   });
 
-  it("warns when a kernel pool reaches its alert level within 2 hours", () => {
+  it("warns when the two kernel pools reach the level of the automatic drain within 2 hours, not one pool its warning level (H279)", () => {
+    const toDrain = (minutes: number): Forecast => fit(minutes, { on: "used", amount: 6144, name: "critical" }, 300);
+    const autoDrain = (minutes: number) => ({ levelMb: 6144, poolsMb: 3400, forecast: toDrain(minutes) });
+    // The forecast of one pool to its warning level gives no alert.
     const pool = (minutes: number): Forecast => fit(minutes, { on: "used", amount: 3072, name: "warning" }, 300);
-    const [alert] = forecastAlerts(detect(input({ "pool:nonpaged": [pool(100)] })));
-    expect(alert).toMatchObject({ id: "forecast:pool:nonpaged", subject: "non-paged pool", mb: 2500 });
-    expect(alert?.message).toBe("The non-paged kernel pool grows 300 MB an hour. At this rate, it reaches its alert level of 3.0 GB in 1 h 40 min, at 06:40 UTC. A driver can leak it.");
-    expect(forecastAlerts(detect(input({ "pool:nonpaged": [pool(3 * 60)] })))).toEqual([]);
-    const [paged] = forecastAlerts(detect(input({ "pool:paged": [fit(90, { on: "used", amount: 4096, name: "warning" }, 2000)] })));
-    expect(paged?.id).toBe("forecast:pool:paged");
+    expect(forecastAlerts(detect(input({ "pool:nonpaged": [pool(100)] })))).toEqual([]);
+    // The non-paged pool is the nearest to its warning level, so it carries the alert.
+    const [alert, ...rest] = forecastAlerts(detect(input({}, { autoDrain: autoDrain(100) })));
+    expect(rest).toEqual([]);
+    expect(alert).toMatchObject({ id: "forecast:pool:nonpaged", kind: "forecast", severity: "warning", subject: "non-paged pool", mb: 2500 });
+    expect(alert?.message).toBe(
+      "The kernel pools grow 300 MB an hour. At this rate, they reach the level of the automatic drain (6.0 GB) in 1 h 40 min, at 06:40 UTC, and heavy jobs then wait. The non-paged kernel pool is 2.4 GB. A driver can leak it.",
+    );
+    expect(forecastAlerts(detect(input({}, { autoDrain: autoDrain(3 * 60) })))).toEqual([]);
+    // An active alert stays up to 1.25 times the horizon. A drain rule that is off gives no alert.
+    expect(forecastAlerts(detect(input({}, { autoDrain: autoDrain(140), active: [{ id: "forecast:pool:nonpaged", severity: "warning" }] })))).toHaveLength(1);
+    expect(forecastAlerts(detect(input({}, { autoDrain: { ...autoDrain(100), levelMb: 0 } })))).toEqual([]);
+    // A paged pool above its warning level carries the alert.
+    const paged = forecastAlerts(detect(input({}, { memory: { ...memory, kernelPagedMb: 4200 }, autoDrain: autoDrain(90) })));
+    expect(paged.map((each) => each.id)).toEqual(["forecast:pool:paged"]);
   });
 
   it("warns when the commit charge reaches 90% within 30 minutes, with the owners of the most private memory", () => {

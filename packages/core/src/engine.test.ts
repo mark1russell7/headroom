@@ -248,14 +248,15 @@ describe("Engine pool tags", () => {
       { tag: "DAL3", nonPagedMb: 270, pagedMb: 0 },
       { tag: "File", nonPagedMb: 80, pagedMb: 0 },
     ];
-    let nonPagedMb = 1000;
+    // H279: the alert needs an effect. The two pools reach the default level of the automatic drain (6 GB) at the second tick.
+    let nonPagedMb = 5000;
     const sampler: Sampler = {
       memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: nonPagedMb }),
       processes: () => [],
       poolTags: () => tags,
       close: () => undefined,
     };
-    const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere", alertRules: { ...DEFAULT_ALERT_RULES, poolMb: 1200 } });
+    const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere" });
     engine.tick();
     expect(engine.alerts().active).toEqual([]);
 
@@ -264,7 +265,7 @@ describe("Engine pool tags", () => {
       { tag: "DAL3", nonPagedMb: 570, pagedMb: 0 },
       { tag: "File", nonPagedMb: 82, pagedMb: 0 },
     ];
-    nonPagedMb = 1300;
+    nonPagedMb = 5300;
     engine.tick();
     expect(engine.poolTags().pagedGrowing).toEqual([]);
     expect(engine.poolTags().growing.map((row) => [row.tag, row.growthMb])).toEqual([
@@ -273,6 +274,7 @@ describe("Engine pool tags", () => {
     ]);
     const [alert] = engine.alerts().active;
     expect(alert?.kind).toBe("pool");
+    expect(alert?.message).toContain("The kernel pools are at 6.1 GB, at or above the level of the automatic drain (6.0 GB).");
     expect(alert?.message).toContain("The tags that grow: DAL3 +300 MB, File +2 MB.");
     engine.close();
   });
@@ -506,8 +508,9 @@ describe("Engine paged pool tags", () => {
     let now = 1_000_000;
     let tags: PoolTag[] = [{ tag: "FMfn", nonPagedMb: 0, pagedMb: 470 }];
     let pagedMb = 3000;
+    // H279: the alert needs an effect. With the non-paged pool at 2.6 GB, the two pools reach 6 GB at the second tick.
     const sampler: Sampler = {
-      memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: pagedMb, kernelNonpagedMb: 1000 }),
+      memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: pagedMb, kernelNonpagedMb: 2600 }),
       processes: () => [],
       poolTags: () => tags,
       close: () => undefined,

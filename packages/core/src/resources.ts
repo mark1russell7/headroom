@@ -28,6 +28,7 @@ import { heatHolds, heatMessage, heatOwners, type ThermalState } from "./thermal
 import { percentText, sourceText, type TracedStarts } from "./trace.ts";
 import { gainAt, handlesText } from "./handles.ts";
 import type { ProcessRecord } from "./orphans.ts";
+import { effectSentences, poolEffects, poolLevels, type AutoDrainBudget, type PoolEffects, type PoolId } from "./reboot.ts";
 import { leaseUse, overText, type LeaseUse, type OverRules } from "./lease-use.ts";
 
 /** One instance of a resource: `memory`, `cpu`, `disk:D:` or `browser`. A lease amount names it. */
@@ -104,6 +105,8 @@ export interface Readings {
   readonly services?: readonly ServiceHealth[] | undefined;
   /** The process starts of the computer, of each owner and of each leased job, from the start tracker of the engine (H29). */
   readonly starts?: ProcessStarts | undefined;
+  /** The automatic drain: its level, the two pools together, and the forecast to the level (H279). The pool alerts read it. */
+  readonly autoDrain?: AutoDrainBudget | null | undefined;
   /** The battery (H30). A computer with no battery has none. */
   readonly battery?: BatteryRead | undefined;
   /** The counter set "Energy Meter" (H30). A computer with no such counters has none. */
@@ -495,8 +498,8 @@ export interface Enforce {
  * targets of `more`. A kind with no forecast part has no forecast: the processors, the network, the starts and the slots.
  */
 export interface ForecastPart {
-  /** This function gives more targets of an instance, for example an empty drive. */
-  more?(measurement: Measurement): readonly ForecastTarget[];
+  /** This function gives more targets of an instance, for example an empty drive, or the warning level of a kernel pool (H279). */
+  more?(measurement: Measurement, limits: AlertRules): readonly ForecastTarget[];
   /** This function gives the forecast of an instance with no fit, for example the time left of the battery. */
   given?(measurement: Measurement, now: number): Forecast | null;
 }
@@ -516,19 +519,6 @@ export interface Resource {
 
 /** The alert part of a kind with no rules. */
 const NO_ALERTS: AlertPart = { rules: () => [] };
-
-/** The window of the growth rules of the kernel pools. */
-const HOUR_MS = 3_600_000;
-
-/** The text of an alert on a kernel pool: its size, and its growth over the last hour when it grew. */
-function poolText(subject: string, name: string, cause: string): (facts: InstanceFacts) => AlertText {
-  return ({ measurement, change }) => {
-    const used = measurement.used ?? 0;
-    const growth = change?.usedGain ?? 0;
-    const grew = growth > 0 ? `, ${Math.round(growth)} MB more than one hour ago` : "";
-    return { subject, mb: Math.round(used), message: `The ${name} kernel pool is ${gb(used)}${grew}. ${cause}` };
-  };
-}
 
 /** This function gives the use of each owner and each lease from the amount of each process, the largest first. */
 function byOwner(resource: ResourceKind, processes: readonly ProcessInfo[], owners: Owners, amountOf: (info: ProcessInfo) => number | undefined): OwnerUse[] {
@@ -648,19 +638,91 @@ function diskForecastText({ measurement, readings }: InstanceFacts, forecast: Fo
 /** The count of owners that the text of a forecast alert names. */
 const FORECAST_OWNERS_SHOWN = 3;
 
+/** The name of each kernel pool in a text. */
+const POOL_NAME: Readonly<Record<PoolId, string>> = { "pool:nonpaged": "non-paged", "pool:paged": "paged" };
+
+/** The cause of a leak of each kernel pool. */
+const POOL_CAUSE: Readonly<Record<PoolId, string>> = { "pool:nonpaged": "A driver can leak it.", "pool:paged": "A file system filter can leak it." };
+
 /**
- * The text of the forecast alert of a kernel pool. Each new process leaks non-paged pool in the AMD display driver. Thus the
- * text of the non-paged pool names the owners with the most process starts. The engine adds the pool tags that grow.
+ * This function gives the effects of the kernel pools at a check (H279). The rule is `poolEffects()`, the rule of the
+ * reboot advice too, so an alert and the advice cannot tell different things.
  */
-function poolForecastText(name: string, cause: string): (facts: InstanceFacts, forecast: Forecast) => AlertText {
-  return ({ measurement, readings }, forecast) => {
-    const starts = name === "non-paged" && readings.starts !== undefined ? topStartsText(readings.starts, FORECAST_OWNERS_SHOWN) : "";
-    const most = starts === "" ? "" : ` Most process starts: ${starts}.`;
-    return {
-      subject: `${name} pool`,
-      mb: Math.round(measurement.used ?? 0),
-      message: `The ${name} kernel pool grows ${rateText(forecast.rate, "MB")}. At this rate, it reaches its alert level of ${gb(forecast.target.amount)} ${whenText(forecast)}. ${cause}${most}`,
-    };
+function effectsOf(readings: Readings, limits: AlertRules): PoolEffects {
+  return poolEffects({
+    pools: poolLevels(readings.memory, limits),
+    auto: readings.autoDrain,
+    failedStartsPerMinute: readings.starts?.traced?.failedPerMinute ?? null,
+  });
+}
+
+/**
+ * The pool alert of one kernel pool (H279): a warning when the pools have an effect and `poolEffects()` names this pool.
+ * A pool above its warning level, a fast growth, or a forecast of one pool alone gives no alert. The text names the size,
+ * the warning level when the pool is above it, the growth over the last hour, each effect and the cause. The engine adds
+ * the pool tags that grow. The alert of the non-paged pool keeps the id `pool` of before.
+ */
+function poolEffectRule(id: PoolId, limits: AlertRules): CheckRule {
+  return {
+    type: "check",
+    alert: "pool",
+    alertId: id === "pool:nonpaged" ? () => "pool" : undefined,
+    instance: id,
+    level: ({ readings }) => (effectsOf(readings, limits).alerted.includes(id) ? "warning" : null),
+    text: ({ measurement, change, readings }) => {
+      const effects = effectsOf(readings, limits);
+      const used = measurement.used ?? 0;
+      const pool = effects.over.find((each) => each.id === id);
+      const above = pool === undefined ? "" : `, above its warning level of ${gb(pool.alertMb)}`;
+      const growth = change?.usedGain ?? 0;
+      const grew = growth > 0 ? `, ${Math.round(growth)} MB more than one hour ago` : "";
+      const name = POOL_NAME[id];
+      return {
+        subject: `${name} pool`,
+        mb: Math.round(used),
+        message: [`The ${name} kernel pool is ${gb(used)}${above}${grew}.`, ...effectSentences(effects), POOL_CAUSE[id]].join(" "),
+      };
+    },
+  };
+}
+
+/**
+ * The forecast alert of the kernel pools (H279). It warns when the fit of the two pools together reaches the level of the
+ * automatic drain within `forecastPoolMs`. At that level the drain holds the heavy jobs, so the forecast is of an effect on
+ * the work. It is the forecast of the level `soon` of the reboot advice. The forecast of one pool to its warning level
+ * gives no alert.
+ *
+ * The alert goes on each pool of `carriers`, with the id `forecast:<pool>` of before. Each new process
+ * leaks non-paged pool in the AMD display driver, so the text of the non-paged pool names the owners with the most starts.
+ */
+function poolForecastRule(id: PoolId, limits: AlertRules): CheckRule {
+  const forecastOf = (facts: InstanceFacts): { effects: PoolEffects; forecast: Forecast | null } => {
+    const effects = effectsOf(facts.readings, limits);
+    return { effects, forecast: effects.auto?.forecast ?? null };
+  };
+  return {
+    type: "check",
+    alert: "forecast",
+    alertId: () => `forecast:${id}`,
+    severity: true,
+    instance: id,
+    level: (facts) => {
+      const { effects, forecast } = forecastOf(facts);
+      const limit = facts.active === undefined || facts.active === null ? limits.forecastPoolMs : limits.forecastPoolMs * FORECAST_CLEAR;
+      return forecast !== null && forecast.minutes * 60_000 <= limit && effects.carriers.includes(id) ? "warning" : null;
+    },
+    text: (facts) => {
+      const { effects, forecast } = forecastOf(facts);
+      const name = POOL_NAME[id];
+      const used = facts.measurement.used ?? 0;
+      const starts = id === "pool:nonpaged" && facts.readings.starts !== undefined ? topStartsText(facts.readings.starts, FORECAST_OWNERS_SHOWN) : "";
+      const most = starts === "" ? "" : ` Most process starts: ${starts}.`;
+      const reach =
+        forecast === null || effects.auto === null
+          ? "The kernel pools have no forecast."
+          : `The kernel pools grow ${rateText(forecast.rate, "MB")}. At this rate, they reach the level of the automatic drain (${gb(effects.auto.levelMb)}) ${whenText(forecast)}, and heavy jobs then wait.`;
+      return { subject: `${name} pool`, mb: Math.round(used), message: `${reach} The ${name} kernel pool is ${gb(used)}. ${POOL_CAUSE[id]}${most}` };
+    },
   };
 }
 
@@ -933,31 +995,19 @@ const POOL: Resource = {
   },
   attribute: null,
   alert: {
-    rules: (limits) => {
-      const nonpaged = poolText("non-paged pool", "non-paged", "A driver can leak it.");
-      const paged = poolText("paged pool", "paged", "A file system filter can leak it.");
-      // The rules of the non-paged pool keep the alert id `pool` of before.
-      const pool = (): string => "pool";
-      return [
-        { type: "level", alert: "pool", alertId: pool, instance: "pool:nonpaged", on: "used", warning: { amount: limits.poolMb }, text: nonpaged },
-        {
-          type: "growth", alert: "pool", alertId: pool, instance: "pool:nonpaged", on: "used",
-          windowMs: HOUR_MS, warning: limits.poolGrowthMb, minHistoryMs: 50 * 60_000, text: nonpaged,
-        },
-        { type: "level", alert: "pool", instance: "pool:paged", on: "used", warning: { amount: limits.pagedMb }, text: paged },
-        {
-          type: "growth", alert: "pool", instance: "pool:paged", on: "used",
-          windowMs: HOUR_MS, warning: limits.pagedGrowthMb, minHistoryMs: 50 * 60_000, text: paged,
-        },
-        { ...forecastRule("warning", limits.forecastPoolMs, poolForecastText("non-paged", "A driver can leak it.")), instance: "pool:nonpaged" },
-        { ...forecastRule("warning", limits.forecastPoolMs, poolForecastText("paged", "A file system filter can leak it.")), instance: "pool:paged" },
-      ];
-    },
+    // H279: the alerts read effects, as the reboot advice does. A level, a growth or a forecast of one pool gives no alert.
+    rules: (limits) => [
+      poolEffectRule("pool:nonpaged", limits),
+      poolEffectRule("pool:paged", limits),
+      poolForecastRule("pool:nonpaged", limits),
+      poolForecastRule("pool:paged", limits),
+    ],
   },
   admit: null,
   enforce: null,
-  // The targets are the limits of the level rules of each pool: 3 GB non-paged and 4 GB paged.
-  forecast: LEVEL_TARGETS,
+  // H279: the kind has no level rule, so the target of each pool is its warning level: 3 GB non-paged and 4 GB paged. The
+  // status, `headroom forecast` and the reboot plan show it. It starts no alert.
+  forecast: { more: (measurement, limits) => [{ on: "used", amount: measurement.id === "pool:paged" ? limits.pagedMb : limits.poolMb, name: "warning" }] },
 };
 
 /** The desktop of the session. Its used part is the count of the processes of the session. */
@@ -1862,7 +1912,7 @@ export function forecastTargets(measurement: Measurement, limits: AlertRules): F
       if (amount !== null) targets.push({ on: rule.on, amount: Math.round(amount * 100) / 100, name });
     }
   }
-  return [...targets, ...(part.more?.(measurement) ?? [])];
+  return [...targets, ...(part.more?.(measurement, limits) ?? [])];
 }
 
 /**

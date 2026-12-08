@@ -403,7 +403,7 @@ function forecastLine(r) {
   const f = r.forecast, t = f?.target;
   if (!t) return null;
   const at = t.name === "empty" ? (r.kind === "disk" ? "Full" : "Empty")
-    : r.kind === "pool" ? `Alert level (${diskSize(t.amount)})`
+    : r.kind === "pool" ? `Warning level (${diskSize(t.amount)})`
     : t.on === "used" && r.capacity ? `${Math.round((t.amount / r.capacity) * 100)}% ${r.kind === "commit" ? "of the limit" : "in use"}`
     : `${diskSize(t.amount)} ${r.kind === "memory" ? "available" : "free"}`;
   return `${at} in ${spanText(f.minutes)} (${f.source === "windows" ? "the estimate of Windows" : `at ${rateText(f.rate, r.unit)}`})`;
@@ -775,7 +775,7 @@ function renderNow() {
   renderReboot(st);
 }
 
-// ---- the reboot budget (H34): the recommendation, the kernel pools against their alert levels, the drain ----
+// ---- the reboot budget (H34): the recommendation, the kernel pools against their warning levels, the drain ----
 const REBOOT_STATE = { overdue: "down", soon: "slow", update: "slow", none: "ok" };
 function drainText(d) {
   if (!d) return null;
@@ -790,9 +790,9 @@ function drainText(d) {
 function poolMeter(p) {
   const part = p.usedMb / p.alertMb, cls = part >= 1 ? "down" : p.forecast && p.forecast.minutes <= 1440 ? "slow" : "";
   const growth = p.growthMbPerHour == null ? "" : `, ${p.growthMbPerHour >= 0 ? "+" : ""}${Math.round(p.growthMbPerHour)} MB in the last hour`;
-  const fc = p.forecast ? `, at its alert level in ${spanText(p.forecast.minutes)}` : "";
+  const fc = p.forecast ? `, at its warning level in ${spanText(p.forecast.minutes)}` : "";
   const name = p.id === "pool:nonpaged" ? "Non-paged" : "Paged";
-  return h("span", { class: "rbmeter", title: `${name} pool: ${mb(p.usedMb)} of its alert level ${mb(p.alertMb)}${growth}${fc}` },
+  return h("span", { class: "rbmeter", title: `${name} pool: ${mb(p.usedMb)} of its warning level ${mb(p.alertMb)}${growth}${fc}` },
     h("span", { text: name }), h("span", { class: "track" }, h("i", { class: `fill ${cls}`, style: `width:${Math.min(100, Math.round(part * 100))}%` })), h("b", { text: mb(p.usedMb) }));
 }
 function renderReboot(st) {

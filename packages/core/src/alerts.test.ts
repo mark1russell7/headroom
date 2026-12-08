@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { alertRulesOf, changeAlertRules, DEFAULT_ALERT_RULES, detect, diskLevel, type AlertInput } from "./alerts.ts";
 import type { Lease } from "./broker.ts";
+import type { Forecast } from "./forecast.ts";
+import { poolEffects, poolLevels, rebootAdvice, type AutoDrainBudget } from "./reboot.ts";
 import { cacheLevel, heavyReaders } from "./resources.ts";
 import type { ServiceHealth } from "./services.ts";
+import type { ProcessStarts } from "./starts.ts";
 import type { BatteryRead, OwnerKind, ProcessInfo, TcpConnection, TcpTable } from "./types.ts";
 
 const p = (pid: number, ppid: number, name: string, privateMb: number): ProcessInfo => ({ pid, ppid, name, privateMb, workingMb: privateMb });
@@ -12,6 +15,15 @@ const lease = (pid: number): Lease => ({
   id: "l1", holder: "shop", job: "vitest", amounts: { memory: 6000 }, priority: 0, pid, ttlMs: 0, state: "granted",
   requestedAt: 0, grantedAt: 0, endedAt: null, heartbeatAt: 0, reason: null, peakMb: null,
 });
+
+/** The starts of 10 minutes with a start trace, and this many failed starts in one minute (H188). */
+const tracedStarts = (failedPerMinute: number): ProcessStarts => ({
+  perMinute: 20, exact: true, spanMs: 600_000, owners: [], jobs: [],
+  traced: { perMinute: 20, coverage: null, failedPerMinute, sources: [], named: 0, spanMs: 600_000, processes: 0, jobs: 0, refused: 0, cpuMsPerMinute: 0, failure: null },
+});
+
+/** The automatic drain: its level, the two pools together, and the forecast to the level. */
+const drainAt = (poolsMb: number, levelMb: number, forecast: Forecast | null = null): AutoDrainBudget => ({ levelMb, poolsMb, forecast });
 
 function input(processes: ProcessInfo[], owners: Record<number, [string, OwnerKind]>, extra: Partial<AlertInput> = {}): AlertInput {
   return {
@@ -53,18 +65,21 @@ describe("detect", () => {
     expect(alerts.map((alert) => alert.id)).toEqual(["orphan:7"]);
   });
 
-  it("flags low memory, a commit near its limit, and a pool that grows", () => {
+  it("flags low memory and a commit near its limit, and a pool that grows only with an effect (H279)", () => {
     const low = { ...memory, availableMb: 400, commitMb: 75_000, kernelNonpagedMb: 1800 };
-    const alerts = detect({ ...input([], {}), memory: low, poolHourAgoMb: 1000 });
+    expect(detect({ ...input([], {}), memory: low, poolHourAgoMb: 1000 }).map((alert) => alert.kind)).toEqual(["memory", "commit"]);
+    // The two pools at the level of the automatic drain are an effect. The alert keeps the growth of the last hour.
+    const alerts = detect({ ...input([], {}), memory: low, poolHourAgoMb: 1000, autoDrain: drainAt(2700, 2700) });
     expect(alerts.map((alert) => alert.kind)).toEqual(["memory", "commit", "pool"]);
     expect(alerts[2]?.message).toContain("800 MB more than one hour ago");
   });
 
-  it("flags a large or fast-growing paged pool", () => {
-    const big = detect({ ...input([], {}), memory: { ...memory, kernelPagedMb: 4600 } });
-    expect(big.map((alert) => alert.id)).toEqual(["pool:paged"]);
-    const fast = detect({ ...input([], {}), memory: { ...memory, kernelPagedMb: 2900 }, pagedHourAgoMb: 2200 });
-    expect(fast[0]?.message).toContain("The paged kernel pool is 2.8 GB, 700 MB more than one hour ago");
+  it("gives no alert for a large or fast-growing paged pool alone (H279)", () => {
+    expect(detect({ ...input([], {}), memory: { ...memory, kernelPagedMb: 4600 } })).toEqual([]);
+    expect(detect({ ...input([], {}), memory: { ...memory, kernelPagedMb: 2900 }, pagedHourAgoMb: 2200 })).toEqual([]);
+    const fast = detect({ ...input([], {}), memory: { ...memory, kernelPagedMb: 2900 }, pagedHourAgoMb: 2200, autoDrain: drainAt(3900, 3900) });
+    expect(fast.map((alert) => alert.id)).toEqual(["pool:paged"]);
+    expect(fast[0]?.message).toContain("The paged kernel pool is 2.8 GB, 700 MB more than one hour ago.");
   });
 
   it("flags a session with very many processes", () => {
@@ -121,32 +136,84 @@ describe("detect", () => {
     expect(diskLevel({ mount: "E:", freeMb: 1000, totalMb: 30_720 })).toBe("critical");
   });
 
-  it("names the rule of a pool alert, so a pool above its limit differs from a pool that grows fast (H180)", () => {
-    const pool = (kernelNonpagedMb: number, poolHourAgoMb: number) =>
-      detect({ ...input([], {}), memory: { ...memory, kernelNonpagedMb }, poolHourAgoMb }).find((alert) => alert.id === "pool");
-    // 800 MB more in one hour, below the limit of 3072 MB: the growth rule.
-    expect(pool(1800, 1000)).toMatchObject({ rule: "growth", mb: 1800 });
-    // Above the limit and growing: the level rule goes first, and the alert keeps the id `pool`.
-    expect(pool(3500, 2800)).toMatchObject({ rule: "level", mb: 3500 });
-    // Above the limit with no growth: the level rule.
-    expect(pool(3500, 3500)).toMatchObject({ rule: "level", mb: 3500 });
-    // Below the limit with little growth: no alert.
-    expect(pool(1800, 1700)).toBeUndefined();
+  it("names the rule of a pool alert: the check of effects, also for a pool above its limit or a pool that grows fast (H180, H279)", () => {
+    const pool = (kernelNonpagedMb: number, poolHourAgoMb: number, failed: number) =>
+      detect({ ...input([], {}), memory: { ...memory, kernelNonpagedMb }, poolHourAgoMb, starts: tracedStarts(failed) }).find((alert) => alert.id === "pool");
+    // 800 MB more in one hour, below the limit of 3072 MB: no alert, also with failed starts.
+    expect(pool(1800, 1000, 0.4)).toBeUndefined();
+    // Above the limit and growing, with failed starts: the alert keeps the id `pool`, and its rule is the check of effects.
+    expect(pool(3500, 2800, 0.4)).toMatchObject({ rule: "check", mb: 3500 });
+    // Above the limit with no failed start: no alert.
+    expect(pool(3500, 3500, 0)).toBeUndefined();
   });
 
   it("gives each alert of before with the same fields, and no severity outside the disk alerts", () => {
     const low = { ...memory, availableMb: 400.4, commitMb: 75_000, kernelNonpagedMb: 3500, kernelPagedMb: 4600 };
-    const alerts = detect({ ...input([], {}), memory: low, poolHourAgoMb: 2800, pagedHourAgoMb: 4700, load: { processes: 1240, userObjects: null, gdiObjects: null } });
+    const alerts = detect({
+      ...input([], {}), memory: low, poolHourAgoMb: 2800, pagedHourAgoMb: 4700, load: { processes: 1240, userObjects: null, gdiObjects: null }, starts: tracedStarts(0.4),
+    });
     expect(alerts).toStrictEqual([
       { id: "memory", kind: "memory", subject: "memory", pid: null, mb: 400, rule: "level", message: "Only 400 MB of memory is available" },
       { id: "commit", kind: "commit", subject: "commit", pid: null, mb: 75_000, rule: "level", message: "The commit charge is 73.2 GB of its limit 78.1 GB" },
-      { id: "pool", kind: "pool", subject: "non-paged pool", pid: null, mb: 3500, rule: "level", message: "The non-paged kernel pool is 3.4 GB, 700 MB more than one hour ago. A driver can leak it." },
-      { id: "pool:paged", kind: "pool", subject: "paged pool", pid: null, mb: 4600, rule: "level", message: "The paged kernel pool is 4.5 GB. A file system filter can leak it." },
+      {
+        id: "pool", kind: "pool", subject: "non-paged pool", pid: null, mb: 3500, rule: "check",
+        message: "The non-paged kernel pool is 3.4 GB, above its warning level of 3.0 GB, 700 MB more than one hour ago. 0.4 process starts a minute failed with 0xC0000142 in the last 10 minutes. A driver can leak it.",
+      },
+      {
+        id: "pool:paged", kind: "pool", subject: "paged pool", pid: null, mb: 4600, rule: "check",
+        message: "The paged kernel pool is 4.5 GB, above its warning level of 4.0 GB. 0.4 process starts a minute failed with 0xC0000142 in the last 10 minutes. A file system filter can leak it.",
+      },
       {
         id: "desktop", kind: "desktop", subject: "session", pid: null, mb: 0, rule: "level",
         message: "1240 processes run in this session. With this many, a new process can stop at its start with 0xC0000142, because the desktop heap runs out.",
       },
     ]);
+  });
+
+  describe("the pool alerts read effects, as the reboot advice does (H279)", () => {
+    const pools = (kernelNonpagedMb: number, kernelPagedMb: number) => ({ ...memory, kernelNonpagedMb, kernelPagedMb });
+    const poolAlerts = (alerts: ReturnType<typeof detect>) => alerts.filter((alert) => alert.kind === "pool" || alert.kind === "forecast");
+
+    it("gives no pool alert for the case of 2026-12-08: the paged pool above its warning level, with no effect", () => {
+      // The paged pool at 4.4 GB, above its warning level of 4.0 GB. The non-paged pool at 2.8 GB. The drain level 13 GB. No failed start.
+      const facts = { ...input([], {}), memory: pools(2867, 4506), pagedHourAgoMb: 4300, autoDrain: drainAt(7373, 13_312), starts: tracedStarts(0) };
+      expect(poolAlerts(detect(facts))).toEqual([]);
+      // The reboot advice reads the same rule, and it gives no reboot either.
+      const levels = poolLevels(facts.memory, DEFAULT_ALERT_RULES);
+      expect(poolEffects({ pools: levels, auto: facts.autoDrain, failedStartsPerMinute: 0 }).alerted).toEqual([]);
+      const advice = rebootAdvice(levels.map((pool) => ({ ...pool, growthMbPerHour: null, growthLimitMb: 500, forecast: null })), null, { auto: facts.autoDrain, failedStartsPerMinute: 0 });
+      expect(advice.level).toBe("none");
+    });
+
+    it("warns on the paged pool when 0.4 process starts a minute fail while it is at 4.4 GB", () => {
+      const facts = { ...input([], {}), memory: pools(2867, 4506), autoDrain: drainAt(7373, 13_312) };
+      expect(poolAlerts(detect({ ...facts, starts: tracedStarts(0.4) }))).toStrictEqual([
+        {
+          id: "pool:paged", kind: "pool", subject: "paged pool", pid: null, mb: 4506, rule: "check",
+          message: "The paged kernel pool is 4.4 GB, above its warning level of 4.0 GB. 0.4 process starts a minute failed with 0xC0000142 in the last 10 minutes. A file system filter can leak it.",
+        },
+      ]);
+      // Fewer failed starts than 0.1 a minute, or failed starts with no pool above its warning level, give no alert.
+      expect(poolAlerts(detect({ ...facts, starts: tracedStarts(0.05) }))).toEqual([]);
+      expect(poolAlerts(detect({ ...facts, memory: pools(2867, 3900), starts: tracedStarts(0.4) }))).toEqual([]);
+    });
+
+    it("warns when the two pools are at or above the level of the automatic drain", () => {
+      const at = (nonpaged: number, paged: number, levelMb: number) => poolAlerts(detect({ ...input([], {}), memory: pools(nonpaged, paged), autoDrain: drainAt(nonpaged + paged, levelMb) }));
+      expect(at(5300, 900, 6144)).toStrictEqual([
+        {
+          id: "pool", kind: "pool", subject: "non-paged pool", pid: null, mb: 5300, rule: "check",
+          message: "The non-paged kernel pool is 5.2 GB, above its warning level of 3.0 GB. The kernel pools are at 6.1 GB, at or above the level of the automatic drain (6.0 GB). A driver can leak it.",
+        },
+      ]);
+      // At the level exactly, the alert starts. One MB under it, or with the rule off, no alert.
+      expect(at(5244, 900, 6144).map((alert) => alert.id)).toEqual(["pool"]);
+      expect(at(5243, 900, 6144)).toEqual([]);
+      expect(at(5300, 900, 0)).toEqual([]);
+      // With no pool above its warning level, the pool nearest to its warning level carries the alert.
+      expect(at(2900, 3300, 6144).map((alert) => alert.id)).toEqual(["pool"]);
+      expect(at(2000, 4000, 6000).map((alert) => alert.id)).toEqual(["pool:paged"]);
+    });
   });
 
   it("gives the memory alert a level when a critical limit is set (H179)", () => {
