@@ -832,7 +832,7 @@ export class Broker {
       }
       // h291: a lease from the store gets no grant before its client calls. A grant with no client holds room that no job uses.
       // The lease has no place and holds no room, so it does not delay the leases after it.
-      if (this.#rejoin.has(lease.id) && process.env["H291_RED"] === "never") {
+      if (this.#rejoin.has(lease.id)) {
         if (lease.reason !== REJOIN_WAIT_REASON) changed.push(this.#set({ ...lease, reason: REJOIN_WAIT_REASON }));
         continue;
       }
