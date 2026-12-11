@@ -501,22 +501,36 @@ function round(sum: { privateMb: number; workingMb: number; processes: number })
   return { privateMb: Math.round(sum.privateMb), workingMb: Math.round(sum.workingMb), processes: sum.processes };
 }
 
-/** This function gives the private memory, in MB, of a process and all of its descendants. */
-export function treeMb(pid: number, processes: readonly ProcessInfo[]): number {
+/** No process to leave out of a tree. */
+const NO_PIDS: ReadonlySet<number> = new Set();
+
+/**
+ * This function gives the processes of the tree of a process: the process and all of its descendants. The walk does not
+ * go into a descendant in `skip` or its own descendants (h243). The root is always in the tree.
+ */
+function treeOf(root: ProcessInfo, processes: readonly ProcessInfo[], skip: ReadonlySet<number>): ProcessInfo[] {
   const children = childrenOf(processes);
-  const root = processes.find((info) => info.pid === pid);
-  if (!root) return 0;
-  let total = 0;
+  const tree: ProcessInfo[] = [];
   const seen = new Set<number>();
   const stack = [root];
   while (stack.length > 0) {
     const at = stack.pop();
     if (!at || seen.has(at.pid)) continue;
     seen.add(at.pid);
-    total += at.privateMb;
-    stack.push(...(children.get(at.pid) ?? []));
+    tree.push(at);
+    stack.push(...(children.get(at.pid) ?? []).filter((child) => !skip.has(child.pid)));
   }
-  return total;
+  return tree;
+}
+
+/**
+ * This function gives the private memory, in MB, of a process and all of its descendants. A descendant in `skip` and its
+ * own descendants do not count (h243): for example a nested job that has its own lease.
+ */
+export function treeMb(pid: number, processes: readonly ProcessInfo[], skip: ReadonlySet<number> = NO_PIDS): number {
+  const root = processes.find((info) => info.pid === pid);
+  if (!root) return 0;
+  return treeOf(root, processes, skip).reduce((total, info) => total + info.privateMb, 0);
 }
 
 /**
@@ -533,30 +547,27 @@ export interface JobTree {
   readonly client: boolean;
 }
 
-/** This function gives the job tree of a process (H187, H62), or `null` when the process is not in the read. */
-export function jobTree(pid: number, processes: readonly ProcessInfo[]): JobTree | null {
+/**
+ * This function gives the job tree of a process (H187, H62), or `null` when the process is not in the read. A descendant
+ * in `skip` and its own descendants are not in the tree (h243): their memory and their container clients count for their
+ * own lease.
+ */
+export function jobTree(pid: number, processes: readonly ProcessInfo[], skip: ReadonlySet<number> = NO_PIDS): JobTree | null {
   const root = processes.find((info) => info.pid === pid);
   if (root === undefined) return null;
-  const children = childrenOf(processes);
-  const seen = new Set<number>();
-  const stack = [root];
-  let client = false;
-  while (stack.length > 0 && !client) {
-    const at = stack.pop();
-    if (at === undefined || seen.has(at.pid)) continue;
-    seen.add(at.pid);
-    if (CONTAINER_CLIENTS.has(programName(at.name))) client = true;
-    stack.push(...(children.get(at.pid) ?? []));
-  }
-  return { mb: treeMb(pid, processes), client };
+  const tree = treeOf(root, processes, skip);
+  return {
+    mb: tree.reduce((total, info) => total + info.privateMb, 0),
+    client: tree.some((info) => CONTAINER_CLIENTS.has(programName(info.name))),
+  };
 }
 
 /**
  * This function gives the private memory, in MB, of the job of a process: the process and all of its descendants (H187).
  * It gives `null` when the processes do not measure the job. Then the process is not in the read, or a process of the
- * tree starts containers.
+ * tree starts containers. A descendant in `skip` and its own descendants do not count (h243).
  */
-export function jobTreeMb(pid: number, processes: readonly ProcessInfo[]): number | null {
-  const tree = jobTree(pid, processes);
+export function jobTreeMb(pid: number, processes: readonly ProcessInfo[], skip: ReadonlySet<number> = NO_PIDS): number | null {
+  const tree = jobTree(pid, processes, skip);
   return tree === null || tree.client ? null : tree.mb;
 }
