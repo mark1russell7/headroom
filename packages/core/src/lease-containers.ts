@@ -13,6 +13,10 @@
  * starts there names no project.
  *
  * A job tree with a container client and no container has no measure, so its lease keeps its full amount (H187).
+ *
+ * A job can run inside a leased job, with its own lease: for example a driver that starts runs, each with `headroom run`.
+ * The tree of the outer lease does not go into the process of an inner lease (h243). Thus the memory of the inner job
+ * counts once, for its own lease, and the outer lease does not get a container client or a container of the inner job.
  */
 
 import type { Lease } from "./broker.ts";
@@ -72,7 +76,7 @@ export function leaseContainers(
   for (const lease of granted.values()) {
     if (lease.folder === undefined || lease.pid === null) continue;
     const folders = forms(lease.folder).filter((folder) => !wide.includes(folder) && !ROOT.test(folder));
-    if (folders.length > 0 && jobTree(lease.pid, processes)?.client === true) folderLeases.push({ lease, folders });
+    if (folders.length > 0 && jobTree(lease.pid, processes, otherLeasePids(lease, leases))?.client === true) folderLeases.push({ lease, folders });
   }
   const leaseOf = new Map<string, { readonly lease: string; readonly from: LeaseContainerFrom }>();
   const byLease = new Map<string, LeaseContainerUse>();
@@ -112,14 +116,30 @@ function leaseOfContainer(
 }
 
 /**
+ * This function gives the processes of the granted leases other than `lease` (h243). The tree of `lease` does not go into
+ * them, because each one counts for its own lease.
+ */
+export function otherLeasePids(lease: Pick<Lease, "id">, leases: readonly Pick<Lease, "id" | "pid" | "state">[] | undefined): ReadonlySet<number> {
+  const pids = new Set<number>();
+  for (const other of leases ?? []) if (other.id !== lease.id && other.state === "granted" && other.pid !== null) pids.add(other.pid);
+  return pids;
+}
+
+/**
  * This function gives the memory of the job of a lease in MB: its process tree and its containers. It gives `null` when
  * the read does not measure the job. Then the process is not in the read, or its tree holds a container client and the
- * lease has no container. A lease with no process counts only its containers.
+ * lease has no container. A lease with no process counts only its containers. `leases` are the leases of the read: the
+ * tree does not go into the process of another granted lease (h243), so a nested job counts once.
  */
-export function leaseMemoryMb(lease: Pick<Lease, "id" | "pid">, processes: readonly ProcessInfo[], containers: LeaseContainers | undefined): number | null {
+export function leaseMemoryMb(
+  lease: Pick<Lease, "id" | "pid">,
+  processes: readonly ProcessInfo[],
+  containers: LeaseContainers | undefined,
+  leases?: readonly Pick<Lease, "id" | "pid" | "state">[],
+): number | null {
   const own = containers?.byLease.get(lease.id);
   if (lease.pid === null) return own?.mb ?? null;
-  const tree = jobTree(lease.pid, processes);
+  const tree = jobTree(lease.pid, processes, otherLeasePids(lease, leases));
   if (tree === null || (tree.client && own === undefined)) return null;
   return tree.mb + (own?.mb ?? 0);
 }

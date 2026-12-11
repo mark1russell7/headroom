@@ -849,7 +849,8 @@ const MEMORY_RESOURCE: Resource = {
     // A job that starts uses little memory, but its lease holds the rest of its amount.
     // H187: a job that starts containers has their memory in the VM of Docker, so its tree does not measure it.
     // H62: the containers of the lease count too, so a tree with a container client has a measure when its containers are known.
-    used: (lease, _id, readings) => leaseMemoryMb(lease, readings.processes, readings.leaseContainers),
+    // h243: a job inside a leased job counts for its own lease only, not again in the tree of the outer lease.
+    used: (lease, _id, readings) => leaseMemoryMb(lease, readings.processes, readings.leaseContainers, readings.leases),
   },
   enforce: { limit: (amount) => ({ memoryMb: amount }), report: ["peakMb"] },
   // The target is the limit of the memory alert: 1 GB available.
@@ -863,7 +864,7 @@ const MEMORY_RESOURCE: Resource = {
  */
 export function leaseUses(readings: Pick<Readings, "leases" | "processes" | "leasePeaks" | "leaseContainers">, rules: OverRules): LeaseUse[] {
   return (readings.leases ?? []).flatMap((lease) => {
-    const used = leaseMemoryMb(lease, readings.processes, readings.leaseContainers);
+    const used = leaseMemoryMb(lease, readings.processes, readings.leaseContainers, readings.leases);
     const containers = readings.leaseContainers?.byLease.get(lease.id)?.names ?? [];
     const use = leaseUse(lease, used, readings.leasePeaks?.get(lease.id) ?? null, rules, containers);
     return use === null ? [] : [use];
