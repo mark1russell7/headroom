@@ -16,7 +16,8 @@
  *
  * A job can run inside a leased job, with its own lease: for example a driver that starts runs, each with `headroom run`.
  * The tree of the outer lease does not go into the process of an inner lease (h243). Thus the memory of the inner job
- * counts once, for its own lease, and the outer lease does not get a container client or a container of the inner job.
+ * counts one time, for its own lease. The outer lease also does not get a container client or a container of the inner
+ * job.
  */
 
 import type { Lease } from "./broker.ts";
@@ -128,8 +129,8 @@ export function otherLeasePids(lease: Pick<Lease, "id">, leases: readonly Pick<L
 /**
  * This function gives the memory of the job of a lease in MB: its process tree and its containers. It gives `null` when
  * the read does not measure the job. Then the process is not in the read, or its tree holds a container client and the
- * lease has no container. A lease with no process counts only its containers. `leases` are the leases of the read: the
- * tree does not go into the process of another granted lease (h243), so a nested job counts once.
+ * lease has no container. A lease with no process counts only its containers. `leases` are the leases of the read. The
+ * tree does not go into the process of another granted lease (h243). Thus a nested job counts one time.
  */
 export function leaseMemoryMb(
   lease: Pick<Lease, "id" | "pid">,
