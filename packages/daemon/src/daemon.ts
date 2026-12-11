@@ -352,7 +352,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
 
   await started.life.done;
   // H64: a planned stop gives each waiting job a client, so the job waits for the next daemon.
-  deferred.handOff();
+  // deferred.handOff(); (h291 red run 2: the stop of a kill)
   unwatch?.();
   clearInterval(timer);
   clearInterval(sweeper);

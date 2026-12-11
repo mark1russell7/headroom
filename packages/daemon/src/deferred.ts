@@ -122,8 +122,8 @@ export class DeferredStarts {
 
   /**
    * This function writes a line in the log of each lease of `changed` that ended because its client did not come back
-   * after a restart (h291). A daemon that stops with no clean stop, for example by a crash, holds the start of each
-   * detached job in its memory only. Without this line, the log of such a job stops with no reason.
+   * after a restart (h291). The daemon holds the start of each detached job in its memory only. A crash thus loses the
+   * start. Without this line, the log of such a job stops with no reason.
    */
   noteEnded(changed: readonly Lease[]): void {
     for (const lease of changed) {

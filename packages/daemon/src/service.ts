@@ -184,7 +184,7 @@ async function exited(pid: number, timeoutMs: number): Promise<boolean> {
   return true;
 }
 
-/** The longest wait for a clean stop of the daemon before a kill, in milliseconds (h291). */
+/** The longest wait for a clean stop of the daemon before a forced stop, in milliseconds (h291). */
 export const CLEAN_STOP_WAIT_MS = 30_000;
 
 /** The parts of `stopCleanly`. A test gives fakes. */
@@ -199,9 +199,9 @@ export interface CleanStopParts {
 
 /**
  * This function asks the daemon `pid` for a clean stop, and waits until it exits (h291). It gives true when the daemon
- * stopped. A kill skips the hand-off of the daemon queue: each detached job that waits then loses its start, because the
- * daemon holds its start in memory only (H64). On 2026-12-11, `service restart --now` lost 6 jobs that way. A daemon of an
- * older version has no `service.stop`, so it gives false, and the caller then kills it as before.
+ * stopped. A forced stop skips the hand-off of the daemon queue. Thus each detached job that waits loses its start,
+ * because the daemon holds the start in memory only (H64). On 2026-12-11, `service restart --now` lost 6 jobs that way. A
+ * daemon of an older version has no `service.stop`. Then the function gives false, and the caller forces the stop as before.
  */
 export async function stopCleanly(pid: number, reason: string, parts: CleanStopParts): Promise<boolean> {
   if (parts.connection === null) return false;
