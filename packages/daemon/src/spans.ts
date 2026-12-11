@@ -30,7 +30,9 @@ function hasSpan(from: Context): boolean {
 
 /** This function gives the attributes of a lease for a span. They have no command text, because a command can hold a token. */
 export function leaseAttributes(lease: Lease): Attributes {
-  return { "headroom.lease.id": lease.id, "headroom.lease.state": lease.state, "headroom.lease.priority": lease.priority };
+  const attributes: Attributes = { "headroom.lease.id": lease.id, "headroom.lease.state": lease.state, "headroom.lease.priority": lease.priority };
+  // h290: the decision span of an inner lease names its outer lease, so a trace shows the jobs inside a job.
+  return lease.parent === undefined ? attributes : { ...attributes, "headroom.lease.parent": lease.parent };
 }
 
 /**
