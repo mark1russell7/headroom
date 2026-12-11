@@ -30,9 +30,11 @@ export interface FitsOutput {
   readonly out: (text: string) => void;
   readonly err: (text: string) => void;
   readonly cwd?: string;
+  /** The lease of the outer job (h290), from `HEADROOM_LEASE`. The dry tick counts the unused room of that lease. */
+  readonly parent?: string | undefined;
 }
 
-const CONSOLE: FitsOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: FitsOutput = { out: (text) => console.log(text), err: (text) => console.error(text), parent: process.env["HEADROOM_LEASE"] || undefined };
 
 /** This function writes the amounts in one line: "memory 750 MB, cpu 1". */
 export function amountsText(amounts: Readonly<Record<string, number>>): string {
@@ -75,7 +77,7 @@ export async function fitsCommand(argv: readonly string[], connection: Connectio
       if (parsed.memAuto) amounts["memory"] = suggestion.memoryMb ?? AUTO_DEFAULT_MB;
       if (parsed.cpuAuto) amounts["cpu"] = typeof suggestion.cores === "number" ? suggestion.cores : CPU_AUTO_DEFAULT;
     }
-    const answer = await connection.call<Fits>(["resources", "fits"], { amounts, priority, ...(job === undefined ? {} : { job }), ...(holder === undefined ? {} : { holder }), ...(loanMs === null ? {} : { loanMs }) });
+    const answer = await connection.call<Fits>(["resources", "fits"], { amounts, priority, ...(job === undefined ? {} : { job }), ...(holder === undefined ? {} : { holder }), ...(loanMs === null ? {} : { loanMs }), ...(io.parent === undefined ? {} : { parent: io.parent }) });
     if (json) io.out(JSON.stringify({ ...answer, amounts }, null, 2));
     else (answer.fits ? io.out : io.err)(fitsLine(answer, amounts, priority));
     return answer.fits ? 0 : DOES_NOT_FIT;

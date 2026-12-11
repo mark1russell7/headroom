@@ -1052,6 +1052,8 @@ async function run(argv: string[]): Promise<number> {
     // H219: a job on a loan gets the memory limit of --limit.
     loan: loanMs !== null,
   };
+  // h290: the lease of an outer `headroom run`, when this run is inside its job.
+  const outerLease = process.env["HEADROOM_LEASE"] || undefined;
   const request = {
     holder,
     job,
@@ -1071,6 +1073,8 @@ async function run(argv: string[]): Promise<number> {
     ...(belowPeak === null ? {} : { belowPeak }),
     ...(loanMs === null ? {} : { loanMs }),
     ...(starts === null ? {} : { startBudget: starts }),
+    // h290: the job runs inside the job of this lease. The lease takes its unused room first, and the queue does not hold it.
+    ...(outerLease === undefined ? {} : { parent: outerLease }),
     // H62: a container of a compose project in this folder can count for the lease.
     folder: process.cwd(),
   };

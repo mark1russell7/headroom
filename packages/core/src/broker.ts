@@ -73,6 +73,13 @@ export interface LeaseRequest {
    * Without it, the daemon learns the budget from the past runs of the job.
    */
   readonly startBudget?: number | undefined;
+  /**
+   * The lease of the outer job (h290), from `HEADROOM_LEASE` of the client of `headroom run`. The job of this request runs
+   * inside that job. While the outer lease is granted, this lease takes the unused room of the outer lease first. No rule
+   * of the queue makes it wait. Thus the outer job does not wait for a lease that waits for it. A lease that the broker
+   * does not know at the request is not a parent.
+   */
+  readonly parent?: string | undefined;
 }
 
 /**
@@ -170,6 +177,8 @@ export interface Lease {
    * with no loan has none. A returned loan goes away, and an ended lease keeps its loan as a record.
    */
   readonly loan?: Loan | undefined;
+  /** The lease of the outer job (h290), from its request. A lease of a job that no leased job started has none. */
+  readonly parent?: string | undefined;
 }
 
 /** The fields of a lease that the engine measures while its job runs (H47, H23, H36), and the record of a condition that stops (H31). */
@@ -472,6 +481,8 @@ export class Broker {
       ...(request.folder === undefined ? {} : { folder: request.folder }),
       ...(request.loanMs === undefined ? {} : { loanMs: request.loanMs }),
       ...(request.startBudget === undefined ? {} : { startBudget: request.startBudget }),
+      // h290: the parent is a lease that the broker knows before this request. Thus the parents make no loop.
+      ...(request.parent !== undefined && this.#leases.has(request.parent) ? { parent: request.parent } : {}),
     };
     this.#leases.set(lease.id, lease);
     return lease;
@@ -641,7 +652,44 @@ export class Broker {
   #heldOf(lease: Lease, id: ResourceId, room: Room, now: number): number {
     const amount = lease.amounts[id];
     if (amount === undefined) return 0;
-    return room.mode === "measured" ? Math.max(0, this.#holdOf(lease, id, now) - (this.#used(lease, id) ?? 0)) : amount;
+    const held = room.mode === "measured" ? this.#holdOf(lease, id, now) - (this.#used(lease, id) ?? 0) : amount;
+    // h290: the granted leases of the inner jobs took their room from this hold first.
+    return Math.max(0, held - this.#drawnOf(lease, id));
+  }
+
+  /** This function gives the sum of the amounts of an id of the granted leases whose outer lease is this lease (h290). */
+  #drawnOf(lease: Lease, id: ResourceId): number {
+    let drawn = 0;
+    for (const each of this.#leases.values()) if (each.state === "granted" && each.parent === lease.id) drawn += each.amounts[id] ?? 0;
+    return drawn;
+  }
+
+  /**
+   * This function gives the granted outer leases of a lease (h290): its parent, the parent of its parent, and so on. The
+   * chain stops at a lease that is not granted, or at a loop. A lease with no granted parent gives an empty list.
+   */
+  #ancestors(lease: Lease): Lease[] {
+    const chain: Lease[] = [];
+    const seen = new Set<string>([lease.id]);
+    for (let id = lease.parent; id !== undefined && !seen.has(id); ) {
+      const parent = this.#leases.get(id);
+      if (parent?.state !== "granted") break;
+      chain.push(parent);
+      seen.add(id);
+      id = parent.parent;
+    }
+    return chain;
+  }
+
+  /**
+   * This function gives the room of a waiting lease (h290): the free room, and the unused room of its granted parent.
+   * A lease with no granted parent gets the free room.
+   */
+  #roomOf(lease: Lease, parent: Lease | undefined, free: Record<string, number>, capacity: Capacity, now: number): Record<string, number> {
+    if (parent === undefined) return free;
+    const room = { ...free };
+    for (const id of Object.keys(lease.amounts)) room[id] = (room[id] ?? 0) + this.#heldOf(parent, id, this.#room(id, capacity), now);
+    return room;
   }
 
   /**
@@ -657,7 +705,7 @@ export class Broker {
         if (this.#room(id, capacity).mode !== "measured" || !this.#measuredLong(lease, id, now)) continue;
         const used = this.#used(lease, id);
         if (used === null) continue;
-        lendable[id] = (lendable[id] ?? 0) + Math.max(0, this.#holdOf(lease, id, now) - used);
+        lendable[id] = (lendable[id] ?? 0) + Math.max(0, this.#holdOf(lease, id, now) - used - this.#drawnOf(lease, id));
       }
     }
     return lendable;
@@ -786,13 +834,26 @@ export class Broker {
       if (this.#held.delete(lease.id)) lease = this.#set({ ...lease, conditionsMetAt: now });
       const index = place;
       place += 1;
-      const short = this.#shortOf(lease, free) ?? this.#conflictOf(lease, granted, before) ?? (hold === null ? null : this.#delays(lease, hold, now, free, granted, capacity));
+      // h290: the job of a lease inside a granted lease keeps its outer job running. The outer job waits for it, so no rule
+      // of the queue makes it wait: not the hold of the first request, not a lease that waits before it, not a conflict with
+      // an outer lease. It waits only for room, and it takes the unused room of its parent first.
+      const ancestors = this.#ancestors(lease);
+      const inner = ancestors.length > 0;
+      const room = this.#roomOf(lease, ancestors[0], free, capacity, now);
+      const others = inner ? granted.filter((each) => !ancestors.includes(each)) : granted;
+      const conflict = (): string | null => this.#conflictOf(lease, others, inner ? [] : before);
+      const delays = (): string | null => (hold === null || inner ? null : this.#delays(lease, hold, now, free, granted, capacity));
+      const short = this.#shortOf(lease, room) ?? conflict() ?? delays();
       // H219: a job that can borrow, and that does not fit in the free room, can start in the room that the long leases lend.
-      const admits = (): boolean => this.#conflictOf(lease, granted, before) === null && (hold === null || this.#delays(lease, hold, now, free, granted, capacity) === null);
-      const loan = short === null ? null : this.#loanFor(lease, free, lendable, admits, now);
+      const admits = (): boolean => conflict() === null && delays() === null;
+      const loan = short === null ? null : this.#loanFor(lease, room, lendable, admits, now);
       if (short === null || loan !== null) {
-        // The amounts of a loan come off the free room too, so a second loan cannot borrow the same room.
-        for (const [name, amount] of Object.entries(lease.amounts)) free[name] = (free[name] ?? 0) - amount;
+        // The amounts of a loan come off the free room too, so a second loan cannot borrow the same room. The part that
+        // the parent gives (h290) comes off the hold of the parent, and the next `#heldOf` of the parent tells it.
+        for (const [name, amount] of Object.entries(lease.amounts)) {
+          const fromParent = Math.min(amount, Math.max(0, (room[name] ?? 0) - (free[name] ?? 0)));
+          free[name] = (free[name] ?? 0) - amount + fromParent;
+        }
         const next = this.#set({ ...lease, state: "granted", grantedAt: now, reason: null, ...(loan === null ? {} : { loan }) });
         granted.push(next);
         changed.push(next);
@@ -922,12 +983,15 @@ export class Broker {
 
   /**
    * This function gives the room that the end of a granted lease gives back. A measured id gets back the use of the job and
-   * the part of the hold that the job does not use. A counted id gets back the amount.
+   * the part of the hold that the job does not use. A counted id gets back the amount. The part that the inner leases took
+   * from the hold does not count two times (h290).
    */
   #backOf(lease: Lease, id: ResourceId, capacity: Capacity, now: number): number {
     const amount = lease.amounts[id] ?? 0;
-    if (this.#room(id, capacity).mode !== "measured") return amount;
-    return Math.max(this.#holdOf(lease, id, now), this.#used(lease, id) ?? 0);
+    // h290: the leases of the inner jobs give back the part that they took from this hold.
+    const drawn = this.#drawnOf(lease, id);
+    if (this.#room(id, capacity).mode !== "measured") return Math.max(0, amount - drawn);
+    return Math.max(this.#holdOf(lease, id, now) - drawn, this.#used(lease, id) ?? 0);
   }
 
   /**
