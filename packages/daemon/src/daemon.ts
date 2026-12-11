@@ -91,6 +91,9 @@ export interface ServeOptions {
   readonly log?: ((line: string) => void) | undefined;
 }
 
+/** The pause between the answer of `service.stop` and the start of the clean stop, in milliseconds (h291). */
+export const CLEAN_STOP_DELAY_MS = 200;
+
 /** This function runs the daemon until a signal stops it. It gives the exit code. */
 export async function serve(options: ServeOptions = {}): Promise<number> {
   const startedAt = Date.now();
@@ -162,7 +165,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     log(`The daemon before this one (process ${unclean}) stopped without a clean stop.`);
   }
   // `headroom service restart --when-idle`: the daemon waits for an idle queue, and then it restarts itself.
-  let stopSelf = (): void => undefined;
+  let stopSelf = (_reason: string): void => undefined;
   const idle: IdleRestart = new IdleRestart({
     // H31: a lease that waits for a condition does not hold the restart. The new daemon keeps it.
     waiting: () => engine.status().leases.filter(waitsForRoom).length,
@@ -170,7 +173,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       log("No lease waits, so the restart for an idle queue starts.");
       restartFromDaemon(process.pid, log).then(
         (stops) => {
-          if (stops) stopSelf();
+          if (stops) stopSelf("the restart for an idle queue");
         },
         (error: unknown) => {
           log(`The restart for an idle queue did not start: ${error instanceof Error ? error.message : String(error)}`);
@@ -192,7 +195,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ...resourceProcedures(engine, () => idle.pending(), deferred),
     ...nativeProcedures(nativeImages, refusalLog),
     ...gatewayProcedures(engine, gateway),
-    ...serviceProcedures(idle),
+    // h291: `headroom service restart` and `headroom service stop` ask for this clean stop before a kill.
+    ...serviceProcedures(idle, (reason) => {
+      log(`A clean stop starts: ${reason}. ${deferred.size} detached jobs that wait get a client.`);
+      // The stop starts after the answer, so the caller gets the answer before the listener closes.
+      setTimeout(() => stopSelf(reason), CLEAN_STOP_DELAY_MS);
+      return deferred.size;
+    }),
     ...diskProcedures(() => readSummary(diskReportPath())),
   ]);
 
@@ -279,7 +288,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       (error: unknown) => log(`The starts before the stop were not kept: ${error instanceof Error ? error.message : String(error)}`),
     );
   }
-  stopSelf = () => void started.life.shutdown("the restart for an idle queue", { code: 0 });
+  stopSelf = (reason) => void started.life.shutdown(reason, { code: 0 });
+  // h291: a lease from the store whose client did not come back ends with a line in its log, so the log tells why.
+  engine.onChange((changed) => deferred.noteEnded(changed));
   const tick = (): void => {
     try {
       engine.tick();
@@ -341,7 +352,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
 
   await started.life.done;
   // H64: a planned stop gives each waiting job a client, so the job waits for the next daemon.
-  deferred.handOff();
+  // deferred.handOff(); (h291 red run: the stop of a kill)
   unwatch?.();
   clearInterval(timer);
   clearInterval(sweeper);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_ALERT_RULES, type AlertRules } from "./alerts.ts";
-import { Broker, LOAN_END_START, NO_REJOIN_REASON, RECORDED_END_NOTE, type Capacity, type Lease, type LeaseRequest, type LeaseState } from "./broker.ts";
+import { Broker, LOAN_END_START, NO_REJOIN_REASON, RECORDED_END_NOTE, REJOIN_WAIT_REASON, type Capacity, type Lease, type LeaseRequest, type LeaseState } from "./broker.ts";
 import type { LeaseEnd } from "./ends.ts";
 import { rooms } from "./resources.ts";
 
@@ -640,6 +640,32 @@ describe("Broker cancel and the leases of a restart", () => {
     alive.delete(11);
     broker.tick(cap(1000));
     expect(broker.get("back")).toMatchObject({ state: "expired", reason: "the process exited" });
+  });
+
+  // h291: on 2026-12-11 the broker granted a restored lease with no client 2 minutes after a restart. Its 1,024 MB stayed held for 3 minutes.
+  it("grants no restored waiting lease before its client calls, and grants it in its place after the call", () => {
+    const { broker, advance } = setup();
+    const base = { holder: "a", priority: 0, grantedAt: null, endedAt: null, reason: "waits for memory", peakMb: null, ttlMs: 300_000, heartbeatAt: 0 };
+    broker.restore([
+      { ...base, id: "sweep", job: "sweep", amounts: { memory: 1024 }, pid: null, state: "waiting", requestedAt: 0 },
+      { ...base, id: "later", job: "later", amounts: { memory: 1024 }, pid: null, state: "waiting", requestedAt: 10 },
+    ]);
+    const fresh = broker.request({ holder: "b", job: "fresh", amounts: { memory: 1000 } });
+    // The room fits each lease. Only the lease of this daemon gets a grant: the restored leases have no client.
+    broker.tick(cap(8000));
+    expect(broker.get("sweep")).toMatchObject({ state: "waiting", reason: REJOIN_WAIT_REASON });
+    expect(broker.get("later")).toMatchObject({ state: "waiting", reason: REJOIN_WAIT_REASON });
+    expect(broker.get(fresh.id)?.state).toBe("granted");
+    // The client of one lease comes back with the adopt of the daemon queue (H64).
+    advance(2000);
+    broker.adopt("sweep", 4242);
+    broker.tick(cap(8000));
+    expect(broker.get("sweep")?.state).toBe("granted");
+    expect(broker.get("later")?.state).toBe("waiting");
+    // The other client never comes back: its lease ends at its limit, and it held no room in that time.
+    advance(300_000);
+    broker.tick(cap(8000));
+    expect(broker.get("later")).toMatchObject({ state: "expired", reason: NO_REJOIN_REASON, grantedAt: null });
   });
 });
 

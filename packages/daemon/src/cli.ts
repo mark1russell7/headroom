@@ -1912,7 +1912,7 @@ async function main(argv: string[]): Promise<number> {
         return 0;
       }
       if (action === "uninstall") return service.uninstall();
-      if (action === "stop") return service.stop();
+      if (action === "stop") return await service.stop();
       if (action === "start") return service.start();
       if (action === "restart") {
         const { values } = parseArgs({

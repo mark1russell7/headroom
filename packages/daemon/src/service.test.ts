@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { acrossLines, argsAfterCli, helperCommandLine, pendingLine, runningJobs, serviceCommand, systemdArg, systemdArgs, systemdUnit, windowsArg, windowsArgs, windowsTaskXml, type ServiceCommand } from "./service.ts";
+import type { Connection } from "./client.ts";
+import { acrossLines, argsAfterCli, CLEAN_STOP_WAIT_MS, helperCommandLine, stopCleanly, pendingLine, runningJobs, serviceCommand, systemdArg, systemdArgs, systemdUnit, windowsArg, windowsArgs, windowsTaskXml, type ServiceCommand } from "./service.ts";
 
 const command: ServiceCommand = {
   node: "C:\\Program Files\\nodejs\\node.exe",
@@ -116,5 +117,46 @@ describe("the arguments of a service definition (H234)", () => {
   it("gives a CLI path to the definition of the task", () => {
     const cli = "D:\\git\\tools-releases\\current\\packages\\daemon\\src\\cli.ts";
     expect(serviceCommand([], cli).cli).toBe(cli);
+  });
+});
+
+describe("the clean stop before a kill (h291)", () => {
+  function parts(answer: () => unknown, exits: boolean) {
+    const calls: { path: readonly string[]; input: unknown }[] = [];
+    const waits: number[] = [];
+    const lines: string[] = [];
+    const connection: Connection = {
+      endpoint: "http://127.0.0.1:1/api",
+      call: async <T>(path: readonly string[], input: unknown): Promise<T> => {
+        calls.push({ path, input });
+        return answer() as T;
+      },
+    };
+    const exited = async (_pid: number, ms: number): Promise<boolean> => (waits.push(ms), exits);
+    return { calls, waits, lines, parts: { connection, exited, say: (line: string) => lines.push(line) } };
+  }
+
+  it("asks the daemon for its clean stop, and waits for its exit", async () => {
+    const test = parts(() => ({ stopping: true, handOff: 6 }), true);
+    expect(await stopCleanly(20264, "a restart of the service", test.parts)).toBe(true);
+    expect(test.calls).toEqual([{ path: ["service", "stop"], input: { reason: "a restart of the service" } }]);
+    expect(test.waits).toEqual([CLEAN_STOP_WAIT_MS]);
+    expect(test.lines).toEqual(["headroom: the daemon (process 20264) stopped cleanly. 6 detached jobs that waited got a client, which waits for the next daemon."]);
+  });
+
+  it("gives false with no wait when a daemon of an older version has no clean stop, so the caller kills it", async () => {
+    const test = parts(() => {
+      throw Object.assign(new Error("No procedure service.stop"), { code: "NOT_FOUND" });
+    }, true);
+    expect(await stopCleanly(7, "a restart of the service", test.parts)).toBe(false);
+    expect(test.waits).toEqual([]);
+    expect(test.lines[0]).toMatch(/did not take a clean stop: No procedure service.stop/);
+  });
+
+  it("gives false when the daemon does not exit in time, and when no daemon answers", async () => {
+    const late = parts(() => ({ stopping: true, handOff: 0 }), false);
+    expect(await stopCleanly(7, "a stop of the service", { ...late.parts, waitMs: 1000 })).toBe(false);
+    expect(late.lines).toEqual(["headroom: the daemon (process 7) did not stop in 1 s after its clean stop."]);
+    expect(await stopCleanly(7, "a stop of the service", { ...late.parts, connection: null })).toBe(false);
   });
 });

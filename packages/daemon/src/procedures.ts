@@ -911,8 +911,27 @@ const RestartWhenIdleInput = z.object({
 });
 type RestartWhenIdleInput = z.infer<typeof RestartWhenIdleInput>;
 
+const StopInput = z.object({
+  reason: z.string().min(1).default("a planned stop").describe("Why the daemon stops, for its log (default: a planned stop)"),
+});
+type StopInput = z.infer<typeof StopInput>;
+
+/** The answer of `service.stop`. */
+export interface StopAnswer {
+  /** True: the daemon stops after this answer. */
+  readonly stopping: true;
+  /** The count of the detached jobs that wait with no process. Each gets a client that waits for the next daemon (H64). */
+  readonly handOff: number;
+}
+
+/**
+ * This function stops the daemon cleanly after its answer, for the reason `reason` (h291). It gives the count of the detached
+ * jobs that get a client.
+ */
+export type CleanStop = (reason: string) => number;
+
 /** This function gives the procedures of the service: `service.*`. */
-export function serviceProcedures(idle: IdleRestart): AnyProcedure[] {
+export function serviceProcedures(idle: IdleRestart, stop: CleanStop = () => 0): AnyProcedure[] {
   const restartWhenIdle = createProcedure()
     .path(["service", "restartWhenIdle"])
     .input(zodAdapter<RestartWhenIdleInput>(RestartWhenIdleInput))
@@ -926,7 +945,21 @@ export function serviceProcedures(idle: IdleRestart): AnyProcedure[] {
     .handler(async (input: RestartWhenIdleInput): Promise<IdleRestartState> => (input.cancel ? idle.cancel() : idle.ask()))
     .build() as AnyProcedure;
 
-  return [restartWhenIdle];
+  // h291: a stop by a kill skips the hand-off of the daemon queue, and each detached job that waits then loses its start.
+  const stopDaemon = createProcedure()
+    .path(["service", "stop"])
+    .input(zodAdapter<StopInput>(StopInput))
+    .output(anything<StopAnswer>())
+    .meta({
+      description: "Stop the daemon cleanly after the answer. Each detached job that waits gets a client, which waits for the next daemon.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: ["headroom", "process"], destructive: true, idempotent: true },
+    })
+    .handler(async (input: StopInput): Promise<StopAnswer> => ({ stopping: true, handOff: stop(input.reason) }))
+    .build() as AnyProcedure;
+
+  return [restartWhenIdle, stopDaemon];
 }
 
 /**

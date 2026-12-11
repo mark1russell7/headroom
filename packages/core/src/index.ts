@@ -149,7 +149,7 @@ export {
   snapshotTree,
 } from "./worktree-backup.ts";
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
-export { Broker, DRY_TICK_ID, FITS_DEFAULT, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, processIsAlive, RECORDED_END_NOTE } from "./broker.ts";
+export { Broker, DRY_TICK_ID, FITS_DEFAULT, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
 export type { BrokerOptions, Capacity, Fits, JobExit, Lease, LeaseMeasures, LeaseRequest, LeaseState, Loan } from "./broker.ts";
 export {
