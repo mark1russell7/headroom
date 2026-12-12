@@ -32,7 +32,10 @@ function hasSpan(from: Context): boolean {
 export function leaseAttributes(lease: Lease): Attributes {
   const attributes: Attributes = { "headroom.lease.id": lease.id, "headroom.lease.state": lease.state, "headroom.lease.priority": lease.priority };
   // h290: the decision span of an inner lease names its outer lease, so a trace shows the jobs inside a job.
-  return lease.parent === undefined ? attributes : { ...attributes, "headroom.lease.parent": lease.parent };
+  if (lease.parent !== undefined) attributes["headroom.lease.parent"] = lease.parent;
+  // h305: the claim of the lease in MB, the room that it holds for itself and its inner jobs.
+  if (lease.claim !== undefined) attributes["headroom.lease.claim"] = lease.claim;
+  return attributes;
 }
 
 /**
