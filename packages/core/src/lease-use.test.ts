@@ -122,7 +122,7 @@ describe("Engine over finding (H62)", () => {
       const stack = engine.request({ holder: "shop", job: "share-stack", amounts: { memory: 500 }, ttlMs: 600_000, pid: job });
       expect(stack.state).toBe("granted");
       engine.tick();
-      expect(engine.status().leaseUse).toEqual([{ id: stack.id, holder: "shop", job: "share-stack", statedMb: 500, usedMb: 300, peakMb: 300, times: 0.6, over: false }]);
+      expect(engine.status().leaseUse).toEqual([{ id: stack.id, holder: "shop", job: "share-stack", statedMb: 500, usedMb: 300, peakMb: 300, times: 0.6, over: false, heldMb: 500 }]);
       expect(engine.status().alerts.map((alert) => alert.kind)).not.toContain("over");
       // The job grows to 3.3 GB, then falls to 1.2 GB: the peak stays.
       now += 10_000;
@@ -140,6 +140,38 @@ describe("Engine over finding (H62)", () => {
       engine.tick();
       expect(engine.status().leaseUse).toEqual([]);
       expect(engine.status().alerts.map((alert) => alert.kind)).not.toContain("over");
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("reads the stated memory, not the lowered hold of a long lease (h308)", () => {
+    let now = 1_000_000;
+    const job = process.pid;
+    let list: ProcessInfo[] = [p(4, 0, "System", 1), p(job, 4, "node.exe", 300)];
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 12_000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+      processes: () => list,
+      close: () => undefined,
+    };
+    const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere" });
+    try {
+      const server = engine.request({ holder: "shop", job: "server", amounts: { memory: 1024 }, ttlMs: 3_600_000, pid: job });
+      // The first tick measures the lease, and 31 minutes of measures make it long.
+      for (let minute = 0; minute <= 31; minute++) {
+        engine.tick();
+        now += 60_000;
+      }
+      // The hold is 300 x 1.25 = 375 MB: above the use plus the step of 64 MB, and below the stated 1024 MB.
+      expect(engine.status().leaseUse?.[0]).toMatchObject({ id: server.id, statedMb: 1024, usedMb: 300, heldMb: 375, over: false });
+      // The job grows to 2100 MB: twice its stated memory, and more than 1024 MB above it.
+      list = [...list, p(job + 1, job, "mongod.exe", 1800)];
+      engine.tick();
+      const status = engine.status();
+      // The use above the lowered hold gives the stated hold back at once.
+      expect(status.leaseUse?.[0]).toMatchObject({ usedMb: 2100, peakMb: 2100, heldMb: 1024, over: true });
+      // The alert reads the stated memory: 2100 - 1024 = 1076 MB. With the lowered hold, it would read 2100 - 375 = 1725 MB.
+      expect(status.alerts.find((alert) => alert.kind === "over")).toMatchObject({ id: "over", subject: "server", mb: 1076 });
     } finally {
       engine.close();
     }
