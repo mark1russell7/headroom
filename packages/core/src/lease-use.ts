@@ -8,6 +8,8 @@
  *   second limit keeps a small job off the list, for example a job that states 32 MB and uses 200 MB.
  * - The free memory for new leases counts the use of each lease, also above its amount (H187). Thus an over lease does not
  *   make the broker grant memory that is not there. The finding tells the holder that its amount is wrong.
+ * - The hold of a lease is the part of the memory that the grant check counts for it (h308). After 30 minutes of measures,
+ *   it follows the measured use, below the stated memory. The over finding reads the stated memory, not the hold.
  */
 
 import type { Lease } from "./broker.ts";
@@ -41,6 +43,11 @@ export interface LeaseUse {
   readonly over: boolean;
   /** The names of the containers that count for the lease (H62). A lease with no container has none. */
   readonly containers?: readonly string[];
+  /**
+   * The hold of the memory of the lease in the grant check, in MB (h308). It is the stated memory, or the lowered hold of
+   * a long lease. A daemon of an older version gives none.
+   */
+  readonly heldMb?: number;
 }
 
 /** This function tells if a peak is far above the stated memory. A stated memory of 0 is over at a peak of `overMinMb`. */
@@ -51,9 +58,17 @@ export function isOver(statedMb: number, peakMb: number | null, rules: OverRules
 
 /**
  * This function gives the use of a lease, or `null` for a lease that is not granted or has no memory amount. The peak is
- * at least the use at this time. `containers` are the names of the containers that count for the lease.
+ * at least the use at this time. `containers` are the names of the containers that count for the lease. `heldMb` is the
+ * hold of the lease in the grant check (h308), or `null` with no read.
  */
-export function leaseUse(lease: Lease, usedMb: number | null, peakMb: number | null, rules: OverRules, containers: readonly string[] = []): LeaseUse | null {
+export function leaseUse(
+  lease: Lease,
+  usedMb: number | null,
+  peakMb: number | null,
+  rules: OverRules,
+  containers: readonly string[] = [],
+  heldMb: number | null = null,
+): LeaseUse | null {
   const statedMb = lease.amounts[MEMORY];
   if (lease.state !== "granted" || statedMb === undefined) return null;
   const peak = peakMb === null && usedMb === null ? null : Math.max(peakMb ?? 0, usedMb ?? 0);
@@ -68,6 +83,7 @@ export function leaseUse(lease: Lease, usedMb: number | null, peakMb: number | n
     times,
     over: isOver(statedMb, peak, rules),
     ...(containers.length === 0 ? {} : { containers }),
+    ...(heldMb === null ? {} : { heldMb: Math.round(heldMb) }),
   };
 }
 

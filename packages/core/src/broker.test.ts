@@ -266,12 +266,12 @@ describe("Broker", () => {
       broker.tick(cap(4569));
       expect(broker.get(gate.id)?.state).toBe("waiting");
       advance(2 * MIN);
-      // After 30 minutes of measures, the server holds 32 x 1.25 = 40 MB: 4569 - 1000 - (40 - 32) = 3561 free.
+      // After 30 minutes of measures, the server holds its use plus the step (h308): 4569 - 1000 - 64 = 3505 free.
       broker.tick(cap(4569));
       expect(broker.get(gate.id)?.state).toBe("granted");
     });
 
-    it("holds the peak times 1.25, or the use now when it is more", () => {
+    it("holds the peak times 1.25, or the use plus the step when it is more, and the amount after a rise above the hold (h308)", () => {
       let use = 600;
       const { broker, advance } = setup({ use: () => use });
       broker.request({ holder: "graph", job: "serve", amounts: { memory: 2000 }, pid: 5 });
@@ -284,10 +284,11 @@ describe("Broker", () => {
       // The peak of 600 gives a hold of 750, and the job uses 200 of it.
       expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 550);
       use = 1500;
-      // The use now is more than the hold of the peak, and more than the amount: the lease holds what it uses.
-      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000);
+      // Before the next measure, the use now plus the step is more than the hold of the peak.
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 64);
       broker.tick(cap(8000));
-      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 375);
+      // h308: the use rose above the lowered hold of 750, so the lease holds its amount of 2000 again for 30 minutes.
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 500);
     });
 
     it("holds the peak of the last 24 hours, so a burst older than the window no longer holds room (h232)", () => {
@@ -303,14 +304,14 @@ describe("Broker", () => {
         advance(10 * MIN);
         broker.tick(cap(8000));
       }
-      // At 23 hours the burst is in the window: 1700 x 1.25 = 2125 held, 240 used.
-      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - (2125 - 240));
+      // At 23 hours the burst is in the window: 1700 x 1.25 = 2125, but the hold is never above the amount of 1024 (h308).
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - (1024 - 240));
       for (let minute = 0; minute < 2 * 60; minute += 10) {
         advance(10 * MIN);
         broker.tick(cap(8000));
       }
-      // At 25 hours the burst is out of the window: 240 x 1.25 = 300 held. The peak since the grant stays for the status.
-      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 60);
+      // At 25 hours the burst is out of the window: 240 + 64 = 304 held (h308). The peak since the grant stays for the status.
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 64);
       expect(broker.peakOf(serve.id, "memory")).toBe(1700);
     });
 
@@ -342,17 +343,17 @@ describe("Broker", () => {
       use = 100;
       advance(2 * MIN);
       broker.tick(cap(8000));
-      // The burst of 900 gives a hold of 1125, and the job uses 100 of it.
-      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 1025);
+      // The burst of 900 gives 1125, above the amount: the hold is the amount of 1000 (h308), and the job uses 100 of it.
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 900);
       advance(57 * MIN);
       const request = { holder: "lag", job: "test", amounts: { memory: 7000 }, pid: 9 };
       // A slot is 60 / 24 = 2.5 minutes, so the burst leaves the window between 60 and 62.5 minutes after it. This is minute 59.
       expect(broker.fits(request, cap(8000)).fits).toBe(false);
-      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 1025);
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 900);
       advance(5 * MIN);
       broker.tick(cap(8000));
-      // Out of the window: the hold is 100 x 1.25 = 125. The dry tick before it did not drop or add a slot of this broker.
-      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 25);
+      // Out of the window: the hold is 100 + 64 = 164 (h308). The dry tick before it did not drop or add a slot of this broker.
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 64);
       expect(broker.fits({ ...request, amounts: { memory: 6900 } }, cap(8000)).fits).toBe(true);
     });
 
@@ -364,8 +365,8 @@ describe("Broker", () => {
       broker.tick(cap(8000));
       advance(31 * MIN);
       broker.tick(cap(8000));
-      // The stack keeps its 1000. The server holds 40 and uses 32 of it.
-      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 1000 - 8);
+      // The stack keeps its 1000. The server holds 96 and uses 32 of it (h308).
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 1000 - 64);
       const restarted = setup({ use: () => 32 });
       restarted.broker.restore([{ ...(broker.get(server.id) as Lease) }]);
       restarted.broker.tick(cap(8000));
@@ -374,7 +375,7 @@ describe("Broker", () => {
       expect(restarted.broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 968);
       restarted.advance(21 * MIN);
       restarted.broker.tick(cap(8000));
-      expect(restarted.broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 8);
+      expect(restarted.broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 64);
     });
 
     it("keeps the hold of a long lease over a restart with its kept records (h289)", () => {
@@ -384,14 +385,14 @@ describe("Broker", () => {
       broker.tick(cap(8000));
       advance(31 * MIN);
       broker.tick(cap(8000));
-      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 8);
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 64);
       const restarted = setup({ use: () => 32 });
       restarted.advance(31 * MIN);
       restarted.broker.restore([{ ...(broker.get(server.id) as Lease) }]);
       restarted.broker.restorePeaks(broker.takePeaks().saved);
       // The first tick after the start holds the measured use at once, not the amount for 30 minutes more.
       restarted.broker.tick(cap(8000));
-      expect(restarted.broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 8);
+      expect(restarted.broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 64);
     });
 
     it("lets a long job go first in the room that the first request waits for from other processes, and no more", () => {
@@ -763,7 +764,8 @@ describe("the loan of the unused hold of a long lease (H219)", () => {
 
   /**
    * The fixture of 2026-11-21 19:00Z. The lease of the long service ran for more than 30 minutes, with a measured peak of 1700
-   * MB. It uses 625 MB now, so it holds 1700 x 1.25 = 2125 MB, and 1500 MB of its hold stays unused. The reserve is 2048 MB.
+   * MB. It uses 625 MB now. It holds 1700 x 1.25 = 2125 MB, capped at its stated 2048 MB (h308), and 1423 MB of its hold
+   * stays unused. The reserve is 2048 MB.
    */
   function service(options: { longRunMs?: number; young?: boolean } = {}) {
     const use = new Map<string, number>([["long service", 1700]]);
@@ -785,25 +787,25 @@ describe("the loan of the unused hold of a long lease (H219)", () => {
   it("grants a 400 MB install with --loan 10s at its first tick, with 3000 and with 3600 MB available, and the same install with no loan waits", () => {
     for (const [availableMb, borrowed] of [
       [3000, 400],
-      [3600, 348],
+      [3600, 271],
     ] as const) {
       const { broker, advance } = service();
-      // The free room: the available memory, less the reserve of 2048, less the unused 1500 of the hold of the long service.
-      expect(broker.free(at(availableMb))["memory"]).toBe(availableMb - 2048 - 1500);
+      // The free room: the available memory, less the reserve of 2048, less the unused 1423 of the hold of the long service.
+      expect(broker.free(at(availableMb))["memory"]).toBe(availableMb - 2048 - 1423);
       const plain = broker.request(install);
       const loan = broker.request({ ...install, job: "pnpm install --loan", loanMs: 10_000 });
       advance(2000);
       broker.tick(at(availableMb));
-      expect(broker.get(plain.id)).toMatchObject({ state: "waiting", reason: `waits for memory: needs 400, ${Math.max(0, availableMb - 3548)} free` });
+      expect(broker.get(plain.id)).toMatchObject({ state: "waiting", reason: `waits for memory: needs 400, ${Math.max(0, availableMb - 3471)} free` });
       expect(broker.get(loan.id)).toMatchObject({ state: "granted", grantedAt: T + 2000, reason: null, loanMs: 10_000 });
-      // The loan is the part above the free room: all 400 MB with 3000 available, and 400 - 52 with 3600 available.
+      // The loan is the part above the free room: all 400 MB with 3000 available, and 400 - 129 with 3600 available.
       expect(broker.get(loan.id)?.loan).toEqual({ amounts: { memory: borrowed }, until: T + 12_000 });
     }
   });
 
   it("lends the same room only once: two loans of 400 MB fit, and a third waits", () => {
     const { broker, advance } = service();
-    // 3000 - 2048 - 1500 = -548 free, and 1500 to lend: 952 for the loans.
+    // 3000 - 2048 - 1423 = -471 free, and 1423 to lend: 952 for the loans.
     const first = broker.request({ ...install, loanMs: 10_000 });
     broker.tick(at(3000));
     advance(2000);
@@ -831,7 +833,7 @@ describe("the loan of the unused hold of a long lease (H219)", () => {
     const slow = service();
     const tooLong = slow.broker.request({ ...install, loanMs: 600_000 });
     slow.broker.tick(at(3600));
-    expect(slow.broker.get(tooLong.id)).toMatchObject({ state: "waiting", reason: "waits for memory: needs 400, 52 free" });
+    expect(slow.broker.get(tooLong.id)).toMatchObject({ state: "waiting", reason: "waits for memory: needs 400, 129 free" });
 
     // A long run of 5 seconds, so a lease on a loan gets its measured hold during its loan of 60 seconds.
     const { broker, advance, use } = service({ longRunMs: 5000 });
@@ -852,7 +854,7 @@ describe("the loan of the unused hold of a long lease (H219)", () => {
 
   it("never lends the reserve: with 2300 MB available and a reserve of 2048, a loan of 400 MB waits", () => {
     const { broker } = service();
-    // -1248 free and 1500 to lend: 252 for a loan.
+    // -1171 free and 1423 to lend: 252 for a loan.
     const loan = broker.request({ ...install, loanMs: 10_000 });
     broker.tick(at(2300));
     expect(broker.get(loan.id)).toMatchObject({ state: "waiting", reason: "waits for memory: needs 400, 0 free" });

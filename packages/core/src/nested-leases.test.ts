@@ -123,8 +123,9 @@ describe("Engine free memory with a nested lease (h243)", () => {
       expect(use.get("headless-driver")).toMatchObject({ usedMb: 100, over: false });
       expect(use.get("spike-worker-1")).toMatchObject({ usedMb: 2000, over: false });
       expect(engine.status().alerts.find((alert) => alert.kind === "over")).toBeUndefined();
-      // After 30 minutes of measures each lease holds its peak times 1.25 (H187). The driver holds 125 MB, 25 above its
-      // use, and the run 2500 MB, 500 above its use. Before h243 the driver held 2625 MB, 525 above its use of 2100 MB.
+      // After 30 minutes of measures each lease holds its peak times 1.25 or its use plus 64 MB, never above its amount
+      // (h308). The driver holds its 150 MB, 50 above its use, and the run 2500 MB, 500 above its use. Before h243 the
+      // driver held 2625 MB, 525 above its use of 2100 MB.
       for (let minute = 0; minute < 31; minute++) {
         now += MINUTE;
         engine.renew(outer.id);
@@ -132,7 +133,7 @@ describe("Engine free memory with a nested lease (h243)", () => {
         engine.tick();
       }
       const status = engine.status();
-      expect(status.free["memory"]).toBe(12_000 - status.reserveMb - 25 - 500);
+      expect(status.free["memory"]).toBe(12_000 - status.reserveMb - 50 - 500);
     } finally {
       engine.close();
     }

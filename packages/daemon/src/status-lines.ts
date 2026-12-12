@@ -31,7 +31,8 @@ export function leaseRow(lease: Lease, amounts: string, gpu: string | null, use:
 
 /**
  * This function gives the memory use of a granted lease for its row (H62), for example "uses 1.2 GB, peak 3.0 GB, over:
- * 6.1 times its amount". It gives `null` with no use, for example from a daemon of an older version.
+ * 6.1 times its amount". A long lease with a hold below its stated memory also gives its hold (h308), for example "holds
+ * 764 MB of 2.3 GB". It gives `null` with no use, for example from a daemon of an older version.
  */
 export function leaseUseText(use: LeaseUse | undefined): string | null {
   if (use === undefined || (use.usedMb === null && use.peakMb === null)) return null;
@@ -39,6 +40,7 @@ export function leaseUseText(use: LeaseUse | undefined): string | null {
   const counted = count === 0 ? "" : ` with ${count} ${count === 1 ? "container" : "containers"}`;
   const parts = [use.usedMb === null ? "no measure now" : `uses ${diskSize(use.usedMb)}${counted}`];
   if (use.peakMb !== null) parts.push(`peak ${diskSize(use.peakMb)}`);
+  if (use.heldMb !== undefined && use.heldMb < use.statedMb) parts.push(`holds ${diskSize(use.heldMb)} of ${diskSize(use.statedMb)}`);
   const text = parts.join(", ");
   return use.over ? `${text}, over: ${use.times ?? "many"} times its amount` : text;
 }

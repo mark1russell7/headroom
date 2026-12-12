@@ -865,13 +865,17 @@ const MEMORY_RESOURCE: Resource = {
 /**
  * This function gives the use of each granted lease with a memory amount (H62). The use is the memory of its job tree and
  * its containers at this read. The peak is the largest use since the grant. A job tree with a container client and no
- * container has no measure (H187), so its use is `null`.
+ * container has no measure (H187), so its use is `null`. `holds` gives the hold of each lease in the grant check (h308).
  */
-export function leaseUses(readings: Pick<Readings, "leases" | "processes" | "leasePeaks" | "leaseContainers">, rules: OverRules): LeaseUse[] {
+export function leaseUses(
+  readings: Pick<Readings, "leases" | "processes" | "leasePeaks" | "leaseContainers">,
+  rules: OverRules,
+  holds: ReadonlyMap<string, number> = new Map(),
+): LeaseUse[] {
   return (readings.leases ?? []).flatMap((lease) => {
     const used = leaseMemoryMb(lease, readings.processes, readings.leaseContainers, readings.leases);
     const containers = readings.leaseContainers?.byLease.get(lease.id)?.names ?? [];
-    const use = leaseUse(lease, used, readings.leasePeaks?.get(lease.id) ?? null, rules, containers);
+    const use = leaseUse(lease, used, readings.leasePeaks?.get(lease.id) ?? null, rules, containers, holds.get(lease.id) ?? null);
     return use === null ? [] : [use];
   });
 }

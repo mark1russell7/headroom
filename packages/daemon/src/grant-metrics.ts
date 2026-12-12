@@ -5,7 +5,7 @@
  * The metrics come from the global meter provider, so call `grantMetrics` after the start of the telemetry.
  */
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";
-import { policyText, type PoolView } from "@headroom/core";
+import { policyText, type HoldView, type PoolView } from "@headroom/core";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The pooled margin of the granted leases, in MB. */
@@ -18,6 +18,14 @@ export const GRANT_DIPS_METRIC = "headroom.grant.dips";
 export const GRANT_MEMBERS_METRIC = "headroom.grant.members";
 /** The attribute of the policy. */
 export const GRANT_POLICY_ATTRIBUTE = "headroom.grant.policy";
+/** The sum of the stated memory of the granted leases, in MB (h308). */
+export const GRANT_STATED_METRIC = "headroom.grant.stated";
+/** The sum of the holds of the same leases in the grant check, in MB (h308). A long lease holds less than it states. */
+export const GRANT_HELD_METRIC = "headroom.grant.held";
+/** The count of the granted leases with a hold below their stated memory (h308). */
+export const GRANT_LOWERED_METRIC = "headroom.grant.lowered";
+/** The margin of the long holds on their recent peaks, from the growths of the past long leases (h308). */
+export const GRANT_HOLD_MARGIN_METRIC = "headroom.grant.hold_margin";
 
 /** The metrics of the grant policy: the stop of the observations. */
 export interface GrantMetrics {
@@ -43,6 +51,33 @@ export function grantMetrics(read: () => PoolView, meter: Meter = metrics.getMet
     result.observe(holds, view.holdsMb, attributes);
     result.observe(dips, view.dipsMb, attributes);
     result.observe(members, view.members, attributes);
+  };
+  meter.addBatchObservableCallback(observe, observables);
+  return { stop: () => meter.removeBatchObservableCallback(observe, observables) };
+}
+
+/**
+ * This function starts the metrics of the long holds (h308). They are the stated memory of the granted leases, their
+ * holds in the grant check, the count of the lowered holds and the margin. `read` gives the hold view of the engine. A read that
+ * throws gives no observation.
+ */
+export function holdMetrics(read: () => HoldView, meter: Meter = metrics.getMeter(SERVICE_NAME)): GrantMetrics {
+  const stated = meter.createObservableGauge(GRANT_STATED_METRIC, { description: "The stated memory of the granted leases", unit: "MB" });
+  const held = meter.createObservableGauge(GRANT_HELD_METRIC, { description: "The holds of the granted leases in the grant check", unit: "MB" });
+  const lowered = meter.createObservableGauge(GRANT_LOWERED_METRIC, { description: "The granted leases with a hold below their stated memory", unit: "{lease}" });
+  const margin = meter.createObservableGauge(GRANT_HOLD_MARGIN_METRIC, { description: "The margin of the long holds on their recent peaks", unit: "1" });
+  const observables = [stated, held, lowered, margin];
+  const observe = (result: BatchObservableResult): void => {
+    let view: HoldView;
+    try {
+      view = read();
+    } catch {
+      return;
+    }
+    result.observe(stated, view.statedMb);
+    result.observe(held, view.heldMb);
+    result.observe(lowered, view.lowered);
+    result.observe(margin, view.margin);
   };
   meter.addBatchObservableCallback(observe, observables);
   return { stop: () => meter.removeBatchObservableCallback(observe, observables) };

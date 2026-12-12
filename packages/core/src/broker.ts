@@ -14,6 +14,7 @@ import type { JobUsage, ResourceId, Room } from "./resources.ts";
 import type { SpawnClass } from "./spawn.ts";
 import type { JobKey } from "./predict.ts";
 import { addGrowth, EMPTY_POOL, growthOf, HOLDS_POLICY, POOLED_LEVEL, poolMargin, type GrantPolicy, type Growth, type PoolSums, type RatioTable } from "./pool.ts";
+import { growthRatio, HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, type LongHoldRule } from "./long-hold.ts";
 import { MEMORY, type Amounts } from "./types.ts";
 
 /** The state of a lease. Only `waiting` and `granted` are active. */
@@ -250,10 +251,23 @@ export interface BrokerOptions {
   readonly used?: ((lease: Lease, id: ResourceId) => number | null) | undefined;
   /**
    * After the broker measured a granted lease for this time, the lease holds its measured use of each measured id, not
-   * its amount (H187). The measured use is the peak times `LONG_HOLD_MARGIN`, or the use at this time when that is more.
-   * The default is 30 minutes.
+   * its amount (H187). The rule `longHold` gives that hold (h308). The default is 30 minutes.
    */
   readonly longRunMs?: number | undefined;
+  /**
+   * This function gives the margin of the long holds of an id on their recent peaks (h308). The engine takes it from the
+   * growths of the past long leases. The default is `LONG_HOLD_MARGIN`.
+   */
+  readonly holdMargin?: ((id: ResourceId) => number) | undefined;
+  /** The step of the hold of a long lease above the use of its memory at this time, in MB (h308). The default is `HOLD_STEP_MB`. */
+  readonly holdStepMb?: number | undefined;
+  /**
+   * This function gives the floor of the memory of the command of a lease in MB (H215), or `null`. The hold of a long lease
+   * is not below it at any time. The default gives `null`.
+   */
+  readonly floorOf?: ((lease: Lease) => number | null) | undefined;
+  /** The rule of the hold of a long lease (h308). The default is `longHold`. A replay gives `uncappedHold` for the rule of H187. */
+  readonly holdRule?: LongHoldRule | undefined;
   /**
    * The peak of the hold of a long lease is the peak of this recent window, not the peak since the grant (h232). Thus an
    * old burst stops to hold room, and a job that peaks each day keeps its hold. The default is 24 hours.
@@ -375,8 +389,7 @@ export interface Fits {
 
 const ACTIVE: ReadonlySet<LeaseState> = new Set(["waiting", "granted"]);
 
-/** The margin on the peak of a lease that holds its measured use after a long run (H187). */
-export const LONG_HOLD_MARGIN = 1.25;
+export { LONG_HOLD_MARGIN } from "./long-hold.ts";
 
 /** The default window of the peak of the hold of a long lease: 24 hours (h232). */
 export const PEAK_WINDOW_DEFAULT_MS = 86_400_000;
@@ -388,10 +401,36 @@ export const PEAK_WINDOW_SLOTS = 24;
 export interface PeakRecord {
   /** The peak since the grant (H62). */
   readonly peak: number;
-  /** The time of the first measure. */
+  /** The time of the first measure, or of the last rise of the use above the lowered hold (h308). */
   readonly since: number;
   /** The peak of each slot of the recent window that has a measure, the oldest first. */
   readonly slots: readonly { readonly start: number; readonly peak: number }[];
+  /**
+   * The largest growth of a measure after the long mark (h308): the use over the peak of the recent window before it. A
+   * lease with no measure after its long mark has none. The store keeps it.
+   */
+  readonly growth?: number | undefined;
+  /** The hold at the last measure (h308). A use above it gives the lease its stated amount again. The store does not keep it. */
+  readonly held?: number | undefined;
+}
+
+/** The largest growth of one id of a lease after its long mark, at the end of its grant (h308). The margin of the long holds comes from them. */
+export interface HoldGrowth {
+  readonly leaseId: string;
+  readonly id: ResourceId;
+  readonly growth: number;
+}
+
+/** The sums of the holds of the granted leases with a memory amount at one time (h308). The metrics read them. */
+export interface HoldView {
+  /** The sum of the stated memory of the leases, in MB. */
+  readonly statedMb: number;
+  /** The sum of the holds of the same leases in the grant check, in MB. */
+  readonly heldMb: number;
+  /** The count of the leases with a hold below their stated memory. */
+  readonly lowered: number;
+  /** The margin of the long holds on their recent peaks. */
+  readonly margin: number;
 }
 
 /**
@@ -403,10 +442,14 @@ export interface LeasePeak extends PeakRecord {
   readonly id: ResourceId;
 }
 
-/** The changes of the kept records since the last read (h289): the new and the changed records, and the leases that lost their records. */
+/**
+ * The changes of the kept records since the last read (h289): the new and the changed records, and the leases that lost
+ * their records. A lease that lost its record after its long mark gives its growth (h308).
+ */
 export interface PeakChanges {
   readonly saved: readonly LeasePeak[];
   readonly dropped: readonly string[];
+  readonly growths?: readonly HoldGrowth[] | undefined;
 }
 
 /** The reason of a waiting lease from the store that no client called for in its heartbeat limit after a restart of the daemon. */
@@ -480,6 +523,10 @@ export class Broker {
   readonly #isAlive: (pid: number) => boolean;
   readonly #used: (lease: Lease, id: ResourceId) => number | null;
   readonly #longRunMs: number;
+  readonly #holdMargin: (id: ResourceId) => number;
+  readonly #holdStepMb: number;
+  readonly #floorOf: (lease: Lease) => number | null;
+  readonly #holdRule: LongHoldRule;
   readonly #peakSlotMs: number;
   readonly #peakWindowMs: number;
   readonly #reserveMb: number;
@@ -509,6 +556,8 @@ export class Broker {
   /** The records that changed since the last `takePeaks()`, by lease and id, and the leases that lost their records (h289). */
   readonly #savedPeaks = new Map<string, LeasePeak>();
   readonly #droppedPeaks = new Set<string>();
+  /** The growths of the leases that lost their records since the last `takePeaks()` (h308). */
+  readonly #endedGrowths: HoldGrowth[] = [];
   /** The options of this broker. A dry tick makes a copy of the broker with them (H220). */
   readonly #options: BrokerOptions;
 
@@ -520,6 +569,10 @@ export class Broker {
     const usedMb = options.usedMb ?? (() => 0);
     this.#used = options.used ?? ((lease, id) => (id === MEMORY ? usedMb(lease) : null));
     this.#longRunMs = options.longRunMs ?? 1_800_000;
+    this.#holdMargin = options.holdMargin ?? (() => LONG_HOLD_MARGIN);
+    this.#holdStepMb = options.holdStepMb ?? HOLD_STEP_MB;
+    this.#floorOf = options.floorOf ?? (() => null);
+    this.#holdRule = options.holdRule ?? longHold;
     this.#peakWindowMs = options.peakWindowMs ?? PEAK_WINDOW_DEFAULT_MS;
     this.#peakSlotMs = this.#peakWindowMs / PEAK_WINDOW_SLOTS;
     this.#reserveMb = options.reserveMb ?? 1024;
@@ -576,7 +629,9 @@ export class Broker {
       if (!(Number.isFinite(record.peak) && record.peak >= 0 && Number.isFinite(record.since))) continue;
       const slots = record.slots.filter((slot) => Number.isFinite(slot.start) && Number.isFinite(slot.peak) && slot.peak >= 0);
       const peaks = this.#peaks.get(record.leaseId) ?? new Map<ResourceId, PeakRecord>();
-      peaks.set(record.id, { peak: record.peak, since: record.since, slots });
+      // h308: the growth after the long mark. The hold of the last measure is not kept, so the first measure sets it again.
+      const growth = record.growth !== undefined && Number.isFinite(record.growth) && record.growth > 0 ? record.growth : undefined;
+      peaks.set(record.id, { peak: record.peak, since: record.since, slots, ...(growth === undefined ? {} : { growth }) });
       this.#peaks.set(record.leaseId, peaks);
     }
   }
@@ -587,7 +642,8 @@ export class Broker {
    * changes of a lease has a bound.
    */
   takePeaks(): PeakChanges {
-    const changes = { saved: [...this.#savedPeaks.values()], dropped: [...this.#droppedPeaks] };
+    const growths = this.#endedGrowths.splice(0);
+    const changes = { saved: [...this.#savedPeaks.values()], dropped: [...this.#droppedPeaks], ...(growths.length === 0 ? {} : { growths }) };
     this.#savedPeaks.clear();
     this.#droppedPeaks.clear();
     return changes;
@@ -789,6 +845,34 @@ export class Broker {
    */
   peakOf(leaseId: string, id: ResourceId): number | null {
     return this.#peaks.get(leaseId)?.get(id)?.peak ?? null;
+  }
+
+  /**
+   * This function gives the hold of an id of a granted lease in the grant check (h308). A lease that is not granted gives
+   * `null`, and so does a lease with no amount of the id. It is the amount, or the lowered hold of a long lease. A lease
+   * with a use above its hold uses more than it holds.
+   */
+  holdOf(leaseId: string, id: ResourceId): number | null {
+    const lease = this.#leases.get(leaseId);
+    if (lease?.state !== "granted" || heldAmounts(lease)[id] === undefined) return null;
+    return this.#holdOf(lease, id, this.#now());
+  }
+
+  /** This function gives the sums of the holds of the granted leases with a memory amount (h308). The metrics read them. */
+  holds(): HoldView {
+    const now = this.#now();
+    let statedMb = 0;
+    let heldMb = 0;
+    let lowered = 0;
+    for (const lease of this.#leases.values()) {
+      const stated = lease.state === "granted" ? lease.amounts[MEMORY] : undefined;
+      if (stated === undefined) continue;
+      const held = this.#holdOf(lease, MEMORY, now);
+      statedMb += stated;
+      heldMb += held;
+      if (held < (heldAmounts(lease)[MEMORY] ?? 0)) lowered += 1;
+    }
+    return { statedMb, heldMb, lowered, margin: this.#holdMargin(MEMORY) };
   }
 
   #free(capacity: Capacity, more: Iterable<ResourceId>, now = this.#now()): Record<string, number> {
@@ -1147,8 +1231,10 @@ export class Broker {
    * the daemon keeps each record (h289): `takePeaks()` gives each change to the store.
    */
   #measure(capacity: Capacity, now: number): void {
-    for (const id of this.#peaks.keys()) {
+    for (const [id, records] of this.#peaks) {
       if (this.#leases.get(id)?.state === "granted") continue;
+      // h308: the growth of each id after the long mark is a sample of the margin of the long holds.
+      for (const [resource, record] of records) if (record.growth !== undefined) this.#endedGrowths.push({ leaseId: id, id: resource, growth: record.growth });
       this.#peaks.delete(id);
       this.#droppedPeaks.add(id);
       for (const [key, record] of this.#savedPeaks) if (record.leaseId === id) this.#savedPeaks.delete(key);
@@ -1161,12 +1247,25 @@ export class Broker {
         if (used === null) continue;
         const peaks = this.#peaks.get(lease.id) ?? new Map<ResourceId, PeakRecord>();
         const last = peaks.get(id);
+        const long = last !== undefined && now - last.since >= this.#longRunMs;
+        // h308: a use above the lowered hold of the last measure gives the lease its stated amount again, for a full `longRunMs`.
+        const amount = heldAmounts(lease)[id] ?? 0;
+        const broke = long && last.held !== undefined && last.held < amount && used > last.held;
+        // h308: the growth of this measure over the peak of the recent window before it.
+        const ratio = long ? growthRatio(used, this.#recentPeak(last.slots, now)) : null;
+        const growth = ratio === null ? last?.growth : Math.max(last?.growth ?? 0, ratio);
         // h232: a new object each time, so the copy of a dry tick keeps its own records.
-        const next = { peak: Math.max(last?.peak ?? 0, used), since: last?.since ?? now, slots: this.#slotsAt(last?.slots ?? [], used, now) };
+        const measured: PeakRecord = {
+          peak: Math.max(last?.peak ?? 0, used),
+          since: last === undefined || broke ? now : last.since,
+          slots: this.#slotsAt(last?.slots ?? [], used, now),
+          ...(growth === undefined ? {} : { growth }),
+        };
+        const next: PeakRecord = { ...measured, held: this.#holdWith(lease, id, measured, used, now) };
         peaks.set(id, next);
         this.#peaks.set(lease.id, peaks);
         // h289: the store removes the dropped leases first, so a lease that gets a new grant keeps only its new records.
-        if (last === undefined || peakChanged(last, next)) this.#savedPeaks.set(`${lease.id} ${id}`, { leaseId: lease.id, id, ...next });
+        if (last === undefined || peakChanged(last, next)) this.#savedPeaks.set(`${lease.id} ${id}`, { leaseId: lease.id, id, ...measured });
       }
     }
   }
@@ -1183,6 +1282,11 @@ export class Broker {
     return [...kept, { start, peak: used }];
   }
 
+  /** This function gives the peak of the slots in the recent window at a time (h232), or 0 with no slot. */
+  #recentPeak(slots: PeakRecord["slots"], now: number): number {
+    return Math.max(0, ...this.#recentSlots(slots, now).map((slot) => slot.peak));
+  }
+
   /** This function gives the slots that are in the recent window at a time (h232). */
   #recentSlots(slots: PeakRecord["slots"], now: number): PeakRecord["slots"] {
     return slots.filter((slot) => slot.start + this.#peakSlotMs > now - this.#peakWindowMs);
@@ -1190,20 +1294,33 @@ export class Broker {
 
   /**
    * This function gives the part of a measured id that a granted lease holds (H187). Before a full `longRunMs` of
-   * measures, it is the amount. After it, it is the peak of the recent window times `LONG_HOLD_MARGIN`, or the use at
-   * this time when that is more. Thus a server that asked for 1024 MB and uses 32 MB holds 40 MB after 30 minutes. A
-   * job that uses more than its amount holds what it uses. A burst older than the window holds no room (h232).
+   * measures, it is the amount. After it, the rule `longHold` gives it (h308): the peak of the recent window times the
+   * margin, or the use plus the step. It is not above the amount, and not below the floor or the claim. Thus a server that
+   * asked for 1024 MB and uses 32 MB holds 96 MB after 30 minutes. A burst older than the window holds no room (h232).
    */
   #holdOf(lease: Lease, id: ResourceId, now: number): number {
-    const amount = heldAmounts(lease)[id] ?? 0;
     const record = this.#peaks.get(lease.id)?.get(id);
-    if (record === undefined || !this.#measuredLong(lease, id, now)) return amount;
     const used = this.#used(lease, id);
-    if (used === null) return amount;
-    const recent = Math.max(0, ...this.#recentSlots(record.slots, now).map((slot) => slot.peak));
-    // h305: a lease holds its claim for its full run, so an inner job in the claim never waits.
-    const claim = id === MEMORY ? (lease.claim ?? 0) : 0;
-    return Math.max(recent * LONG_HOLD_MARGIN, used, claim);
+    if (record === undefined || used === null) return heldAmounts(lease)[id] ?? 0;
+    return this.#holdWith(lease, id, record, used, now);
+  }
+
+  /** This function gives the hold of a measured id of a granted lease from its record and its use (h308). */
+  #holdWith(lease: Lease, id: ResourceId, record: PeakRecord, used: number, now: number): number {
+    const amount = heldAmounts(lease)[id] ?? 0;
+    if (now - record.since < this.#longRunMs) return amount;
+    const memory = id === MEMORY;
+    return this.#holdRule({
+      amount,
+      recentPeak: this.#recentPeak(record.slots, now),
+      used,
+      margin: this.#holdMargin(id),
+      // The step and the floor are amounts of memory.
+      step: memory ? this.#holdStepMb : 0,
+      floor: memory ? this.#floorOf(lease) : null,
+      // h305: a lease holds its claim for its full run, so an inner job in the claim never waits.
+      claim: memory ? (lease.claim ?? 0) : 0,
+    });
   }
 
   /** This function tells if the broker measured an id of a granted lease for a full `longRunMs` (H187). */
@@ -1403,6 +1520,8 @@ export class Broker {
  */
 function peakChanged(last: PeakRecord, next: PeakRecord): boolean {
   if (next.peak !== last.peak || next.slots.length !== last.slots.length) return true;
+  // h308: a new long run after a rise above the lowered hold, and a new largest growth, are changes too.
+  if (next.since !== last.since || next.growth !== last.growth) return true;
   const a = last.slots.at(-1);
   const b = next.slots.at(-1);
   return a?.start !== b?.start || a?.peak !== b?.peak;

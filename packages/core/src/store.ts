@@ -22,6 +22,7 @@ import { AWAY_AFTER_DEFAULT_MS, BUSY_WAIT_DEFAULT_MS, PRESENT_RESERVE_DEFAULT } 
 import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.ts";
 import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "./reap.ts";
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
+import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
 import type { PoolLease, PoolMemorySample } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
@@ -192,7 +193,22 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     addMissingColumns(db, "leases", { claim: "REAL" });
   },
+  // h308: the largest growth of each long lease after its long mark, and the growths of the leases that ended. The margin
+  // of the long holds comes from them.
+  (db) => {
+    addMissingColumns(db, "lease_peaks", { growth: "REAL" });
+    db.exec(HOLD_GROWTHS_SCHEMA);
+  },
 ];
+
+/** The table of the growths of the long leases at their ends (h308). Each row is the largest growth of one id of one lease. */
+const HOLD_GROWTHS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS hold_growths (
+  lease_id TEXT NOT NULL, resource TEXT NOT NULL, growth REAL NOT NULL, ended_at INTEGER NOT NULL,
+  PRIMARY KEY (lease_id, resource)
+);
+CREATE INDEX IF NOT EXISTS hold_growths_ended ON hold_growths (resource, ended_at);
+`;
 
 /** The table of the measured peaks of the granted leases (h289). A row goes when its lease loses its grant. */
 const LEASE_PEAKS_SCHEMA = `
@@ -797,27 +813,40 @@ export class Store {
    * This function writes the changes of the measured peaks of the granted leases (h289). It removes the rows of the
    * dropped leases first, then writes the new and the grown records.
    */
-  saveLeasePeaks(changes: PeakChanges): void {
-    if (changes.saved.length === 0 && changes.dropped.length === 0) return;
+  saveLeasePeaks(changes: PeakChanges, now: number = Date.now()): void {
+    const growths = changes.growths ?? [];
+    if (changes.saved.length === 0 && changes.dropped.length === 0 && growths.length === 0) return;
     transaction(this.#db, () => {
       const drop = this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id = ?");
       for (const id of changes.dropped) drop.run(id);
       const save = this.#db.prepare(
-        `INSERT INTO lease_peaks (lease_id, resource, peak, since, slots) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (lease_id, resource) DO UPDATE SET peak = excluded.peak, since = excluded.since, slots = excluded.slots`,
+        `INSERT INTO lease_peaks (lease_id, resource, peak, since, slots, growth) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (lease_id, resource) DO UPDATE SET peak = excluded.peak, since = excluded.since, slots = excluded.slots, growth = excluded.growth`,
       );
-      for (const record of changes.saved) save.run(record.leaseId, record.id, record.peak, record.since, JSON.stringify(record.slots));
+      for (const record of changes.saved) save.run(record.leaseId, record.id, record.peak, record.since, JSON.stringify(record.slots), record.growth ?? null);
+      // h308: the growth of each long lease at its end. The margin of the long holds reads the last of them.
+      const grew = this.#db.prepare("INSERT OR REPLACE INTO hold_growths (lease_id, resource, growth, ended_at) VALUES (?, ?, ?, ?)");
+      for (const growth of growths) grew.run(growth.leaseId, growth.id, growth.growth, now);
     });
+  }
+
+  /** This function reads the growths of the long leases of an id at their ends, the newest first (h308). */
+  holdGrowths(id: string, limit: number = HOLD_GROWTHS_KEPT): number[] {
+    return this.#db
+      .prepare("SELECT growth FROM hold_growths WHERE resource = ? ORDER BY ended_at DESC LIMIT ?")
+      .all(id, limit)
+      .map((row) => Number(row["growth"]));
   }
 
   /** This function reads the measured peaks of the granted leases (h289). */
   leasePeaks(): LeasePeak[] {
     return this.#db
-      .prepare("SELECT p.lease_id, p.resource, p.peak, p.since, p.slots FROM lease_peaks p JOIN leases l ON l.id = p.lease_id WHERE l.state = 'granted' ORDER BY p.lease_id, p.resource")
+      .prepare("SELECT p.lease_id, p.resource, p.peak, p.since, p.slots, p.growth FROM lease_peaks p JOIN leases l ON l.id = p.lease_id WHERE l.state = 'granted' ORDER BY p.lease_id, p.resource")
       .all()
       .map((row) => ({
         leaseId: String(row["lease_id"]), id: String(row["resource"]), peak: Number(row["peak"]), since: Number(row["since"]),
         slots: slotsOf(row["slots"]),
+        ...(row["growth"] === null || row["growth"] === undefined ? {} : { growth: Number(row["growth"]) }),
       }));
   }
 

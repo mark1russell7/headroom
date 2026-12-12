@@ -25,7 +25,7 @@ import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDi
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
-import { grantMetrics } from "./grant-metrics.ts";
+import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
@@ -298,6 +298,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const capMetrics = startCapMetrics(() => engine.startCapStatus());
   // h296: the pooled margin beside the room of the holds, also as a shadow under the rule of the holds.
   const poolMetrics = grantMetrics(() => engine.grantPool());
+  // h308: the stated memory and the holds of the granted leases, beside the metrics of the grant policy.
+  const longHoldMetrics = holdMetrics(() => engine.holdView());
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   const leaseInnerMetrics = innerMetrics(() => engine.innerWaits());
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
@@ -393,6 +395,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     offCapHold();
     capMetrics.stop();
     poolMetrics.stop();
+    longHoldMetrics.stop();
     offInnerChange();
     leaseInnerMetrics.stop();
     unwatch?.();
