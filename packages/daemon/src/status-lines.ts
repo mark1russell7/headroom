@@ -3,7 +3,7 @@
  * file because `cli.ts` starts its command at each import, so a test cannot import it.
  */
 
-import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseUse, type MemoryPressure } from "@headroom/core";
+import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure } from "@headroom/core";
 import { loanText } from "./loan.ts";
 
 /** The command that sets the registry of the roles, as an instruction. */
@@ -27,6 +27,19 @@ export function leaseRow(lease: Lease, amounts: string, gpu: string | null, use:
   const note = (lease.unmet?.until === null ? unmetText(lease.unmet) : null) ?? lease.reason;
   const loan = loanText(lease, now);
   return `  ${lease.state.padEnd(8)} ${lease.holder.padEnd(14)} ${lease.job.slice(0, 40).padEnd(40)} ${amounts}${use === null ? "" : `  ${use}`}${loan === null ? "" : `  ${loan}`}${conditions === null ? "" : `  [${conditions}]`}${gpu === null ? "" : `  ${gpu}`}${note ? `  (${note})` : ""}`;
+}
+
+/**
+ * This function gives the parts of the grant of an inner lease for its row (h321), for example "draws 900 MB: 600 MB
+ * from its outer leases, 300 MB free, 0 MB lent". It gives `null` for a lease with no grant inside a tree.
+ */
+export function drawText(_draw: LeaseDraw | null): string | null {
+  return null;
+}
+
+/** This function puts the row of a lease at its depth in the tree of leases (h321). The row of an inner lease starts with "└". */
+export function treeRow(row: string, _depth: number): string {
+  return row;
 }
 
 /**

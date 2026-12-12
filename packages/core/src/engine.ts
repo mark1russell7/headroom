@@ -142,6 +142,7 @@ import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, st
 import { PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
 import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreSyncs, type LeaseFloor } from "./store.ts";
 import { checkJobTemp, sweepJobTemp } from "./temp.ts";
+import { leaseTreeOrder, liveTempIds } from "./lease-tree.ts";
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
 import { heatOwners, ThermalTracker, type ThermalRead, type ThermalStatus } from "./thermal.ts";
 import { TraceBook, traceCovers, traceKindsText, withTrace, type StartTrace } from "./trace.ts";
@@ -238,6 +239,17 @@ export interface DiskStatus extends DiskSpace {
   readonly dropMbPerHour: number;
 }
 
+/** A row of the tree of the active leases in the status (h321). */
+export interface LeaseTreeRow {
+  readonly id: string;
+  /** The lease of the outer job, or `null` for a root lease. An ended outer lease is not in the tree, so its inner lease is a root. */
+  readonly parent: string | null;
+  /** The level of the lease in the tree. A root lease has the depth 0. */
+  readonly depth: number;
+  /** The parts of the grant of an inner lease in MB of memory (h243), or `null` for a lease with no grant inside a tree. */
+  readonly draw: LeaseDraw | null;
+}
+
 /** The state of the engine at one time. */
 export interface Status {
   readonly at: number;
@@ -293,6 +305,11 @@ export interface Status {
    * read, the peak since the grant and the over flag. A daemon of an older version gives none.
    */
   readonly leaseUse?: readonly LeaseUse[];
+  /**
+   * The tree of the active leases (h321): each inner lease after its outer lease, one level deeper, with the parts of its
+   * grant. A daemon of an older version gives none.
+   */
+  readonly leaseTree?: readonly LeaseTreeRow[];
   /**
    * The power state (H30): the power source, the power mode, the lid and the efficiency mode of the jobs. It also has the
    * power request that keeps the computer awake, and the last sleep. The battery and the power are entries of `resources`.
@@ -1910,7 +1927,10 @@ export class Engine {
   sweepJobTemp(): string[] {
     const root = this.#store.config().jobTemp;
     if (root === null) return [];
+    // h321: the folder of an ended outer lease stays while an inner lease of it is active.
+    const live = liveTempIds(this.#broker.leases());
     return sweepJobTemp(root, (id) => {
+      if (live.has(id)) return false;
       const lease = this.#store.lease(id);
       return lease !== null && !isActive(lease);
     });
@@ -1946,13 +1966,16 @@ export class Engine {
     const attribution = this.#readings === null ? undefined : { readings: this.#readings, owners: this.#ownership };
     const now = this.#now();
     const forecasts = this.#forecasts(now);
+    const active = this.#broker.leases().filter(isActive);
     return {
       at: now,
       memory: this.#memory,
       reserveMb: this.#reserveMb,
       free: this.#broker.free(capacity),
       pools: { ...capacity.pools },
-      leases: this.#broker.leases().filter(isActive),
+      leases: active,
+      // h321: the tree of the active leases, with the parts of the grant of each inner lease.
+      leaseTree: leaseTreeOrder(active).map(({ lease, depth }) => ({ id: lease.id, parent: lease.parent ?? null, depth, draw: this.#broker.drawOf(lease.id) })),
       // H62: the use of each granted lease against its stated memory, with the same rule as the over alert.
       leaseUse: leaseUses(
         {

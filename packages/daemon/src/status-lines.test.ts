@@ -1,6 +1,21 @@
 import { Engine, NO_USAGE_FILE_WAIT, Store, type Sampler } from "@headroom/core";
 import { describe, expect, it } from "vitest";
-import { leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, usageFileLine } from "./status-lines.ts";
+import { drawText, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
+
+describe("the tree of the leases in `headroom status` (h321)", () => {
+  it("gives the parts of the grant of an inner lease, and no text for a lease with no grant inside a tree", () => {
+    expect(drawText({ chainMb: 600, freeMb: 300, lentMb: 0 })).toBe("draws 900 MB: 600 MB from its outer leases, 300 MB free, 0 MB lent");
+    expect(drawText({ chainMb: 0, freeMb: 0, lentMb: 1536 })).toBe("draws 1.5 GB: 0 MB from its outer leases, 0 MB free, 1.5 GB lent");
+    expect(drawText(null)).toBeNull();
+  });
+
+  it("puts the row of an inner lease under its outer lease, one step for each level", () => {
+    const row = "  granted  worker-24      vitest related";
+    expect(treeRow(row, 0)).toBe(row);
+    expect(treeRow(row, 1)).toBe("  └ granted  worker-24      vitest related");
+    expect(treeRow(row, 2)).toBe("    └ granted  worker-24      vitest related");
+  });
+});
 
 describe("the memory stalls of Linux in `headroom status` (H268)", () => {
   it("gives no text with no reading, as on Windows", () => {

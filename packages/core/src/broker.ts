@@ -90,6 +90,11 @@ export interface LeaseRequest {
    * wait for memory at any time.
    */
   readonly claim?: number | undefined;
+  /**
+   * The job is detached (H64, `headroom run --detach`): the daemon starts its client, outside the job of its outer lease.
+   * Thus the end of the outer lease does not end this lease (h321). The daemon sets it, not the client.
+   */
+  readonly detached?: boolean | undefined;
 }
 
 /**
@@ -177,6 +182,8 @@ export interface LeaseTreeView {
   readonly deadlocks: number;
   /** The inner leases that no end of a lease can fit at the last tick. */
   readonly stuck: number;
+  /** The inner leases that ended with their outer lease, since the start of the broker (h321). */
+  readonly parentEnds: number;
 }
 
 /** A lease and its history. */
@@ -249,6 +256,8 @@ export interface Lease {
   readonly parent?: string | undefined;
   /** The claim of the lease in MB of memory (h305), from its request. A lease with no `--claim` has none. */
   readonly claim?: number | undefined;
+  /** The job is detached (H64): its client runs outside the job of its outer lease (h321). Other leases have none. */
+  readonly detached?: boolean | undefined;
 }
 
 /** The fields of a lease that the engine measures while its job runs (H47, H23, H36), and the record of a condition that stops (H31). */
@@ -655,6 +664,7 @@ export class Broker {
   #lends = 0;
   #deadlocks = 0;
   #stuck = 0;
+  #parentEnds = 0;
 
   constructor(options: BrokerOptions = {}) {
     this.#options = options;
@@ -791,6 +801,7 @@ export class Broker {
       // h290: the parent is a lease that the broker knows before this request. Thus the parents make no loop.
       ...(request.parent !== undefined && this.#leases.has(request.parent) ? { parent: request.parent } : {}),
       ...(request.claim === undefined ? {} : { claim: request.claim }),
+      ...(request.detached === true ? { detached: true } : {}),
     };
     return this.#set(lease);
   }
@@ -964,7 +975,7 @@ export class Broker {
       if (this.#leases.get(borrower)?.state !== "granted") continue;
       for (const amounts of lenders.values()) lentMb += amounts[MEMORY] ?? 0;
     }
-    return { lentMb, lends: this.#lends, deadlocks: this.#deadlocks, stuck: this.#stuck };
+    return { lentMb, lends: this.#lends, deadlocks: this.#deadlocks, stuck: this.#stuck, parentEnds: this.#parentEnds };
   }
 
   /**

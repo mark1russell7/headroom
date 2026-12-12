@@ -29,6 +29,8 @@ export const INNER_LENDS_METRIC = "headroom.lease.inner.lends";
 export const INNER_STUCK_METRIC = "headroom.lease.inner.stuck";
 /** The count of the inner leases that the broker cancelled to end a cycle of waits, since the start of the daemon (h243). */
 export const INNER_DEADLOCKS_METRIC = "headroom.lease.inner.deadlocks";
+/** The count of the inner leases that ended with their outer lease, since the start of the daemon (h321). */
+export const INNER_PARENT_ENDS_METRIC = "headroom.lease.inner.parent_ends";
 
 /** The part of the memory of an inner lease from the unused holds of its chain of outer leases, in MB (h243). */
 export const DRAW_CHAIN_ATTRIBUTE = "headroom.lease.draw.chain";
