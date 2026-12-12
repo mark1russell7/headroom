@@ -258,9 +258,9 @@ describe("the start cap in the engine (H197)", () => {
     const e2e = engine.request({ holder: "shop", job: "pnpm e2e", amounts: {}, ...ttl });
     expect(e2e).toMatchObject({
       state: "waiting",
-      reason: `${START_CAP_WAIT_START}: the computer starts 900 a minute and this job adds 600. The sum of 1,500 is above the cap of 1,000.`,
+      reason: `${START_CAP_WAIT_START}: the computer starts 900 a minute and this job adds 600. The sum of 1,500 is above the cap of 1,000. A lease that waits 5 minutes for the cap starts with a pass, the oldest first, one each 2 minutes.`,
     });
-    expect(engine.status().startCap).toEqual({ steps: [{ afterMs: 0, perMinute: 1000 }], sinceBootMs: 3 * 3_600_000 + 120_000, machine: 900, waiting: 1, prior: 600, forecast: null, cap: 1000 });
+    expect(engine.status().startCap).toEqual({ steps: [{ afterMs: 0, perMinute: 1000 }], sinceBootMs: 3 * 3_600_000 + 120_000, machine: 900, waiting: 1, prior: 600, forecast: null, cap: 1000, pass: { boundMs: 300_000, gapMs: 120_000, oldestMs: 0, lastPassAt: null, passes: 0, notices: 0, sources: [] } });
     // The burst stops. Each quiet read takes 75 off the rate of the last 2 minutes.
     reads(6, 0);
     expect(engine.get(e2e.id)?.state).toBe("waiting");
@@ -268,11 +268,11 @@ describe("the start cap in the engine (H197)", () => {
     expect(engine.get(e2e.id)).toMatchObject({ state: "granted", reason: null });
     // The new lease adds its unseen part: a second job waits for it.
     const next = engine.request({ holder: "shop", job: "pnpm build", amounts: {}, ...ttl });
-    expect(next.reason).toBe(`${START_CAP_WAIT_START}: the computer starts 375 a minute, new jobs add 600 and this job adds 600. The sum of 1,575 is above the cap of 1,000.`);
+    expect(next.reason).toBe(`${START_CAP_WAIT_START}: the computer starts 375 a minute, new jobs add 600 and this job adds 600. The sum of 1,575 is above the cap of 1,000. A lease that waits 5 minutes for the cap starts with a pass, the oldest first, one each 2 minutes.`);
     engine.close();
   });
 
-  it("lets a light job start, and lets a lease start after the head wait when the computer is under the cap", () => {
+  it("lets a light job start, and lets a lease start with a pass after 5 minutes (H294)", () => {
     const { engine, store, reads } = setup();
     engine.setConfig({ startCap: [{ afterMs: 0, perMinute: 1000 }] });
     store.saveLease(lease("past", { job: "tsc", holder: "shop", state: "released", grantedAt: 0, endedAt: 60_000, processes: 8, peakStartsPerMin: 8 }));
@@ -280,11 +280,12 @@ describe("the start cap in the engine (H197)", () => {
     expect(engine.request({ holder: "shop", job: "tsc", amounts: {}, ...ttl }).state).toBe("granted");
     const e2e = engine.request({ holder: "shop", job: "pnpm e2e", amounts: {}, ...ttl });
     expect(e2e.state).toBe("waiting");
-    // The burst goes on at 900 a minute, under the cap. After 10 minutes, the lease stops counting its own rate.
-    reads(60, 150);
+    // The burst goes on at 900 a minute. With this job, the sum stays above the cap. After 5 minutes, the lease gets the pass.
+    reads(29, 150);
     expect(engine.get(e2e.id)?.state).toBe("waiting");
     reads(1, 150);
     expect(engine.get(e2e.id)?.state).toBe("granted");
+    expect(engine.status().startCap?.pass?.passes).toBe(1);
     engine.close();
   });
 
@@ -294,7 +295,7 @@ describe("the start cap in the engine (H197)", () => {
     // 225 starts in each read: 1,350 a minute. With 600, the sum is 1,950: above the slow start, under the cap after it.
     reads(12, 225);
     const e2e = engine.request({ holder: "shop", job: "pnpm e2e", amounts: {}, ...ttl });
-    expect(e2e.reason).toBe(`${START_CAP_WAIT_START}: the computer starts 1,350 a minute and this job adds 600. The sum of 1,950 is above the cap of 1,822 in the slow start, 22 minutes after the boot.`);
+    expect(e2e.reason).toBe(`${START_CAP_WAIT_START}: the computer starts 1,350 a minute and this job adds 600. The sum of 1,950 is above the cap of 1,822 in the slow start, 22 minutes after the boot. A lease that waits 5 minutes for the cap starts with a pass, the oldest first, one each 2 minutes.`);
     engine.close();
   });
 

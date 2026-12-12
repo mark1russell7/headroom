@@ -265,11 +265,14 @@ A lease also waits while the computer starts too many processes. All 5 bugchecks
 - **The cap.** The default is 3,500 starts a minute, and 1,822 in the first hour after a boot. `headroom config start-cap 2000@0,3000@60m` sets other steps. `off` turns the cap off, and `--clear` sets the default again.
 - **The expected rate.** The learned peak of the job (H47). A job with no runs counts as the 90th percentile of the last 200 first runs of other jobs.
 - **No wait.** A light job, at most 1 % of the cap, does not wait. After 10 minutes, a lease stops counting its own rate. Then it starts when the computer and the new leases are under the cap.
+- **A bound on the wait (H294).** The oldest lease that waited 5 minutes for the cap gets a pass and starts. The passes come one at a time, 2 minutes apart. With k leases in the line, each one starts at most 5 + 2 (k - 1) minutes after its wait started. No pass comes while the kernel pools are at the level of the automatic drain.
+- **The sources of the starts (H294).** After a lease waited 1 minute, the cap finds the sessions whose own commands start 10 % of the cap or more. Each one gets a notice at its next command, at most once in 5 minutes. The alert `start-cap` names these sessions in its field `sessions`.
 - A job that runs is not slowed or stopped. The cap changes no setting of the system.
 
 ```text
 Start cap: 3,500 a minute. The computer starts 2,246 a minute. 2 leases wait for it.
-waits for the start cap: the computer starts 3,100 a minute, new jobs add 400 and this job adds 600. The sum of 4,100 is above the cap of 3,500.
+Start cap pass: The oldest lease waits 3 minutes. A lease that waits 5 minutes starts with a pass, one each 2 minutes. 4 passes since the start of the daemon. Most starts outside jobs: shop 672 a minute.
+waits for the start cap: the computer starts 3,100 a minute, new jobs add 400 and this job adds 600. The sum of 4,100 is above the cap of 3,500. A lease that waits 5 minutes for the cap starts with a pass, the oldest first, one each 2 minutes.
 ```
 
 `docs/RESOURCES.md` gives the data of the default values and their limits.

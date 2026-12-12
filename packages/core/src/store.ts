@@ -25,7 +25,7 @@ import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, type SpawnClass } from "./spawn.ts";
-import { FIRST_RUNS, startCapOf, type StartCap } from "./start-cap.ts";
+import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
 import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource, type SizedPeak } from "./predict.ts";
 import type { Amounts, McpServerSpec, OwnerKind, OwnerUsage, PoolTag, SessionLoad, SystemMemory } from "./types.ts";
@@ -177,7 +177,20 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     addMissingColumns(db, "leases", { parent: "TEXT" });
   },
+  // H294: the record of each hold of the start cap, with its wait and how it ended.
+  (db) => {
+    db.exec(CAP_HOLDS_SCHEMA);
+  },
 ];
+
+/** The table of the holds of the start cap (H294). A row opens at the first wait for the cap and closes at its end. */
+const CAP_HOLDS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS start_cap_holds (
+  lease_id TEXT PRIMARY KEY, job TEXT NOT NULL, holder TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER, outcome TEXT,
+  reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS start_cap_holds_since ON start_cap_holds (since);
+`;
 
 /** The table of the refusals of the gate of long native paths (H203). Step 6 of the schema makes it. */
 const REFUSAL_SCHEMA = `
@@ -1376,6 +1389,37 @@ export class Store {
       }));
   }
 
+  /** This function opens the record of a hold of the start cap (H294). A second open of the same lease changes nothing. */
+  openCapHold(hold: Pick<StartCapHold, "leaseId" | "job" | "holder" | "since" | "reason">): void {
+    this.#db
+      .prepare("INSERT OR IGNORE INTO start_cap_holds (lease_id, job, holder, since, reason) VALUES (?, ?, ?, ?, ?)")
+      .run(hold.leaseId, redactCommand(hold.job), hold.holder, hold.since, hold.reason);
+  }
+
+  /** This function closes the open record of a hold of the start cap (H294). A closed record does not change. */
+  closeCapHold(leaseId: string, until: number, outcome: StartCapHoldOutcome): void {
+    this.#db.prepare("UPDATE start_cap_holds SET until = ?, outcome = ? WHERE lease_id = ? AND until IS NULL").run(until, outcome, leaseId);
+  }
+
+  /** This function reads the open holds of the start cap (H294). A restart of the daemon reads them to keep the start of each wait. */
+  openCapHolds(): StartCapHold[] {
+    return this.#db.prepare("SELECT * FROM start_cap_holds WHERE until IS NULL ORDER BY since").all().map(capHold);
+  }
+
+  /** This function gives the time of the last grant with a pass of the start cap (H294), or `null`. */
+  lastCapPassAt(): number | null {
+    const row = this.#db.prepare("SELECT MAX(until) AS at FROM start_cap_holds WHERE outcome = 'passed'").get();
+    return row === undefined || row["at"] === null || row["at"] === undefined ? null : Number(row["at"]);
+  }
+
+  /**
+   * This function reads the holds of the start cap (H294) that started at or after a time and before the end time, the
+   * oldest first. The end time is not in the window, and by default the window has no end.
+   */
+  capHoldsSince(since: number, until: number = Number.MAX_SAFE_INTEGER): StartCapHold[] {
+    return this.#db.prepare("SELECT * FROM start_cap_holds WHERE since >= ? AND since < ? ORDER BY since, lease_id").all(since, until).map(capHold);
+  }
+
   /** This function writes the memory peaks of one minute (H62 part 5). Each command gets a mark in place of each secret (H186). */
   saveMemoryPeaks(at: number, peaks: readonly MemoryPeak[]): void {
     if (peaks.length === 0) return;
@@ -1431,9 +1475,10 @@ export class Store {
   }
 
   /**
-   * This function removes the samples older than a time, and the leases that ended before the second time. The second
-   * time is the first time by default. The rows of the shadow log, of the reap log (H183) and of the refusals (H203) go
-   * before the third time. The third time is the second time by default.
+   * This function removes the samples older than a time, and the leases that ended before the second time. The closed
+   * holds of the start cap (H294) go with the leases. The second time is the first time by default. The rows of the
+   * shadow log, of the reap log (H183) and of the refusals (H203) go before the third time. The third time is the second
+   * time by default.
    */
   prune(before: number, leasesBefore: number = before, reapBefore: number = leasesBefore): void {
     this.#db.prepare("DELETE FROM sleeps WHERE to_at < ?").run(before);
@@ -1449,12 +1494,22 @@ export class Store {
     this.#db.prepare("DELETE FROM reap_shadow WHERE last_at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM reap_log WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM native_refusals WHERE at < ?").run(reapBefore);
+    this.#db.prepare("DELETE FROM start_cap_holds WHERE until IS NOT NULL AND until < ?").run(leasesBefore);
   }
 
   /** This function closes the database. */
   close(): void {
     this.#db.close();
   }
+}
+
+const CAP_HOLD_OUTCOMES: readonly StartCapHoldOutcome[] = ["granted", "passed", "ended", "restart"];
+
+/** This function gives the hold of one row of the table of the holds of the start cap (H294). */
+function capHold(row: Record<string, unknown>): StartCapHold {
+  const outcome = CAP_HOLD_OUTCOMES.find((each) => each === row["outcome"]) ?? null;
+  const until = row["until"] === null || row["until"] === undefined ? null : Number(row["until"]);
+  return { leaseId: String(row["lease_id"]), job: String(row["job"]), holder: String(row["holder"]), since: Number(row["since"]), until, outcome, reason: String(row["reason"]) };
 }
 
 /** This function gives the peak of one row of the table of the memory peaks (H62 part 5). */

@@ -55,6 +55,7 @@
 
 import type { Lease } from "./broker.ts";
 import type { StartBudget } from "./start-budget.ts";
+import type { StartCapReading } from "./start-cap.ts";
 import type { TrailPoint, TreeUse } from "./cpu.ts";
 import type { Forecast } from "./forecast.ts";
 import { dockerAlerts, type DockerStatus } from "./docker.ts";
@@ -101,7 +102,8 @@ export type AlertKind =
   | "worktree"
   | "reap"
   | "over"
-  | "start-budget";
+  | "start-budget"
+  | "start-cap";
 
 /** The level of an alert. Only some kinds set it. */
 export type AlertSeverity = "warning" | "critical";
@@ -128,6 +130,8 @@ export interface Alert {
   readonly rule?: RuleType | undefined;
   /** The time of the first sample that showed the condition. */
   readonly since: number;
+  /** H294: the sessions that the alert names, so a reader can route it to each of them. Most alerts name none. */
+  readonly sessions?: readonly string[] | undefined;
 }
 
 /** The type of a rule of a resource kind (H180). */
@@ -437,6 +441,8 @@ export interface AlertInput {
   readonly leaseContainers?: LeaseContainers | undefined;
   /** The start budget of each granted lease, by lease id (H233). The start budget rule reads it. */
   readonly leaseStartBudgets?: ReadonlyMap<string, StartBudget> | undefined;
+  /** The leases that wait for the start cap and the sources of the starts (H294). The start cap rule reads it. */
+  readonly startCap?: StartCapReading | undefined;
 }
 
 const NO_MEMORY: SystemMemory = { totalMb: 0, availableMb: 0, commitMb: 0, commitLimitMb: 0, kernelPagedMb: 0, kernelNonpagedMb: 0 };
@@ -448,7 +454,7 @@ function readingsOf(
   input: Pick<
     AlertInput,
     | "memory" | "processes" | "load" | "disks" | "writes" | "reads" | "readers" | "tcp" | "services" | "starts" | "autoDrain" | "battery" | "meters" | "gpu" | "cores" | "at" | "processors"
-    | "trails" | "trees" | "leaseCores" | "forecasts" | "thermal" | "handles" | "leasePeaks" | "leaseContainers" | "leaseStartBudgets"
+    | "trails" | "trees" | "leaseCores" | "forecasts" | "thermal" | "handles" | "leasePeaks" | "leaseContainers" | "leaseStartBudgets" | "startCap"
   > & {
     readonly leases?: readonly Lease[] | undefined;
   },
@@ -459,7 +465,7 @@ function readingsOf(
     autoDrain: input.autoDrain,
     battery: input.battery, meters: input.meters, gpu: input.gpu, cores: input.cores, leases: input.leases?.filter((lease) => lease.state === "granted"),
     trails: input.trails, trees: input.trees, leaseCores: input.leaseCores, forecasts: input.forecasts, thermal: input.thermal, handles: input.handles,
-    leasePeaks: input.leasePeaks, leaseContainers: input.leaseContainers, leaseStartBudgets: input.leaseStartBudgets,
+    leasePeaks: input.leasePeaks, leaseContainers: input.leaseContainers, leaseStartBudgets: input.leaseStartBudgets, startCap: input.startCap,
   };
 }
 
@@ -589,7 +595,8 @@ export function detect(input: AlertInput, rules: AlertRules = DEFAULT_ALERT_RULE
         // H192: the text of a check gets the level of its active alert too, so it names what the clear limit keeps.
         const text = rule.text({ measurement, change, readings, owners, level, active: activeLevel.get(id) ?? null });
         const severity = rule.severity === true ? { severity: level } : {};
-        alerts.push({ id, kind: rule.alert, subject: text.subject, pid: null, mb: text.mb, ...severity, rule: rule.type, message: text.message });
+        const sessions = text.sessions === undefined || text.sessions.length === 0 ? {} : { sessions: text.sessions };
+        alerts.push({ id, kind: rule.alert, subject: text.subject, pid: null, mb: text.mb, ...severity, rule: rule.type, message: text.message, ...sessions });
       }
     }
   }

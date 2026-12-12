@@ -12,7 +12,13 @@
  *   peak, or 0. A job with `--spawn-heavy` and no runs counts as the spawn-heavy limit.
  * - A light job, at most 1 % of the cap, does not wait: under the square law it adds at most 2 % to the risk.
  * - A lease that waits longer than the head wait of H178 (10 minutes) stops counting its own rate. It then starts when
- *   the computer and the new leases are under the cap, so no job waits for ever.
+ *   the computer and the new leases are under the cap.
+ * - H294: the own commands of the sessions can keep the computer above the cap for hours. Thus the wait has a bound. The
+ *   oldest lease that waited 5 minutes for the cap gets a pass, and the cap lets it start. The passes come one at a time,
+ *   with 2 minutes between two of them. Thus the measured rate holds each pass before the next one. With k leases in the
+ *   line, the last one starts at most 5 + 2 (k - 1) minutes after its wait started. No pass comes while the kernel pools
+ *   are at the level of the automatic drain. The cap tells the sessions with the most starts outside their jobs to start
+ *   fewer processes. Thus the sources of the starts slow down, not the oldest waiting job.
  * - A job that runs is not slowed or stopped. The cap does not change a setting of the system.
  *
  * The cap is data: a list of steps by the time since the boot. The first value comes from the start log (see
@@ -21,7 +27,7 @@
 
 import type { Lease } from "./broker.ts";
 import { forecastCap } from "./start-budget.ts";
-import { countText } from "./starts.ts";
+import { countText, type OwnerStarts } from "./starts.ts";
 
 /** One step of the cap: from `afterMs` after the boot, at most `perMinute` process starts in one minute. */
 export interface StartCapStep {
@@ -158,6 +164,179 @@ export interface StartCapFacts {
    * or `null` with no forecast. A lower rate lowers the cap, to `START_FORECAST_FLOOR` at the lowest.
    */
   readonly forecast?: number | null | undefined;
+  /** H294: the id of the lease that has the pass of the cap at this time, or `null`. The cap lets this lease start. */
+  readonly pass?: string | null | undefined;
+  /** H294: the bound of the wait. With it, the reason of a waiting lease tells when a pass comes. */
+  readonly boundMs?: number | undefined;
+}
+
+/** H294: a lease that waits this long for the cap can get a pass. */
+export const START_CAP_BOUND_MS: number = 5 * MINUTE_MS;
+
+/** H294: the least time between two passes: the window of the measured rate, so the rate holds the last pass. */
+export const START_CAP_PASS_GAP_MS: number = 2 * MINUTE_MS;
+
+/** One lease that waits for the cap (H294). */
+export interface StartCapWait {
+  readonly id: string;
+  /** The start of the wait of the lease for the cap. */
+  readonly since: number;
+  readonly requestedAt: number;
+}
+
+/** The facts of the pass of the cap at one time (H294). */
+export interface StartCapPassFacts {
+  readonly now: number;
+  /** The leases that wait for the cap at this time. */
+  readonly waits: readonly StartCapWait[];
+  /** The time of the last pass, or `null`. */
+  readonly lastPassAt: number | null;
+  /** The rate of the forecast of the kernel pools, or `null`. A rate of 0 or less means that the pools are at the level. */
+  readonly forecast: number | null;
+  readonly boundMs: number;
+  readonly gapMs: number;
+}
+
+/**
+ * This function gives the id of the lease that gets the pass of the cap at this time, or `null` (H294). The pass goes to
+ * the lease with the oldest wait for the cap, when that wait is at least the bound. It gives `null` while the last pass is
+ * nearer than the gap, so the passes come one at a time. It gives `null` when the kernel pools are at the level of the
+ * automatic drain. A clock that went back before the last pass does not stop a pass.
+ */
+export function startCapPass(facts: StartCapPassFacts): string | null {
+  if (facts.forecast !== null && facts.forecast <= 0) return null;
+  if (facts.lastPassAt !== null) {
+    const since = facts.now - facts.lastPassAt;
+    if (since >= 0 && since < facts.gapMs) return null;
+  }
+  let oldest: StartCapWait | null = null;
+  for (const wait of facts.waits) {
+    if (facts.now - wait.since < facts.boundMs) continue;
+    if (oldest === null || wait.since < oldest.since || (wait.since === oldest.since && (wait.requestedAt < oldest.requestedAt || (wait.requestedAt === oldest.requestedAt && wait.id < oldest.id)))) oldest = wait;
+  }
+  return oldest?.id ?? null;
+}
+
+/** A session that makes many starts outside its jobs while leases wait for the cap (H294). */
+export interface StartCapSource {
+  /** The name of the session: the owner is `session:<name>`. */
+  readonly session: string;
+  /** All the starts of the session in one minute over the last 10 minutes: its jobs and its own commands. */
+  readonly perMinute: number;
+  /** The starts of its own commands outside its jobs in one minute, a lower bound. The cap does not hold them. */
+  readonly ownPerMinute: number;
+}
+
+/** H294: a session is a source of the starts when its own commands start at least this share of the cap. */
+export const START_CAP_SOURCE_SHARE = 0.1;
+
+/** H294: the most sources that the cap names. */
+export const START_CAP_SOURCES_MAX = 3;
+
+/** H294: a session gets at most one notice of the cap in this time. */
+export const START_CAP_NOTICE_EVERY_MS: number = 5 * MINUTE_MS;
+
+/** H294: the notice and the alert of the cap come when a lease waited this long for it. */
+export const START_CAP_NOTICE_AFTER_MS: number = MINUTE_MS;
+
+const SESSION_PREFIX = "session:";
+
+/**
+ * This function gives the sessions whose own commands start the most processes, the most first (H294). A session counts
+ * when its own commands start at least 10 % of the cap. The starts in its leased jobs do not count, because the cap holds them.
+ */
+export function startCapSources(owners: readonly OwnerStarts[], cap: number): StartCapSource[] {
+  return owners
+    .filter((each) => each.kind === "session" && each.owner.startsWith(SESSION_PREFIX) && each.ownPerMinute >= cap * START_CAP_SOURCE_SHARE)
+    .sort((a, b) => b.ownPerMinute - a.ownPerMinute || a.owner.localeCompare(b.owner))
+    .slice(0, START_CAP_SOURCES_MAX)
+    .map((each) => ({ session: each.owner.slice(SESSION_PREFIX.length), perMinute: Math.round(each.perMinute), ownPerMinute: Math.round(each.ownPerMinute) }));
+}
+
+/**
+ * This function gives the notice of the cap for one source session (H294). The hook gives it to the session at its next
+ * command. For example: "headroom: 3 jobs wait for the start cap of 1,000 a minute. This session started 672 processes a
+ * minute outside its jobs in the last 10 minutes. ..."
+ */
+export function startCapNoticeText(source: StartCapSource, waiting: number, cap: number): string {
+  const jobs = waiting === 1 ? "1 job waits" : `${countText(waiting)} jobs wait`;
+  return (
+    `headroom: ${jobs} for the start cap of ${countText(cap)} a minute. This session started ${countText(source.ownPerMinute)} processes a minute ` +
+    "outside its jobs in the last 10 minutes. Each process start leaks kernel memory. Put more work in each command, and do not run loops of short commands."
+  );
+}
+
+/** The start cap for the alert of the cap (H294): the leases that wait for it, the longest wait and the sources of the starts. */
+export interface StartCapReading {
+  readonly cap: number;
+  readonly waiting: number;
+  /** The longest wait for the cap of a waiting lease. */
+  readonly oldestMs: number;
+  readonly sources: readonly StartCapSource[];
+}
+
+/**
+ * This function gives the message of the alert of the cap (H294). For example: "3 leases wait for the start cap of 1,000 a
+ * minute. The oldest waited 7 minutes. The sessions with the most starts outside their jobs: shop 672 a minute. ..."
+ */
+export function startCapAlertText(reading: StartCapReading): string {
+  const head = `${reading.waiting === 1 ? "1 lease waits" : `${countText(reading.waiting)} leases wait`} for the start cap of ${countText(reading.cap)} a minute.`;
+  const oldest = ` The oldest waited ${Math.floor(reading.oldestMs / MINUTE_MS)} minutes.`;
+  const sources =
+    reading.sources.length === 0
+      ? ` No session starts ${countText(Math.ceil(reading.cap * START_CAP_SOURCE_SHARE))} or more a minute outside its jobs.`
+      : ` The sessions with the most starts outside their jobs: ${reading.sources.map((each) => `${each.session} ${countText(each.ownPerMinute)} a minute`).join(", ")}. Each of them gets a notice at its next command.`;
+  return `${head}${oldest}${sources} A lease that waits ${START_CAP_BOUND_MS / MINUTE_MS} minutes starts with a pass, one each ${START_CAP_PASS_GAP_MS / MINUTE_MS} minutes.`;
+}
+
+/** The pass of the cap in the status of the daemon (H294). */
+export interface StartCapPassStatus {
+  readonly boundMs: number;
+  readonly gapMs: number;
+  /** The longest wait for the cap of a waiting lease, or `null` when no lease waits for it. */
+  readonly oldestMs: number | null;
+  /** The time of the last pass, or `null`. */
+  readonly lastPassAt: number | null;
+  /** The grants with a pass since the start of the daemon. */
+  readonly passes: number;
+  /** The notices to the sources since the start of the daemon. */
+  readonly notices: number;
+  readonly sources: readonly StartCapSource[];
+}
+
+/**
+ * This function gives the line of `headroom status` for the pass of the cap (H294). It gives `null` when no lease waits
+ * for the cap and no pass came. For example: "Start cap pass: The oldest lease waits 7 minutes. A lease that waits 5 minutes
+ * starts with a pass, one each 2 minutes. 3 passes since the start of the daemon. Most starts outside jobs: shop 672 a
+ * minute."
+ */
+export function startCapPassLine(pass: StartCapPassStatus): string | null {
+  if (pass.oldestMs === null && pass.passes === 0) return null;
+  const oldest = pass.oldestMs === null ? " No lease waits." : ` The oldest lease waits ${Math.floor(pass.oldestMs / MINUTE_MS)} minutes.`;
+  const rule = ` A lease that waits ${Math.round(pass.boundMs / MINUTE_MS)} minutes starts with a pass, one each ${Math.round(pass.gapMs / MINUTE_MS)} minutes.`;
+  const passes = ` ${countText(pass.passes)} ${pass.passes === 1 ? "pass" : "passes"} since the start of the daemon.`;
+  const sources = pass.sources.length === 0 ? "" : ` Most starts outside jobs: ${pass.sources.map((each) => `${each.session} ${countText(each.ownPerMinute)} a minute`).join(", ")}.`;
+  return `Start cap pass:${oldest}${rule}${passes}${sources}`;
+}
+
+/** How a hold of the cap ended (H294). */
+export type StartCapHoldOutcome = "granted" | "passed" | "ended" | "restart";
+
+/**
+ * The record of one hold of the cap (H294): a lease waited for the cap from `since` to `until`. The hold starts at the first
+ * wait for the cap and ends when the lease no longer waits. `passed`: a pass let it start. `granted`: the cap let it start.
+ * `ended`: the lease ended while it waited. `restart`: the daemon stopped while it waited.
+ */
+export interface StartCapHold {
+  readonly leaseId: string;
+  readonly job: string;
+  readonly holder: string;
+  readonly since: number;
+  /** The end of the hold, or `null` while the lease waits. */
+  readonly until: number | null;
+  readonly outcome: StartCapHoldOutcome | null;
+  /** The first reason of the hold. */
+  readonly reason: string;
 }
 
 /**
@@ -174,6 +353,8 @@ export interface StartCapStatus {
   readonly forecast: number | null;
   /** The cap at this time: the cap of the step, or the cap of the forecast when it is lower. `null` when the cap is off. */
   readonly cap: number | null;
+  /** H294: the pass of the cap. A daemon of an older version has none. */
+  readonly pass?: StartCapPassStatus | undefined;
 }
 
 /** The start of the reason of a lease that waits for the cap. */
@@ -223,6 +404,8 @@ export function startCapSum(lease: Lease, granted: readonly Lease[], facts: Star
  * of 4,100 is above the cap of 3,500."
  */
 export function startCapConflict(lease: Lease, granted: readonly Lease[], facts: StartCapFacts): string | null {
+  // H294: the lease with the pass starts. The cap still holds each other lease.
+  if (facts.pass !== undefined && facts.pass !== null && facts.pass === lease.id) return null;
   const sum = startCapSum(lease, granted, facts);
   if (sum === null || sum.total <= sum.cap) return null;
   const parts = [`the computer starts ${countText(Math.round(sum.machine))} a minute`];
@@ -232,7 +415,9 @@ export function startCapConflict(lease: Lease, granted: readonly Lease[], facts:
   const start = parts.length === 0 ? last : `${parts.join(", ")} and ${last}`;
   const slow = sum.slowStart ? ` in the slow start, ${Math.floor(facts.sinceBootMs / MINUTE_MS)} minutes after the boot` : "";
   const forecast = sum.fromForecast ? ", from the forecast of the kernel pools" : "";
-  return `${START_CAP_WAIT_START}: ${start}. The sum of ${countText(Math.round(sum.total))} is above the cap of ${countText(sum.cap)}${slow}${forecast}.`;
+  const bound =
+    facts.boundMs === undefined ? "" : ` A lease that waits ${Math.round(facts.boundMs / MINUTE_MS)} minutes for the cap starts with a pass, the oldest first, one each ${START_CAP_PASS_GAP_MS / MINUTE_MS} minutes.`;
+  return `${START_CAP_WAIT_START}: ${start}. The sum of ${countText(Math.round(sum.total))} is above the cap of ${countText(sum.cap)}${slow}${forecast}.${bound}`;
 }
 
 /**
