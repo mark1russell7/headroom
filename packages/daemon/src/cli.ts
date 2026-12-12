@@ -540,6 +540,8 @@ const LOG_DRAIN_MS = 2000;
  * With `hidden`, a console program opens no window. A detached client has no console, so Windows otherwise opens one for each program (H56).
  * A hidden command also writes through pipes, and this process copies them to its own output, the log of the detached client.
  * The log handle of the client can append only, and the programs of Git Bash (sh, bash, sed) write nothing to such a handle.
+ *
+ * `started` gets the process ID of the command at once after its start.
  */
 function runCommand(
   command: readonly string[],
@@ -547,6 +549,7 @@ function runCommand(
   log: string | null = null,
   hidden: boolean = false,
   stop?: AbortSignal,
+  started?: (pid: number) => void,
 ): Promise<CommandEnd> {
   return new Promise((resolve) => {
     const [file, ...args] = command;
@@ -559,6 +562,7 @@ function runCommand(
     // On Windows, a program starts directly. A .cmd file, such as npm, starts in cmd with each argument escaped.
     const win = process.platform === "win32" ? windowsCommand(command, { env: options.env }) : null;
     const child = win === null ? spawn(file, args, options) : spawn(win.file, win.args, { ...options, windowsVerbatimArguments: win.verbatim });
+    if (child.pid !== undefined) started?.(child.pid);
     // H219: the end of a loan stops the command. The job object stops the processes that the command started.
     const halt = (): void => {
       child.kill();
@@ -666,6 +670,10 @@ function systemName(): string {
  * After the command exits and its output drains, the function stops each process of the job that is still alive, but not
  * this process (H262). The end line gives their count. Without this stop, such a process can hold the pipes of this
  * process. Then this process does not exit, its job object stays open, and the process keeps files of the job open.
+ *
+ * On Windows, the memory limit holds the command, not this process. At once after the start of the command, and at each
+ * report, the function puts the processes of the job under the limit. Thus a command that fills its limit cannot stop
+ * this process, and the end line and the release still give the peak of the job.
  */
 async function runEnforced(
   command: readonly string[],
@@ -705,7 +713,18 @@ async function runEnforced(
   const pacer = job === null ? null : new JobPacer(job, baseProcesses, budget, (line) => console.error(line));
   let eco = false;
   let slowed = false;
+  // The processes of the command go under the memory limit of the job. Windows can refuse a move: then the limit holds
+  // this process too, as before, and one line tells it.
+  let refusedTold = false;
+  const enclose = (): void => {
+    if (job === null) return;
+    const { refused } = job.enclose();
+    if (refused === 0 || refusedTold) return;
+    refusedTold = true;
+    console.error(`headroom: ${systemName()} refused to put ${refused} ${refused === 1 ? "process" : "processes"} of the command under the memory limit alone. The limit holds this process too.`);
+  };
   const heartbeat = (): void => {
+    enclose();
     if (job === null || report === undefined) return;
     void report(started()).then((answer) => {
       if (answer === undefined) return;
@@ -750,7 +769,7 @@ async function runEnforced(
   stop?.addEventListener("abort", halt, { once: true });
   let end: CommandEnd;
   try {
-    end = await runCommand(command, env, log, enforcement.hidden === true, stop);
+    end = await runCommand(command, env, log, enforcement.hidden === true, stop, enclose);
   } finally {
     stop?.removeEventListener("abort", halt);
     pacer?.stop();

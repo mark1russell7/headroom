@@ -68,6 +68,7 @@ export const PLATFORM_PARTS: readonly PlatformPart[] = [
   { area: "job", part: "cpuError", windows: "the error of the CPU rate control", file: "core/src/jobs.ts", linux: "a missing cpu controller in the scope (Delegate= of user@.service)", state: "done" },
   { area: "job", part: "cpuMs", windows: "QueryInformationJobObject (the basic accounting)", file: "core/src/jobs.ts", linux: "usage_usec of cpu.stat", state: "done" },
   { area: "job", part: "peakMb", windows: "QueryInformationJobObject (PeakJobMemoryUsed)", file: "core/src/jobs.ts", linux: "memory.peak, or the highest memory.current", state: "done" },
+  { area: "job", part: "enclose", windows: "AssignProcessToJobObject into an inner job with the memory limit", file: "core/src/jobs.ts", linux: "not needed: at the limit, the kernel stops the largest process of the scope (OOMPolicy=continue), not the small holder", state: "not needed" },
   { area: "job", part: "processes", windows: "QueryInformationJobObject (TotalProcesses)", file: "core/src/jobs.ts", linux: "a count of the processes seen in cgroup.procs (cgroup v2 keeps no total, H285)", state: "done" },
   { area: "job", part: "pids", windows: "QueryInformationJobObject (JobObjectBasicProcessIdList)", file: "core/src/jobs.ts", linux: "cgroup.procs", state: "done" },
   { area: "job", part: "eco", windows: "SetProcessInformation (ProcessPowerThrottling)", file: "core/src/jobs.ts", linux: "CPUWeight=1 of the scope", state: "done" },

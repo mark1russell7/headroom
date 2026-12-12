@@ -251,6 +251,9 @@ function linuxJob(limits: JobLimits, host: CgroupHost, unit: string, dir: string
       return others().length;
     },
     capCpu: (rate) => setProperty(`CPUQuota=${cpuQuotaPercentOf(rate, host.processors)}%`) && controllers().has("cpu"),
+    // The memory limit of a scope holds the holder too. At the limit, the kernel stops the largest process of the scope
+    // (OOMPolicy=continue), not the small holder. Thus no process moves.
+    enclose: () => ({ moved: 0, refused: 0 }),
     suspend: (on) => {
       let count = 0;
       if (on) {

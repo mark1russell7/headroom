@@ -86,10 +86,12 @@ describe.skipIf(process.platform !== "win32")("the memory limit of a job holds i
     expect(result, `the holder wrote no result. Its error output: ${err}`).not.toBeNull();
     expect(result?.full).toMatch(/^full \d+$/);
     expect(result?.holder).toBe("took 96 MB");
-    // The command gets the limit less the part of the holder.
-    expect(result?.limitMb).toBe(256);
-    // The command and the second process go under the limit. The second process started before the call.
-    expect(result?.enclosed).toEqual({ moved: 2, refused: 0 });
+    // The limit of the job keeps the part of the holder. The command gets the limit less that part.
+    expect(result?.limitMb).toBe(296);
+    // The command and the second process go under the limit. The second process started before the call. A console host of
+    // Windows can be in the job too, so the count can be higher.
+    expect(result?.enclosed?.refused).toBe(0);
+    expect(result?.enclosed?.moved).toBeGreaterThanOrEqual(2);
     // The peak of the job counts the memory of the command.
     expect(result?.peakMb).toBeGreaterThanOrEqual(200);
   });
