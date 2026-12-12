@@ -168,11 +168,11 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom service install [--port ${DEFAULT_PORT}] [--reserve 1024]
   headroom service restart [--now] [--wait 60m] | stop | start | uninstall | status
   headroom service command [<file>]
-  headroom deploy [<ref>] [--checkout <dir>] [--releases <dir>] [--no-fetch] [--no-restart]
+  headroom deploy [<ref>] [--checkout <dir>] [--releases <dir>] [--no-fetch] [--no-restart | --bound 10m]
                Installs a commit (default origin/main) in a new folder beside the release that runs, checks that its CLI
                loads and that it opens copies of the stores, then points the link <checkout>-releases/current to it.
   headroom deploy --rollback [--no-restart] | --status [--json]
-  headroom service restart --when-idle [--cancel]   (the daemon restarts itself when no lease waits)
+  headroom service restart --when-idle [--bound 10m] [--cancel]   (the daemon restarts itself when no lease waits, or at the bound)
   headroom mcp list | add | remove | restart | warm | config   (the MCP gateway)
   headroom mcp warm [name...] [--timeout 120s]   (start the MCP servers before the sessions)
   headroom status [--json]
@@ -1925,13 +1925,18 @@ async function main(argv: string[]): Promise<number> {
             now: { type: "boolean" },
             wait: { type: "string" },
             "when-idle": { type: "boolean" },
+            // h297: the bound of the wait for an idle queue. At the bound, the daemon restarts also while leases wait.
+            bound: { type: "string" },
             cancel: { type: "boolean" },
             // The helper of --when-idle: the daemon starts it with the process ID of the daemon and the log file.
             after: { type: "string" },
             log: { type: "string" },
           },
         });
-        if (values["when-idle"] === true || values.cancel === true) return service.restartWhenIdle({ cancel: values.cancel === true });
+        if (values.bound !== undefined && values["when-idle"] !== true) return (console.error("headroom service restart --bound needs --when-idle."), 2);
+        if (values["when-idle"] === true || values.cancel === true) {
+          return service.restartWhenIdle({ cancel: values.cancel === true, boundMs: values.bound === undefined ? undefined : parseTime(values.bound) });
+        }
         const after = values.after === undefined ? undefined : Number(values.after);
         if (after !== undefined && !(Number.isInteger(after) && after > 0)) return (console.error("headroom service restart --after needs a process ID."), 2);
         return service.restart({

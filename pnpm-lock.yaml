@@ -255,6 +255,9 @@ importers:
       '@headroom/core':
         specifier: workspace:*
         version: link:../core
+      '@mark1russell7/algebra':
+        specifier: ^0.9.18
+        version: 0.9.18(zod@4.6.7)
       '@mark1russell7/files':
         specifier: ^0.0.13
         version: 0.0.13

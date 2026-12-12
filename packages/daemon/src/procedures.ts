@@ -8,7 +8,7 @@ import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
 import { longPathRefusal, nativeLongPath, refusalRow, type NativeImages } from "./native-paths.ts";
-import type { IdleRestart, IdleRestartState, PendingRestart } from "./restart.ts";
+import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, type PendingRestart } from "./restart.ts";
 import { inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
@@ -908,6 +908,13 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
 
 const RestartWhenIdleInput = z.object({
   cancel: z.boolean().default(false).describe("True: cancel the restart that waits (default: false)"),
+  boundMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(IDLE_RESTART_BOUND_MAX_MS)
+    .optional()
+    .describe("The bound of the wait in ms: at the bound, the restart starts also while leases wait (default: 600000, 10 minutes)"),
 });
 type RestartWhenIdleInput = z.infer<typeof RestartWhenIdleInput>;
 
@@ -937,12 +944,13 @@ export function serviceProcedures(idle: IdleRestart, stop: CleanStop = () => 0):
     .input(zodAdapter<RestartWhenIdleInput>(RestartWhenIdleInput))
     .output(anything<IdleRestartState>())
     .meta({
-      description: "Restart the daemon at the first tick when no lease waits, and return at once. cancel: true cancels the restart.",
+      description:
+        "Restart the daemon at the first tick when no lease waits, or at the bound (boundMs, default 10 minutes) also while leases wait, and return at once. Each waiting lease keeps its place. cancel: true cancels the restart.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom", "process"], destructive: false, idempotent: true },
     })
-    .handler(async (input: RestartWhenIdleInput): Promise<IdleRestartState> => (input.cancel ? idle.cancel() : idle.ask()))
+    .handler(async (input: RestartWhenIdleInput): Promise<IdleRestartState> => (input.cancel ? idle.cancel() : idle.ask(input.boundMs)))
     .build() as AnyProcedure;
 
   // h291: a stop by a kill skips the hand-off of the daemon queue, and each detached job that waits then loses its start.

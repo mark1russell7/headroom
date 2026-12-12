@@ -31,7 +31,9 @@ On Windows, a scheduled task starts the daemon at logon and every 2 minutes when
 
 The jobs that run continue across a restart (H202). `headroom service restart` names them before the stop, and tells which still run after it. A job that ends during the restart keeps its exit code. Its client writes the end to a file in `~/.headroom/ends` before its release, and the new daemon reads that file.
 
-When leases wait for a long time, use `headroom service restart --when-idle` to load a new version. The command does not wait. The daemon restarts itself at its first tick with no waiting lease. `headroom status` shows the restart that waits, and `--cancel` cancels it. During a planned restart, `headroom run` waits for the new daemon.
+When leases wait for a long time, use `headroom service restart --when-idle` to load a new version. The command does not wait. The daemon restarts itself at its first tick with no waiting lease.
+
+The wait has a bound: 10 minutes, or the time of `--bound`. At the bound, the daemon restarts also while leases wait. Each lease that waits keeps its place in the store, and each detached job that waits gets a client. `headroom status` shows the restart that waits and its bound, and `--cancel` cancels it. During a planned restart, `headroom run` waits for the new daemon.
 
 Run a heavy job under a lease. The job waits until the memory is free. When the daemon does not run, the job runs at once with a warning.
 
@@ -1051,7 +1053,7 @@ Before H234, a deploy was `git pull`, then `pnpm install`, then a restart, all i
 2. The install: `pnpm install --frozen-lockfile --prefer-offline` in the release folder.
 3. The load check: `headroom help` of the release loads each module of its CLI.
 4. The store check: the code of the release opens a copy of each store and does its migrations on the copy. The start log gets a copy of its schema with no rows, so the check takes a short time. When the release migrates a store, the deploy keeps a full copy of that store for a rollback.
-5. The switch: the link `<checkout>-releases/current` points to the release. The command files (`~/.local/bin/headroom`, and `headroom.cmd` on Windows) and the service start the CLI through that link. Then the daemon restarts when no lease waits, as `headroom service restart --when-idle` does.
+5. The switch: the link `<checkout>-releases/current` points to the release. The command files (`~/.local/bin/headroom`, and `headroom.cmd` on Windows) and the service start the CLI through that link. Then the daemon restarts when no lease waits, as `headroom service restart --when-idle` does. The wait has a bound of 10 minutes, and `--bound` gives a different bound.
 
 When a step fails, the link does not change, and the CLI of the release that runs keeps working. The old CLI works during the whole deploy, so the deploy can run in a lease of `headroom run`. A deploy keeps the 3 newest releases, the current release and the previous release.
 
