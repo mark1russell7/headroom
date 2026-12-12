@@ -569,7 +569,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       const { start, ...request } = input;
       // The queue keeps the context of the decision. The daemon starts the client at the grant, in a job start span below it.
       return decide(() => {
-        const lease = engine.request(request);
+        // h321: the client of a detached job runs outside the job of its outer lease, so the end of the outer lease does not end it.
+        const lease = engine.request({ ...request, detached: true });
         deferred.add(lease.id, { ...start, log: input.log });
         return engine.get(lease.id) ?? lease;
       });

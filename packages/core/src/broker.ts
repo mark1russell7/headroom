@@ -90,6 +90,11 @@ export interface LeaseRequest {
    * wait for memory at any time.
    */
   readonly claim?: number | undefined;
+  /**
+   * The job is detached (H64, `headroom run --detach`): the daemon starts its client, outside the job of its outer lease.
+   * Thus the end of the outer lease does not end this lease (h321). The daemon sets it, not the client.
+   */
+  readonly detached?: boolean | undefined;
 }
 
 /**
@@ -177,6 +182,8 @@ export interface LeaseTreeView {
   readonly deadlocks: number;
   /** The inner leases that no end of a lease can fit at the last tick. */
   readonly stuck: number;
+  /** The inner leases that ended with their outer lease, since the start of the broker (h321). */
+  readonly parentEnds: number;
 }
 
 /** A lease and its history. */
@@ -249,6 +256,8 @@ export interface Lease {
   readonly parent?: string | undefined;
   /** The claim of the lease in MB of memory (h305), from its request. A lease with no `--claim` has none. */
   readonly claim?: number | undefined;
+  /** The job is detached (H64): its client runs outside the job of its outer lease (h321). Other leases have none. */
+  readonly detached?: boolean | undefined;
 }
 
 /** The fields of a lease that the engine measures while its job runs (H47, H23, H36), and the record of a condition that stops (H31). */
@@ -537,6 +546,14 @@ export const REJOIN_WAIT_REASON = "waits for its client to come back after a res
 /** The reason of a lease whose process exited with no release. */
 const EXITED = "the process exited";
 
+/**
+ * This function gives the reason of an inner lease that ended with its outer lease (h321), for example "its outer lease
+ * claude (4a4fb407) ended (h321)".
+ */
+export function innerEndReason(outer: Pick<Lease, "id" | "job">): string {
+  return `its outer lease ${outer.job} (${outer.id}) ended (h321)`;
+}
+
 /** The note after the reason of a lease that ended by the end record of its client (H202). */
 export const RECORDED_END_NOTE = "(from the end record: the daemon did not answer the release)";
 
@@ -655,6 +672,7 @@ export class Broker {
   #lends = 0;
   #deadlocks = 0;
   #stuck = 0;
+  #parentEnds = 0;
 
   constructor(options: BrokerOptions = {}) {
     this.#options = options;
@@ -791,6 +809,7 @@ export class Broker {
       // h290: the parent is a lease that the broker knows before this request. Thus the parents make no loop.
       ...(request.parent !== undefined && this.#leases.has(request.parent) ? { parent: request.parent } : {}),
       ...(request.claim === undefined ? {} : { claim: request.claim }),
+      ...(request.detached === true ? { detached: true } : {}),
     };
     return this.#set(lease);
   }
@@ -964,7 +983,7 @@ export class Broker {
       if (this.#leases.get(borrower)?.state !== "granted") continue;
       for (const amounts of lenders.values()) lentMb += amounts[MEMORY] ?? 0;
     }
-    return { lentMb, lends: this.#lends, deadlocks: this.#deadlocks, stuck: this.#stuck };
+    return { lentMb, lends: this.#lends, deadlocks: this.#deadlocks, stuck: this.#stuck, parentEnds: this.#parentEnds };
   }
 
   /**
@@ -1047,6 +1066,37 @@ export class Broker {
    */
   #drawnOf(lease: Lease, id: ResourceId, room: Room, now: number): number {
     return drawnOf(lease.id, this.#facts(id, room, now));
+  }
+
+  /**
+   * This function ends the inner leases of the ended outer leases (h321). A waiting or granted inner lease ends as
+   * cancelled, and its reason names its outer lease. The end goes down the tree. A detached job stays, because its client
+   * runs outside the job of its outer lease. A lease whose request came after the end of its outer lease also stays. The
+   * end of the lease does not stop a process. The job object of the outer job stops the processes of its inner
+   * jobs. The function gives the ended leases.
+   */
+  #endInner(now: number): Lease[] {
+    const ended: Lease[] = [];
+    for (let more = true; more; ) {
+      more = false;
+      for (const lease of this.#leases.values()) {
+        const outer = this.#endedOuter(lease);
+        if (outer === null) continue;
+        this.#held.delete(lease.id);
+        ended.push(this.#set({ ...lease, state: "cancelled", endedAt: now, reason: innerEndReason(outer) }));
+        this.#parentEnds += 1;
+        more = true;
+      }
+    }
+    return ended;
+  }
+
+  /** This function gives the ended outer lease of an active inner lease that ends with it (h321), or `null`. */
+  #endedOuter(lease: Lease): Lease | null {
+    if (!isActive(lease) || lease.parent === undefined || lease.detached === true) return null;
+    const outer = this.#leases.get(lease.parent);
+    if (outer === undefined || isActive(outer) || outer.endedAt === null || lease.requestedAt > outer.endedAt) return null;
+    return outer;
   }
 
   /** This function gives the granted leases by the id of their outer lease (h243). A change of a lease clears it. */
@@ -1258,6 +1308,8 @@ export class Broker {
       }
       changed.push(this.#set({ ...lease, state: "expired", endedAt: now, reason }));
     }
+    // h321: the end of an outer lease, in this tick or before it, ends its inner leases.
+    changed.push(...this.#endInner(now));
 
     // h243: the inner leases go first. Each outer job waits for its inner job, so the room of an inner lease ends a wait of
     // two jobs or more. Then the order of the priority, then the order of the requests.

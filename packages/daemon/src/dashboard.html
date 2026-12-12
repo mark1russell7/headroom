@@ -1157,7 +1157,8 @@ function leaseTable(leases, ended) {
       return h("tr", {},
         h("td", {}, h("span", { class: "chip" }, icon, word)),
         h("td", { text: l.holder }),
-        h("td", { class: "mono" }, h("div", { class: "clip", title: l.job, text: l.job })),
+        // h321: an inner lease is under its outer lease, one step for each level.
+        h("td", { class: "mono" }, h("div", { class: "clip", title: l.job, style: l.depth ? `padding-left:${(l.depth - 1) * 12}px` : null, text: l.depth ? `└ ${l.job}` : l.job })),
         h("td", { class: "num", text: amounts(l.amounts) }),
         h("td", { class: "num", text: l.peakMb == null ? "-" : mb(l.peakMb) }),
         h("td", { class: "num", text: ended ? clock(l.endedAt) : ago(l.grantedAt ?? l.requestedAt) }),
@@ -1166,10 +1167,23 @@ function leaseTable(leases, ended) {
 }
 // The note of a lease: why it waits or ended, its conditions (H31), and a time when it ran without one of them.
 function noteOf(l) {
-  return [l.reason, l.state === "granted" ? unmetOf(l) : null, conditionsOf(l)].filter(Boolean).join(" · ");
+  return [l.reason, l.state === "granted" ? unmetOf(l) : null, conditionsOf(l), drawOf(l)].filter(Boolean).join(" · ");
+}
+// The parts of the grant of an inner lease (h321): from its outer leases, from the free room and from the lenders.
+function drawOf(l) {
+  const d = l.draw;
+  if (!d) return null;
+  return `draws ${diskSize(d.chainMb + d.freeMb + d.lentMb)}: ${diskSize(d.chainMb)} from its outer leases, ${diskSize(d.freeMb)} free, ${diskSize(d.lentMb)} lent`;
 }
 function renderJobs() {
-  const leases = [...(state.status?.leases || [])].sort((a, b) => (a.state === b.state ? a.requestedAt - b.requestedAt : a.state === "granted" ? -1 : 1));
+  const active = state.status?.leases || [];
+  // h321: the status gives the tree of the leases: each inner lease under its outer lease, with its depth and the parts of its
+  // grant. A daemon of an older version gives no tree.
+  const byId = new Map(active.map((l) => [l.id, l]));
+  const tree = state.status?.leaseTree;
+  const leases = tree
+    ? tree.flatMap((row) => (byId.has(row.id) ? [{ ...byId.get(row.id), depth: row.depth, draw: row.draw }] : []))
+    : [...active].sort((a, b) => (a.state === b.state ? a.requestedAt - b.requestedAt : a.state === "granted" ? -1 : 1));
   $("leases").replaceChildren(leaseTable(leases, false));
   $("ended").replaceChildren(leaseTable((state.history?.leases || []).slice(0, 50), true));
   renderTimeline();

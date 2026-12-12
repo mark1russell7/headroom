@@ -2,6 +2,7 @@ import { Engine, Store, type Fits, type Lease, type Sampler } from "@headroom/co
 import type { AnyProcedure } from "@procedures/client";
 import { describe, expect, it } from "vitest";
 import type { Connection } from "./client.ts";
+import { DeferredStarts } from "./deferred.ts";
 import { fitsCommand } from "./fits-cli.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { leaseAttributes } from "./spans.ts";
@@ -40,6 +41,25 @@ describe("the parent of a lease (h290)", () => {
       expect(store.lease(lease.id)?.parent).toBe(outer.id);
       expect(leaseAttributes(lease)["headroom.lease.parent"]).toBe(outer.id);
       expect(leaseAttributes(outer)["headroom.lease.parent"]).toBeUndefined();
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("marks a detached job, so the end of its outer lease does not end it (h321)", async () => {
+    const store = new Store(":memory:");
+    const engine = new Engine({ sampler, store, sessionsDir: "/nowhere", reserveMb: 1000 });
+    try {
+      const deferred = new DeferredStarts({ leases: engine, launch: () => undefined, write: () => undefined });
+      const procedures = resourceProcedures(engine, () => null, deferred);
+      const outer = await call<Lease>(procedures, "resources.lease", { holder: "worker-24", job: "claude", amounts: { memory: 1500 }, ttlMs: 600_000 });
+      const start = { args: ["--job", "git push"], cwd: "/repo", env: {}, waitMs: 60_000 };
+      const push = await call<Lease>(procedures, "resources.defer", { holder: "worker-24", job: "git push", amounts: { memory: 300 }, ttlMs: 600_000, parent: outer.id, log: "/repo/push.log", start });
+      const test = await call<Lease>(procedures, "resources.lease", { holder: "worker-24", job: "vitest", amounts: { memory: 300 }, ttlMs: 600_000, parent: outer.id });
+      expect(push).toMatchObject({ parent: outer.id, detached: true });
+      expect(test.detached).toBeUndefined();
+      await call<Lease>(procedures, "resources.release", { id: outer.id, reason: "the job ended" });
+      expect([engine.get(push.id)?.state, engine.get(test.id)?.state]).toEqual(["granted", "cancelled"]);
     } finally {
       engine.close();
     }

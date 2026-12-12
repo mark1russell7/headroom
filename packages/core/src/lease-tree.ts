@@ -208,3 +208,66 @@ export function deadlockStep(waiters: readonly Waiter[], since: ReadonlyMap<stri
   for (const id of next.keys()) next.set(id, now);
   return { since: next, victim: victim?.id ?? null, stuck: stuck.map((waiter) => waiter.id) };
 }
+
+/** A lease of a tree, as the status and the sweep of the temp folders read it (h321). */
+export interface TreeLease {
+  readonly id: string;
+  readonly state: string;
+  /** The lease of the outer job. A root lease has none. */
+  readonly parent?: string | undefined;
+}
+
+/** A row of the tree of leases (h321): a lease and its depth below its root. A root has the depth 0. */
+export interface TreeRow<T extends TreeLease> {
+  readonly lease: T;
+  readonly depth: number;
+}
+
+/**
+ * This function orders leases as a tree (h321). Each inner lease comes after its outer lease, one level deeper. A lease
+ * whose outer lease is not in the list is a root. The leases of one level keep the order of the list. A loop of
+ * parents comes last, from its first lease in the list.
+ */
+export function leaseTreeOrder<T extends TreeLease>(leases: readonly T[]): TreeRow<T>[] {
+  const ids = new Set(leases.map((lease) => lease.id));
+  const children = new Map<string, T[]>();
+  const roots: T[] = [];
+  for (const lease of leases) {
+    if (lease.parent === undefined || lease.parent === lease.id || !ids.has(lease.parent)) {
+      roots.push(lease);
+      continue;
+    }
+    const list = children.get(lease.parent) ?? [];
+    list.push(lease);
+    children.set(lease.parent, list);
+  }
+  const rows: TreeRow<T>[] = [];
+  const seen = new Set<string>();
+  const visit = (lease: T, depth: number): void => {
+    if (seen.has(lease.id)) return;
+    seen.add(lease.id);
+    rows.push({ lease, depth });
+    for (const child of children.get(lease.id) ?? []) visit(child, depth + 1);
+  };
+  for (const root of roots) visit(root, 0);
+  // A loop of parents has no root, so its leases are not in the rows yet.
+  for (const lease of leases) visit(lease, 0);
+  return rows;
+}
+
+/**
+ * This function gives the leases whose temp folder stays (h321): each active lease, and each outer lease of an active
+ * lease. An inner job starts with the `TEMP` of its outer job, from its environment. Thus the temp folder of an ended
+ * outer lease stays while an inner lease of it is active.
+ */
+export function liveTempIds(leases: readonly TreeLease[]): Set<string> {
+  const parents = new Map(leases.map((lease) => [lease.id, lease.parent]));
+  const live = new Set<string>();
+  for (const lease of leases) {
+    if (lease.state !== "waiting" && lease.state !== "granted") continue;
+    live.add(lease.id);
+    // The chain stops at a lease that is live already, so a loop of parents ends.
+    for (let id = lease.parent; id !== undefined && !live.has(id); id = parents.get(id)) live.add(id);
+  }
+  return live;
+}

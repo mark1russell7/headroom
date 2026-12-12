@@ -9,7 +9,7 @@
 
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
-import { isActive, type Config, type JobPhase, type JobState } from "@headroom/core";
+import { liveTempIds, type Config, type JobPhase, type JobState } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { cleanLines, listProcesses, pnpmStorePrune, runClean, type DaemonView } from "./disk-clean.ts";
 import {
@@ -53,7 +53,8 @@ export function daemonView(connection: Connection | null): DaemonView {
       if (connection === null) return null;
       try {
         const [status, config] = await Promise.all([connection.call<DaemonStatus>(["resources", "status"], {}), connection.call<Config>(["config", "get"], {})]);
-        return { tempRoot: config.jobTemp, live: new Set(status.leases.filter(isActive).map((lease) => lease.id)) };
+        // h321: the folder of an ended outer lease is live while an inner lease of it is active.
+        return { tempRoot: config.jobTemp, live: liveTempIds(status.leases) };
       } catch {
         return null;
       }
