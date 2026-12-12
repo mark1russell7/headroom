@@ -35,6 +35,8 @@ export function leaseAttributes(lease: Lease): Attributes {
   if (lease.parent !== undefined) attributes["headroom.lease.parent"] = lease.parent;
   // h305: the claim of the lease in MB, the room that it holds for itself and its inner jobs.
   if (lease.claim !== undefined) attributes["headroom.lease.claim"] = lease.claim;
+  // h309: the lease has a kind, so its young hold can come from the peaks of its kind. The kind text is not an attribute.
+  attributes["headroom.lease.kind_known"] = lease.kind !== undefined;
   return attributes;
 }
 

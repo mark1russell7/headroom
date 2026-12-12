@@ -5,7 +5,7 @@
  * The metrics come from the global meter provider, so call `grantMetrics` after the start of the telemetry.
  */
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";
-import { policyText, type HoldView, type PoolView } from "@headroom/core";
+import { policyText, type HoldView, type KindBreak, type PoolView } from "@headroom/core";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The pooled margin of the granted leases, in MB. */
@@ -26,6 +26,10 @@ export const GRANT_HELD_METRIC = "headroom.grant.held";
 export const GRANT_LOWERED_METRIC = "headroom.grant.lowered";
 /** The margin of the long holds on their recent peaks, from the growths of the past long leases (h308). */
 export const GRANT_HOLD_MARGIN_METRIC = "headroom.grant.hold_margin";
+/** The count of the young leases that hold the hold of their kind, below their stated memory (h309). */
+export const GRANT_YOUNG_METRIC = "headroom.grant.young";
+/** The count of the young leases with a use above the hold of their kind (h309). Each one holds its stated memory again. */
+export const GRANT_KIND_BREAKS_METRIC = "headroom.grant.kind_breaks";
 
 /** The metrics of the grant policy: the stop of the observations. */
 export interface GrantMetrics {
@@ -66,7 +70,8 @@ export function holdMetrics(read: () => HoldView, meter: Meter = metrics.getMete
   const held = meter.createObservableGauge(GRANT_HELD_METRIC, { description: "The holds of the granted leases in the grant check", unit: "MB" });
   const lowered = meter.createObservableGauge(GRANT_LOWERED_METRIC, { description: "The granted leases with a hold below their stated memory", unit: "{lease}" });
   const margin = meter.createObservableGauge(GRANT_HOLD_MARGIN_METRIC, { description: "The margin of the long holds on their recent peaks", unit: "1" });
-  const observables = [stated, held, lowered, margin];
+  const young = meter.createObservableGauge(GRANT_YOUNG_METRIC, { description: "The young leases that hold the hold of their kind", unit: "{lease}" });
+  const observables = [stated, held, lowered, margin, young];
   const observe = (result: BatchObservableResult): void => {
     let view: HoldView;
     try {
@@ -78,7 +83,28 @@ export function holdMetrics(read: () => HoldView, meter: Meter = metrics.getMete
     result.observe(held, view.heldMb);
     result.observe(lowered, view.lowered);
     result.observe(margin, view.margin);
+    result.observe(young, view.young);
   };
   meter.addBatchObservableCallback(observe, observables);
   return { stop: () => meter.removeBatchObservableCallback(observe, observables) };
+}
+
+/** The counter of the young leases with a use above the hold of their kind (h309). */
+export interface KindBreakMetrics {
+  /** This function counts one break. */
+  broke(event: KindBreak): void;
+}
+
+/** This function starts the counter of the young leases with a use above the hold of their kind (h309). */
+export function kindBreakMetrics(meter: Meter = metrics.getMeter(SERVICE_NAME)): KindBreakMetrics {
+  const breaks = meter.createCounter(GRANT_KIND_BREAKS_METRIC, { description: "The young leases with a use above the hold of their kind", unit: "{lease}" });
+  return { broke: () => breaks.add(1) };
+}
+
+/**
+ * This function gives the line of the log for a young lease with a use above the hold of its kind (h309). The kind is cut
+ * to 120 characters.
+ */
+export function kindBreakLine(event: KindBreak): string {
+  return `The young lease ${event.leaseId} used ${Math.round(event.used)} MB, above the hold of its kind (${Math.round(event.held)} MB). It holds its stated ${Math.round(event.amount)} MB again (h309). Kind: ${event.kind.slice(0, 120)}`;
 }

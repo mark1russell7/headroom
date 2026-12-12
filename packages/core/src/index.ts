@@ -151,7 +151,7 @@ export {
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
 export { Broker, DRY_TICK_ID, FITS_DEFAULT, heldAmounts, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
-export type { BrokerOptions, Capacity, Fits, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
+export type { BrokerOptions, Capacity, Fits, HoldGrowth, HoldView, InnerWaits, JobExit, KindBreak, KindPeak, Lease, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
 export {
   growthRatio,
   HOLD_GROWTH_LEVEL,
@@ -164,6 +164,8 @@ export {
   uncappedHold,
 } from "./long-hold.ts";
 export type { LongHoldInput, LongHoldRule } from "./long-hold.ts";
+export { commandKind, KIND_MAX_LENGTH, KIND_PEAK_QUANTILE, KIND_PEAKS_KEPT, KIND_RUN_MIN_MS, KIND_RUNS_MIN, kindPeak, runKind, youngHold } from "./young-hold.ts";
+export type { YoungHoldInput } from "./young-hold.ts";
 export { addGrowth, EMPTY_POOL, grantPolicyOf, growthOf, HOLDS_POLICY, isGrantPolicy, parseGrantPolicy, POOL_MIN_RUNS, poolMargin, POOLED_LEVEL, POOLED_POLICY, policyText, ratioTable } from "./pool.ts";
 export type { GrantPolicy, Growth, HoldsPolicy, PooledPolicy, PoolSums, RatioTable } from "./pool.ts";
 export { poolGate, poolReplay, poolRunMeasures, poolTables, REPLAY_DRAIN_MS, REPLAY_TICK_MS, RISK_MARGIN, tableOf, useAt } from "./pool-replay.ts";

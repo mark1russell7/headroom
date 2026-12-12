@@ -174,19 +174,19 @@ describe("Store", () => {
     store.close();
   });
 
-  it("adopts a file of a version before the migrations once: user_version 16, and a second open changes nothing", () => {
+  it("adopts a file of a version before the migrations once: user_version 17, and a second open changes nothing", () => {
     const path = join(mkdtempSync(join(tmpdir(), "headroom-adopt-")), "old.db");
     const old = new DatabaseSync(path);
     old.exec(`CREATE TABLE owners (at INTEGER NOT NULL, owner TEXT NOT NULL, kind TEXT NOT NULL, private_mb INTEGER, working_mb INTEGER, processes INTEGER, PRIMARY KEY (at, owner))`);
     old.close();
     new Store(path).close();
     const read = new DatabaseSync(path);
-    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     const owners = read.prepare("PRAGMA table_info(owners)").all().map((row) => String(row["name"]));
     expect(owners).toEqual(expect.arrayContaining(["write_mb", "read_mb"]));
     const leases = read.prepare("PRAGMA table_info(leases)").all().map((row) => String(row["name"]));
-    // H219: step 10 adds the time limit of a job that can borrow, and the loan of its lease. h305: step 15 adds the claim.
-    expect(leases).toEqual(expect.arrayContaining(["peak_mb", "usage", "exit_code", "processes", "conditions", "cpu_cap", "peak_gpu_mb", "cancelled_by", "folder", "loan_ms", "loan", "parent", "claim"]));
+    // H219: step 10 adds the time limit of a job that can borrow, and the loan of its lease. h305: step 15 adds the claim. h309: step 17 adds the kind.
+    expect(leases).toEqual(expect.arrayContaining(["peak_mb", "usage", "exit_code", "processes", "conditions", "cpu_cap", "peak_gpu_mb", "cancelled_by", "folder", "loan_ms", "loan", "parent", "claim", "kind"]));
     expect(read.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'leases_job'").get()).toEqual({ name: "leases_job" });
     // H183: step 3 makes the tables of the shadow log and of the reap log.
     expect(read.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'reap_%' ORDER BY name").all()).toEqual([{ name: "reap_log" }, { name: "reap_shadow" }]);
@@ -200,9 +200,12 @@ describe("Store", () => {
     // H203: step 6 makes the log of the refusals of long native paths and its index.
     expect(read.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'native_refusals%' ORDER BY name").all()).toEqual([{ name: "native_refusals" }, { name: "native_refusals_at" }]);
     // H62 part 5: step 8 makes the tables of the memory peaks and of their holders. h289: step 14 makes the table of the peaks of the leases.
+    // h309: step 17 makes the table of the own peaks of the ended leases of each kind, and its index.
     expect(read.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%peak%' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()).toEqual([
-      { name: "lease_peaks" }, { name: "memory_peaks" }, { name: "memory_peaks_key" }, { name: "peak_holders" },
+      { name: "kind_peaks" }, { name: "kind_peaks_kind" }, { name: "lease_peaks" }, { name: "memory_peaks" }, { name: "memory_peaks_key" }, { name: "peak_holders" },
     ]);
+    const kindPeaks = read.prepare("PRAGMA table_info(kind_peaks)").all().map((row) => String(row["name"]));
+    expect(kindPeaks).toEqual(["lease_id", "resource", "kind", "peak", "run_ms", "ended_at"]);
     // h308: step 16 adds the growth of each lease peak, and makes the table of the growths of the ended long leases.
     const peaks = read.prepare("PRAGMA table_info(lease_peaks)").all().map((row) => String(row["name"]));
     expect(peaks).toEqual(expect.arrayContaining(["growth"]));
@@ -211,7 +214,7 @@ describe("Store", () => {
     read.close();
     new Store(path).close();
     const again = new DatabaseSync(path);
-    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     again.close();
   });
 

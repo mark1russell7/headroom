@@ -40,6 +40,8 @@ export interface PoolLease {
   readonly endedAt: number;
   /** The id of the lease of the outer job (h290), a standing lease or a lease of the replay. A lease with no outer job has none. */
   readonly parent?: string | undefined;
+  /** The kind of the run (h309): the young holds of a kind come from the own peaks of its past runs. A lease with no kind has none. */
+  readonly runKind?: string | undefined;
 }
 
 /**
@@ -62,8 +64,8 @@ export interface StandingLease {
   readonly parent?: string | undefined;
 }
 
-/** The options of the broker that a replay can change (h308): the rule of the long holds and its parts. */
-export type ReplayBrokerOptions = Pick<BrokerOptions, "holdRule" | "holdMargin" | "holdStepMb" | "floorOf">;
+/** The options of the broker that a replay can change (h308). They are the rule of the long holds, its parts and the peaks of the kinds (h309). */
+export type ReplayBrokerOptions = Pick<BrokerOptions, "holdRule" | "holdMargin" | "holdStepMb" | "floorOf" | "kindPeakOf">;
 
 /** One memory sample of the history. */
 export interface PoolMemorySample {
@@ -388,6 +390,7 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
         ttlMs: Number.MAX_SAFE_INTEGER,
         ...(lease.loanMs === null ? {} : { loanMs: lease.loanMs }),
         ...(lease.parent === undefined ? {} : { parent: lease.parent }),
+        ...(lease.runKind === undefined ? {} : { kind: lease.runKind }),
       });
       waiting += 1;
     }

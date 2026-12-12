@@ -50,6 +50,7 @@ headroom run --slot docker --mem 1g -- docker compose up -d mongo
 - When no end of a granted lease gives the first lease its room, other processes hold that room, and the start is not known. Then a later lease goes first when its expected run is at most 10 minutes. Thus the first lease starts at most 10 minutes after the room comes back.
 - In that case, a later lease with a longer run also goes first when the leases that went first stay in a cap (H187). The cap is the room that the first lease waits for from other processes. Thus the leases that go first at most double that room.
 - After 30 minutes of measures, a granted lease holds its measured memory, not its amount (H187). The measured memory is the peak of the job in the last 24 hours times 1.25, or its use at this time when that is more. Thus a server that asked for 1024 MB and uses 32 MB holds 40 MB. A burst older than 24 hours holds no room (H232). A lease with no process keeps its amount, because the read does not measure it. A job that starts containers keeps its amount until a container counts for its lease (H62).
+- In its first 30 minutes, a lease of a known kind holds the peak of its kind times the margin, not its amount (h309). See [The young hold of a kind](#the-young-hold-of-a-kind-h309).
 - A later lease that waits for the first lease tells it in `headroom status`, for example `waits for the first request (pnpm build): its run of 25 min would delay that request`.
 
 See the memory, the free space of the drives, the free amounts, the leases and the memory of each owner:
@@ -822,6 +823,7 @@ On Windows, `headroom run` puts the job into a job object:
 - A stated `--mem` below the floor of its command gets a refusal, and the job does not start (H215). The floor is the peak of the last run of the same command times 1.1. `--below-peak "<reason>"` starts it below the floor. See [The floor of a command](#the-floor-of-a-command-h215).
 - `--loan 60s` lets a short job borrow the unused hold of a long lease for at most 60 seconds (H219). It needs `--mem`, and the job cannot use more memory than its lease. See [The loan of an unused hold](#the-loan-of-an-unused-hold-h219).
 - `--claim 3g` gives the most memory of the job and its inner `headroom run` jobs at one time (h305). An inner job in the claim does not wait for memory at any time. See [The claim of a lease](#the-claim-of-a-lease-h305).
+- `--kind name` gives the kind of the job (h309). A young lease of a kind with past runs holds less than its amount. See [The young hold of a kind](#the-young-hold-of-a-kind-h309).
 
 A pool with no capacity is a lock of 1. Set a capacity with `headroom pool docker 2`. The processors are different: their count is the capacity of `cpu`, and `headroom pool cpu 8` sets a lower cap.
 
@@ -1055,6 +1057,45 @@ A job can start other jobs with `headroom run`, for example a worker session tha
 - An inner job that fits in the unused part of the claim does not wait for memory at any time. Thus the outer job always gets the room of its inner jobs.
 - `headroom fits --claim 3g` tests a claim with a dry tick. The store keeps the claim of each lease (step 15 of the store).
 - The gauges `headroom.lease.inner.waiting` and `headroom.lease.inner.oldest_wait` give the inner leases that wait. The histogram `headroom.lease.inner.wait.duration` gives the wait of each inner lease.
+
+### The young hold of a kind (h309)
+
+On 2026-12-12 at 10:11 UTC, the headless workers stated 1000 MB, used approximately 420 MB and peaked at 530 to 800 MB. For its first 30 minutes, each lease held its full amount. The free room was below 0, and 10 leases waited.
+
+- The kind of a job is the text of `--kind name`. Without it, the kind comes from the key of the job: its kind, repository, filter, warm state and command. The command has no numbers and no arguments after `--`. Thus `--name worker-26` and `--name worker-28` give one kind.
+- At the end of a run of 1 minute or more, the store keeps the own peak of the lease for its kind (step 17 of the store). It keeps the last 50 peaks of each kind.
+- Step 17 also fills the peaks from the leases that the store has. Each released keyed lease gives one peak when it has a run of 1 minute or more, a peak and no inner lease. That peak is the peak of its job object, which is not below its own peak. Each lease that waits or runs gets its kind.
+- A young lease of a kind with 5 or more peaks holds less from its first measure. Its hold is the 95th percentile of the peaks, times the margin of the long holds (H308). The hold is not above the amount, and not below the floor of the command (H215) or the claim (H305).
+- A use above that hold gives the lease its full amount at once, for a full 30 minutes. The log gets a line, and the counter `headroom.grant.kind_breaks` counts it.
+- A kind with fewer than 5 peaks, and a lease with no kind, keep the full amount for 30 minutes, as before.
+- The gauge `headroom.grant.young` gives the young leases with a lowered hold. The decision span tells if the lease has a kind, with `headroom.lease.kind_known`.
+
+The gate is the replay of 2026-12-12 07:35 to 08:31 UTC (H308) with workers of 2400 MB. At each grant, the peak of the kind comes only from the runs that ended before the grant.
+
+- At the grant of the young worker, its kind had 11 runs with no inner lease. Their 95th percentile was 1698 MB, so the worker held 2122 MB, not 2400 MB.
+- That was not sufficient on this day. The first six pushes waited up to 39 minutes. With no kind, they waited up to 36 minutes.
+- The high peaks came from runs before the parent links (H290). Those runs had inner jobs in their job objects.
+- Each new run adds an own peak. When the kind has more own peaks, the old high peaks leave the 95th percentile, and the hold goes down.
+
+A split of each push wait in the same replay shows the cause. At each tick, the split reads why the push waits. "A larger lease before" means that memory is too low, and an older lease of the same amount or more also waits. The values are minutes:
+
+| Rule | Waits of the 8 pushes | Most of the first 6 | Sum | Memory only | Memory, a larger lease before | First request | All leases |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| No kind, no run times | 36 35 5 5 22 27 14 14 | 36 | 156.9 | 15.8 | 129.6 | 11.6 | 305 |
+| Kind (h309) | 39 39 5 5 0 30 17 17 | 39 | 151.9 | 19.1 | 115.0 | 17.7 | 300 |
+| Run times, head wait 10 minutes | 33 31 3 4 22 25 13 11 | 33 | 140.4 | 12.7 | 127.7 | 0 | 258 |
+| Kind and run times | 8 7 4 6 0 29 16 16 | 29 | 86.5 | 17.1 | 64.0 | 5.3 | 193 |
+| Run times, head wait 1 minute | 0 1 0 0 0 26 13 12 | 26 | 51.5 | 38.9 | 12.5 | 0.1 | 112 |
+| Kind, run times, head wait 0 | 0 1 0 0 0 26 16 16 | 26 | 58.9 | 42.8 | 12.9 | 3.3 | 130 |
+
+- The pool replay gives no run time to a lease. Thus no lease can go before a first request that keeps its place (H178). The live broker gets run times from its ladder. The rows with run times use the times that the live ladder predicted.
+- With a head wait of 10 minutes, the young worker of 2400 MB starts at minute 1, before the first request. The first request then waits 40 minutes, and the pushes wait behind it.
+- With a head wait of 1 minute or less, the first request keeps its place before the worker starts. The worker waits 11 minutes, not 1 minute. Five of the first six pushes wait 1 minute or less.
+- Head waits of 15 seconds, 30 seconds and 1 minute give the same waits. Head waits of 2 minutes and 5 minutes give the same waits as 10 minutes.
+- With a short head wait, the kind does not decrease the waits. Push 30 still waits 26 minutes, because memory is too low. Tracker h316 is the change of the head wait.
+- The replay has no start cap (H197). In the store, four of the eight pushes waited approximately 32 minutes each with an open hold of the start cap.
+
+A backtest on the store from 2026-12-05 to 2026-12-12: 3.9% of 9243 keyed leases got a lower hold, in 6 kinds. Each held 230 MB less. No peak went above its hold.
 
 ### The grant policy of the memory (h296)
 
