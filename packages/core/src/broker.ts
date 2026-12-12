@@ -123,13 +123,28 @@ export interface JobExit {
   readonly signal: string | null;
 }
 
-/** A lease and its history. */
 /**
- * The default head wait (H178): after this wait, the first request keeps its place. The start cap uses it too (H197): after
- * it, a request stops counting its own start rate.
+ * The default head wait (H178, h316): after this wait, the first request keeps its place. A later request then goes first
+ * only when it cannot delay the start of the first request (EASY backfill).
+ *
+ * It was 10 minutes. A replay of 2026-12-12 07:35 to 08:31 UTC measured the values (85 leases, 8 pushes, the run ladder of
+ * each lease). The 8 pushes waited 140.3 minutes in sum at 10 minutes, and 51.4 at 1 minute. At 0, 15 and 30 seconds the
+ * sums were the same as at 1 minute. At 2 and 5 minutes they were the same as at 10 minutes. The longest wait of a lease went from 40.0 to
+ * 25.9 minutes. The cost: the largest lease (3000 MB) waited 13.0 minutes, not 12.7. The start cap keeps its own wait of
+ * 10 minutes (`START_CAP_PROGRESS_MS`). A job with no known run keeps the wait of 10 minutes (`HEAD_WAIT_UNKNOWN_RUN_MS`).
  */
-export const HEAD_WAIT_DEFAULT_MS = 600_000;
+export const HEAD_WAIT_DEFAULT_MS = 60_000;
 
+/**
+ * The head wait for a later request with no known run (h316). The backfill rule cannot tell when such a job ends, so it
+ * cannot tell if the job delays the first request. Thus such a job keeps the old head wait of 10 minutes.
+ *
+ * The replay of the long holds (`long-hold-replay.test.ts`) has no known runs. With one head wait of 1 minute for all
+ * jobs, its first 6 pushes waited up to 6 minutes, not 2.
+ */
+export const HEAD_WAIT_UNKNOWN_RUN_MS = 600_000;
+
+/** A lease and its history. */
 export interface Lease {
   readonly id: string;
   readonly holder: string;
@@ -279,9 +294,14 @@ export interface BrokerOptions {
   readonly agingMs?: number | undefined;
   /**
    * After this wait, the first request keeps its place: a later request goes before it only when it cannot delay its
-   * start (H178). The default is 10 minutes.
+   * start (H178). The default is 1 minute (`HEAD_WAIT_DEFAULT_MS`, h316).
    */
   readonly headWaitMs?: number | undefined;
+  /**
+   * The head wait for a later request with no known run (h316). Until the first request waited this long, such a request
+   * can go before it. The default is 10 minutes (`HEAD_WAIT_UNKNOWN_RUN_MS`).
+   */
+  readonly headWaitUnknownRunMs?: number | undefined;
   /**
    * This function gives the expected run time of the job of a lease in ms, or `null` when no run is known (H178). The
    * engine takes it from the last runs of the job. The default knows no run. Then a later request goes before a first
@@ -421,6 +441,19 @@ export interface HoldGrowth {
   readonly growth: number;
 }
 
+/**
+ * The view of the head of the queue (h316). The metrics read the head wait in force, the first request that keeps its
+ * place, and the count of the backfill starts.
+ */
+export interface HeadView {
+  /** The head wait in force, in ms: after it, the first request keeps its place (H178). */
+  readonly headWaitMs: number;
+  /** The id of the first request that kept its place at the last tick, or `null`. */
+  readonly held: string | null;
+  /** The later leases that started before a first request that kept its place, since the start of the broker. */
+  readonly backfills: number;
+}
+
 /** The sums of the holds of the granted leases with a memory amount at one time (h308). The metrics read them. */
 export interface HoldView {
   /** The sum of the stated memory of the leases, in MB. */
@@ -535,6 +568,7 @@ export class Broker {
   readonly #runMs: (lease: Lease) => number | null;
   readonly #runLeftMs: (lease: Lease, elapsedMs: number) => number | null;
   readonly #backfillMs: number;
+  readonly #headWaitUnknownRunMs: number;
   readonly #defaultTtlMs: number;
   readonly #conflict: (lease: Lease, other: Lease) => string | null;
   readonly #groupConflict: (lease: Lease, granted: readonly Lease[], before: readonly Lease[]) => string | null;
@@ -560,6 +594,10 @@ export class Broker {
   readonly #endedGrowths: HoldGrowth[] = [];
   /** The options of this broker. A dry tick makes a copy of the broker with them (H220). */
   readonly #options: BrokerOptions;
+  /** The first request that kept its place at the last tick (h316), or `null`. */
+  #headHeld: string | null = null;
+  /** The later leases that started before a first request that kept its place (h316). */
+  #backfills = 0;
 
   constructor(options: BrokerOptions = {}) {
     this.#options = options;
@@ -581,6 +619,7 @@ export class Broker {
     this.#runMs = options.runMs ?? (() => null);
     this.#runLeftMs = options.runLeftMs ?? (() => 0);
     this.#backfillMs = options.backfillMs ?? 600_000;
+    this.#headWaitUnknownRunMs = options.headWaitUnknownRunMs ?? HEAD_WAIT_UNKNOWN_RUN_MS;
     this.#defaultTtlMs = options.defaultTtlMs ?? 300_000;
     this.#conflict = options.conflict ?? (() => null);
     this.#groupConflict = options.groupConflict ?? (() => null);
@@ -589,6 +628,11 @@ export class Broker {
     this.#loanMaxMs = options.loanMaxMs ?? LOAN_MAX_DEFAULT_MS;
     this.#grant = options.grant ?? HOLDS_POLICY;
     this.#ratios = options.ratios ?? (() => null);
+  }
+
+  /** This function gives the head wait in force, the first request that keeps its place, and the backfill starts (h316). */
+  head(): HeadView {
+    return { headWaitMs: this.#headWaitMs, held: this.#headHeld, backfills: this.#backfills };
   }
 
   /** This function gives the grant policy of the memory (h296). */
@@ -1150,6 +1194,8 @@ export class Broker {
         const next = this.#set({ ...lease, state: "granted", grantedAt: now, reason: null, ...(loan === null ? {} : { loan }) });
         granted.push(next);
         changed.push(next);
+        // h316: a later lease that starts while the first request keeps its place is a backfill start.
+        if (hold !== null && !inner) this.#backfills += 1;
         continue;
       }
       before.push(lease);
@@ -1157,6 +1203,7 @@ export class Broker {
       // The first request keeps its place after a long wait: from now on, a later request goes first only when it cannot delay it.
       if (index === 0 && now - lease.requestedAt > this.#headWaitMs) hold = this.#holdFor(lease, capacity, free, granted, now);
     }
+    this.#headHeld = hold === null ? null : hold.head.id;
     return changed;
   }
 
@@ -1397,10 +1444,13 @@ export class Broker {
    * `null` when the lease can go. The lease can go when its expected end comes before the start of the first request.
    * When that start is not known, the lease can go when its expected run time is at most `backfillMs`. A lease with no
    * known run time has no end. A lease that fits in the extra room of the hold can also go, and it takes that room. When
-   * the start is not known, a lease can also go in the cap of the room that the first request waits for (H187).
+   * the start is not known, a lease can also go in the cap of the room that the first request waits for (H187). A lease
+   * with no known run can go until the first request waited `headWaitUnknownRunMs` (h316).
    */
   #delays(lease: Lease, hold: Hold, now: number, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity): string | null {
     const run = this.#runOf(lease);
+    // h316: the rule cannot tell the end of a job with no known run. So that job keeps the old head wait.
+    if (run === null && now - hold.head.requestedAt <= this.#headWaitUnknownRunMs) return null;
     const end = run === null ? Number.POSITIVE_INFINITY : now + run;
     if (end <= (hold.startAt ?? now + this.#backfillMs)) return null;
     const extra = hold.extra;

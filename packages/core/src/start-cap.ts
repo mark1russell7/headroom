@@ -158,7 +158,7 @@ export interface StartCapFacts {
   readonly heavyLimit: number;
   /** The window of the measured rate. */
   readonly windowMs: number;
-  /** After this wait, a lease stops counting its own rate (the head wait of H178). */
+  /** After this wait, a lease stops counting its own rate (`START_CAP_PROGRESS_MS`). */
   readonly progressMs: number;
   /**
    * The start rate that keeps the kernel pools under the level of the automatic drain for the horizon (H233 step 3, H278),
@@ -175,6 +175,12 @@ export interface StartCapFacts {
    */
   readonly restored?: ReadonlySet<string> | undefined;
 }
+
+/**
+ * After this wait, a lease stops counting its own start rate (H197). It was the head wait of H178 until h316 set that wait
+ * to 1 minute. The start cap keeps 10 minutes: no measure tells a different value for it.
+ */
+export const START_CAP_PROGRESS_MS: number = 10 * MINUTE_MS;
 
 /** H294: a lease that waits this long for the cap can get a pass. */
 export const START_CAP_BOUND_MS: number = 5 * MINUTE_MS;
