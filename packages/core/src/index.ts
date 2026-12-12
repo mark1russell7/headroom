@@ -149,9 +149,9 @@ export {
   snapshotTree,
 } from "./worktree-backup.ts";
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
-export { Broker, DRY_TICK_ID, FITS_DEFAULT, heldAmounts, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
+export { Broker, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, heldAmounts, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
-export type { BrokerOptions, Capacity, Fits, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
+export type { BrokerOptions, Capacity, Fits, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
 export {
   growthRatio,
   HOLD_GROWTH_LEVEL,
@@ -202,6 +202,7 @@ export {
   START_CAP_NOTICE_AFTER_MS,
   START_CAP_NOTICE_EVERY_MS,
   START_CAP_PASS_GAP_MS,
+  START_CAP_PROGRESS_MS,
   START_CAP_SOURCE_SHARE,
   START_CAP_SOURCES_MAX,
   START_CAP_STEPS_MAX,

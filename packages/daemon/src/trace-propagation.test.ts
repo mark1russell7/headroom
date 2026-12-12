@@ -140,7 +140,8 @@ describe("the trace of a call to the daemon", () => {
     expect(server?.parentSpanContext?.spanId).toBe(client?.spanContext().spanId);
     const decision = spans.find((span) => span.name === LEASE_DECISION_SPAN);
     expect(decision?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId);
-    expect(decision?.attributes).toMatchObject({ "headroom.lease.id": lease.id, "headroom.lease.state": "granted" });
+    // h316: the decision span has the head wait in force.
+    expect(decision?.attributes).toMatchObject({ "headroom.lease.id": lease.id, "headroom.lease.state": "granted", "headroom.queue.head_wait_ms": 60_000 });
     expect(parentOf(JOB_START_SPAN)).toBe(LEASE_DECISION_SPAN);
     expect(parentOf("upsert leases")).toBe(LEASE_DECISION_SPAN);
     expect(spans.find((span) => span.name === "upsert leases")?.attributes).toMatchObject({ "db.system.name": "sqlite", "db.collection.name": "leases" });

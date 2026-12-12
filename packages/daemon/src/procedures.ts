@@ -9,6 +9,7 @@ import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
 import { longPathRefusal, nativeLongPath, refusalRow, type NativeImages } from "./native-paths.ts";
 import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, type PendingRestart } from "./restart.ts";
+import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
@@ -447,11 +448,13 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     if (!lease) throw new Error(`No lease has the id ${id}`);
     return lease;
   };
+  // h316: the decision span also has the head wait in force, so a trace tells the rule of the queue at the grant.
+  const decisionAttributes = (lease: Lease) => ({ ...leaseAttributes(lease), [HEAD_WAIT_ATTRIBUTE]: engine.headView().headWaitMs });
   // In a span of the host, the decision of the engine is a child span with the state of the lease.
   const decide = (request: () => Lease): Lease =>
     inChildSpan(LEASE_DECISION_SPAN, {}, (span) => {
       const decided = request();
-      span?.setAttributes(leaseAttributes(decided));
+      span?.setAttributes(decisionAttributes(decided));
       return decided;
     });
   // The client of a granted lease starts its job. The answer gives it the span of the job start (`TRACEPARENT` of the job).
@@ -512,7 +515,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           parent: input.parent,
           claim: input.claim,
         });
-        span?.setAttributes(leaseAttributes(decided));
+        span?.setAttributes(decisionAttributes(decided));
         // The job start is a child of the decision, because the decision admitted the job.
         return admitted(decided);
       }),

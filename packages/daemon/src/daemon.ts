@@ -26,6 +26,7 @@ import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, 
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
+import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
@@ -311,6 +312,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const poolMetrics = grantMetrics(() => engine.grantPool());
   // h308: the stated memory and the holds of the granted leases, beside the metrics of the grant policy.
   const longHoldMetrics = holdMetrics(() => engine.holdView());
+  // h316: the head wait in force, the first request that keeps its place and the backfill starts ahead of it.
+  const queueHeadMetrics = headMetrics(() => engine.headView());
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   const leaseInnerMetrics = innerMetrics(() => engine.innerWaits());
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
@@ -407,6 +410,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();
+    queueHeadMetrics.stop();
     offInnerChange();
     leaseInnerMetrics.stop();
     unwatch?.();

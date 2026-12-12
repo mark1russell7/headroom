@@ -123,13 +123,19 @@ export interface JobExit {
   readonly signal: string | null;
 }
 
-/** A lease and its history. */
 /**
- * The default head wait (H178): after this wait, the first request keeps its place. The start cap uses it too (H197): after
- * it, a request stops counting its own start rate.
+ * The default head wait (H178, h316): after this wait, the first request keeps its place. A later request then goes first
+ * only when it cannot delay the start of the first request (EASY backfill).
+ *
+ * It was 10 minutes. The replay of 2026-12-12 07:35 to 08:31 UTC (85 leases, 8 pushes, the run ladder of each lease) gave
+ * these sums of the waits of the 8 pushes: 140.4 minutes at 10 minutes, and 51.5 at 1 minute. At 2 and 5 minutes the sum
+ * did not change, and at 15 and 30 seconds it was the same as at 1 minute. The longest wait of a lease went from 40.0 to
+ * 25.9 minutes. The cost: the largest lease (3000 MB) waited 13.0 minutes, not 12.7. The start cap keeps its own wait of
+ * 10 minutes (`START_CAP_PROGRESS_MS`).
  */
-export const HEAD_WAIT_DEFAULT_MS = 600_000;
+export const HEAD_WAIT_DEFAULT_MS = 60_000;
 
+/** A lease and its history. */
 export interface Lease {
   readonly id: string;
   readonly holder: string;
@@ -279,7 +285,7 @@ export interface BrokerOptions {
   readonly agingMs?: number | undefined;
   /**
    * After this wait, the first request keeps its place: a later request goes before it only when it cannot delay its
-   * start (H178). The default is 10 minutes.
+   * start (H178). The default is 1 minute (`HEAD_WAIT_DEFAULT_MS`, h316).
    */
   readonly headWaitMs?: number | undefined;
   /**
@@ -421,6 +427,19 @@ export interface HoldGrowth {
   readonly growth: number;
 }
 
+/**
+ * The view of the head of the queue (h316). The metrics read the head wait in force, the first request that keeps its
+ * place, and the count of the backfill starts.
+ */
+export interface HeadView {
+  /** The head wait in force, in ms: after it, the first request keeps its place (H178). */
+  readonly headWaitMs: number;
+  /** The id of the first request that kept its place at the last tick, or `null`. */
+  readonly held: string | null;
+  /** The later leases that started before a first request that kept its place, since the start of the broker. */
+  readonly backfills: number;
+}
+
 /** The sums of the holds of the granted leases with a memory amount at one time (h308). The metrics read them. */
 export interface HoldView {
   /** The sum of the stated memory of the leases, in MB. */
@@ -560,6 +579,10 @@ export class Broker {
   readonly #endedGrowths: HoldGrowth[] = [];
   /** The options of this broker. A dry tick makes a copy of the broker with them (H220). */
   readonly #options: BrokerOptions;
+  /** The first request that kept its place at the last tick (h316), or `null`. */
+  #headHeld: string | null = null;
+  /** The later leases that started before a first request that kept its place (h316). */
+  #backfills = 0;
 
   constructor(options: BrokerOptions = {}) {
     this.#options = options;
@@ -589,6 +612,11 @@ export class Broker {
     this.#loanMaxMs = options.loanMaxMs ?? LOAN_MAX_DEFAULT_MS;
     this.#grant = options.grant ?? HOLDS_POLICY;
     this.#ratios = options.ratios ?? (() => null);
+  }
+
+  /** This function gives the head wait in force, the first request that keeps its place, and the backfill starts (h316). */
+  head(): HeadView {
+    return { headWaitMs: this.#headWaitMs, held: this.#headHeld, backfills: this.#backfills };
   }
 
   /** This function gives the grant policy of the memory (h296). */
@@ -1150,6 +1178,8 @@ export class Broker {
         const next = this.#set({ ...lease, state: "granted", grantedAt: now, reason: null, ...(loan === null ? {} : { loan }) });
         granted.push(next);
         changed.push(next);
+        // h316: a later lease that starts while the first request keeps its place is a backfill start.
+        if (hold !== null && !inner) this.#backfills += 1;
         continue;
       }
       before.push(lease);
@@ -1157,6 +1187,7 @@ export class Broker {
       // The first request keeps its place after a long wait: from now on, a later request goes first only when it cannot delay it.
       if (index === 0 && now - lease.requestedAt > this.#headWaitMs) hold = this.#holdFor(lease, capacity, free, granted, now);
     }
+    this.#headHeld = hold === null ? null : hold.head.id;
     return changed;
   }
 

@@ -40,6 +40,12 @@ export interface PoolLease {
   readonly endedAt: number;
   /** The id of the lease of the outer job (h290), a standing lease or a lease of the replay. A lease with no outer job has none. */
   readonly parent?: string | undefined;
+  /**
+   * The expected run of the job at its request, in ms (h316), as the run ladder of the engine gave it. `Infinity` gives a job
+   * with no end, and `null` a job with no known run. With none, the replay gives the median of the runs of the same job
+   * that ended before the fold.
+   */
+  readonly runMs?: number | null | undefined;
 }
 
 /**
@@ -60,10 +66,15 @@ export interface StandingLease {
   /** The end of the lease. `Infinity` gives a lease that runs after the replay. */
   readonly endedAt: number;
   readonly parent?: string | undefined;
+  /** The expected run of the job, in ms (h316). `Infinity` gives a job with no end, for example a server. The default is `null`: no known run. */
+  readonly runMs?: number | null | undefined;
 }
 
-/** The options of the broker that a replay can change (h308): the rule of the long holds and its parts. */
-export type ReplayBrokerOptions = Pick<BrokerOptions, "holdRule" | "holdMargin" | "holdStepMb" | "floorOf">;
+/**
+ * The options of the broker that a replay can change: the rule of the long holds and its parts (h308), and the head wait
+ * and the backfill bound of the hold of the first request (h316).
+ */
+export type ReplayBrokerOptions = Pick<BrokerOptions, "holdRule" | "holdMargin" | "holdStepMb" | "floorOf" | "headWaitMs" | "backfillMs">;
 
 /** One memory sample of the history. */
 export interface PoolMemorySample {
@@ -131,6 +142,8 @@ export interface PoolReplayRun {
    * memory of the computer. Between 0 and the reserve, they used a part of the reserve.
    */
   readonly leastAvailableMb: number;
+  /** The starts of later leases before a first request that kept its place (h316): the backfill starts of the hold of H178. */
+  readonly backfills: number;
 }
 
 /** The default time between two ticks of the replay. */
@@ -297,7 +310,11 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
     },
     ...options.broker,
     reserveMb: options.reserveMb,
-    runMs: (lease) => entries.get(lease.id)?.runMs ?? null,
+    // h316: a lease of the replay has its expected run, and a standing lease has its own.
+    runMs: (lease) => {
+      const entry = entries.get(lease.id);
+      return entry === undefined ? (standingById.get(lease.id)?.runMs ?? null) : entry.runMs;
+    },
     grant: options.policy,
     ratios: (lease) => entries.get(lease.id)?.table ?? null,
   });
@@ -371,7 +388,7 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
         pid: pid++,
         fold,
         table: model === undefined ? null : tableOf(model, lease.kind),
-        runMs: model?.runMs.get(lease.job) ?? null,
+        runMs: lease.runMs === undefined ? (model?.runMs.get(lease.job) ?? null) : lease.runMs,
         grantedAt: null,
         endAt: Number.POSITIVE_INFINITY,
         done: false,
@@ -436,6 +453,7 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
     minutes,
     trained: models.map((model) => model.all !== null),
     leastAvailableMb,
+    backfills: broker.head().backfills,
   };
 }
 

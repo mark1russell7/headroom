@@ -4,7 +4,7 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, HEAD_WAIT_DEFAULT_MS, isActive, type Capacity, type Fits, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseRequest, type PoolView } from "./broker.ts";
+import { Broker, isActive, type Capacity, type Fits, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseRequest, type PoolView } from "./broker.ts";
 import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
@@ -37,6 +37,7 @@ import {
   START_CAP_NOTICE_AFTER_MS,
   START_CAP_NOTICE_EVERY_MS,
   START_CAP_PASS_GAP_MS,
+  START_CAP_PROGRESS_MS,
   START_CAP_WAIT_START,
   startCapConflict,
   startCapNoticeText,
@@ -1369,6 +1370,11 @@ export class Engine {
     return this.#broker.holds();
   }
 
+  /** This function gives the head wait in force, the first request that keeps its place, and the backfill starts (h316). */
+  headView(): HeadView {
+    return this.#broker.head();
+  }
+
   /** This function gives the inner leases that wait at this time, and the longest wait of one of them (h305). */
   innerWaits(): InnerWaits {
     return this.#broker.innerWaits();
@@ -2681,7 +2687,7 @@ export class Engine {
       prior: this.#firstRunRate(facts.now) ?? spawnHeavy,
       heavyLimit: spawnHeavy,
       windowMs: RECENT_STARTS_MS,
-      progressMs: HEAD_WAIT_DEFAULT_MS,
+      progressMs: START_CAP_PROGRESS_MS,
       forecast,
       pass: pass ? this.#capPassOf(facts.now, forecast) : null,
       boundMs: START_CAP_BOUND_MS,
