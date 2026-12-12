@@ -1,9 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startTestDaemon } from "./fixtures/test-daemon.ts";
 import { leftText } from "./loan.ts";
 
 // H262: the end of a job whose command left a process. The command itself, started as a user starts it.
@@ -83,15 +83,6 @@ const cleanUp = (pid: number): void => {
   if (pid > 0 && alive(pid)) process.kill(pid);
 };
 
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address !== null ? address.port : 0));
-    });
-  });
-
 describe("the text of the processes that the client stopped (H262)", () => {
   it("is empty with no process, and names 1 process or more", () => {
     expect(leftText(0)).toBe("");
@@ -135,18 +126,7 @@ describe.skipIf(process.platform !== "win32")("the end of a job at its memory li
 
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "headroom-end-limit-"));
-    const port = await freePort();
-    daemon = spawn(process.execPath, [cli, "serve", "--port", String(port), "--reserve", "0m"], { env: { ...process.env, HEADROOM_HOME: home }, stdio: "ignore" });
-    const deadline = Date.now() + 40_000;
-    for (;;) {
-      const status = await new Promise<number | null>((resolve) => {
-        const probe = spawn(process.execPath, [cli, "status", "--json"], { env: { ...process.env, HEADROOM_HOME: home }, stdio: "ignore" });
-        probe.on("close", resolve);
-      });
-      if (status === 0) break;
-      if (Date.now() > deadline) throw new Error("the test daemon did not answer");
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
+    daemon = (await startTestDaemon({ cli, home, env: { ...process.env, HEADROOM_HOME: home }, args: ["--reserve", "0m"] })).child;
   }, 60_000);
 
   afterAll(async () => {

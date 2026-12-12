@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
 import { commandFile, processExists, shellWatch, writeCommandFile } from "./shell-gone.ts";
 
 const ENV = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
@@ -66,17 +67,16 @@ describe("the watch of the shell of a waiting client (H64)", () => {
     const headroom = (...args: string[]): string => spawnSync(process.execPath, [cli, ...args], { env, encoding: "utf8", cwd: home, timeout: 30_000 }).stdout;
     const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
     const leases = (): { job: string; state: string }[] => (JSON.parse(headroom("status", "--json")) as { leases: { job: string; state: string }[] }).leases;
-    const port = String(48_000 + (process.pid % 1000));
     const mark = join(home, "the-job-ran");
     const children: ChildProcess[] = [];
+    let daemon: TestDaemon | null = null;
     const start = (args: string[], more: Record<string, string> = {}): ChildProcess => {
       const child = spawn(process.execPath, args, { env: { ...env, ...more }, stdio: "ignore", cwd: home });
       children.push(child);
       return child;
     };
     try {
-      start([cli, "serve", "--port", port, "--reserve", "1"]);
-      for (let tries = 0; tries < 60 && readdirSync(home).every((name) => name !== "daemon.json"); tries++) await pause(500);
+      daemon = await startTestDaemon({ cli, home, env, args: ["--reserve", "1"] });
       headroom("run", "--detach", "--job", "first", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "setTimeout(()=>{},40000)");
       const shell = start(["-e", "setTimeout(()=>{},60000)"]);
       const write = `require("node:fs").writeFileSync(${JSON.stringify(mark)},"")`;
@@ -91,6 +91,8 @@ describe("the watch of the shell of a waiting client (H64)", () => {
       expect(headroom("job", "second")).toMatch(/shell/);
     } finally {
       for (const child of children) child.kill();
+      // The daemon holds files in the folder until it exits.
+      await daemon?.stop();
       await pause(500);
       rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
     }

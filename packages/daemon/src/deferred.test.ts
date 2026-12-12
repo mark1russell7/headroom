@@ -1,12 +1,12 @@
-import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, NO_REJOIN_REASON, Store, type Lease, type Sampler } from "@headroom/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { answers, connectTo } from "./client.ts";
+import { connectTo } from "./client.ts";
 import { DeferredStarts, launchClient, noRejoinLine, type DeferredLeases, type DeferredStart } from "./deferred.ts";
-import type { Discovery } from "./paths.ts";
+import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
 import { resourceProcedures, type StopAnswer } from "./procedures.ts";
 
 const START: DeferredStart = { args: ["--job", "tests", "--", "pnpm", "test"], cwd: ".", env: { TOKEN: "secret-value" }, log: "job.log", waitMs: 1000 };
@@ -211,16 +211,13 @@ describe("the queue of detached jobs (H64)", () => {
     const headroom = (...args: string[]): string => spawnSync(process.execPath, [cli, ...args], { env, encoding: "utf8", cwd: home, timeout: 30_000 }).stdout;
     const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
     const leases = (): { job: string; state: string; pid: number | null }[] => (JSON.parse(headroom("status", "--json")) as { leases: { job: string; state: string; pid: number | null }[] }).leases;
-    const port = String(47_000 + (process.pid % 1000));
     // The output of the daemon goes to a file, and the ends below have limits, so a failure tells its step and does not only time out.
     const daemonLog = join(home, "daemon.log");
-    const output = openSync(daemonLog, "a");
-    const daemon = spawn(process.execPath, [cli, "serve", "--port", port, "--reserve", "1"], { env, stdio: ["ignore", output, output], cwd: home });
-    closeSync(output);
-    const stopped = new Promise((resolve) => daemon.once("exit", resolve));
+    let daemon: TestDaemon | null = null;
     let step = "the daemon starts";
     try {
-      for (let tries = 0; tries < 60 && readdirSync(home).every((name) => name !== "daemon.json"); tries++) await pause(500);
+      // The port comes from the system: a port from the process ID gave EADDRINUSE in CI on 2026-12-12.
+      daemon = await startTestDaemon({ cli, home, env, args: ["--reserve", "1"], log: daemonLog });
       step = "the two jobs start";
       headroom("run", "--detach", "--job", "first", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "setTimeout(()=>{},4000)");
       const second = headroom("run", "--detach", "--job", "second", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "console.log('ran',process.env.H64_MARK)");
@@ -232,10 +229,9 @@ describe("the queue of detached jobs (H64)", () => {
       expect(readFileSync(log, "utf8")).toContain("ran secret-value");
     } catch (error) {
       const said = existsSync(daemonLog) ? readFileSync(daemonLog, "utf8").slice(-2000) : "no output";
-      throw new Error(`Step: ${step}. Daemon exit code: ${String(daemon.exitCode)}. Daemon output: ${said}`, { cause: error });
+      throw new Error(`Step: ${step}. Daemon exit code: ${String(daemon?.child.exitCode ?? null)}. Daemon output: ${said}`, { cause: error });
     } finally {
-      daemon.kill();
-      await Promise.race([stopped, pause(10_000)]);
+      await daemon?.stop();
     }
     for (const name of readdirSync(home)) {
       if (name.startsWith("headroom.db")) expect(readFileSync(join(home, name)).includes(Buffer.from("secret-value"))).toBe(false);
@@ -252,42 +248,25 @@ describe("the queue of detached jobs (H64)", () => {
     const headroom = (...args: string[]): string => spawnSync(process.execPath, [cli, ...args], { env, encoding: "utf8", cwd: home, timeout: 30_000 }).stdout;
     const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
     const leases = (): { job: string; state: string; pid: number | null }[] => (JSON.parse(headroom("status", "--json")) as { leases: { job: string; state: string; pid: number | null }[] }).leases;
-    const port = String(48_000 + (process.pid % 1000));
     const daemonLog = join(home, "daemon.log");
-    const serve = () => {
-      const output = openSync(daemonLog, "a");
-      const daemon = spawn(process.execPath, [cli, "serve", "--port", port, "--reserve", "1"], { env, stdio: ["ignore", output, output], cwd: home });
-      closeSync(output);
-      return { daemon, stopped: new Promise<number | null>((resolve) => daemon.once("exit", resolve)) };
-    };
-    const discovery = (): Discovery | null => (existsSync(join(home, "daemon.json")) ? (JSON.parse(readFileSync(join(home, "daemon.json"), "utf8")) as Discovery) : null);
-    const answered = async (): Promise<void> => {
-      for (let tries = 0; tries < 60; tries++) {
-        const found = discovery();
-        if (found !== null && (await answers(found))) return;
-        await pause(500);
-      }
-      throw new Error("no daemon answered in 30 s");
-    };
-    const first = serve();
-    let second: ReturnType<typeof serve> | null = null;
+    // The first daemon gets a free port from the system. The next daemon binds the same port, as a real restart does.
+    const serve = (port?: number): Promise<TestDaemon> => startTestDaemon({ cli, home, env, args: ["--reserve", "1"], log: daemonLog, port });
+    let first: TestDaemon | null = null;
+    let second: TestDaemon | null = null;
     let step = "the first daemon starts";
     try {
-      await answered();
+      first = await serve();
       step = "the two jobs start";
       headroom("run", "--detach", "--job", "holds", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "setTimeout(()=>{},6000)");
       const waits = headroom("run", "--detach", "--job", "waits", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "console.log('ran',process.env.H64_MARK)");
       expect(leases().find((each) => each.job === "waits")).toMatchObject({ state: "waiting", pid: null });
       const log = /Log: (.+?)\. State/.exec(waits)?.[1] ?? "";
       step = "the first daemon stops cleanly";
-      const found = discovery();
-      if (found === null) throw new Error("the first daemon has no discovery file");
-      const answer = await connectTo(found).call<StopAnswer>(["service", "stop"], { reason: "the test of h291" });
+      const answer = await connectTo(first.discovery).call<StopAnswer>(["service", "stop"], { reason: "the test of h291" });
       expect(answer).toEqual({ stopping: true, handOff: 1 });
       expect(await Promise.race([first.stopped, pause(30_000).then(() => "no exit")])).toBe(0);
       step = "the next daemon starts";
-      second = serve();
-      await answered();
+      second = await serve(first.port);
       step = "the two jobs end";
       const limit = Date.now() + 45_000;
       while (Date.now() < limit && leases().length > 0) await pause(500);
@@ -298,11 +277,7 @@ describe("the queue of detached jobs (H64)", () => {
       const said = existsSync(daemonLog) ? readFileSync(daemonLog, "utf8").slice(-3000) : "no output";
       throw new Error(`Step: ${step}. Daemon output: ${said}`, { cause: error });
     } finally {
-      for (const each of [first, second]) {
-        if (each === null) continue;
-        each.daemon.kill();
-        await Promise.race([each.stopped, pause(10_000)]);
-      }
+      for (const each of [first, second]) await each?.stop();
     }
   }, 150_000);
 

@@ -1,11 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openStartLog, RECORDED_END_NOTE, startsOfPid } from "@headroom/core";
 import { afterAll, describe, expect, it } from "vitest";
+import { startTestDaemon, type TestDaemonOptions } from "./fixtures/test-daemon.ts";
 import { killTree } from "./gateway.ts";
 import { writePlannedStop } from "./paths.ts";
 
@@ -65,15 +65,6 @@ interface Job {
   readonly reason: string | null;
 }
 
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address !== null ? address.port : 0));
-    });
-  });
-
 /** This function starts the command. The promise ends with the end of the command. */
 function start(home: string, args: readonly string[]): { readonly child: ChildProcess; readonly ended: Promise<Ended> } {
   const child = spawn(process.execPath, [cli, ...args], { env: { ...process.env, HEADROOM_HOME: home, HEADROOM_HOLDER: "tests" }, stdio: ["ignore", "pipe", "pipe"] });
@@ -125,11 +116,12 @@ async function job(home: string, name: string): Promise<Job | undefined> {
   }
 }
 
-/** This function starts a daemon with its own folder, and waits until it answers. */
+/** The options of a test daemon with its own folder. The first daemon of a test gets a free port from the system. */
+const daemonOptions = (home: string): TestDaemonOptions => ({ cli, home, env: { ...process.env, HEADROOM_HOME: home }, args: ["--reserve", "0m"] });
+
+/** This function starts the next daemon on the port of the daemon before it, as a real restart does. It waits until the daemon answers. */
 async function daemon(home: string, port: number): Promise<ChildProcess> {
-  const child = spawn(process.execPath, [cli, "serve", "--port", String(port), "--reserve", "0m"], { env: { ...process.env, HEADROOM_HOME: home }, stdio: "ignore" });
-  await until(async () => ((await headroom(home, ["status", "--json"])).code === 0 ? true : undefined));
-  return child;
+  return (await startTestDaemon({ ...daemonOptions(home), port })).child;
 }
 
 describe("a restart of the daemon with jobs that run (H202)", () => {
@@ -146,8 +138,7 @@ describe("a restart of the daemon with jobs that run (H202)", () => {
   }, 30_000);
 
   it("keeps a job and a detached job, and the new daemon gets their exit codes", { timeout: 150_000 }, async () => {
-    const port = await freePort();
-    const old = await daemon(home, port);
+    const { child: old, port } = await startTestDaemon(daemonOptions(home));
     children.push(old);
     // The holder "tests" is no session, so its kind is "other". The jobs of the trace of a session holder refuse a breakaway (H191).
     expect((await headroom(home, ["config", "start-trace-hold", "session,other"])).code).toBe(0);
@@ -202,8 +193,7 @@ describe("a restart of the daemon with jobs that run (H202)", () => {
 
   it("keeps a job whose first heartbeat comes while no daemon runs", { timeout: 150_000 }, async () => {
     const home2 = mkdtempSync(join(tmpdir(), "headroom-restart-beat-"));
-    const port = await freePort();
-    const old = await daemon(home2, port);
+    const { child: old, port } = await startTestDaemon(daemonOptions(home2));
     children.push(old);
     const script = join(home2, "job.mjs");
     writeFileSync(script, JOB);
@@ -239,8 +229,7 @@ describe("a restart of the daemon with jobs that run (H202)", () => {
 
   it("gives the true exit of a job that ends while no daemon runs", { timeout: 150_000 }, async () => {
     const home3 = mkdtempSync(join(tmpdir(), "headroom-restart-gap-"));
-    const port = await freePort();
-    const old = await daemon(home3, port);
+    const { child: old, port } = await startTestDaemon(daemonOptions(home3));
     children.push(old);
     const script = join(home3, "job.mjs");
     writeFileSync(script, JOB);
@@ -277,8 +266,7 @@ describe("a restart of the daemon with jobs that run (H202)", () => {
   // job of the scheduled task ended each process in it at the restart. Before H202, the client of an adopted job was in it.
   it("keeps a detached job when the job of the daemon closes", { timeout: 150_000, skip: process.platform !== "win32" }, async (context) => {
     const home4 = mkdtempSync(join(tmpdir(), "headroom-restart-close-"));
-    const port = await freePort();
-    const old = await daemon(home4, port);
+    const { child: old, port } = await startTestDaemon(daemonOptions(home4));
     children.push(old);
     const holderScript = join(home4, "holder.mjs");
     writeFileSync(holderScript, HOLDER);
