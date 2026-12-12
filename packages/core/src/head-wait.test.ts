@@ -2,7 +2,7 @@ import { seedOf } from "@mark1russell7/rigor-generators";
 import { uniformDouble } from "@mark1russell7/rigor-testkit/arbitrary";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { Broker, HEAD_WAIT_DEFAULT_MS, type Capacity, type Lease } from "./broker.ts";
+import { Broker, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, type Capacity, type Lease } from "./broker.ts";
 
 const SECOND = 1000;
 const MINUTE = 60_000;
@@ -63,6 +63,31 @@ describe("the hold of the first request after 1 minute of wait (h316)", () => {
     expect(broker.get(gate.id)?.state).toBe("granted");
     expect(broker.head().held).toBeNull();
   });
+
+  it("lets a job with no known run go first until the first request waited 10 minutes", () => {
+    let now = 1_000_000;
+    let next = 0;
+    const broker = new Broker({ now: () => now, newId: () => `l${++next}`, isAlive: () => true, used: () => 0, reserveMb: 1000, runMs: (lease) => (lease.job === "build" ? 30 * MINUTE : null) });
+    expect(HEAD_WAIT_UNKNOWN_RUN_MS).toBe(10 * MINUTE);
+    broker.request({ holder: "graph", job: "build", amounts: { memory: 5000 }, pid: 7 });
+    broker.tick(CAPACITY);
+    const gate = broker.request({ holder: "assistant", job: "gate", amounts: { memory: 7000 }, pid: 8 });
+    broker.tick(CAPACITY);
+
+    // After 2 minutes, the first request keeps its place. The end of a job with no known run is not known, so it goes first.
+    now += 2 * MINUTE;
+    const probe = broker.request({ holder: "lag", job: "probe", amounts: { memory: 500 }, pid: 9 });
+    broker.tick(CAPACITY);
+    expect(broker.get(probe.id)?.state).toBe("granted");
+    expect(broker.head()).toEqual({ headWaitMs: MINUTE, held: gate.id, backfills: 1 });
+
+    // After 10 minutes of wait, a job with no known run waits for the first request too.
+    now += 9 * MINUTE;
+    const sweep = broker.request({ holder: "lag", job: "sweep", amounts: { memory: 500 }, pid: 10 });
+    broker.tick(CAPACITY);
+    expect(broker.get(sweep.id)).toMatchObject({ state: "waiting", reason: "waits for the first request (gate): the run time of this job is not known" });
+    expect(broker.get(gate.id)?.state).toBe("waiting");
+  });
 });
 
 /** One job of a generated queue. Its expected run is its real run times a factor, or `null` for a job with no known run. */
@@ -90,6 +115,8 @@ const RUN_MAX_MS = 2 * MINUTE;
  * The bound of the wait of a first request: the measured head wait of 1 minute, 3 times the longest run, and 2 ticks.
  * After the head wait, a job goes first only when its expected end comes before the start of the first request. Thus
  * the jobs that run, and the jobs that went first, end at most 2.5 times the longest run later, also after an overrun.
+ * A job with no known run can go first for 10 minutes (`HEAD_WAIT_UNKNOWN_RUN_MS`). The property checks the bound for
+ * these jobs too.
  */
 const FIRST_WAIT_BOUND_MS = MINUTE + 3 * RUN_MAX_MS + 2 * TICK_MS;
 /** The end of a run of a queue. Each job starts before it, also in a queue of 60 jobs that run one at a time. */
@@ -155,7 +182,7 @@ function starvation(records: readonly JobRecord[]): string | null {
 /**
  * The generated queues: up to 60 jobs in 20 minutes. A small job takes 200 to 1500 MB, and a large job 3000 to 7000 MB of
  * the room of 7000 MB. A run takes 10 s to 2 minutes. The expected run is the real run times 0.3 to 1.5, so a job can
- * run 3 times longer than its expected run. One job in 7 has no known run.
+ * run 3 times longer than its expected run. One job in 6 has no known run.
  */
 const queues = fc.array(
   fc.record({

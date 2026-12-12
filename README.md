@@ -46,6 +46,7 @@ headroom run --slot docker --mem 1g -- docker compose up -d mongo
 
 - The wait was 10 minutes until h316. A replay of one hour of real leases (85 leases, 8 pushes) measured the two values. With 1 minute, the 8 pushes waited 51.4 minutes in sum, against 140.3. The longest wait of a lease went from 40.0 to 25.9 minutes. The largest lease (3000 MB) waited 13.0 minutes, against 12.7.
 - A lease can run past its expected run. Then the start of the first lease moves later. The broker does not stop a lease that went first.
+- A job with no known run keeps the old head wait of 10 minutes. The rule cannot tell when that job ends.
 
 - The expected run time of a job is the 90th percentile of its last 20 runs with an exit code. The runs of the same holder come first. A job with no such run has no expected run time.
 - When the ends of the granted leases give the first lease its room, the broker knows its expected start. A later lease goes first when its expected run ends before that start. It also goes first when it fits in the room that the first lease does not need.

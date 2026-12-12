@@ -131,9 +131,18 @@ export interface JobExit {
  * each lease). The 8 pushes waited 140.3 minutes in sum at 10 minutes, and 51.4 at 1 minute. At 0, 15 and 30 seconds the
  * sums were the same as at 1 minute. At 2 and 5 minutes they were the same as at 10 minutes. The longest wait of a lease went from 40.0 to
  * 25.9 minutes. The cost: the largest lease (3000 MB) waited 13.0 minutes, not 12.7. The start cap keeps its own wait of
- * 10 minutes (`START_CAP_PROGRESS_MS`).
+ * 10 minutes (`START_CAP_PROGRESS_MS`). A job with no known run keeps the wait of 10 minutes (`HEAD_WAIT_UNKNOWN_RUN_MS`).
  */
 export const HEAD_WAIT_DEFAULT_MS = 60_000;
+
+/**
+ * The head wait for a later request with no known run (h316). The backfill rule cannot tell when such a job ends, so it
+ * cannot tell if the job delays the first request. Thus such a job keeps the old head wait of 10 minutes.
+ *
+ * The replay of the long holds (`long-hold-replay.test.ts`) has no known runs. With one head wait of 1 minute for all
+ * jobs, its first 6 pushes waited up to 6 minutes, not 2.
+ */
+export const HEAD_WAIT_UNKNOWN_RUN_MS = 600_000;
 
 /** A lease and its history. */
 export interface Lease {
@@ -288,6 +297,11 @@ export interface BrokerOptions {
    * start (H178). The default is 1 minute (`HEAD_WAIT_DEFAULT_MS`, h316).
    */
   readonly headWaitMs?: number | undefined;
+  /**
+   * The head wait for a later request with no known run (h316). Until the first request waited this long, such a request
+   * can go before it. The default is 10 minutes (`HEAD_WAIT_UNKNOWN_RUN_MS`).
+   */
+  readonly headWaitUnknownRunMs?: number | undefined;
   /**
    * This function gives the expected run time of the job of a lease in ms, or `null` when no run is known (H178). The
    * engine takes it from the last runs of the job. The default knows no run. Then a later request goes before a first
@@ -554,6 +568,7 @@ export class Broker {
   readonly #runMs: (lease: Lease) => number | null;
   readonly #runLeftMs: (lease: Lease, elapsedMs: number) => number | null;
   readonly #backfillMs: number;
+  readonly #headWaitUnknownRunMs: number;
   readonly #defaultTtlMs: number;
   readonly #conflict: (lease: Lease, other: Lease) => string | null;
   readonly #groupConflict: (lease: Lease, granted: readonly Lease[], before: readonly Lease[]) => string | null;
@@ -604,6 +619,7 @@ export class Broker {
     this.#runMs = options.runMs ?? (() => null);
     this.#runLeftMs = options.runLeftMs ?? (() => 0);
     this.#backfillMs = options.backfillMs ?? 600_000;
+    this.#headWaitUnknownRunMs = options.headWaitUnknownRunMs ?? HEAD_WAIT_UNKNOWN_RUN_MS;
     this.#defaultTtlMs = options.defaultTtlMs ?? 300_000;
     this.#conflict = options.conflict ?? (() => null);
     this.#groupConflict = options.groupConflict ?? (() => null);
@@ -1428,10 +1444,13 @@ export class Broker {
    * `null` when the lease can go. The lease can go when its expected end comes before the start of the first request.
    * When that start is not known, the lease can go when its expected run time is at most `backfillMs`. A lease with no
    * known run time has no end. A lease that fits in the extra room of the hold can also go, and it takes that room. When
-   * the start is not known, a lease can also go in the cap of the room that the first request waits for (H187).
+   * the start is not known, a lease can also go in the cap of the room that the first request waits for (H187). A lease
+   * with no known run can go until the first request waited `headWaitUnknownRunMs` (h316).
    */
   #delays(lease: Lease, hold: Hold, now: number, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity): string | null {
     const run = this.#runOf(lease);
+    // h316: the rule cannot tell the end of a job with no known run. So that job keeps the old head wait.
+    if (run === null && now - hold.head.requestedAt <= this.#headWaitUnknownRunMs) return null;
     const end = run === null ? Number.POSITIVE_INFINITY : now + run;
     if (end <= (hold.startAt ?? now + this.#backfillMs)) return null;
     const extra = hold.extra;
