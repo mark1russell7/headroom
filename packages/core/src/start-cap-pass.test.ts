@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { random } from "@mark1russell7/rigor-generators";
 import { describe, expect, it } from "vitest";
+import { REJOIN_WAIT_REASON } from "./broker.ts";
 import { Engine } from "./engine.ts";
 import type { Sampler } from "./sampler.ts";
 import {
@@ -255,27 +256,36 @@ describe("the pass of the start cap in the engine (H294)", () => {
 
   it("keeps the start of each wait after a restart, and closes the hold of a lease that no longer waits", () => {
     const dir = mkdtempSync(join(tmpdir(), "headroom-cap-"));
+    // Windows does not remove a file that a connection holds open. Thus each connection closes before the removal, also after a failed expect.
+    const open: { close(): void }[] = [];
     try {
       const path = join(dir, "headroom.db");
       const { engine, store, clock, make } = setup(path);
+      open.push(store);
       clock.reads(engine, 12, 200);
       const waiting = engine.request({ holder: "shop", job: "pnpm e2e", amounts: {}, ...ttl });
       store.openCapHold({ leaseId: "gone", job: "tsc", holder: "shop", since: clock.now - MINUTE, reason: START_CAP_WAIT_START });
       clock.reads(engine, 18, 200);
       engine.close();
       const restarted = make();
-      expect(restarted.status().startCap?.pass?.oldestMs).toBe(180_000);
+      open.push(restarted);
+      // h291: until its client calls again, the lease waits for its client, not for the cap.
+      expect(restarted.get(waiting.id)).toMatchObject({ state: "waiting", reason: REJOIN_WAIT_REASON });
+      expect(restarted.status().startCap?.pass?.oldestMs).toBeNull();
       expect(restarted.history(0).capHolds?.find((each) => each.leaseId === "gone")).toMatchObject({ outcome: "restart" });
-      // The wait of 3 minutes before the restart counts: the pass comes 2 minutes after it.
-      clock.reads(restarted, 11, 200);
+      // The client calls again. At the next read, the lease waits for the cap again, with the start of its wait before the restart.
+      restarted.renew(waiting.id);
+      clock.reads(restarted, 1, 200);
+      expect(restarted.get(waiting.id)?.reason?.startsWith(START_CAP_WAIT_START)).toBe(true);
+      expect(restarted.status().startCap?.pass?.oldestMs).toBe(190_000);
+      // The wait of 3 minutes before the restart counts: the pass comes 2 minutes after the restart.
+      clock.reads(restarted, 10, 200);
       expect(restarted.get(waiting.id)?.state).toBe("waiting");
       clock.reads(restarted, 1, 200);
       expect(restarted.get(waiting.id)?.state).toBe("granted");
       expect(restarted.history(0).capHolds?.find((each) => each.leaseId === waiting.id)).toMatchObject({ outcome: "passed" });
-      restarted.close();
-      // Windows does not remove a file that a connection holds open.
-      store.close();
     } finally {
+      for (const each of open.reverse()) each.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
