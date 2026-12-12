@@ -770,6 +770,7 @@ export {
   START_LOG_DAILY_KEEP_DAYS,
   START_LOG_EXIT_SPAN_MS,
   START_LOG_KEEP_MS,
+  START_LOG_NAMESPACE,
   START_LOG_OWNER_WAIT_MS,
   START_LOG_PAIR_LOOKBACK_MS,
   START_LOG_PRUNE_EVERY_MS,
@@ -808,7 +809,7 @@ export type {
 export { commandProgram, imageName, KNOWN_WASTE_PAIRS, PairCounter } from "./start-pairs.ts";
 export type { PairStart, RankedPair, WasteCaller, WasteFinding, WastePair } from "./start-pairs.ts";
 export {
-  MEMORY_RESERVE_DEFAULT_MB, AWAY_AFTER_MIN_MS, PRESENCE_TIME_MAX_MS, Store } from "./store.ts";
+  MEMORY_RESERVE_DEFAULT_MB, AWAY_AFTER_MIN_MS, PRESENCE_TIME_MAX_MS, Store, STORE_NAMESPACE } from "./store.ts";
 export type { Config, MemoryRow, NativeRefusalCount, NativeRefusalEntry, NativeRefusalInput, OwnerRow, PoolTagSnapshot, ReaderRow, ResourceRow, Sleep, StoreSyncs } from "./store.ts";
 export {
   checkJobTemp,

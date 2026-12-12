@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Engine, type Lease, type Sampler } from "@headroom/core";
+import { Engine, STORE_NAMESPACE, type Lease, type Sampler } from "@headroom/core";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { SpanKind, trace } from "@opentelemetry/api";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
@@ -37,6 +37,21 @@ function capturedContext(): TelemetryCapture {
   const context = startTelemetry({ version: "0.0.0-test", spanProcessors: [new SimpleSpanProcessor({ exporter: capture.spanExporter })], env: {} });
   stops.push(() => context.shutdown());
   return capture;
+}
+
+/** A span of a capture. */
+type CapturedSpan = Awaited<ReturnType<TelemetryCapture["spans"]>>[number];
+
+/** This function gives the names of the parent of `span`, of the parent of that parent, and so on to the root. */
+function ancestors(spans: readonly CapturedSpan[], span: CapturedSpan | undefined): string[] {
+  const byId = new Map(spans.map((each) => [each.spanContext().spanId, each]));
+  const names: string[] = [];
+  let parent = byId.get(span?.parentSpanContext?.spanId ?? "");
+  while (parent !== undefined && names.length < spans.length) {
+    names.push(parent.name);
+    parent = byId.get(parent.parentSpanContext?.spanId ?? "");
+  }
+  return names;
 }
 
 /** This function starts a host of the lease procedures, with the policy and the store of the daemon. It gives its endpoint. */
@@ -129,9 +144,33 @@ describe("the trace of a call to the daemon", () => {
     expect(parentOf(JOB_START_SPAN)).toBe(LEASE_DECISION_SPAN);
     expect(parentOf("upsert leases")).toBe(LEASE_DECISION_SPAN);
     expect(spans.find((span) => span.name === "upsert leases")?.attributes).toMatchObject({ "db.system.name": "sqlite", "db.collection.name": "leases" });
+    // Under the span of the write, @mark1russell7/sqlite makes a span of the statement, with the name of the store.
+    const statement = spans.find((span) => span.name === "INSERT leases");
+    expect(statement?.kind).toBe(SpanKind.CLIENT);
+    expect(statement?.attributes).toMatchObject({ "db.system.name": "sqlite", "db.namespace": STORE_NAMESPACE, "db.collection.name": "leases" });
+    expect(ancestors(spans, statement)).toContain("upsert leases");
     // The job of the lease gets the span of its job start as TRACEPARENT.
     const jobStart = spans.find((span) => span.name === JOB_START_SPAN);
     expect(jobTraceEnv(lease)).toEqual({ TRACEPARENT: `00-${ids.traceId}-${jobStart?.spanContext().spanId}-01` });
+  });
+
+  it("gives a statement span to a store that opened before the SDK started, as serve() opens the store", async () => {
+    // serve() opens the store before the host starts the SDK. From @mark1russell7/sqlite 0.9.0, a statement that is prepared
+    // before the SDK starts gets no span at any time. The store prepares each statement when it runs the statement, so a
+    // statement in a span gets its span. A statement that the store keeps from its open fails this test.
+    expect(trace.getTracer("test").startSpan("no SDK").isRecording()).toBe(false);
+    const store = new TracedStore(":memory:");
+    stops.push(() => store.close());
+    const capture = capturedContext();
+    trace.getTracer("test").startActiveSpan("request", (request) => {
+      store.activeLeases();
+      request.end();
+    });
+
+    const spans = await capture.spans();
+    const read = spans.find((span) => span.name === "SELECT leases");
+    expect(read?.attributes).toMatchObject({ "db.system.name": "sqlite", "db.namespace": STORE_NAMESPACE, "db.collection.name": "leases" });
+    expect(ancestors(spans, read)).toEqual(["request"]);
   });
 
   it("counts each process start, so a count of 0 is a real count", async () => {
