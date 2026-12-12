@@ -155,7 +155,7 @@ export const DEADLOCK_GRACE_DEFAULT_MS = 600_000;
 export const DEADLOCK_REASON_START = "cancelled to end a cycle of waits";
 
 /** The reason of an inner lease that the broker cancelled to end a cycle of waits (h243). */
-export const DEADLOCK_REASON = `${DEADLOCK_REASON_START} (h243): the outer jobs wait for their inner jobs, and no end of a lease can give the room. Give the outer job a claim for its inner jobs (headroom run --claim).`;
+export const DEADLOCK_REASON: string = `${DEADLOCK_REASON_START} (h243): the outer jobs wait for their inner jobs, and no end of a lease can give the room. Give the outer job a claim for its inner jobs (headroom run --claim).`;
 
 /** The parts of the grant of an inner lease (h243), in MB of memory. */
 export interface LeaseDraw {
