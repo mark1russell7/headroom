@@ -273,6 +273,8 @@ describe("the pass of the start cap in the engine (H294)", () => {
       expect(restarted.get(waiting.id)?.state).toBe("granted");
       expect(restarted.history(0).capHolds?.find((each) => each.leaseId === waiting.id)).toMatchObject({ outcome: "passed" });
       restarted.close();
+      // Windows does not remove a file that a connection holds open.
+      store.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
