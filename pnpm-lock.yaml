@@ -190,7 +190,7 @@ importers:
         version: 0.5.37
       '@mark1russell7/conventions':
         specifier: ^0.67.0
-        version: 0.67.0
+        version: 0.67.2
       '@mark1russell7/cue':
         specifier: ^2.1.5
         version: 2.1.5
@@ -361,7 +361,7 @@ importers:
         version: 2.1.5
       '@mark1russell7/site-pages':
         specifier: ^0.9.2
-        version: 0.9.4
+        version: 0.9.5
       '@types/node':
         specifier: ^26.6.4
         version: 26.6.11
@@ -719,8 +719,8 @@ packages:
     resolution: {integrity: sha512-KKAYIACji5XtOpbE3fIX4D3aVd0oddyM9dU+Pk+lXpgYOh6VTVoa/0yzwDTipZ42RKp+6BG+LSkLjCe/FjCHFA==}
     engines: {node: '>=22.12'}
 
-  '@mark1russell7/conventions@0.67.0':
-    resolution: {integrity: sha512-v0NRA5OLMjCrjL3wEI+Zx7P4l88igBaZaLAU3mG/6/74y+5MQY/3Rw2N4YlA5WP+8P7WaV/JNwdZ/6fXr+7HLg==}
+  '@mark1russell7/conventions@0.67.2':
+    resolution: {integrity: sha512-GOUmzsJk50bwt7rUK6KRncd5xq9P19GE6tbC46RrAH4u1bO66+qcwLsjfmJRddl6ADU32pPI6XR72UYeatjA6g==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -977,8 +977,8 @@ packages:
       zod:
         optional: true
 
-  '@mark1russell7/site-pages@0.9.4':
-    resolution: {integrity: sha512-XqzxAAV5v6fwp60Sg8TZGd91UCiHTFr9GgRN68E/D0pzPFJGdTf3N9rtdRPCs06vhfjf9wKWt3fSL/BTkOy4uw==}
+  '@mark1russell7/site-pages@0.9.5':
+    resolution: {integrity: sha512-aVzKE7pC+n9Tj5/ebpzDuvzNtDQJNtKKrrDezSmWu29UYmcFmsrPBgtFoYUm1pvk/g1SkmL0o2B67MHrAiWVSw==}
     engines: {node: '>=22'}
     hasBin: true
     peerDependencies:
@@ -2347,7 +2347,7 @@ snapshots:
 
   '@mark1russell7/api-report@0.5.37':
     dependencies:
-      '@mark1russell7/conventions': 0.67.0
+      '@mark1russell7/conventions': 0.67.2
 
   '@mark1russell7/code-shape@0.0.2': {}
 
@@ -2381,7 +2381,7 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
-  '@mark1russell7/conventions@0.67.0':
+  '@mark1russell7/conventions@0.67.2':
     dependencies:
       '@mark1russell7/code-shape': 0.0.2
       '@mark1russell7/text': 0.0.37
@@ -2489,7 +2489,7 @@ snapshots:
       ws: 8.23.0
       zod: 4.6.7
 
-  '@mark1russell7/site-pages@0.9.4':
+  '@mark1russell7/site-pages@0.9.5':
     dependencies:
       '@mark1russell7/files': 0.0.13
       '@mark1russell7/optional': 1.6.0
