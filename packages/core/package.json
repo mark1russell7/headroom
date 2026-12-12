@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@mark1russell7/rigor-statistics": "^0.2.9",
-    "@mark1russell7/sqlite": "^0.8.1",
+    "@mark1russell7/sqlite": "^0.9.0",
     "@mark1russell7/text": "^0.0.37",
     "@opentelemetry/api": "^1.10.0",
     "@procedures/git": "^0.70.7",

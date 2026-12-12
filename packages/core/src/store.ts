@@ -697,10 +697,20 @@ export interface StoreSyncs {
 }
 
 /**
+ * The name of the store in its SQLite spans: the attribute `db.namespace`. It is a name and not a path, because a path can
+ * hold a user name.
+ */
+export const STORE_NAMESPACE = "store";
+
+/**
  * The store. The file uses `synchronous` NORMAL, so a crash of the system loses the writes after the last sync (H204).
  * Thus each change of the state of a lease and the key of a new lease are synced writes. A synced write is on the disk
  * when the call returns. A heartbeat, a peak or a reason of a lease changes no state, and it gets the low cost of
  * NORMAL. The sync of a write also keeps each earlier write of the file.
+ *
+ * The store prepares each statement at each call. It keeps no statement from its open. Thus the daemon can open the
+ * store before the OpenTelemetry SDK starts: each statement in a span after that start gets its span. From
+ * `@mark1russell7/sqlite` 0.9.0, a statement that is prepared before the SDK starts gets no span at any time (H306).
  */
 export class Store {
   readonly #db: DatabaseSync;
@@ -711,7 +721,7 @@ export class Store {
   #slowestSyncMs = 0;
 
   constructor(path: string) {
-    this.#db = openDatabase(path, { synchronous: "NORMAL", busyTimeoutMs: 5000, makeFolder: true, trace: sqliteTrace() });
+    this.#db = openDatabase(path, { synchronous: "NORMAL", busyTimeoutMs: 5000, makeFolder: true, trace: sqliteTrace({ namespace: STORE_NAMESPACE }) });
     // A step of the migration can fail. Then the store closes the file, so the file is not held open.
     try {
       migrate(this.#db, MIGRATIONS, { name: "headroom" });

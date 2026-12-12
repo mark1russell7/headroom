@@ -399,7 +399,13 @@ export interface StartLogWriterOptions {
   readonly keepMs?: number | undefined;
 }
 
-/** The writer of the log. Only the reader thread of the trace makes one. */
+/** The name of the start log in its SQLite spans: the attribute `db.namespace`. */
+export const START_LOG_NAMESPACE = "starts";
+
+/**
+ * The writer of the log. Only the reader thread of the trace makes one. That worker thread has no OpenTelemetry SDK, so the
+ * statements of the writer make no spans. From `@mark1russell7/sqlite` 0.9.0, they also have no cost of the trace.
+ */
 export class StartLogWriter {
   readonly #path: string;
   readonly #db: DatabaseSync;
@@ -453,7 +459,7 @@ export class StartLogWriter {
     this.#monotonic = options.monotonic ?? (() => performance.now());
     this.#keepMs = options.keepMs ?? START_LOG_KEEP_MS;
     this.#periodSince = this.#now();
-    this.#db = openDatabase(path, { synchronous: "FULL", busyTimeoutMs: 1000, makeFolder: true, trace: sqliteTrace() });
+    this.#db = openDatabase(path, { synchronous: "FULL", busyTimeoutMs: 1000, makeFolder: true, trace: sqliteTrace({ namespace: START_LOG_NAMESPACE }) });
     // A step of the migration or a statement can fail. Then the writer closes the file, so the file is not held open.
     try {
       migrate(this.#db, MIGRATIONS);
