@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
+import { openDatabase } from "@mark1russell7/sqlite";
 import { random } from "@mark1russell7/rigor-generators";
 import { describe, expect, it } from "vitest";
 import { Broker, type Capacity, type Lease, type LeasePeak } from "./broker.ts";
@@ -164,7 +164,7 @@ describe("Store lease peaks (h289)", () => {
     });
     store.saveLeasePeaks({ saved: [{ leaseId: "a", id: "memory", peak: 90, since: 50, slots: [{ start: 0, peak: 90 }] }], dropped: [] });
     store.close();
-    const raw = new DatabaseSync(path);
+    const raw = openDatabase(path);
     raw.exec(`UPDATE lease_peaks SET slots = '{"start": 0'`);
     raw.exec(`INSERT INTO lease_peaks (lease_id, resource, peak, since, slots) VALUES ('a', 'disk', 5, 50, '[{"start": 0, "peak": "x"}, null, 3, {"start": 3600000, "peak": 7}]')`);
     raw.close();
