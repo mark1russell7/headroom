@@ -321,6 +321,12 @@ export const LONG_HOLD_MARGIN = 1.25;
 /** The reason of a waiting lease from the store that no client called for in its heartbeat limit after a restart of the daemon. */
 export const NO_REJOIN_REASON = "no client came back after a restart of the daemon";
 
+/**
+ * The reason of a waiting lease from the store while its client did not call yet (h291). The broker does not grant it,
+ * because no process can start its job. When its client calls, the lease goes back to its place in the queue.
+ */
+export const REJOIN_WAIT_REASON = "waits for its client to come back after a restart of the daemon";
+
 /** The reason of a lease whose process exited with no release. */
 const EXITED = "the process exited";
 
@@ -822,6 +828,12 @@ export class Broker {
         this.#held.delete(lease.id);
         changed.push(this.#set({ ...lease, state: "cancelled", endedAt: now, reason: never }));
         place += 1;
+        continue;
+      }
+      // h291: a lease from the store gets no grant before its client calls. A grant with no client holds room that no job uses.
+      // The lease has no place and holds no room, so it does not delay the leases after it.
+      if (this.#rejoin.has(lease.id)) {
+        if (lease.reason !== REJOIN_WAIT_REASON) changed.push(this.#set({ ...lease, reason: REJOIN_WAIT_REASON }));
         continue;
       }
       const unmet = this.#condition(lease);

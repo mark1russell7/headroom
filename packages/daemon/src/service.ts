@@ -14,11 +14,11 @@ import { mkdirSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { processIsAlive, startOutsideJob, waitsForRoom, type Lease, type Status } from "@headroom/core";
-import { answers, connect, connectTo, isNetworkError } from "./client.ts";
+import { answers, connect, connectTo, isNetworkError, type Connection } from "./client.ts";
 import { killTree } from "./gateway.ts";
 import { headroomHome, logPath, readDiscovery, takePlannedStop, writePlannedStop } from "./paths.ts";
 import { stableCli } from "./deploy.ts";
-import type { DaemonStatus } from "./procedures.ts";
+import type { DaemonStatus, StopAnswer } from "./procedures.ts";
 import type { IdleRestartState, PendingRestart } from "./restart.ts";
 import { SERVICE_NAME, windowsArg, type ServiceCommand } from "./service-definition.ts";
 import { serviceManagerOf, type ExecResult, type ServiceHost, type ServiceManager } from "./service-manager.ts";
@@ -184,6 +184,43 @@ async function exited(pid: number, timeoutMs: number): Promise<boolean> {
   return true;
 }
 
+/** The longest wait for a clean stop of the daemon before a forced stop, in milliseconds (h291). */
+export const CLEAN_STOP_WAIT_MS = 30_000;
+
+/** The parts of `stopCleanly`. A test gives fakes. */
+export interface CleanStopParts {
+  /** The connection to the daemon, or `null` when none runs. */
+  readonly connection: Connection | null;
+  /** This function tells if the process `pid` exited in `timeoutMs`. */
+  readonly exited: (pid: number, timeoutMs: number) => Promise<boolean>;
+  readonly say: (line: string) => void;
+  readonly waitMs?: number;
+}
+
+/**
+ * This function asks the daemon `pid` for a clean stop, and waits until it exits (h291). It gives true when the daemon
+ * stopped. A forced stop skips the hand-off of the daemon queue. Thus each detached job that waits loses its start,
+ * because the daemon holds the start in memory only (H64). On 2026-12-11, `service restart --now` lost 6 jobs that way. A
+ * daemon of an older version has no `service.stop`. Then the function gives false, and the caller forces the stop as before.
+ */
+export async function stopCleanly(pid: number, reason: string, parts: CleanStopParts): Promise<boolean> {
+  if (parts.connection === null) return false;
+  let handOff: number;
+  try {
+    handOff = (await parts.connection.call<StopAnswer>(["service", "stop"], { reason })).handOff;
+  } catch (error) {
+    parts.say(`headroom: the daemon (process ${pid}) did not take a clean stop: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+  const waitMs = parts.waitMs ?? CLEAN_STOP_WAIT_MS;
+  if (await parts.exited(pid, waitMs)) {
+    parts.say(`headroom: the daemon (process ${pid}) stopped cleanly. ${handOff} detached jobs that waited got a client, which waits for the next daemon.`);
+    return true;
+  }
+  parts.say(`headroom: the daemon (process ${pid}) did not stop in ${waitMs / 1000} s after its clean stop.`);
+  return false;
+}
+
 /**
  * This function restarts the daemon through its service, for example to load a new version. It marks the stop
  * as planned, so the next daemon does not report it as a stop by another process. It gives the exit code.
@@ -222,6 +259,11 @@ export async function restart(options: RestartOptions = {}): Promise<number> {
         // The process stopped before the kill.
       }
     }
+  }
+  // h291: a clean stop first, so each detached job that waits gets a client. A daemon that does not stop gets the kill of the service.
+  if (options.after === undefined && oldPid !== null && processIsAlive(oldPid)) {
+    writePlannedStop(oldPid);
+    await stopCleanly(oldPid, "a restart of the service", { connection: connect(), exited, say });
   }
   const code = service.restart(oldPid, options.after !== undefined);
   if (code !== 0) return code;
@@ -319,7 +361,20 @@ export async function restartWhenIdle(options: RestartWhenIdleOptions = {}): Pro
  * This function stops the daemon and keeps it stopped until `start()`, for example while its folder moves.
  * On Windows it disables the task, so the trigger of every 2 minutes does not start the daemon again.
  */
-export function stop(): number {
+export async function stop(): Promise<number> {
+  const service = manager();
+  if (service === null) return unsupported();
+  // h291: a clean stop first. Until the task is disabled, its trigger can start a new daemon, and `stop()` then kills that daemon.
+  const pid = readDiscovery()?.pid ?? null;
+  if (pid !== null && processIsAlive(pid)) await stopCleanly(pid, "a stop of the service", { connection: connect(), exited, say: (line) => console.log(line) });
+  return service.stop();
+}
+
+/**
+ * This function stops the daemon at once with no clean stop, and keeps it stopped until `start()`. The rollback of a deploy
+ * uses it: a broken release can give no answer. A detached job that waits loses its start, and its log tells it (h291).
+ */
+export function stopAtOnce(): number {
   return manager()?.stop() ?? unsupported();
 }
 

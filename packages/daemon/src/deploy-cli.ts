@@ -86,7 +86,7 @@ function liveOps(): RollbackOps {
       const pointed = service.pointTo(cli);
       return { code: pointed.code, out: [`headroom: the command files ${files.join(", ")} start ${cli}.`, pointed.out].filter((line) => line !== "").join("\n") };
     },
-    stopService: () => ({ code: service.stop(), out: "" }),
+    stopService: () => ({ code: service.stopAtOnce(), out: "" }),
     startService: () => ({ code: service.start(), out: "" }),
     now: () => Date.now(),
     log: (line) => console.log(line),

@@ -10,7 +10,7 @@
 
 import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, openSync } from "node:fs";
-import type { Lease } from "@headroom/core";
+import { NO_REJOIN_REASON, type Lease } from "@headroom/core";
 import { context, type Context } from "@opentelemetry/api";
 import { jobStartTrace } from "./spans.ts";
 
@@ -64,6 +64,11 @@ export function withTraceparent(env: Readonly<Record<string, string>>, tracepare
   return { ...Object.fromEntries(kept), TRACEPARENT: traceparent };
 }
 
+/** This function gives the log line of a job whose client did not come back after a restart of the daemon (h291). */
+export function noRejoinLine(job: string): string {
+  return `headroom: ${job} did not start: ${NO_REJOIN_REASON}. A daemon that stops with no clean stop loses the start of each detached job that waits. Nothing ran. Start the job again.`;
+}
+
 /** This function adds one line to a log. A log that cannot be written does not stop the queue. */
 function appendLine(log: string, line: string): void {
   try {
@@ -113,6 +118,18 @@ export class DeferredStarts {
       this.#launch(id, entry.start, (reason) => this.#write(entry.start.log, `headroom: the client of the job did not start: ${reason}`));
     }
     this.#entries.clear();
+  }
+
+  /**
+   * This function writes a line in the log of each lease of `changed` that ended after a restart (h291). Its client did
+   * not come back. The daemon holds the start of each detached job in its memory only. A crash thus loses the
+   * start. Without this line, the log of such a job stops with no reason.
+   */
+  noteEnded(changed: readonly Lease[]): void {
+    for (const lease of changed) {
+      if (lease.state !== "expired" || lease.reason !== NO_REJOIN_REASON || lease.log === undefined) continue;
+      this.#write(lease.log, noRejoinLine(lease.job));
+    }
   }
 
   #examine(id: string, entry: Entry): void {

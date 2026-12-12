@@ -79,6 +79,8 @@ describe("Engine drain for a reboot (H34)", () => {
       // A restart of the daemon keeps the drain, the waiting lease and the start: the resume plan is not written again.
       now += 60_000;
       const second = new Engine(options());
+      // h291: the client of the waiting lease calls again after the restart. Before that call, the lease gets no grant.
+      second.renew(held.id);
       second.tick();
       expect(started).toBe(1);
       expect(second.get(held.id)).toMatchObject({ state: "waiting", reason: `waits for the planned reboot at ${localClock(at)} (headroom drain)` });
@@ -453,6 +455,8 @@ describe("Automatic drain: only heavy jobs wait", () => {
       store.saveLease({ ...waiting, id: "heavy-1", job: "e2e", amounts: { browser: 1 }, heartbeatAt: START - MINUTE, reason: old, peakMb: null });
       store.close();
       const engine = new Engine({ sampler: poolSampler({ ...HIGH }), store: new Store(path), now: () => clock.now, sessionsDir: "/nowhere" });
+      // h291: the client of each waiting lease calls again after the restart. Before that call, a lease gets no grant.
+      for (const id of ["light-1", "heavy-1"]) engine.renew(id);
       engine.tick();
       expect(engine.get("light-1")).toMatchObject({ state: "granted", reason: null });
       expect(engine.get("heavy-1")).toMatchObject({ state: "waiting", reason: reasonOf("it runs browser tests") });
