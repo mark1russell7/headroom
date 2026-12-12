@@ -4,7 +4,7 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, HEAD_WAIT_DEFAULT_MS, isActive, type Capacity, type Fits, type JobExit, type Lease, type LeaseRequest, type PoolView } from "./broker.ts";
+import { Broker, HEAD_WAIT_DEFAULT_MS, isActive, type Capacity, type Fits, type InnerWaits, type JobExit, type Lease, type LeaseRequest, type PoolView } from "./broker.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
 import { conditionWait, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
@@ -1353,6 +1353,11 @@ export class Engine {
    */
   grantPool(): PoolView {
     return this.#broker.pool(POOLED_LEVEL);
+  }
+
+  /** This function gives the inner leases that wait at this time, and the longest wait of one of them (h305). */
+  innerWaits(): InnerWaits {
+    return this.#broker.innerWaits();
   }
 
   /** This function gives the key of a lease (H78), from the request or from the store after a restart. A lease of an older client has none. */

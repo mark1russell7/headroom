@@ -81,6 +81,22 @@ export interface LeaseRequest {
    * does not know at the request is not a parent.
    */
   readonly parent?: string | undefined;
+  /**
+   * The claim of the lease in MB of memory (h305), from `headroom run --claim`. It is the most memory that its job and
+   * its inner jobs use at one time. The broker grants the lease only when the claim fits. The granted lease holds its
+   * claim, also after a long run, and lends no part of it. Thus an inner job in the unused part of the claim does not
+   * wait for memory at any time.
+   */
+  readonly claim?: number | undefined;
+}
+
+/**
+ * This function gives the amounts that a lease holds (h305): its amounts, with the memory raised to its claim. A lease
+ * with no claim holds its amounts.
+ */
+export function heldAmounts(lease: Pick<LeaseRequest, "amounts" | "claim">): Amounts {
+  if (lease.claim === undefined) return lease.amounts;
+  return { ...lease.amounts, [MEMORY]: Math.max(lease.amounts[MEMORY] ?? 0, lease.claim) };
 }
 
 /**
@@ -180,6 +196,8 @@ export interface Lease {
   readonly loan?: Loan | undefined;
   /** The lease of the outer job (h290), from its request. A lease of a job that no leased job started has none. */
   readonly parent?: string | undefined;
+  /** The claim of the lease in MB of memory (h305), from its request. A lease with no `--claim` has none. */
+  readonly claim?: number | undefined;
 }
 
 /** The fields of a lease that the engine measures while its job runs (H47, H23, H36), and the record of a condition that stops (H31). */
@@ -327,6 +345,14 @@ export interface PoolView {
   readonly dipsMb: number;
   /** The room that the rule of the holds keeps for the same leases, in MB: the sum of the unused parts of their holds. */
   readonly holdsMb: number;
+}
+
+/** The inner leases that wait at one time (h305). The metrics of the daemon read it. */
+export interface InnerWaits {
+  /** The count of the waiting leases whose outer lease is granted. */
+  readonly waiting: number;
+  /** The longest wait of one of them in ms, or `null` when no inner lease waits. */
+  readonly oldestMs: number | null;
 }
 
 /** The id of the request of a dry tick (H220). No real lease has this id, because the broker makes UUIDs. */
@@ -578,6 +604,7 @@ export class Broker {
     if (request.cpuCap !== undefined && !(Number.isFinite(request.cpuCap) && request.cpuCap > 0)) throw new RangeError("The CPU cap must be a number above 0");
     if (request.loanMs !== undefined && !(Number.isFinite(request.loanMs) && request.loanMs > 0)) throw new RangeError("The time limit of a loan must be a number above 0");
     if (request.startBudget !== undefined && !(Number.isInteger(request.startBudget) && request.startBudget > 0)) throw new RangeError("The start budget must be a whole number above 0");
+    if (request.claim !== undefined && !(Number.isFinite(request.claim) && request.claim > 0)) throw new RangeError("The claim must be a number of MB above 0");
     const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence);
     const now = this.#now();
     const lease: Lease = {
@@ -604,6 +631,7 @@ export class Broker {
       ...(request.startBudget === undefined ? {} : { startBudget: request.startBudget }),
       // h290: the parent is a lease that the broker knows before this request. Thus the parents make no loop.
       ...(request.parent !== undefined && this.#leases.has(request.parent) ? { parent: request.parent } : {}),
+      ...(request.claim === undefined ? {} : { claim: request.claim }),
     };
     this.#leases.set(lease.id, lease);
     return lease;
@@ -740,6 +768,22 @@ export class Broker {
   }
 
   /**
+   * This function gives the inner leases that wait at this time (h305). These are the waiting leases whose outer lease is
+   * granted. It also gives the longest wait of one of them in ms, or `null` when no inner lease waits.
+   */
+  innerWaits(): InnerWaits {
+    const now = this.#now();
+    let waiting = 0;
+    let oldestMs: number | null = null;
+    for (const lease of this.#leases.values()) {
+      if (lease.state !== "waiting" || this.#ancestors(lease).length === 0) continue;
+      waiting += 1;
+      oldestMs = Math.max(oldestMs ?? 0, now - lease.requestedAt);
+    }
+    return { waiting, oldestMs };
+  }
+
+  /**
    * This function gives the measured peak of an id of a granted lease since its grant, or `null` before its first measure
    * (H62). A restart of the daemon keeps each peak (h289).
    */
@@ -750,7 +794,7 @@ export class Broker {
   #free(capacity: Capacity, more: Iterable<ResourceId>, now = this.#now()): Record<string, number> {
     const granted = [...this.#leases.values()].filter((lease) => lease.state === "granted");
     const base = this.#baseRooms(capacity);
-    const ids = new Set([...Object.keys(capacity.pools), ...Object.keys(capacity.rooms ?? {}), ...granted.flatMap((lease) => Object.keys(lease.amounts)), ...more]);
+    const ids = new Set([...Object.keys(capacity.pools), ...Object.keys(capacity.rooms ?? {}), ...granted.flatMap((lease) => Object.keys(heldAmounts(lease))), ...more]);
     // The ids of the base rooms go last, as before.
     for (const id of Object.keys(base)) {
       ids.delete(id);
@@ -773,7 +817,8 @@ export class Broker {
    * the part of the hold that the job does not use yet. A counted id gives the amount. A lease with no amount of the id gives 0.
    */
   #heldOf(lease: Lease, id: ResourceId, room: Room, now: number): number {
-    const amount = lease.amounts[id];
+    // h305: a lease with a claim holds the claim.
+    const amount = heldAmounts(lease)[id];
     if (amount === undefined) return 0;
     // h296: a lease in the pool counts at its peak so far. The measured free room has its use, so it holds only the dip below its peak.
     const member = this.#pools(id, room) ? this.#memberOf(lease, now) : null;
@@ -783,10 +828,13 @@ export class Broker {
     return Math.max(0, held - this.#drawnOf(lease, id));
   }
 
-  /** This function gives the sum of the amounts of an id of the granted leases whose outer lease is this lease (h290). */
+  /**
+   * This function gives the sum of the amounts of an id of the granted leases whose outer lease is this lease (h290). An
+   * inner lease with a claim takes its claim (h305).
+   */
   #drawnOf(lease: Lease, id: ResourceId): number {
     let drawn = 0;
-    for (const each of this.#leases.values()) if (each.state === "granted" && each.parent === lease.id) drawn += each.amounts[id] ?? 0;
+    for (const each of this.#leases.values()) if (each.state === "granted" && each.parent === lease.id) drawn += heldAmounts(each)[id] ?? 0;
     return drawn;
   }
 
@@ -808,18 +856,29 @@ export class Broker {
   }
 
   /**
-   * This function gives the room of a waiting lease (h290): the free room, and the unused room of its granted parent.
-   * A lease with no granted parent gets the free room.
+   * This function gives the unused hold of the granted parent of a waiting lease (h290), for each id of the lease. A lease
+   * with no granted parent gets no part.
    */
-  #roomOf(lease: Lease, parent: Lease | undefined, free: Record<string, number>, capacity: Capacity, now: number): Record<string, number> {
-    if (parent === undefined) return free;
-    const room = { ...free };
-    for (const id of Object.keys(lease.amounts)) {
+  #parentPart(lease: Lease, parent: Lease | undefined, capacity: Capacity, now: number): Record<string, number> {
+    const part: Record<string, number> = {};
+    if (parent === undefined) return part;
+    for (const id of Object.keys(heldAmounts(lease))) {
       const each = this.#room(id, capacity);
-      // h296: the pool holds no unused room of a parent. The inner lease adds its own growth to the pool.
-      if (this.#pools(id, each)) continue;
-      room[id] = (room[id] ?? 0) + this.#heldOf(parent, id, each, now);
+      // h296: a parent in the pool holds no unused room. The inner lease adds its own growth to the pool.
+      if (this.#pools(id, each) && this.#memberOf(parent, now) !== null) continue;
+      part[id] = this.#heldOf(parent, id, each, now);
     }
+    return part;
+  }
+
+  /**
+   * This function gives the room of a waiting lease (h290, h305). The room is the unused hold of its granted parent, plus
+   * the free room above 0. The part of the parent adds no new promise, because the parent can grow to its
+   * hold anyway. Thus a free room below 0 does not cancel the hold of the parent. A lease with no part gets the free room.
+   */
+  #roomOf(free: Record<string, number>, part: Record<string, number>): Record<string, number> {
+    const room = { ...free };
+    for (const [id, value] of Object.entries(part)) room[id] = value + Math.max(0, free[id] ?? 0);
     return room;
   }
 
@@ -836,6 +895,8 @@ export class Broker {
         const room = this.#room(id, capacity);
         // h296: the pool holds no unused room of a lease, so a lease in the pool lends nothing.
         if (room.mode !== "measured" || this.#pools(id, room) || !this.#measuredLong(lease, id, now)) continue;
+        // h305: the unused claim of a lease is for its inner jobs, so a lease with a claim lends no memory.
+        if (id === MEMORY && lease.claim !== undefined) continue;
         const used = this.#used(lease, id);
         if (used === null) continue;
         lendable[id] = (lendable[id] ?? 0) + Math.max(0, this.#holdOf(lease, id, now) - used - this.#drawnOf(lease, id));
@@ -855,12 +916,13 @@ export class Broker {
    * conflict, and it must not delay the first request of a hold. The loan has the part of each id above the free room.
    */
   #loanFor(lease: Lease, free: Record<string, number>, lendable: Record<string, number>, admits: () => boolean, now: number): Loan | null {
-    if (!this.#canBorrow(lease) || this.#shortOf(lease.amounts, free) === null) return null;
+    const held = heldAmounts(lease);
+    if (!this.#canBorrow(lease) || this.#shortOf(held, free) === null) return null;
     const room: Record<string, number> = { ...free };
     for (const [id, part] of Object.entries(lendable)) room[id] = (room[id] ?? 0) + part;
-    if (this.#shortOf(lease.amounts, room) !== null || !admits()) return null;
+    if (this.#shortOf(held, room) !== null || !admits()) return null;
     const amounts: Record<string, number> = {};
-    for (const [id, amount] of Object.entries(lease.amounts)) {
+    for (const [id, amount] of Object.entries(held)) {
       const part = amount - Math.max(0, free[id] ?? 0);
       if (part > 0) amounts[id] = part;
     }
@@ -895,7 +957,7 @@ export class Broker {
         }
         reason = `${LOAN_END_START} at its time limit, and the job does not fit in the free ${short} with no loan (H219)`;
       }
-      for (const id of Object.keys(lease.amounts)) free[id] = (free[id] ?? 0) + this.#heldOf(lease, id, this.#room(id, capacity), now);
+      for (const id of Object.keys(heldAmounts(lease))) free[id] = (free[id] ?? 0) + this.#heldOf(lease, id, this.#room(id, capacity), now);
       this.#held.delete(lease.id);
       changed.push(this.#set({ ...lease, state: "expired", endedAt: now, reason }));
     }
@@ -980,7 +1042,9 @@ export class Broker {
       // an outer lease. It waits only for room, and it takes the unused room of its parent first.
       const ancestors = this.#ancestors(lease);
       const inner = ancestors.length > 0;
-      const room = this.#roomOf(lease, ancestors[0], free, capacity, now);
+      // h305: the room of an inner lease is the unused hold of its parent, plus the free room above 0.
+      const part = this.#parentPart(lease, ancestors[0], capacity, now);
+      const room = this.#roomOf(free, part);
       const others = inner ? granted.filter((each) => !ancestors.includes(each)) : granted;
       const conflict = (): string | null => this.#conflictOf(lease, others, inner ? [] : before);
       const delays = (): string | null => (hold === null || inner ? null : this.#delays(lease, hold, now, free, granted, capacity));
@@ -992,10 +1056,11 @@ export class Broker {
       const loan = short === null ? null : this.#loanFor(lease, room, lendable, admits, now);
       if (short === null || loan !== null) {
         // The amounts of a loan come off the free room too, so a second loan cannot borrow the same room. The part that
-        // the parent gives (h290) comes off the hold of the parent, and the next `#heldOf` of the parent tells it.
+        // the parent gives (h290) comes off the hold of the parent, and the next `#heldOf` of the parent tells it. h305:
+        // the lease takes the unused hold of its parent first, also when the free room is below 0. Only the rest comes off the free room.
         for (const [name, amount] of Object.entries(needs)) {
-          const fromParent = Math.min(amount, Math.max(0, (room[name] ?? 0) - (free[name] ?? 0)));
-          free[name] = (free[name] ?? 0) - amount + fromParent;
+          const fromParent = Math.min(amount, Math.max(0, part[name] ?? 0));
+          free[name] = (free[name] ?? 0) - (amount - fromParent);
         }
         pool = grown;
         const next = this.#set({ ...lease, state: "granted", grantedAt: now, reason: null, ...(loan === null ? {} : { loan }) });
@@ -1029,7 +1094,8 @@ export class Broker {
 
   /** This function tells why a lease cannot fit at any time, or gives `null` when it can fit. */
   #neverFits(lease: Lease, capacity: Capacity): string | null {
-    for (const [name, amount] of Object.entries(lease.amounts)) {
+    // h305: a claim above the capacity cannot fit at any time.
+    for (const [name, amount] of Object.entries(heldAmounts(lease))) {
       const room = this.#room(name, capacity);
       // H33: a reserve that is larger while Mark works does not cancel a lease. The lease waits until Mark is away.
       const limit = room.capacity - Math.min(room.reserve, room.lowestReserve ?? room.reserve);
@@ -1060,13 +1126,14 @@ export class Broker {
   #holdFor(head: Lease, capacity: Capacity, free: Record<string, number>, granted: readonly Lease[], now: number): Hold {
     const room = { ...free };
     const left = [...granted];
+    const need = heldAmounts(head);
     const ends = granted.map((lease) => ({ lease, at: this.#endOfRun(lease, now) })).sort((a, b) => a.at - b.at);
     for (const { lease, at } of ends) {
       if (at === Number.POSITIVE_INFINITY) break;
-      for (const id of Object.keys(lease.amounts)) room[id] = (room[id] ?? 0) + this.#backOf(lease, id, capacity, now);
+      for (const id of Object.keys(heldAmounts(lease))) room[id] = (room[id] ?? 0) + this.#backOf(lease, id, capacity, now);
       left.splice(left.indexOf(lease), 1);
-      if (this.#shortOf(head.amounts, room) === null && this.#conflictOf(head, left, []) === null) {
-        const extra = Object.fromEntries(Object.entries(room).map(([id, value]) => [id, value - (head.amounts[id] ?? 0)]));
+      if (this.#shortOf(need, room) === null && this.#conflictOf(head, left, []) === null) {
+        const extra = Object.fromEntries(Object.entries(room).map(([id, value]) => [id, value - (need[id] ?? 0)]));
         return { head, startAt: at, extra };
       }
     }
@@ -1088,7 +1155,7 @@ export class Broker {
     }
     for (const lease of this.#leases.values()) {
       if (lease.state !== "granted") continue;
-      for (const id of Object.keys(lease.amounts)) {
+      for (const id of Object.keys(heldAmounts(lease))) {
         if (this.#room(id, capacity).mode !== "measured") continue;
         const used = this.#used(lease, id);
         if (used === null) continue;
@@ -1128,13 +1195,15 @@ export class Broker {
    * job that uses more than its amount holds what it uses. A burst older than the window holds no room (h232).
    */
   #holdOf(lease: Lease, id: ResourceId, now: number): number {
-    const amount = lease.amounts[id] ?? 0;
+    const amount = heldAmounts(lease)[id] ?? 0;
     const record = this.#peaks.get(lease.id)?.get(id);
     if (record === undefined || !this.#measuredLong(lease, id, now)) return amount;
     const used = this.#used(lease, id);
     if (used === null) return amount;
     const recent = Math.max(0, ...this.#recentSlots(record.slots, now).map((slot) => slot.peak));
-    return Math.max(recent * LONG_HOLD_MARGIN, used);
+    // h305: a lease holds its claim for its full run, so an inner job in the claim never waits.
+    const claim = id === MEMORY ? (lease.claim ?? 0) : 0;
+    return Math.max(recent * LONG_HOLD_MARGIN, used, claim);
   }
 
   /** This function tells if the broker measured an id of a granted lease for a full `longRunMs` (H187). */
@@ -1159,7 +1228,7 @@ export class Broker {
    * from the hold does not count two times (h290).
    */
   #backOf(lease: Lease, id: ResourceId, capacity: Capacity, now: number): number {
-    const amount = lease.amounts[id] ?? 0;
+    const amount = heldAmounts(lease)[id] ?? 0;
     // h290: the leases of the inner jobs give back the part that they took from this hold.
     const drawn = this.#drawnOf(lease, id);
     const room = this.#room(id, capacity);
@@ -1178,11 +1247,12 @@ export class Broker {
    */
   #inCap(lease: Lease, head: Lease, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity, now: number): boolean {
     const passed = granted.filter((each) => (each.grantedAt ?? 0) > head.requestedAt);
-    return Object.entries(lease.amounts).every(([id, amount]) => {
-      const need = head.amounts[id];
+    const needs = heldAmounts(head);
+    return Object.entries(heldAmounts(lease)).every(([id, amount]) => {
+      const need = needs[id];
       if (need === undefined) return true;
       const left = free[id] ?? 0;
-      const held = passed.reduce((sum, each) => sum + (each.amounts[id] === undefined ? 0 : this.#backOf(each, id, capacity, now)), 0);
+      const held = passed.reduce((sum, each) => sum + (heldAmounts(each)[id] === undefined ? 0 : this.#backOf(each, id, capacity, now)), 0);
       // The room that the first request waits for from other processes: its amount, less the free room and the room of the leases that went before it.
       const outside = need - left - held;
       return outside > 0 ? held + amount <= outside : left - amount >= need;
@@ -1217,8 +1287,9 @@ export class Broker {
     const end = run === null ? Number.POSITIVE_INFINITY : now + run;
     if (end <= (hold.startAt ?? now + this.#backfillMs)) return null;
     const extra = hold.extra;
-    if (extra !== null && Object.entries(lease.amounts).every(([id, amount]) => amount <= (extra[id] ?? 0))) {
-      for (const [id, amount] of Object.entries(lease.amounts)) extra[id] = (extra[id] ?? 0) - amount;
+    const held = heldAmounts(lease);
+    if (extra !== null && Object.entries(held).every(([id, amount]) => amount <= (extra[id] ?? 0))) {
+      for (const [id, amount] of Object.entries(held)) extra[id] = (extra[id] ?? 0) - amount;
       return null;
     }
     // H187: when other processes hold the room of the first request, a later lease can go in the cap of that room.
@@ -1281,7 +1352,8 @@ export class Broker {
    */
   #memberOf(lease: Lease, now: number): { readonly growth: Growth; readonly heldMb: number; readonly capMb: number; readonly holdsMb: number } | null {
     const amount = lease.amounts[MEMORY];
-    if (amount === undefined) return null;
+    // h305: a lease with a claim keeps the rule of the holds, so it holds its claim for its inner jobs.
+    if (amount === undefined || lease.claim !== undefined) return null;
     const table = this.#ratios(lease);
     if (table === null) return null;
     if (lease.state !== "granted") return { growth: growthOf(amount, 0, table), heldMb: 0, capMb: amount, holdsMb: amount };
@@ -1308,9 +1380,11 @@ export class Broker {
    * pooled policy, a lease with a growth needs the growth of the margin, in whole MB. Each other lease needs its amounts.
    */
   #needsOf(lease: Lease, pool: PoolSums, capacity: Capacity, now: number): { readonly needs: Amounts; readonly pool: PoolSums } {
-    if (lease.amounts[MEMORY] === undefined || !this.#pools(MEMORY, this.#room(MEMORY, capacity))) return { needs: lease.amounts, pool };
+    // h305: a lease with a claim needs its claim.
+    const held = heldAmounts(lease);
+    if (held[MEMORY] === undefined || !this.#pools(MEMORY, this.#room(MEMORY, capacity))) return { needs: held, pool };
     const member = this.#memberOf(lease, now);
-    if (member === null) return { needs: lease.amounts, pool };
+    if (member === null) return { needs: held, pool };
     const next = addGrowth(pool, member.growth, member.capMb);
     const level = this.#level();
     return { needs: { ...lease.amounts, [MEMORY]: Math.max(0, Math.ceil(poolMargin(next, level) - poolMargin(pool, level))) }, pool: next };

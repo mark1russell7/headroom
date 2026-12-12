@@ -188,6 +188,10 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(LEASE_PEAKS_SCHEMA);
   },
+  // h305: the claim of a lease. A restart keeps it, so an inner job in the claim does not wait after the restart.
+  (db) => {
+    addMissingColumns(db, "leases", { claim: "REAL" });
+  },
 ];
 
 /** The table of the measured peaks of the granted leases (h289). A row goes when its lease loses its grant. */
@@ -756,8 +760,8 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
@@ -775,7 +779,7 @@ export class Store {
         lease.unmet === undefined ? null : JSON.stringify(lease.unmet), lease.cpuCap ?? null, lease.peakCores ?? null, lease.peakGpuMb ?? null,
         lease.cancelledBy ?? null, lease.folder ?? null,
         lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
-        lease.parent ?? null,
+        lease.parent ?? null, lease.claim ?? null,
       );
   }
 
@@ -1702,6 +1706,7 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["start_budget"] === null || row["start_budget"] === undefined ? {} : { startBudget: Number(row["start_budget"]) }),
     ...(row["loan"] === null || row["loan"] === undefined ? {} : { loan: JSON.parse(String(row["loan"])) as Loan }),
     ...(row["parent"] === null || row["parent"] === undefined ? {} : { parent: String(row["parent"]) }),
+    ...(row["claim"] === null || row["claim"] === undefined ? {} : { claim: Number(row["claim"]) }),
   };
 }
 

@@ -16,8 +16,9 @@ import { keyOfRun } from "./job-key.ts";
 import { loanOption } from "./loan.ts";
 import { AUTO_DEFAULT_MB } from "./lease-report.ts";
 import { parseMemory } from "./parse.ts";
+import { claimOption } from "./run-options.ts";
 
-export const FITS_USAGE = "headroom fits --mem <amount|auto> [--cpu <n|auto>] [--priority <n>] [--job <name>] [--holder <h>] [--loan 60s] [--json] [-- <command>]";
+export const FITS_USAGE = "headroom fits --mem <amount|auto> [--cpu <n|auto>] [--priority <n>] [--job <name>] [--holder <h>] [--loan 60s] [--claim 3g] [--json] [-- <command>]";
 
 /** The exit code of `headroom fits` when the lease waits at the next tick, or cannot start at any time. */
 export const DOES_NOT_FIT = 1;
@@ -68,7 +69,7 @@ export async function fitsCommand(argv: readonly string[], connection: Connectio
     io.err("headroom does not run, so no read tells if the lease fits. Start it with: headroom service install");
     return NO_READ;
   }
-  const { priority, job, holder, json, command, loanMs } = parsed;
+  const { priority, job, holder, json, command, loanMs, claim } = parsed;
   const amounts: Record<string, number> = { ...parsed.amounts };
   try {
     if (parsed.memAuto || parsed.cpuAuto) {
@@ -77,7 +78,7 @@ export async function fitsCommand(argv: readonly string[], connection: Connectio
       if (parsed.memAuto) amounts["memory"] = suggestion.memoryMb ?? AUTO_DEFAULT_MB;
       if (parsed.cpuAuto) amounts["cpu"] = typeof suggestion.cores === "number" ? suggestion.cores : CPU_AUTO_DEFAULT;
     }
-    const answer = await connection.call<Fits>(["resources", "fits"], { amounts, priority, ...(job === undefined ? {} : { job }), ...(holder === undefined ? {} : { holder }), ...(loanMs === null ? {} : { loanMs }), ...(io.parent === undefined ? {} : { parent: io.parent }) });
+    const answer = await connection.call<Fits>(["resources", "fits"], { amounts, priority, ...(job === undefined ? {} : { job }), ...(holder === undefined ? {} : { holder }), ...(loanMs === null ? {} : { loanMs }), ...(claim === null ? {} : { claim }), ...(io.parent === undefined ? {} : { parent: io.parent }) });
     if (json) io.out(JSON.stringify({ ...answer, amounts }, null, 2));
     else (answer.fits ? io.out : io.err)(fitsLine(answer, amounts, priority));
     return answer.fits ? 0 : DOES_NOT_FIT;
@@ -98,6 +99,7 @@ interface Parsed {
   readonly json: boolean;
   readonly command: readonly string[];
   readonly loanMs: number | null;
+  readonly claim: number | null;
 }
 
 /** This function reads the arguments of `headroom fits`. It throws an `Error` for a wrong use. */
@@ -108,7 +110,7 @@ function parse(argv: readonly string[]): Parsed {
   const { values, positionals } = parseArgs({
     args: [...flags],
     allowPositionals: true,
-    options: { mem: { type: "string" }, cpu: { type: "string" }, priority: { type: "string" }, job: { type: "string" }, holder: { type: "string" }, loan: { type: "string" }, json: { type: "boolean" } },
+    options: { mem: { type: "string" }, cpu: { type: "string" }, priority: { type: "string" }, job: { type: "string" }, holder: { type: "string" }, loan: { type: "string" }, claim: { type: "string" }, json: { type: "boolean" } },
   });
   if (positionals.length > 0) throw new Error(`put the command after --: ${positionals.join(" ")}`);
   const amounts: Record<string, number> = {};
@@ -124,6 +126,9 @@ function parse(argv: readonly string[]): Parsed {
   // H219: a job that asks for a loan can borrow the unused hold of a long lease. The dry tick counts the loan too.
   const loan = loanOption(values.loan, { mem: values.mem, keep: false });
   if (loan !== null && typeof loan === "object") throw new Error(loan.error);
+  // h305: the dry tick tests the claim of the lease, as the grant does.
+  const claim = claimOption(values.claim);
+  if (claim !== null && typeof claim === "object") throw new Error(claim.error);
   const priority = values.priority === undefined ? 0 : Number(values.priority);
   if (!Number.isInteger(priority) || priority < -100 || priority > 100) throw new Error(`Not a priority from -100 to 100: ${values.priority ?? ""}`);
   return {
@@ -134,6 +139,7 @@ function parse(argv: readonly string[]): Parsed {
     json: values.json === true,
     command,
     loanMs: loan,
+    claim,
     ...(values.job === undefined ? {} : { job: values.job }),
     ...(values.holder === undefined ? {} : { holder: values.holder }),
   };

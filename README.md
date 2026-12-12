@@ -821,6 +821,7 @@ On Windows, `headroom run` puts the job into a job object:
 - `--mem auto` sizes the lease from the peaks of past runs (H78). It reads the runs of the same job, else of its key, its repository, a fit on the count of packages, or its kind. A job with no run of its kind gets 1 GB. See [The memory of `--mem auto`](#the-memory-of---mem-auto-h78).
 - A stated `--mem` below the floor of its command gets a refusal, and the job does not start (H215). The floor is the peak of the last run of the same command times 1.1. `--below-peak "<reason>"` starts it below the floor. See [The floor of a command](#the-floor-of-a-command-h215).
 - `--loan 60s` lets a short job borrow the unused hold of a long lease for at most 60 seconds (H219). It needs `--mem`, and the job cannot use more memory than its lease. See [The loan of an unused hold](#the-loan-of-an-unused-hold-h219).
+- `--claim 3g` gives the most memory of the job and its inner `headroom run` jobs at one time (h305). An inner job in the claim does not wait for memory at any time. See [The claim of a lease](#the-claim-of-a-lease-h305).
 
 A pool with no capacity is a lock of 1. Set a capacity with `headroom pool docker 2`. The processors are different: their count is the capacity of `cpu`, and `headroom pool cpu 8` sets a lower cap.
 
@@ -1042,6 +1043,18 @@ When the lease ends, the client stops each process of the job, and `headroom run
 headroom: lease 4f7c2a9e for pnpm install, granted on a loan of 400 MB, which ends in 10 s.
 headroom: the loan ended at its time limit, and the job does not fit in the free memory with no loan (H219). The client stops the job (exit 75).
 ```
+
+### The claim of a lease (h305)
+
+A job can start other jobs with `headroom run`, for example a worker session that starts an install and a typecheck. Each inner job gets the lease of its outer job as its parent, from `HEADROOM_LEASE` (h290). On 2026-12-12 at 06:28 UTC, three worker sessions held 1000 MB each and used approximately 430 MB. Their inner jobs of 1800 MB and 1000 MB waited, because the free room was -992 MB. Each worker waited for its job, so no job finished.
+
+- The room of an inner lease is the unused hold of its parent, plus the free room when the free room is above 0. A free room below 0 does not cancel the hold of the parent.
+- The part from the parent adds no new promise, because the parent can grow to its hold anyway. Only the rest comes off the free room.
+- `headroom run --claim 3g --mem 1g -- <command>` asks for a lease that holds 3 GB for the job and its inner jobs. The lease starts only when the claim fits.
+- The lease holds its claim to its end, also after a long run (H187). It lends no part of the claim to a loan (H219).
+- An inner job that fits in the unused part of the claim does not wait for memory at any time. Thus the outer job always gets the room of its inner jobs.
+- `headroom fits --claim 3g` tests a claim with a dry tick. The store keeps the claim of each lease (step 15 of the store).
+- The gauges `headroom.lease.inner.waiting` and `headroom.lease.inner.oldest_wait` give the inner leases that wait. The histogram `headroom.lease.inner.wait.duration` gives the wait of each inner lease.
 
 ### The grant policy of the memory (h296)
 

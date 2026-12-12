@@ -96,10 +96,18 @@ const LeaseInput = z.object({
     .max(200)
     .optional()
     .describe("The lease of the outer job, from HEADROOM_LEASE (h290). While it is granted, this lease takes its unused room first, and the queue does not hold it."),
+  claim: z
+    .number()
+    .positive()
+    .max(10_000_000)
+    .optional()
+    .describe(
+      "The claim of the lease in MB of memory, with --claim (h305): the most memory that the job and its inner jobs use at one time. The lease starts when the claim fits and holds it. An inner job in the claim never waits for memory.",
+    ),
 });
 type LeaseInput = z.infer<typeof LeaseInput>;
 
-const FitsInput = LeaseInput.pick({ amounts: true, priority: true, spawnHeavy: true, when: true, timing: true, batteryOk: true, duringDrain: true, ignorePresence: true, loanMs: true, parent: true }).extend({
+const FitsInput = LeaseInput.pick({ amounts: true, priority: true, spawnHeavy: true, when: true, timing: true, batteryOk: true, duringDrain: true, ignorePresence: true, loanMs: true, parent: true, claim: true }).extend({
   holder: LeaseInput.shape.holder.optional().describe(`The holder of the lease to test (default: ${FITS_DEFAULT})`),
   job: LeaseInput.shape.job.optional().describe(`The job of the lease to test. Its past runs give its expected run time (default: ${FITS_DEFAULT}, with no runs).`),
 });
@@ -502,6 +510,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           loanMs: input.loanMs,
           startBudget: input.startBudget,
           parent: input.parent,
+          claim: input.claim,
         });
         span?.setAttributes(leaseAttributes(decided));
         // The job start is a child of the decision, because the decision admitted the job.
@@ -535,6 +544,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
         ignorePresence: input.ignorePresence,
         loanMs: input.loanMs,
         parent: input.parent,
+        claim: input.claim,
       }),
     )
     .build() as AnyProcedure;

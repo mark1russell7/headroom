@@ -3,6 +3,8 @@
  * foreground runs in the hook (H208) read a run with this one table. Thus the two readings of a run agree.
  */
 
+import { parseMemory } from "./parse.ts";
+
 /** The options of `headroom run`. */
 export const RUN_OPTIONS = {
   mem: { type: "string" },
@@ -35,7 +37,25 @@ export const RUN_OPTIONS = {
   loan: { type: "string" },
   // H233: the stated start budget of the job.
   starts: { type: "string" },
+  // h305: the claim of the lease: the most memory of the job and its inner jobs at one time.
+  claim: { type: "string" },
 } as const;
+
+/**
+ * This function reads `--claim 3g` (h305): a memory amount above 0, in MB. It gives `null` without the option, and an
+ * error text for a wrong value.
+ */
+export function claimOption(value: string | undefined): number | null | { readonly error: string } {
+  if (value === undefined) return null;
+  let mb: number;
+  try {
+    mb = parseMemory(value);
+  } catch {
+    mb = Number.NaN;
+  }
+  if (!(Number.isFinite(mb) && mb > 0)) return { error: `--claim needs a memory amount above 0, for example --claim 3g or --claim 2500m, not "${value}".` };
+  return mb;
+}
 
 /**
  * This function reads `--starts N` (H233): a whole number above 0. It gives `null` without the option, and an error text for

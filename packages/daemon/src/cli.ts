@@ -150,7 +150,7 @@ import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
-import { RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
+import { claimOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
 import { leftText, LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
@@ -187,7 +187,7 @@ const HELP = `headroom: the memory and job broker of this computer
                [--priority 0] [--wait 30m] [--limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
                [--battery-ok] [--during-drain] [--ignore-presence] [--below-peak reason] [--loan 60s]
-               [--starts N] [--detach] -- <command> [args...]
+               [--starts N] [--claim 3g] [--detach] -- <command> [args...]
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
@@ -198,6 +198,8 @@ const HELP = `headroom: the memory and job broker of this computer
                --loan 60s: a short job that does not fit can borrow the unused hold of a long lease, for 60s at most.
                It needs --mem, and the job cannot use more memory than its lease. The longest loan is 2m.
                At the end of the loan, the loan returns when the job fits. Else the client stops the job (exit 75).
+               --claim 3g: the most memory of the job and its inner headroom runs at one time. The lease starts
+               when the claim fits, and holds it to its end. An inner run that fits in the claim never waits for memory.
                --cpu auto: the peak cores of the last runs of the job, as --mem auto does for memory.
                --starts 200: the start budget of the job. Without it, the budget is 1.25 times the most starts of the
                past runs of the job, its key, its repository or its kind. A job over its budget gets a warning.
@@ -953,6 +955,12 @@ async function run(argv: string[]): Promise<number> {
     console.error(`headroom: ${starts.error}`);
     return 2;
   }
+  // h305: the claim of the lease. A wrong value stops the run here.
+  const claim = claimOption(values.claim);
+  if (claim !== null && typeof claim === "object") {
+    console.error(`headroom: ${claim.error}`);
+    return 2;
+  }
   const loanMs = loan;
   if (loanMs !== null && !detachedClient) {
     const note = loanLimitNote(loanMs);
@@ -1086,6 +1094,8 @@ async function run(argv: string[]): Promise<number> {
     ...(starts === null ? {} : { startBudget: starts }),
     // h290: the job runs inside the job of this lease. The lease takes its unused room first, and the queue does not hold it.
     ...(outerLease === undefined ? {} : { parent: outerLease }),
+    // h305: the lease holds its claim, so an inner job in the claim never waits for memory.
+    ...(claim === null ? {} : { claim }),
     // H62: a container of a compose project in this folder can count for the lease.
     folder: process.cwd(),
   };
