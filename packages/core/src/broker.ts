@@ -315,6 +315,23 @@ export interface Fits {
 
 const ACTIVE: ReadonlySet<LeaseState> = new Set(["waiting", "granted"]);
 
+/**
+ * The measured peak of one id of a granted lease, and the time of its first measure (H187). The store keeps each record,
+ * so a restart of the daemon reads it again (h289).
+ */
+export interface PeakRecord {
+  readonly leaseId: string;
+  readonly id: ResourceId;
+  readonly peak: number;
+  readonly since: number;
+}
+
+/** The changes of the peak records since the last read (h289): the new and the grown records, and the leases that lost their records. */
+export interface PeakChanges {
+  readonly saved: readonly PeakRecord[];
+  readonly dropped: readonly string[];
+}
+
 /** The margin on the peak of a lease that holds its measured use after a long run (H187). */
 export const LONG_HOLD_MARGIN = 1.25;
 
@@ -410,6 +427,9 @@ export class Broker {
   readonly #rejoin = new Set<string>();
   /** The peak of the measured use of each id of each granted lease, and the time of its first measure (H187). */
   readonly #peaks = new Map<string, Map<ResourceId, { peak: number; since: number }>>();
+  /** The peak records that changed since the last `takePeaks()`, by lease and id, and the leases that lost their records (h289). */
+  readonly #savedPeaks = new Map<string, PeakRecord>();
+  readonly #droppedPeaks = new Set<string>();
   /** The options of this broker. A dry tick makes a copy of the broker with them (H220). */
   readonly #options: BrokerOptions;
 
@@ -450,6 +470,32 @@ export class Broker {
       if (lease.state === "waiting") this.#rejoin.add(lease.id);
       this.#leases.set(lease.id, { ...lease, heartbeatAt: Math.max(lease.heartbeatAt, now) });
     }
+  }
+
+  /**
+   * This function adds the peak records that a store kept, after `restore()` (h289). Only a record of a granted lease
+   * that the broker knows counts. Thus a restart keeps the measured hold of each lease, and does not start its
+   * `longRunMs` again. Before the first read of the use after the start, a lease holds its amount.
+   */
+  restorePeaks(records: Iterable<PeakRecord>): void {
+    for (const record of records) {
+      if (this.#leases.get(record.leaseId)?.state !== "granted") continue;
+      if (!(Number.isFinite(record.peak) && record.peak >= 0 && Number.isFinite(record.since))) continue;
+      const peaks = this.#peaks.get(record.leaseId) ?? new Map<ResourceId, { peak: number; since: number }>();
+      peaks.set(record.id, { peak: record.peak, since: record.since });
+      this.#peaks.set(record.leaseId, peaks);
+    }
+  }
+
+  /**
+   * This function gives the changes of the peak records since its last call, and clears them (h289). A record changes
+   * at its first measure and when its peak grows, so the count of changes of a lease has a bound.
+   */
+  takePeaks(): PeakChanges {
+    const changes = { saved: [...this.#savedPeaks.values()], dropped: [...this.#droppedPeaks] };
+    this.#savedPeaks.clear();
+    this.#droppedPeaks.clear();
+    return changes;
   }
 
   /**
@@ -626,7 +672,7 @@ export class Broker {
 
   /**
    * This function gives the measured peak of an id of a granted lease since its grant, or `null` before its first measure
-   * (H62). A restart of the daemon starts each peak again.
+   * (H62). A restart of the daemon keeps each peak (h289).
    */
   peakOf(leaseId: string, id: ResourceId): number | null {
     return this.#peaks.get(leaseId)?.get(id)?.peak ?? null;
@@ -943,11 +989,17 @@ export class Broker {
 
   /**
    * This function records the measured use of each granted lease at a tick (H187). The record of each measured id has its
-   * peak and the time of its first measure. A lease that is not granted loses its record. A restart of the daemon starts each record
-   * again. Thus a lease holds its measured use only after a full `longRunMs` of measures.
+   * peak and the time of its first measure. A lease that is not granted loses its record. A lease holds its measured use
+   * only after a full `longRunMs` of measures. A restart of the daemon keeps each record (h289): `takePeaks()` gives each
+   * change to the store.
    */
   #measure(capacity: Capacity, now: number): void {
-    for (const id of this.#peaks.keys()) if (this.#leases.get(id)?.state !== "granted") this.#peaks.delete(id);
+    for (const id of this.#peaks.keys()) {
+      if (this.#leases.get(id)?.state === "granted") continue;
+      this.#peaks.delete(id);
+      this.#droppedPeaks.add(id);
+      for (const [key, record] of this.#savedPeaks) if (record.leaseId === id) this.#savedPeaks.delete(key);
+    }
     for (const lease of this.#leases.values()) {
       if (lease.state !== "granted") continue;
       for (const id of Object.keys(lease.amounts)) {
@@ -956,8 +1008,11 @@ export class Broker {
         if (used === null) continue;
         const peaks = this.#peaks.get(lease.id) ?? new Map<ResourceId, { peak: number; since: number }>();
         const last = peaks.get(id);
-        peaks.set(id, { peak: Math.max(last?.peak ?? 0, used), since: last?.since ?? now });
+        const next = { peak: Math.max(last?.peak ?? 0, used), since: last?.since ?? now };
+        peaks.set(id, next);
         this.#peaks.set(lease.id, peaks);
+        // The store removes the dropped leases first, so a lease that gets a new grant keeps only its new records.
+        if (last === undefined || next.peak > last.peak) this.#savedPeaks.set(`${lease.id} ${id}`, { leaseId: lease.id, id, ...next });
       }
     }
   }

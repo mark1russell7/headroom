@@ -854,6 +854,8 @@ export class Engine {
       endOf: (lease) => (this.#leaseEndsDir === null ? null : readLeaseEnd(this.#leaseEndsDir, lease.id)),
     });
     this.#broker.restore(this.#store.activeLeases());
+    // h289: the measured peaks of the granted leases. A restart does not start the long run of each lease again.
+    this.#broker.restorePeaks(this.#store.leasePeaks());
     this.#restoreCapHolds();
     this.#bootedAt = this.#sampler.bootedAt?.() ?? 0;
     this.#onDrainStart = options.onDrainStart ?? (() => undefined);
@@ -3095,6 +3097,7 @@ export class Engine {
   }
 
   #persist(changed: readonly Lease[]): void {
+    this.#store.saveLeasePeaks(this.#broker.takePeaks());
     if (changed.length === 0) return;
     for (const lease of changed) this.#store.saveLease(lease);
     this.#trackCapHolds(changed);

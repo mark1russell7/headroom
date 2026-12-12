@@ -11,7 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
-import { isActive, type Lease, type LeaseState, type Loan } from "./broker.ts";
+import { isActive, type Lease, type LeaseState, type Loan, type PeakChanges, type PeakRecord } from "./broker.ts";
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
 import type { MemoryPeak, PeakKind, PeakPoint, PeakSummary } from "./memory-peaks.ts";
@@ -181,7 +181,18 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(CAP_HOLDS_SCHEMA);
   },
+  // h289: the measured peak of each id of each granted lease, and the time of its first measure. A restart reads them again.
+  (db) => {
+    db.exec(LEASE_PEAKS_SCHEMA);
+  },
 ];
+
+/** The table of the measured peaks of the granted leases (h289). A row goes when its lease loses its grant. */
+const LEASE_PEAKS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS lease_peaks (
+  lease_id TEXT NOT NULL, resource TEXT NOT NULL, peak REAL NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (lease_id, resource)
+);
+`;
 
 /** The table of the holds of the start cap (H294). A row opens at the first wait for the cap and closes at its end. */
 const CAP_HOLDS_SCHEMA = `
@@ -706,6 +717,31 @@ export class Store {
         lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
         lease.parent ?? null,
       );
+  }
+
+  /**
+   * This function writes the changes of the measured peaks of the granted leases (h289). It removes the rows of the
+   * dropped leases first, then writes the new and the grown records.
+   */
+  saveLeasePeaks(changes: PeakChanges): void {
+    if (changes.saved.length === 0 && changes.dropped.length === 0) return;
+    transaction(this.#db, () => {
+      const drop = this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id = ?");
+      for (const id of changes.dropped) drop.run(id);
+      const save = this.#db.prepare(
+        `INSERT INTO lease_peaks (lease_id, resource, peak, since) VALUES (?, ?, ?, ?)
+         ON CONFLICT (lease_id, resource) DO UPDATE SET peak = excluded.peak, since = excluded.since`,
+      );
+      for (const record of changes.saved) save.run(record.leaseId, record.id, record.peak, record.since);
+    });
+  }
+
+  /** This function reads the measured peaks of the granted leases (h289). */
+  leasePeaks(): PeakRecord[] {
+    return this.#db
+      .prepare("SELECT p.lease_id, p.resource, p.peak, p.since FROM lease_peaks p JOIN leases l ON l.id = p.lease_id WHERE l.state = 'granted'")
+      .all()
+      .map((row) => ({ leaseId: String(row["lease_id"]), id: String(row["resource"]), peak: Number(row["peak"]), since: Number(row["since"]) }));
   }
 
   /** This function reads the leases whose id starts with a prefix, the newest first. A full id gives at most one lease. */
@@ -1503,6 +1539,7 @@ export class Store {
     this.#db.prepare("DELETE FROM peak_holders WHERE last_at < ?").run(before);
     this.#db.prepare("DELETE FROM leases WHERE ended_at IS NOT NULL AND ended_at < ?").run(leasesBefore);
     this.#db.prepare("DELETE FROM lease_keys WHERE lease_id NOT IN (SELECT id FROM leases)").run();
+    this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id NOT IN (SELECT id FROM leases WHERE state = 'granted')").run();
     this.#db.prepare("DELETE FROM reap_shadow WHERE last_at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM reap_log WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM native_refusals WHERE at < ?").run(reapBefore);

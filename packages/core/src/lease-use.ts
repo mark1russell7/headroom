@@ -3,7 +3,7 @@
  *
  * - The stated memory of a lease is its amount of the id `memory`, for example `--mem 500`.
  * - The measured use is the memory of its job at the last read. The peak is the largest measured use since the grant. A
- *   restart of the daemon starts each peak again.
+ *   restart of the daemon keeps each peak (h289).
  * - A lease is over when its peak is `overFactor` times its stated memory or more, and at least `overMinMb` above it. The
  *   second limit keeps a small job off the list, for example a job that states 32 MB and uses 200 MB.
  * - The free memory for new leases counts the use of each lease, also above its amount (H187). Thus an over lease does not
