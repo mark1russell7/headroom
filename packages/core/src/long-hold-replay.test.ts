@@ -55,8 +55,8 @@ const WORKER_KIND =
   '["other","fleet",".",true,"claude -p --output-format stream-json --verbose --include-hook-events --permission-mode auto --permission-prompts none --session-id <id> --name worker-<n> --model opus --effort high --max-turns <n> --strict-mcp-config --mcp-config <abs>/.mcp.json"]';
 
 /**
- * The released runs of the kind of the headless workers from 2026-12-11 to the end of the replay (h309), from the store:
- * the end, the peak of the job object in MB and the count of the inner leases. Each run took 60 s or more.
+ * The released runs of the kind of the headless workers, from the store (h309). They are from 2026-12-11 to the end of the
+ * replay. Each row gives the end, the peak of the job object in MB and the count of the inner leases. Each run took 60 s or more.
  *
  * The peak of a run with an inner lease has the use of its inner jobs, so it is not an own peak. The fill of step 17
  * does not take it, and the replay does not take it. The parent links started at 2026-12-11 20:41 UTC. The runs before

@@ -277,8 +277,8 @@ export interface BrokerOptions {
   /** The rule of the hold of a long lease (h308). The default is `longHold`. A replay gives `uncappedHold` for the rule of H187. */
   readonly holdRule?: LongHoldRule | undefined;
   /**
-   * This function gives the peak of the kind of a lease for an id (h309): the 95th percentile of the own peaks of the past
-   * runs of the kind. It gives `null` for a kind with too few runs. Then a young lease holds its stated amount. The engine
+   * This function gives the peak of the kind of a lease for an id (h309). It is the 95th percentile of the own peaks of the
+   * past runs of the kind. It gives `null` for a kind with too few runs. Then a young lease holds its stated amount. The engine
    * reads the peaks from the store. The default gives `null`.
    */
   readonly kindPeakOf?: ((lease: Lease, id: ResourceId) => number | null) | undefined;
@@ -1399,9 +1399,9 @@ export class Broker {
 
   /**
    * This function gives the hold of a measured id of a young lease (h309). A lease of a kind with enough past runs holds the
-   * peak of its kind times the margin, from its first measure. A lease with a peak above that hold holds its amount: its
-   * use rose above the hold of its kind once, so its kind does not fit it. A long lease that holds its amount again after
-   * a rise above its long hold (h308) gets no hold of its kind: it is not young.
+   * peak of its kind times the margin, from its first measure. A lease with a peak above that hold holds its amount. Its
+   * use rose above the hold of its kind once, so its kind does not fit it. A long lease can hold its amount again after a
+   * rise above its long hold (h308). It gets no hold of its kind, because it is not young.
    */
   #youngHoldOf(lease: Lease, id: ResourceId, record: PeakRecord, amount: number, now: number): number {
     if (lease.kind === undefined || lease.grantedAt === null || now - lease.grantedAt >= this.#longRunMs) return amount;

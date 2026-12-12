@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "@mark1russell7/sqlite";
 import { random } from "@mark1russell7/rigor-generators";
 import { quantile } from "@mark1russell7/rigor-statistics";
 import { describe, expect, it } from "vitest";
@@ -274,7 +274,7 @@ describe("the peaks of the kinds in the store (h309)", () => {
       first.close();
     }
     // The file goes back to step 16: no kind column and no table of the kinds.
-    const old = new DatabaseSync(path);
+    const old = openDatabase(path);
     old.exec("DROP TABLE kind_peaks");
     old.exec("ALTER TABLE leases DROP COLUMN kind");
     old.exec("PRAGMA user_version = 16");
@@ -293,7 +293,7 @@ describe("the peaks of the kinds in the store (h309)", () => {
     } finally {
       store.close();
     }
-    const read = new DatabaseSync(path);
+    const read = openDatabase(path);
     expect(read.prepare("SELECT COUNT(*) AS rows, MIN(run_ms) AS run FROM kind_peaks").get()).toEqual({ rows: KIND_PEAKS_KEPT + 1, run: 2 * MIN });
     expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     read.close();

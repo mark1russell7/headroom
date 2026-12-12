@@ -64,7 +64,7 @@ export interface StandingLease {
   readonly parent?: string | undefined;
 }
 
-/** The options of the broker that a replay can change (h308): the rule of the long holds and its parts, and the peaks of the kinds (h309). */
+/** The options of the broker that a replay can change (h308). They are the rule of the long holds, its parts and the peaks of the kinds (h309). */
 export type ReplayBrokerOptions = Pick<BrokerOptions, "holdRule" | "holdMargin" | "holdStepMb" | "floorOf" | "kindPeakOf">;
 
 /** One memory sample of the history. */

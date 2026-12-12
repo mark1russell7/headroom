@@ -608,7 +608,7 @@ export class Engine {
   readonly #floors = new Map<string, number | null>();
   /** The margin of the long holds of the memory, from the growths of the past long leases (h308). */
   #holdMargin = LONG_HOLD_MARGIN;
-  /** The peak of the memory of each kind (h309), read from the store at its first use and again after a new own peak of the kind. */
+  /** The peak of the memory of each kind (h309). The engine reads it from the store at its first use and after a new own peak. */
   readonly #kindPeaks = new Map<string, number | null>();
   /** The listeners of the young leases with a use above the hold of their kind (h309). */
   readonly #kindBreakListeners = new Set<(event: KindBreak) => void>();
@@ -2040,8 +2040,8 @@ export class Engine {
   }
 
   /**
-   * This function gives the peak of the memory of a kind (h309): the 95th percentile of the own peaks of its last ended
-   * leases, or `null` with too few runs. The engine reads the store one time for each kind, and again after a new peak.
+   * This function gives the peak of the memory of a kind (h309). It is the 95th percentile of the own peaks of its last
+   * ended leases, or `null` with too few runs. The engine reads the store one time for each kind, and again after a new peak.
    */
   #kindPeakOf(kind: string): number | null {
     const kept = this.#kindPeaks.get(kind);
