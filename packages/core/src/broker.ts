@@ -236,6 +236,11 @@ export interface BrokerOptions {
    * The default is 30 minutes.
    */
   readonly longRunMs?: number | undefined;
+  /**
+   * The peak of the hold of a long lease is the peak of this recent window, not the peak since the grant (h232). Thus an
+   * old burst stops to hold room, and a job that peaks each day keeps its hold. The default is 24 hours.
+   */
+  readonly peakWindowMs?: number | undefined;
   /** The memory that the broker keeps free, in MB. The default is 1024. */
   readonly reserveMb?: number | undefined;
   /** A waiting request gains 1 of priority for each period of this length. The default is 1 minute. */
@@ -347,6 +352,22 @@ const ACTIVE: ReadonlySet<LeaseState> = new Set(["waiting", "granted"]);
 /** The margin on the peak of a lease that holds its measured use after a long run (H187). */
 export const LONG_HOLD_MARGIN = 1.25;
 
+/** The default window of the peak of the hold of a long lease: 24 hours (h232). */
+export const PEAK_WINDOW_DEFAULT_MS = 86_400_000;
+
+/** The window of the peak has this count of slots. A measure leaves the window between 1 window and 1 window plus 1 slot after it (h232). */
+export const PEAK_WINDOW_SLOTS = 24;
+
+/** The record of the measured use of an id of a granted lease (H187, h232). */
+interface PeakRecord {
+  /** The peak since the grant (H62). */
+  readonly peak: number;
+  /** The time of the first measure. */
+  readonly since: number;
+  /** The peak of each slot of the recent window that has a measure, the oldest first. */
+  readonly slots: readonly { readonly start: number; readonly peak: number }[];
+}
+
 /** The reason of a waiting lease from the store that no client called for in its heartbeat limit after a restart of the daemon. */
 export const NO_REJOIN_REASON = "no client came back after a restart of the daemon";
 
@@ -418,6 +439,8 @@ export class Broker {
   readonly #isAlive: (pid: number) => boolean;
   readonly #used: (lease: Lease, id: ResourceId) => number | null;
   readonly #longRunMs: number;
+  readonly #peakSlotMs: number;
+  readonly #peakWindowMs: number;
   readonly #reserveMb: number;
   readonly #agingMs: number;
   readonly #headWaitMs: number;
@@ -440,8 +463,8 @@ export class Broker {
    * heartbeat limit with no call, also when a process has its process ID.
    */
   readonly #rejoin = new Set<string>();
-  /** The peak of the measured use of each id of each granted lease, and the time of its first measure (H187). */
-  readonly #peaks = new Map<string, Map<ResourceId, { peak: number; since: number }>>();
+  /** The record of the measured use of each id of each granted lease (H187, h232). */
+  readonly #peaks = new Map<string, Map<ResourceId, PeakRecord>>();
   /** The options of this broker. A dry tick makes a copy of the broker with them (H220). */
   readonly #options: BrokerOptions;
 
@@ -453,6 +476,8 @@ export class Broker {
     const usedMb = options.usedMb ?? (() => 0);
     this.#used = options.used ?? ((lease, id) => (id === MEMORY ? usedMb(lease) : null));
     this.#longRunMs = options.longRunMs ?? 1_800_000;
+    this.#peakWindowMs = options.peakWindowMs ?? PEAK_WINDOW_DEFAULT_MS;
+    this.#peakSlotMs = this.#peakWindowMs / PEAK_WINDOW_SLOTS;
     this.#reserveMb = options.reserveMb ?? 1024;
     this.#agingMs = options.agingMs ?? 60_000;
     this.#headWaitMs = options.headWaitMs ?? HEAD_WAIT_DEFAULT_MS;
@@ -1004,8 +1029,9 @@ export class Broker {
 
   /**
    * This function records the measured use of each granted lease at a tick (H187). The record of each measured id has its
-   * peak and the time of its first measure. A lease that is not granted loses its record. A restart of the daemon starts each record
-   * again. Thus a lease holds its measured use only after a full `longRunMs` of measures.
+   * peak and the time of its first measure. It also has the peak of each slot of the recent window (h232). A lease that is
+   * not granted loses its record. A restart of the daemon starts each record again. Thus a lease holds its measured use only after a
+   * full `longRunMs` of measures.
    */
   #measure(capacity: Capacity, now: number): void {
     for (const id of this.#peaks.keys()) if (this.#leases.get(id)?.state !== "granted") this.#peaks.delete(id);
@@ -1015,19 +1041,37 @@ export class Broker {
         if (this.#room(id, capacity).mode !== "measured") continue;
         const used = this.#used(lease, id);
         if (used === null) continue;
-        const peaks = this.#peaks.get(lease.id) ?? new Map<ResourceId, { peak: number; since: number }>();
+        const peaks = this.#peaks.get(lease.id) ?? new Map<ResourceId, PeakRecord>();
         const last = peaks.get(id);
-        peaks.set(id, { peak: Math.max(last?.peak ?? 0, used), since: last?.since ?? now });
+        // h232: a new object each time, so the copy of a dry tick keeps its own records.
+        peaks.set(id, { peak: Math.max(last?.peak ?? 0, used), since: last?.since ?? now, slots: this.#slotsAt(last?.slots ?? [], used, now) });
         this.#peaks.set(lease.id, peaks);
       }
     }
   }
 
   /**
+   * This function adds a measure to the slots of the recent window, and drops each slot that is out of the window
+   * (h232). The window holds at most `PEAK_WINDOW_SLOTS` + 1 slots.
+   */
+  #slotsAt(slots: PeakRecord["slots"], used: number, now: number): PeakRecord["slots"] {
+    const start = Math.floor(now / this.#peakSlotMs) * this.#peakSlotMs;
+    const kept = this.#recentSlots(slots, now);
+    const tail = kept.at(-1);
+    if (tail?.start === start) return [...kept.slice(0, -1), { start, peak: Math.max(tail.peak, used) }];
+    return [...kept, { start, peak: used }];
+  }
+
+  /** This function gives the slots that are in the recent window at a time (h232). */
+  #recentSlots(slots: PeakRecord["slots"], now: number): PeakRecord["slots"] {
+    return slots.filter((slot) => slot.start + this.#peakSlotMs > now - this.#peakWindowMs);
+  }
+
+  /**
    * This function gives the part of a measured id that a granted lease holds (H187). Before a full `longRunMs` of
-   * measures, it is the amount. After it, it is the peak times `LONG_HOLD_MARGIN`, or the use at this time when that is
-   * more. Thus a server that asked for 1024 MB and uses 32 MB holds 40 MB after 30 minutes. A job that uses more than
-   * its amount holds what it uses.
+   * measures, it is the amount. After it, it is the peak of the recent window times `LONG_HOLD_MARGIN`, or the use at
+   * this time when that is more. Thus a server that asked for 1024 MB and uses 32 MB holds 40 MB after 30 minutes. A
+   * job that uses more than its amount holds what it uses. A burst older than the window holds no room (h232).
    */
   #holdOf(lease: Lease, id: ResourceId, now: number): number {
     const amount = lease.amounts[id] ?? 0;
@@ -1035,7 +1079,8 @@ export class Broker {
     if (record === undefined || !this.#measuredLong(lease, id, now)) return amount;
     const used = this.#used(lease, id);
     if (used === null) return amount;
-    return Math.max(record.peak * LONG_HOLD_MARGIN, used);
+    const recent = Math.max(0, ...this.#recentSlots(record.slots, now).map((slot) => slot.peak));
+    return Math.max(recent * LONG_HOLD_MARGIN, used);
   }
 
   /** This function tells if the broker measured an id of a granted lease for a full `longRunMs` (H187). */
