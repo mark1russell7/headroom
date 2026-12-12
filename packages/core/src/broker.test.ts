@@ -12,6 +12,7 @@ function setup(
     runMs?: Record<string, number>;
     runLeft?: (lease: Lease, elapsedMs: number) => number | null;
     longRunMs?: number;
+    peakWindowMs?: number;
     ends?: Map<string, LeaseEnd>;
     reserveMb?: number;
     loanMaxMs?: number;
@@ -25,6 +26,7 @@ function setup(
     isAlive: (pid) => options.alive?.has(pid) ?? true,
     used: (lease, id) => (id === "memory" ? (options.use === undefined ? (options.used ?? 0) : options.use(lease)) : null),
     longRunMs: options.longRunMs ?? 1_800_000,
+    ...(options.peakWindowMs === undefined ? {} : { peakWindowMs: options.peakWindowMs }),
     reserveMb: options.reserveMb ?? 1000,
     agingMs: 60_000,
     headWaitMs: 600_000,
@@ -286,6 +288,72 @@ describe("Broker", () => {
       expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000);
       broker.tick(cap(8000));
       expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 375);
+    });
+
+    it("holds the peak of the last 24 hours, so a burst older than the window no longer holds room (h232)", () => {
+      // 2026-11-27: the assistant serve lease of 1024 MB had a burst at its start and then used 240 MB for 89 hours.
+      let use = 1700;
+      const { broker, advance } = setup({ use: () => use });
+      const serve = broker.request({ holder: "assistant", job: "serve", amounts: { memory: 1024 }, pid: 5 });
+      broker.tick(cap(8000));
+      broker.tick(cap(8000));
+      use = 240;
+      // Each tick at 10 minutes, as a long run of the daemon measures each lease often.
+      for (let minute = 0; minute < 23 * 60; minute += 10) {
+        advance(10 * MIN);
+        broker.tick(cap(8000));
+      }
+      // At 23 hours the burst is in the window: 1700 x 1.25 = 2125 held, 240 used.
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - (2125 - 240));
+      for (let minute = 0; minute < 2 * 60; minute += 10) {
+        advance(10 * MIN);
+        broker.tick(cap(8000));
+      }
+      // At 25 hours the burst is out of the window: 240 x 1.25 = 300 held. The peak since the grant stays for the status.
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 60);
+      expect(broker.peakOf(serve.id, "memory")).toBe(1700);
+    });
+
+    it("keeps the hold of a job that peaks each day (h232)", () => {
+      let use = 300;
+      const { broker, advance } = setup({ use: () => use });
+      broker.request({ holder: "backup", job: "nightly", amounts: { memory: 2000 }, pid: 5 });
+      broker.tick(cap(8000));
+      broker.tick(cap(8000));
+      const free: number[] = [];
+      // Three days of ticks at 10 minutes. The job uses 1600 for 30 minutes at the same hour each day, and 300 the rest of the day.
+      for (let minute = 10; minute <= 3 * 24 * 60; minute += 10) {
+        advance(10 * MIN);
+        use = minute % (24 * 60) < 30 ? 1600 : 300;
+        broker.tick(cap(8000));
+        if (minute > 60 && use === 300) free.push(broker.free(cap(8000))["memory"] ?? 0);
+      }
+      // Between two peaks the job holds 1600 x 1.25 = 2000 and uses 300 of it, at each tick of the three days.
+      expect(free.length).toBeGreaterThan(400);
+      expect(new Set(free)).toEqual(new Set([8000 - 1000 - 1700]));
+    });
+
+    it("drops a burst after the window of the option peakWindowMs, and a dry tick does not change the slots (h232)", () => {
+      let use = 900;
+      const { broker, advance } = setup({ use: () => use, longRunMs: MIN, peakWindowMs: 60 * MIN });
+      broker.request({ holder: "graph", job: "serve", amounts: { memory: 1000 }, pid: 5 });
+      broker.tick(cap(8000));
+      broker.tick(cap(8000));
+      use = 100;
+      advance(2 * MIN);
+      broker.tick(cap(8000));
+      // The burst of 900 gives a hold of 1125, and the job uses 100 of it.
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 1025);
+      advance(57 * MIN);
+      const request = { holder: "lag", job: "test", amounts: { memory: 7000 }, pid: 9 };
+      // A slot is 60 / 24 = 2.5 minutes, so the burst leaves the window between 60 and 62.5 minutes after it. This is minute 59.
+      expect(broker.fits(request, cap(8000)).fits).toBe(false);
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 1025);
+      advance(5 * MIN);
+      broker.tick(cap(8000));
+      // Out of the window: the hold is 100 x 1.25 = 125. The dry tick before it did not drop or add a slot of this broker.
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 25);
+      expect(broker.fits({ ...request, amounts: { memory: 6900 } }, cap(8000)).fits).toBe(true);
     });
 
     it("keeps the amount of a lease that the read does not measure, and of a lease after a restart until 30 minutes of new measures", () => {
