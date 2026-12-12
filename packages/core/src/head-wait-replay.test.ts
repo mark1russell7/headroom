@@ -115,7 +115,9 @@ describe("the head wait on the replay of the queued pushes of 2026-12-12 (h316)"
 
   it("fails each gate with the old head wait of 10 minutes (the flip)", () => {
     const run = replay(OLD_HEAD_WAIT_MS);
-    expect(measures(run)).toEqual({ pushSum: 140.3, largest: 12.7, longest: 40, notStarted: 0 });
+    // h243: the 25 inner leases of the workers go first in the queue and keep their free room. Thus with the old head
+    // wait, the pushes wait 0.9 minutes more in sum (140.3 before). The 1-minute head wait gives the same measures.
+    expect(measures(run)).toEqual({ pushSum: 141.2, largest: 12.7, longest: 40, notStarted: 0 });
     expect(gates(run)).toEqual({ replay: false, starvation: false });
   });
 });
