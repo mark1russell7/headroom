@@ -95,6 +95,12 @@ export interface ServeOptions {
 /** The pause between the answer of `service.stop` and the start of the clean stop, in milliseconds (h291). */
 export const CLEAN_STOP_DELAY_MS = 200;
 
+/**
+ * The stop phase of the lifecycle that runs the stop work of the daemon (h291). It comes after the close of the
+ * transports, so the clients of the hand-off do not reach this daemon.
+ */
+export const STOP_WORK_PHASE = "tear down dependencies";
+
 /** This function runs the daemon until a signal stops it. It gives the exit code. */
 export async function serve(options: ServeOptions = {}): Promise<number> {
   const startedAt = Date.now();
@@ -227,9 +233,16 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     closedAt = process.uptime();
     if (early.answered() > 0) log(`The early listener answered ${early.answered()} hook calls with no decision.`);
   }
+  // h291: the lifecycle of the service calls `process.exit` in the same call that ends `life.done`. Thus code after
+  // `await started.life.done` does not run in a real process. The stop work (the hand-off of the detached jobs that wait,
+  // the close of the store, the removal of the discovery file) runs in a stop phase. The phase runs before the exit.
+  let stopWork = (): void => undefined;
   const started = await runProcedureHost({
     name: "headroom",
     mode: options.mode ?? "foreground",
+    declare: (svc) => {
+      svc.onPhase(STOP_WORK_PHASE, () => stopWork());
+    },
     host: withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
         status: () => engine.status(),
         native: async (command, cwd, sessionId) => {
@@ -364,18 +377,28 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   }, WORKTREE_CHECK_MS);
   monitor.start();
 
+  let stopped = false;
+  stopWork = () => {
+    if (stopped) return;
+    stopped = true;
+    offCapHold();
+    capMetrics.stop();
+    unwatch?.();
+    clearInterval(timer);
+    clearInterval(sweeper);
+    clearInterval(worktreeTimer);
+    monitor.stop();
+    // H64: a planned stop gives each waiting job a client, so the job waits for the next daemon. The transports closed
+    // in an earlier phase, so a client does not reach this daemon. It waits for the next daemon.
+    const waiting = deferred.size;
+    deferred.handOff();
+    if (waiting > 0) log(`The stop gave a client to ${waiting} detached jobs that wait (h291).`);
+    engine.close();
+    removeDiscovery();
+  };
   await started.life.done;
-  offCapHold();
-  capMetrics.stop();
-  // H64: a planned stop gives each waiting job a client, so the job waits for the next daemon.
-  deferred.handOff();
-  unwatch?.();
-  clearInterval(timer);
-  clearInterval(sweeper);
-  clearInterval(worktreeTimer);
-  monitor.stop();
-  engine.close();
-  removeDiscovery();
+  // A lifecycle with a process port that does not exit (a test) comes here. The work runs one time only.
+  stopWork();
   return started.life.errors.length > 0 ? 1 : 0;
 }
 
