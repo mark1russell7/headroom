@@ -1,8 +1,20 @@
-import { HOLDS_POLICY, type PoolView } from "@headroom/core";
+import { HOLDS_POLICY, type HoldView, type PoolView } from "@headroom/core";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { describe, expect, it } from "vitest";
-import { GRANT_DIPS_METRIC, GRANT_HOLDS_METRIC, GRANT_MARGIN_METRIC, GRANT_MEMBERS_METRIC, GRANT_POLICY_ATTRIBUTE, grantMetrics } from "./grant-metrics.ts";
+import {
+  GRANT_DIPS_METRIC,
+  GRANT_HELD_METRIC,
+  GRANT_HOLD_MARGIN_METRIC,
+  GRANT_HOLDS_METRIC,
+  GRANT_LOWERED_METRIC,
+  GRANT_MARGIN_METRIC,
+  GRANT_MEMBERS_METRIC,
+  GRANT_POLICY_ATTRIBUTE,
+  GRANT_STATED_METRIC,
+  grantMetrics,
+  holdMetrics,
+} from "./grant-metrics.ts";
 
 /** A reader that collects when the test asks. */
 class TestReader extends MetricReader {
@@ -47,6 +59,36 @@ describe("the metrics of the grant policy (h296)", () => {
     const capture = captureTelemetry();
     grantMetrics(() => VIEW, capture.meterProvider.getMeter("stopped")).stop();
     const metrics = grantMetrics(() => {
+      throw new Error("no engine");
+    }, capture.meterProvider.getMeter("test"));
+    expect(await capture.metricPoints()).toEqual([]);
+    metrics.stop();
+    await capture.shutdown();
+  });
+});
+
+describe("the metrics of the long holds (h308)", () => {
+  it("observes the stated memory, the holds, the lowered holds and the margin, and stops", async () => {
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    // 2026-12-12 08:30Z: four leases stated 4374 MB. A server and a worker held less after 30 minutes of measures.
+    let view: HoldView = { statedMb: 4374, heldMb: 2883, lowered: 2, margin: 1.25 };
+    const metrics = holdMetrics(() => view, provider.getMeter("test"));
+    expect(Object.fromEntries(await collect(reader))).toEqual({
+      [GRANT_STATED_METRIC]: { value: 4374, attributes: {} },
+      [GRANT_HELD_METRIC]: { value: 2883, attributes: {} },
+      [GRANT_LOWERED_METRIC]: { value: 2, attributes: {} },
+      [GRANT_HOLD_MARGIN_METRIC]: { value: 1.25, attributes: {} },
+    });
+    view = { ...view, heldMb: 4374, lowered: 0 };
+    expect((await collect(reader)).get(GRANT_LOWERED_METRIC)?.value).toBe(0);
+    metrics.stop();
+    await provider.shutdown();
+  });
+
+  it("gives no observation from a read that throws", async () => {
+    const capture = captureTelemetry();
+    const metrics = holdMetrics(() => {
       throw new Error("no engine");
     }, capture.meterProvider.getMeter("test"));
     expect(await capture.metricPoints()).toEqual([]);

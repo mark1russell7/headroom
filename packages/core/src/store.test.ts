@@ -174,14 +174,14 @@ describe("Store", () => {
     store.close();
   });
 
-  it("adopts a file of a version before the migrations once: user_version 15, and a second open changes nothing", () => {
+  it("adopts a file of a version before the migrations once: user_version 16, and a second open changes nothing", () => {
     const path = join(mkdtempSync(join(tmpdir(), "headroom-adopt-")), "old.db");
     const old = new DatabaseSync(path);
     old.exec(`CREATE TABLE owners (at INTEGER NOT NULL, owner TEXT NOT NULL, kind TEXT NOT NULL, private_mb INTEGER, working_mb INTEGER, processes INTEGER, PRIMARY KEY (at, owner))`);
     old.close();
     new Store(path).close();
     const read = new DatabaseSync(path);
-    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 15 });
+    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
     const owners = read.prepare("PRAGMA table_info(owners)").all().map((row) => String(row["name"]));
     expect(owners).toEqual(expect.arrayContaining(["write_mb", "read_mb"]));
     const leases = read.prepare("PRAGMA table_info(leases)").all().map((row) => String(row["name"]));
@@ -203,11 +203,15 @@ describe("Store", () => {
     expect(read.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%peak%' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()).toEqual([
       { name: "lease_peaks" }, { name: "memory_peaks" }, { name: "memory_peaks_key" }, { name: "peak_holders" },
     ]);
+    // h308: step 16 adds the growth of each lease peak, and makes the table of the growths of the ended long leases.
+    const peaks = read.prepare("PRAGMA table_info(lease_peaks)").all().map((row) => String(row["name"]));
+    expect(peaks).toEqual(expect.arrayContaining(["growth"]));
+    expect(read.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'hold_growths%' ORDER BY name").all()).toEqual([{ name: "hold_growths" }, { name: "hold_growths_ended" }]);
     expect(read.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
     read.close();
     new Store(path).close();
     const again = new DatabaseSync(path);
-    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 15 });
+    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
     again.close();
   });
 

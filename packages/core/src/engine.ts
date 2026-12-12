@@ -4,7 +4,8 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, HEAD_WAIT_DEFAULT_MS, isActive, type Capacity, type Fits, type InnerWaits, type JobExit, type Lease, type LeaseRequest, type PoolView } from "./broker.ts";
+import { Broker, HEAD_WAIT_DEFAULT_MS, isActive, type Capacity, type Fits, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseRequest, type PoolView } from "./broker.ts";
+import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
 import { conditionWait, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
@@ -600,6 +601,10 @@ export class Engine {
   readonly #runTimes = new Map<string, { readonly at: number; readonly ms: number | null }>();
   /** H78: the key of each lease, or `null` for a lease with no key. */
   readonly #keys = new Map<string, JobKey | null>();
+  /** The floor of the command of each lease at its request (H215), for the hold of a long lease (h308). */
+  readonly #floors = new Map<string, number | null>();
+  /** The margin of the long holds of the memory, from the growths of the past long leases (h308). */
+  #holdMargin = LONG_HOLD_MARGIN;
   /** The start budget of each granted lease (H233), read from the store one time at its first use. */
   readonly #startBudgets = new Map<string, StartBudget>();
   readonly #now: () => number;
@@ -840,6 +845,9 @@ export class Engine {
       // h296: the grant policy of the memory, and the table of the peak ratios of each lease for the pooled margin.
       grant: this.#store.config().grantPolicy,
       ratios: (lease) => this.#ratiosOf(lease),
+      // h308: the hold of a long lease follows its measured use, with the margin from data and the floor of its command.
+      holdMargin: (id) => (id === MEMORY ? this.#holdMargin : LONG_HOLD_MARGIN),
+      floorOf: (lease) => this.#leaseFloor(lease.id),
       // The admit part of the kind of each id tells the part of a granted lease that its job uses.
       used: (lease, id) => {
         const readings = this.#readings;
@@ -871,6 +879,7 @@ export class Engine {
     this.#broker.restore(this.#store.activeLeases());
     // h289: the measured peaks of the granted leases. A restart does not start the long run of each lease again.
     this.#broker.restorePeaks(this.#store.leasePeaks());
+    this.#holdMargin = holdMargin(this.#store.holdGrowths(MEMORY));
     this.#restoreCapHolds();
     this.#bootedAt = this.#sampler.bootedAt?.() ?? 0;
     this.#onDrainStart = options.onDrainStart ?? (() => undefined);
@@ -1355,6 +1364,11 @@ export class Engine {
     return this.#broker.pool(POOLED_LEVEL);
   }
 
+  /** This function gives the sums of the stated memory and of the holds of the granted leases (h308). The metrics read them. */
+  holdView(): HoldView {
+    return this.#broker.holds();
+  }
+
   /** This function gives the inner leases that wait at this time, and the longest wait of one of them (h305). */
   innerWaits(): InnerWaits {
     return this.#broker.innerWaits();
@@ -1378,6 +1392,12 @@ export class Engine {
       }
     }
     this.#keys.set(id, key);
+    if (this.#floors.size >= KEYS_KEPT) {
+      for (const each of this.#floors.keys()) {
+        const lease = this.#broker.get(each);
+        if (lease === undefined || !isActive(lease)) this.#floors.delete(each);
+      }
+    }
   }
 
   /**
@@ -1389,6 +1409,19 @@ export class Engine {
     const run = this.runEstimate(lease.job, lease.holder, lease.amounts, key);
     this.#store.saveLeaseKey(lease.id, key, memory, run, floor);
     this.#rememberKey(lease.id, key);
+    this.#floors.set(lease.id, floor.floorMb);
+  }
+
+  /**
+   * This function gives the floor of the command of a lease (H215), from its request or from the store after a restart. A
+   * lease with no key has no floor. The hold of a long lease is not below the floor (h308).
+   */
+  #leaseFloor(id: string): number | null {
+    const kept = this.#floors.get(id);
+    if (kept !== undefined) return kept;
+    const floor = this.#store.leaseKeyRow(id)?.floorMb ?? null;
+    this.#floors.set(id, floor);
+    return floor;
   }
 
   /**
@@ -1913,6 +1946,8 @@ export class Engine {
           leaseContainers: this.#readings?.leaseContainers,
         },
         this.#alertRules,
+        // h308: the hold of each lease in the grant check, beside its stated memory.
+        this.#leaseHolds(),
       ),
       owners: this.#owners,
       unattributedMb: this.#unattributedMb,
@@ -2254,6 +2289,16 @@ export class Engine {
     // A lease that ended leaves the cache.
     for (const id of [...this.#startBudgets.keys()]) if (!granted.has(id)) this.#startBudgets.delete(id);
     return budgets;
+  }
+
+  /** This function gives the hold of the memory of each granted lease in the grant check (h308). */
+  #leaseHolds(): Map<string, number> {
+    const holds = new Map<string, number>();
+    for (const lease of this.#broker.leases()) {
+      const held = this.#broker.holdOf(lease.id, MEMORY);
+      if (held !== null) holds.set(lease.id, held);
+    }
+    return holds;
   }
 
   #leasePeaks(): Map<string, number> {
@@ -3153,7 +3198,10 @@ export class Engine {
   }
 
   #persist(changed: readonly Lease[]): void {
-    this.#store.saveLeasePeaks(this.#broker.takePeaks());
+    const peaks = this.#broker.takePeaks();
+    this.#store.saveLeasePeaks(peaks, this.#now());
+    // h308: a new growth of a long lease at its end changes the margin of the long holds.
+    if ((peaks.growths?.length ?? 0) > 0) this.#holdMargin = holdMargin(this.#store.holdGrowths(MEMORY));
     if (changed.length === 0) return;
     for (const lease of changed) this.#store.saveLease(lease);
     this.#trackCapHolds(changed);

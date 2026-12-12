@@ -25,7 +25,7 @@ import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDi
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
-import { grantMetrics } from "./grant-metrics.ts";
+import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
@@ -84,6 +84,10 @@ export function withFaces(base: ProcedureHostOptions, faces: Readonly<Record<str
 
 /** The options of `serve()`. */
 export interface ServeOptions {
+  /**
+   * The port of the daemon. The default is `DEFAULT_PORT`. The port 0 gives a free port: the early listener binds it, and
+   * the procedure host and the discovery file use the same port.
+   */
   readonly port?: number | undefined;
   /** The time between two ticks of the engine. The default is 2 seconds. */
   readonly tickMs?: number | undefined;
@@ -123,13 +127,20 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   process.title = DAEMON_TITLE;
   // H206: the port answers before the store, the sampler and the engine open. On 2026-11-18, the work before the bind took
   // 15 minutes after a bugcheck, and each hook call of each session got a refused connection.
-  const port = options.port ?? DEFAULT_PORT;
+  const requested = options.port ?? DEFAULT_PORT;
   const host = "127.0.0.1";
-  const early = await openEarlyListener({ port, host });
+  const early = await openEarlyListener({ port: requested, host });
   const earlyAt = process.uptime();
   // The time from the boot of the computer to the bind: a hook call before it gets a refused connection.
   const earlyAfterBoot = systemUptime();
-  if (early instanceof Error) log(`The early listener did not bind ${host}:${port}: ${early.message}. The port answers when the daemon runs.`);
+  if (early instanceof Error) log(`The early listener did not bind ${host}:${requested}: ${early.message}. The port answers when the daemon runs.`);
+  // The port 0 gives a free port. The early listener finds it, and the procedure host and the discovery file use it. Without
+  // the early listener, the host gets a different free port and the discovery file names the port 0, so the daemon stops.
+  if (requested === 0 && early instanceof Error) {
+    log("headroom did not start: the port 0 needs the early listener to find a free port.");
+    return 1;
+  }
+  const port = early instanceof Error ? requested : early.port;
 
   // In a span of the host, each write of a lease row is a child span.
   const store = new TracedStore(databasePath());
@@ -298,6 +309,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const capMetrics = startCapMetrics(() => engine.startCapStatus());
   // h296: the pooled margin beside the room of the holds, also as a shadow under the rule of the holds.
   const poolMetrics = grantMetrics(() => engine.grantPool());
+  // h308: the stated memory and the holds of the granted leases, beside the metrics of the grant policy.
+  const longHoldMetrics = holdMetrics(() => engine.holdView());
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   const leaseInnerMetrics = innerMetrics(() => engine.innerWaits());
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
@@ -393,6 +406,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     offCapHold();
     capMetrics.stop();
     poolMetrics.stop();
+    longHoldMetrics.stop();
     offInnerChange();
     leaseInnerMetrics.stop();
     unwatch?.();

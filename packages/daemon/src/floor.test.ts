@@ -1,11 +1,12 @@
-import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, PEAK_FLOOR_CODE, PeakFloorError, Store, type JobKey, type Lease, type Sampler } from "@headroom/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { isPeakFloorRefusal } from "./client.ts";
 import { DeferredStarts } from "./deferred.ts";
+import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
 import { keyOfRun } from "./job-key.ts";
 import { resourceProcedures } from "./procedures.ts";
 
@@ -100,16 +101,11 @@ describe("headroom run against the floor (H215)", () => {
     seedRun(seed, "seed-run-0001", key as JobKey, 803, Date.now() - 60_000);
     seed.close();
     const headroom = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { env, encoding: "utf8", cwd: home, timeout: 30_000 });
-    const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-    const port = String(48_500 + (process.pid % 500));
     const daemonLog = join(home, "daemon.log");
-    const output = openSync(daemonLog, "a");
-    const daemon = spawn(process.execPath, [cli, "serve", "--port", port, "--reserve", "1"], { env, stdio: ["ignore", output, output], cwd: home });
-    closeSync(output);
-    const stopped = new Promise((resolve) => daemon.once("exit", resolve));
+    let daemon: TestDaemon | null = null;
     let step = "the daemon starts";
     try {
-      for (let tries = 0; tries < 60 && readdirSync(home).every((name) => name !== "daemon.json"); tries++) await pause(500);
+      daemon = await startTestDaemon({ cli, home, env, args: ["--reserve", "1"], log: daemonLog });
       step = "a foreground job below the floor";
       const foreground = headroom("run", "--mem", "500m", "--job", "retry", "--holder", "visuals", "--", ...argv);
       expect(foreground.status).toBe(75);
@@ -130,10 +126,9 @@ describe("headroom run against the floor (H215)", () => {
       expect(readFileSync(proof, "utf8")).toBe("ran");
     } catch (error) {
       const said = existsSync(daemonLog) ? readFileSync(daemonLog, "utf8").slice(-2000) : "no output";
-      throw new Error(`Step: ${step}. Daemon exit code: ${String(daemon.exitCode)}. Daemon output: ${said}`, { cause: error });
+      throw new Error(`Step: ${step}. Daemon exit code: ${String(daemon?.child.exitCode ?? null)}. Daemon output: ${said}`, { cause: error });
     } finally {
-      daemon.kill();
-      await Promise.race([stopped, pause(10_000)]);
+      await daemon?.stop();
     }
   }, 90_000);
 });

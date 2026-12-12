@@ -4,6 +4,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startTestDaemon } from "./fixtures/test-daemon.ts";
 import {
   clientArgs,
   detachedLine,
@@ -64,15 +65,6 @@ async function until<T>(read: () => Promise<T | undefined>, ms = 40000): Promise
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
-
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address !== null ? address.port : 0));
-    });
-  });
 
 describe("the wait of an adopted job for a daemon", () => {
   it("gives the daemon that answers at the third look", async () => {
@@ -195,9 +187,7 @@ describe("headroom run --detach with a daemon", () => {
 
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "headroom-detach-"));
-    const port = await freePort();
-    daemon = spawn(process.execPath, [cli, "serve", "--port", String(port), "--reserve", "0m"], { env: { ...process.env, HEADROOM_HOME: home }, stdio: "ignore" });
-    await until(async () => ((await headroom(home, ["status", "--json"])).code === 0 ? true : undefined));
+    daemon = (await startTestDaemon({ cli, home, env: { ...process.env, HEADROOM_HOME: home }, args: ["--reserve", "0m"] })).child;
   }, 60000);
 
   afterAll(async () => {

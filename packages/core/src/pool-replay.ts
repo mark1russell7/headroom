@@ -13,10 +13,12 @@
  *   The replay keeps it, and adds the model use of the leases that it granted.
  * - The risk is the share of the memory samples at which the use of the granted jobs passes the budget. The budget is
  *   the memory less the load of the other processes and less the reserve.
+ * - A standing lease was granted before the start, or by another path in the replay (h308). Its use is in the measured
+ *   memory, so the replay adds none. The broker holds its room by its rule, and its inner leases draw from its hold.
  */
 
 import { bootstrapClusters, noiseFloor, quantile, sorted, type Interval } from "@mark1russell7/rigor-statistics";
-import { Broker, type Capacity } from "./broker.ts";
+import { Broker, type BrokerOptions, type Capacity, type Lease } from "./broker.ts";
 import { POOL_MIN_RUNS, ratioTable, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { MEMORY } from "./types.ts";
 
@@ -36,7 +38,32 @@ export interface PoolLease {
   readonly requestedAt: number;
   readonly grantedAt: number;
   readonly endedAt: number;
+  /** The id of the lease of the outer job (h290), a standing lease or a lease of the replay. A lease with no outer job has none. */
+  readonly parent?: string | undefined;
 }
+
+/**
+ * One standing lease of a replay (h308): a lease that the replay does not request. Its measured use is in the memory
+ * samples. The replay adds it at its grant and releases it at its end.
+ */
+export interface StandingLease {
+  readonly id: string;
+  readonly job: string;
+  readonly amountMb: number;
+  /** The use of the job over the replay, in MB. */
+  readonly usedMb: number;
+  /** The peaks of the hour slots before the start (h232). A lease granted after the start gets its measures from its grant. */
+  readonly slots: readonly { readonly start: number; readonly peak: number }[];
+  /** The time of the first measure, for a lease granted before the start. */
+  readonly since: number;
+  readonly grantedAt: number;
+  /** The end of the lease. `Infinity` gives a lease that runs after the replay. */
+  readonly endedAt: number;
+  readonly parent?: string | undefined;
+}
+
+/** The options of the broker that a replay can change (h308): the rule of the long holds and its parts. */
+export type ReplayBrokerOptions = Pick<BrokerOptions, "holdRule" | "holdMargin" | "holdStepMb" | "floorOf">;
 
 /** One memory sample of the history. */
 export interface PoolMemorySample {
@@ -61,6 +88,10 @@ export interface PoolReplayOptions {
   readonly minRuns?: number | undefined;
   /** The time after the last fold in which the waiting leases can still start. The default is 6 hours. */
   readonly drainMs?: number | undefined;
+  /** The leases that the replay does not request (h308). The default is none. */
+  readonly standing?: readonly StandingLease[] | undefined;
+  /** The options of the broker that the replay changes (h308). The default is the options of the engine. */
+  readonly broker?: ReplayBrokerOptions | undefined;
 }
 
 /** The wait of one lease in a replay run. */
@@ -95,6 +126,11 @@ export interface PoolReplayRun {
   readonly minutes: readonly ReplayMinute[];
   /** For each fold, true when it has a table of the peak ratios, so that the two policies differ. */
   readonly trained: readonly boolean[];
+  /**
+   * The least memory that the model leaves available at a tick in the folds, in MB (h308). Below 0, the jobs passed the
+   * memory of the computer. Between 0 and the reserve, they used a part of the reserve.
+   */
+  readonly leastAvailableMb: number;
 }
 
 /** The default time between two ticks of the replay. */
@@ -238,18 +274,28 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
   const granted = new Set<Entry>();
   const useOf = (entry: Entry): number => (entry.grantedAt === null ? 0 : useAt(entry.lease.peakMb ?? 0, options.ramp, now - entry.grantedAt, entry.endAt - entry.grantedAt));
   let requestId = "";
+  // h308: the standing leases, by id and by pid. Their pids come after the pids of the requests.
+  const standing = [...(options.standing ?? [])].sort((a, b) => a.grantedAt - b.grantedAt);
+  const standingById = new Map(standing.map((lease) => [lease.id, lease]));
+  const standingPids = new Map(standing.map((lease, index) => [Number.MAX_SAFE_INTEGER - index, lease]));
+  const standingEvents = [...standing.map((lease) => lease.grantedAt), ...standing.map((lease) => lease.endedAt)].filter((at) => at > start && Number.isFinite(at));
   const broker = new Broker({
     now: () => now,
     newId: () => requestId,
     isAlive: (pid) => {
+      const kept = standingPids.get(pid);
+      if (kept !== undefined) return now < kept.endedAt;
       const entry = byPid.get(pid);
       return entry !== undefined && (entry.grantedAt === null || now < entry.endAt);
     },
     used: (lease, id) => {
       if (id !== MEMORY) return null;
+      const kept = standingById.get(lease.id);
+      if (kept !== undefined) return kept.usedMb;
       const entry = entries.get(lease.id);
       return entry === undefined || entry.grantedAt === null ? null : useOf(entry);
     },
+    ...options.broker,
     reserveMb: options.reserveMb,
     runMs: (lease) => entries.get(lease.id)?.runMs ?? null,
     grant: options.policy,
@@ -270,6 +316,41 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
   const hourOf = (at: number): number => Math.floor((at - start) / HOUR_MS);
   let next = 0;
   let waiting = 0;
+  let leastAvailableMb = Number.POSITIVE_INFINITY;
+  const added = new Set<string>();
+  const ended = new Set<string>();
+  /** This function adds the standing leases of their grant time, and releases the standing leases at their end (h308). */
+  const stand = (): void => {
+    for (const [pid, lease] of standingPids) {
+      if (!added.has(lease.id) && lease.grantedAt <= now && now < lease.endedAt) {
+        added.add(lease.id);
+        const kept: Lease = {
+          id: lease.id,
+          holder: "replay",
+          job: lease.job,
+          amounts: { [MEMORY]: lease.amountMb },
+          priority: 0,
+          pid,
+          ttlMs: Number.MAX_SAFE_INTEGER,
+          state: "granted",
+          requestedAt: lease.grantedAt,
+          grantedAt: lease.grantedAt,
+          endedAt: null,
+          heartbeatAt: now,
+          reason: null,
+          peakMb: null,
+          ...(lease.parent === undefined ? {} : { parent: lease.parent }),
+        };
+        broker.restore([kept]);
+        const peak = Math.max(0, ...lease.slots.map((slot) => slot.peak));
+        if (lease.grantedAt <= start && lease.slots.length > 0) broker.restorePeaks([{ leaseId: lease.id, id: MEMORY, peak, since: lease.since, slots: lease.slots }]);
+      }
+      if (added.has(lease.id) && !ended.has(lease.id) && now >= lease.endedAt) {
+        ended.add(lease.id);
+        broker.release(lease.id);
+      }
+    }
+  };
   // The sample at the start is the first row: the loop steps to it.
   while (sample + 1 < samples.length && (samples[sample + 1]?.at ?? 0) < start) sample += 1;
   for (let pid = 1; ; ) {
@@ -277,7 +358,8 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
     for (const entry of granted) endAt = Math.min(endAt, entry.endAt);
     const arrival = next < arrivals.length ? (arrivals[next]?.requestedAt ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY;
     const sampleAt = sample + 1 < samples.length ? (samples[sample + 1]?.at ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY;
-    const at = Math.min(arrival, endAt, sampleAt, now + tickMs);
+    const standAt = Math.min(Number.POSITIVE_INFINITY, ...standingEvents.filter((each) => each > now));
+    const at = Math.min(arrival, endAt, sampleAt, standAt, now + tickMs);
     if (at >= drainEnd || (at >= stop && waiting === 0 && granted.size === 0)) break;
     now = at;
     while (next < arrivals.length && (arrivals[next]?.requestedAt ?? 0) <= now) {
@@ -305,11 +387,15 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
         pid: entry.pid,
         ttlMs: Number.MAX_SAFE_INTEGER,
         ...(lease.loanMs === null ? {} : { loanMs: lease.loanMs }),
+        ...(lease.parent === undefined ? {} : { parent: lease.parent }),
       });
       waiting += 1;
     }
     while (sample + 1 < samples.length && (samples[sample + 1]?.at ?? 0) <= now) sample += 1;
-    for (const changed of broker.tick(capacity())) {
+    stand();
+    const room = capacity();
+    if (now >= start && now < stop) leastAvailableMb = Math.min(leastAvailableMb, room.availableMb);
+    for (const changed of broker.tick(room)) {
       const entry = entries.get(changed.id);
       if (entry === undefined || entry.done) continue;
       if (changed.state === "granted" && entry.grantedAt === null) {
@@ -349,6 +435,7 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
     waits,
     minutes,
     trained: models.map((model) => model.all !== null),
+    leastAvailableMb,
   };
 }
 
