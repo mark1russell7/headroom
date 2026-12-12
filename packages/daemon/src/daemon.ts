@@ -25,6 +25,7 @@ import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDi
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
+import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
 import { IdleRestart } from "./restart.ts";
@@ -249,6 +250,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
           if (refusal !== null) log(`The hook refused a command for a link between checkouts (H223): ${refusal.slice(0, 400)}`);
           return refusal;
         },
+        // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap.
+        notice: (sessionId) => {
+          const text = engine.startCapNotice(sessionId);
+          if (text !== null) log(`The hook gave the notice of the start cap to the session ${sessionId} (H294).`);
+          return text;
+        },
       }),
     }),
     log,
@@ -269,6 +276,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     return 1;
   }
 
+  // H294: the metrics of the start cap come after the start of the telemetry, so they use its meter provider. Each pass
+  // also goes to the log.
+  const capMetrics = startCapMetrics(() => engine.startCapStatus());
+  const offCapHold = engine.onCapHold((hold) => {
+    capMetrics.hold(hold);
+    if (hold.outcome === "passed") log(`The start cap gave a pass to the lease ${hold.leaseId} (${hold.job.slice(0, 120)} of ${hold.holder}) after ${Math.round(((hold.until ?? hold.since) - hold.since) / 1000)} s of wait (H294).`);
+  });
   announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);
   const seconds = (value: number): string => `${value.toFixed(1)} s`;
@@ -351,8 +365,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   monitor.start();
 
   await started.life.done;
+  offCapHold();
+  capMetrics.stop();
   // H64: a planned stop gives each waiting job a client, so the job waits for the next daemon.
-  // deferred.handOff(); (h291 red run 2: the stop of a kill)
+  deferred.handOff();
   unwatch?.();
   clearInterval(timer);
   clearInterval(sweeper);

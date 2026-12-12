@@ -486,7 +486,7 @@ describe("the guard of a headroom run that waits in the foreground (H208)", () =
     free: { memory: 9000 },
     leases: [{ state: "waiting", reason: "waits for the start cap: the computer starts 1,192 a minute and this job adds 74." }],
   };
-  const reasonOf = (output: HookOutput): string | null => ("hookSpecificOutput" in output ? output.hookSpecificOutput.permissionDecisionReason : null);
+  const reasonOf = (output: HookOutput): string | null => ("hookSpecificOutput" in output && "permissionDecisionReason" in output.hookSpecificOutput ? output.hookSpecificOutput.permissionDecisionReason : null);
   const RUN = "headroom run --mem 2g -- pnpm test";
 
   const cases: { name: string; command: string; input?: Record<string, unknown>; tool?: string; status: Status | null; refused: boolean }[] = [

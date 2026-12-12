@@ -95,6 +95,7 @@ import {
   startOutsideJob,
   startUnderShell,
   startCapLine,
+  startCapPassLine,
   START_CAP_DEFAULT,
   startsLine,
   thermalLine,
@@ -477,6 +478,9 @@ function printStatus(status: DaemonStatus): void {
   // H197: the start cap. A daemon of an older version gives none.
   const cap = status.startCap === undefined ? null : startCapLine(status.startCap.steps, status.startCap.sinceBootMs, status.startCap.machine, status.startCap.waiting, status.startCap.forecast ?? null);
   if (cap !== null) console.log(cap);
+  // H294: the pass of the start cap and the sources of the starts. A daemon of an older version gives none.
+  const pass = status.startCap?.pass === undefined ? null : startCapPassLine(status.startCap.pass);
+  if (pass !== null) console.log(pass);
   // H24: the network needs two reads of the adapters, so its first status after a start has no rate.
   const usedOf = (id: string): number | null => (status.resources ?? []).find((each) => each.id === id)?.used ?? null;
   const received = usedOf("net:in");

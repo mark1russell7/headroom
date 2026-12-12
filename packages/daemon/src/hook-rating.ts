@@ -688,6 +688,7 @@ export function foregroundRunReason(command: string, call: ToolCall, status: () 
 /** The answer of the hook to Claude Code: a refusal of the tool call, or an empty object that lets it go on. */
 export type HookOutput =
   | { readonly hookSpecificOutput: { readonly hookEventName: "PreToolUse"; readonly permissionDecision: "deny"; readonly permissionDecisionReason: string } }
+  | { readonly hookSpecificOutput: { readonly hookEventName: "PreToolUse"; readonly additionalContext: string } }
   | Record<string, never>;
 
 /**
@@ -704,6 +705,14 @@ export function hookOutput(event: unknown, status: () => Status | null): HookOut
   if (!isHeavy(command) || HEADROOM_RUN.test(command)) return {};
   const reason = decide(command, status());
   return reason ? denied(reason) : {};
+}
+
+/**
+ * This function gives the answer of the hook that lets a tool call go on with a notice that the session reads (H294). The
+ * answer has no permission decision, so the usual permission rules of the session still apply to the call.
+ */
+export function noticed(text: string): HookOutput {
+  return { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: text } };
 }
 
 /** This function gives the answer of the hook that refuses a tool call, with the reason that the session reads. */
