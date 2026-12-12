@@ -133,7 +133,7 @@ export interface JobExit {
  * 25.9 minutes. The cost: the largest lease (3000 MB) waited 13.0 minutes, not 12.7. The start cap keeps its own wait of
  * 10 minutes (`START_CAP_PROGRESS_MS`).
  */
-export const HEAD_WAIT_DEFAULT_MS = 60_000;
+export const HEAD_WAIT_DEFAULT_MS = 600_000;
 
 /** A lease and its history. */
 export interface Lease {
