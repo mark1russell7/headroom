@@ -6,6 +6,10 @@
  *   that is still in the job. Thus no process of the job stays as an orphan.
  * - With a memory limit, the processes of the job cannot commit more memory than the limit together.
  *   An allocation above the limit fails, and the job stops with an error of its own.
+ * - The limit holds the processes that the holder starts, not the holder. The holder is in an outer job with no memory
+ *   limit, and the limit is on an inner job inside it. Thus a command that fills the limit cannot stop the holder, and the
+ *   holder can still tell the peak and the end of the job. Before this rule, the holder was under the limit too. On
+ *   2026-12-12, six installs filled a limit of 1,114 MB, and each holder died with its install, with no end line and no peak.
  * - The job records its peak memory, so the holder can see what the job used.
  * - The job counts each process that it held, also the processes that ended (H29). The holder reports the count.
  * - On battery, the holder puts the processes of the job in efficiency mode (EcoQoS), and takes them out on AC power (H30).
@@ -73,6 +77,9 @@ const PID_LIST_HEADER = 8;
 const PID_SIZE = 8;
 const assignProcess = kernel32.func("int __stdcall AssignProcessToJobObject(intptr_t job, intptr_t process)");
 const openProcess = kernel32.func("intptr_t __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)");
+// The access rights that AssignProcessToJobObject needs.
+const PROCESS_SET_QUOTA = 0x0100;
+const PROCESS_TERMINATE = 0x0001;
 const setProcessInformation = kernel32.func("int __stdcall SetProcessInformation(intptr_t process, int cls, _In_ uint8_t *info, uint32_t size)");
 const PROCESS_SET_INFORMATION = 0x0200;
 // ProcessPowerThrottling with PROCESS_POWER_THROTTLING_STATE: the version 1, the control mask and the state mask. The bit
@@ -137,6 +144,12 @@ export interface JobLimits {
   /** The memory that all the processes of the job can commit together, in MB. Without it, the job has no memory limit. */
   readonly memoryMb?: number | undefined;
   /**
+   * The part of `memoryMb` that the holder takes, in MB. On Windows, the limit holds only the processes that the holder
+   * starts, so their limit is `memoryMb` less this part. On Linux, the scope of the job holds the holder too, so the limit
+   * stays `memoryMb`. Without it, the part is 0.
+   */
+  readonly holderMb?: number | undefined;
+  /**
    * The hard cap of the processor time of the job, in cycles for each 10,000 cycles of all the processors (H23):
    * `JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP`. A lease of 2 cores on 16 processors gives 1250.
    */
@@ -145,9 +158,18 @@ export interface JobLimits {
   readonly cpuWeight?: number | undefined;
 }
 
+/** The result of a move of the processes of a job under its memory limit: the count that moved, and the count that Windows refused. */
+export interface Enclosure {
+  readonly moved: number;
+  readonly refused: number;
+}
+
 /** A job object that holds the current process and the processes that it starts. */
 export interface Job {
-  /** The memory limit of the job in MB, or `null` without a limit. */
+  /**
+   * The memory limit of the job in MB, with the part of the holder, or `null` without a limit. On Windows, the processes
+   * that the holder starts get the limit less the part of the holder (`JobLimits.holderMb`).
+   */
   readonly limitMb: number | null;
   /** The CPU rate of the job (H23), or `null` without one, also when Windows refused it. */
   readonly cpu: CpuControl | null;
@@ -157,6 +179,17 @@ export interface Job {
   cpuMs(): number;
   /** This function gives the peak of the memory that the processes of the job committed together, in MB. */
   peakMb(): number;
+  /**
+   * This function puts each process of the job, except the current process, under the memory limit of the job. It gives
+   * the count of processes that it moved, and the count that Windows refused. The holder uses it at once after it starts a
+   * command, and again at each report. Thus a process that the command started before the first move also goes under the
+   * limit.
+   *
+   * After the first refusal, the limit holds the holder too, as the outer job, so each process of the job stays under a
+   * limit. A job with no memory limit, and a job of Linux, move nothing. On Linux, the kernel stops the largest process
+   * of a scope at its limit, not the small holder.
+   */
+  enclose(): Enclosure;
   /**
    * This function gives the count of processes that the job held since its start, also the processes that ended (H29). The
    * count includes the current process. It is `TotalProcesses` of `JobObjectBasicAccountingInformation`.
@@ -186,19 +219,30 @@ export interface Job {
   close(): void;
 }
 
-/** This function makes a job, puts the current process into it, and gives the job. The children of the process go into the job too. */
+/**
+ * This function makes a job, puts the current process into it, and gives the job. The children of the process go into the
+ * job too. With a memory limit, the limit is on an inner job, and `enclose()` puts the children under it.
+ */
 export function createWindowsJob(limits: JobLimits = {}): Job {
   const handle = Number(createJobObject(null, null));
   if (handle === 0) throw new Error(`CreateJobObjectW failed with the error ${getLastError()}`);
   const limitMb = limits.memoryMb !== undefined && limits.memoryMb > 0 ? Math.ceil(limits.memoryMb) : null;
-  const info = {
-    BasicLimitInformation: { LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | (limitMb === null ? 0 : JOB_OBJECT_LIMIT_JOB_MEMORY) },
-    JobMemoryLimit: limitMb === null ? 0 : limitMb * MB,
-  };
-  if (setInformation(handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, info, extendedSize) === 0) {
+  // The limit of the processes that the holder starts: the limit of the job less the part of the holder.
+  const commandMb = limitMb === null ? null : Math.max(1, limitMb - Math.ceil(Math.max(0, limits.holderMb ?? 0)));
+  // The outer job holds the holder and each process of the job. It has no memory limit, and it stops each process when it closes.
+  if (!setMemoryLimit(handle, null)) {
     const error = getLastError();
     closeHandle(handle);
     throw new Error(`SetInformationJobObject failed with the error ${error}`);
+  }
+  // The inner job holds the processes that the holder starts, under the memory limit. Windows nests it in the outer job at
+  // the first move of a process into it.
+  const inner = commandMb === null ? 0 : Number(createJobObject(null, null));
+  if (commandMb !== null && (inner === 0 || !setMemoryLimit(inner, commandMb))) {
+    const error = getLastError();
+    if (inner !== 0) closeHandle(inner);
+    closeHandle(handle);
+    throw new Error(`the memory limit of the job failed with the error ${error}`);
   }
   // A refused CPU rate does not stop the job: the job runs without it, and the holder says so.
   const asked = cpuControlOf(limits);
@@ -214,10 +258,13 @@ export function createWindowsJob(limits: JobLimits = {}): Job {
   }
   if (assignProcess(handle, getCurrentProcess()) === 0) {
     const error = getLastError();
+    if (inner !== 0) closeHandle(inner);
     closeHandle(handle);
     throw new Error(`AssignProcessToJobObject failed with the error ${error}`);
   }
   let open = true;
+  // After a refused move, the outer job takes the limit of the job, with the part of the holder, as before the inner job.
+  let outerLimited = false;
   const tracker = new EcoTracker();
   // The same bookkeeping as efficiency mode: a process is suspended one time, and a resume ends each suspend of the job.
   const paused = new EcoTracker();
@@ -251,13 +298,43 @@ export function createWindowsJob(limits: JobLimits = {}): Job {
       if (!open || queryInformation(handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, out, extendedSize, null) === 0) return 0;
       return Number(out.PeakJobMemoryUsed) / MB;
     },
+    enclose: () => {
+      if (!open || limitMb === null) return { moved: 0, refused: 0 };
+      const under = new Set(jobPids(inner));
+      let moved = 0;
+      let refused = 0;
+      for (const pid of pids()) {
+        if (pid === process.pid || under.has(pid)) continue;
+        const target = Number(openProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid));
+        // A process that ended after the list has nothing to move.
+        if (target === 0) continue;
+        if (assignProcess(inner, target) === 0) refused += 1;
+        else moved += 1;
+        closeHandle(target);
+      }
+      if (refused > 0 && !outerLimited) outerLimited = setMemoryLimit(handle, limitMb);
+      return { moved, refused };
+    },
     processes: () => accounting()?.readUInt32LE(ACCOUNTING_TOTAL_PROCESSES) ?? 0,
     close: () => {
       if (!open) return;
       open = false;
+      if (inner !== 0) closeHandle(inner);
       closeHandle(handle);
     },
   };
+}
+
+/**
+ * This function sets the limits of a job. Windows stops each process of the job when the job closes. With a limit in MB,
+ * the processes of the job cannot commit more memory than the limit together. It gives `false` when Windows refuses.
+ */
+function setMemoryLimit(job: number, limitMb: number | null): boolean {
+  const info = {
+    BasicLimitInformation: { LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | (limitMb === null ? 0 : JOB_OBJECT_LIMIT_JOB_MEMORY) },
+    JobMemoryLimit: limitMb === null ? 0 : limitMb * MB,
+  };
+  return setInformation(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, info, extendedSize) !== 0;
 }
 
 /** The Windows functions that set the CPU rate of a job (H23). */
