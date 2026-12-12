@@ -18,7 +18,8 @@
  *   with 2 minutes between two of them. Thus the measured rate holds each pass before the next one. With k leases in the
  *   line, the last one starts at most 5 + 2 (k - 1) minutes after its wait started. No pass comes while the kernel pools
  *   are at the level of the automatic drain. The cap tells the sessions with the most starts outside their jobs to start
- *   fewer processes. Thus the sources of the starts slow down, not the oldest waiting job.
+ *   fewer processes. Thus the sources of the starts slow down, not the oldest waiting job. A restart of the daemon keeps
+ *   each wait. Until the first read of the starts, a lease that waited for the cap keeps its wait.
  * - A job that runs is not slowed or stopped. The cap does not change a setting of the system.
  *
  * The cap is data: a list of steps by the time since the boot. The first value comes from the start log (see
@@ -168,6 +169,11 @@ export interface StartCapFacts {
   readonly pass?: string | null | undefined;
   /** H294: the bound of the wait. With it, the reason of a waiting lease tells when a pass comes. */
   readonly boundMs?: number | undefined;
+  /**
+   * H294: the leases that waited for the cap at the last start of the daemon. Without a read of the starts, these leases
+   * keep their wait. The engine gives them only in the first window after its start, so a failed read does not hold them.
+   */
+  readonly restored?: ReadonlySet<string> | undefined;
 }
 
 /** H294: a lease that waits this long for the cap can get a pass. */
@@ -406,6 +412,10 @@ export function startCapSum(lease: Lease, granted: readonly Lease[], facts: Star
 export function startCapConflict(lease: Lease, granted: readonly Lease[], facts: StartCapFacts): string | null {
   // H294: the lease with the pass starts. The cap still holds each other lease.
   if (facts.pass !== undefined && facts.pass !== null && facts.pass === lease.id) return null;
+  const bound =
+    facts.boundMs === undefined ? "" : ` A lease that waits ${Math.round(facts.boundMs / MINUTE_MS)} minutes for the cap starts with a pass, the oldest first, one each ${START_CAP_PASS_GAP_MS / MINUTE_MS} minutes.`;
+  // H294: a restart of the daemon gives no read of the starts for one read. A lease that waited for the cap keeps its wait.
+  if (facts.machine === null && facts.restored?.has(lease.id) === true) return `${START_CAP_WAIT_START}: the daemon started again, and the computer has no read of its starts yet.${bound}`;
   const sum = startCapSum(lease, granted, facts);
   if (sum === null || sum.total <= sum.cap) return null;
   const parts = [`the computer starts ${countText(Math.round(sum.machine))} a minute`];
@@ -415,8 +425,6 @@ export function startCapConflict(lease: Lease, granted: readonly Lease[], facts:
   const start = parts.length === 0 ? last : `${parts.join(", ")} and ${last}`;
   const slow = sum.slowStart ? ` in the slow start, ${Math.floor(facts.sinceBootMs / MINUTE_MS)} minutes after the boot` : "";
   const forecast = sum.fromForecast ? ", from the forecast of the kernel pools" : "";
-  const bound =
-    facts.boundMs === undefined ? "" : ` A lease that waits ${Math.round(facts.boundMs / MINUTE_MS)} minutes for the cap starts with a pass, the oldest first, one each ${START_CAP_PASS_GAP_MS / MINUTE_MS} minutes.`;
   return `${START_CAP_WAIT_START}: ${start}. The sum of ${countText(Math.round(sum.total))} is above the cap of ${countText(sum.cap)}${slow}${forecast}.${bound}`;
 }
 

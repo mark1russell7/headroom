@@ -254,6 +254,8 @@ export const COMMAND_COLUMNS: readonly (readonly [table: string, column: string]
   ["lease_keys", "command"],
   ["lease_keys", "below_peak"],
   ["peak_holders", "command"],
+  // H294: the job of each hold of the start cap.
+  ["start_cap_holds", "job"],
 ]);
 
 /**

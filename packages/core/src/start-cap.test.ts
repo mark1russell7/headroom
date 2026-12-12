@@ -153,6 +153,19 @@ describe("the sum of the start cap at a grant (H197)", () => {
     expect(startCapSum(heavy, [fresh], facts({ machine: 9_000, cap: [] }))).toBeNull();
   });
 
+  it("keeps the wait of a lease that waited at a restart of the daemon until the first read of the starts (H294)", () => {
+    const restored = new Set(["kept"]);
+    const kept = lease("kept", { spawn: spawn("history", 1_200) });
+    expect(startCapConflict(kept, [], facts({ machine: null, restored, boundMs: 5 * MINUTE }))).toBe(
+      `${START_CAP_WAIT_START}: the daemon started again, and the computer has no read of its starts yet. A lease that waits 5 minutes for the cap starts with a pass, the oldest first, one each 2 minutes.`,
+    );
+    // A new lease, a read of the starts, the pass or no set from the engine: the rule of H197 applies.
+    expect(startCapConflict(lease("new"), [], facts({ machine: null, restored }))).toBeNull();
+    expect(startCapConflict(kept, [], facts({ machine: 100, restored }))).toBeNull();
+    expect(startCapConflict(kept, [], facts({ machine: null, restored, pass: "kept" }))).toBeNull();
+    expect(startCapConflict(kept, [], facts({ machine: null }))).toBeNull();
+  });
+
   it("counts the own rate at most at the cap, so a job above the cap starts when the computer is quiet", () => {
     const huge = lease("huge", { requestedAt: 9 * MINUTE, spawn: spawn("history", 6_400) });
     expect(startCapSum(huge, [], facts({ machine: 0 }))?.own).toBe(3_500);

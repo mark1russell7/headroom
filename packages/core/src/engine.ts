@@ -723,6 +723,8 @@ export class Engine {
   #facts: { readonly at: number; readonly facts: ConditionFacts; readonly floor: number; readonly spawnHeavy: number; readonly startCap: StartCap } | null = null;
   /** H294: the start of the wait for the start cap of each waiting lease, by lease id. The store keeps a copy for a restart. */
   readonly #capHolds = new Map<string, { readonly since: number; readonly reason: string }>();
+  /** H294: the leases that waited for the start cap at the start of the daemon. They keep their wait until a read of the starts. */
+  readonly #capRestored = new Set<string>();
   /**
    * H294: the lease with the pass of the start cap and the time of the pass. The pass stays with the lease while it waits
    * for the cap. Thus all the reads in one tick give the same pass, also on a clock that moves in the tick.
@@ -2580,6 +2582,8 @@ export class Engine {
       forecast,
       pass: pass ? this.#capPassOf(facts.now, forecast) : null,
       boundMs: START_CAP_BOUND_MS,
+      // After the first window, a failed read of the starts does not hold the restored leases.
+      restored: facts.now - this.#startedAt < RECENT_STARTS_MS ? this.#capRestored : undefined,
     };
   }
 
@@ -2611,12 +2615,17 @@ export class Engine {
 
   /**
    * This function reads the open holds of the start cap after a restart (H294). A lease that still waits keeps the start
-   * of its wait. Each other hold closes with the outcome `restart`. The last pass keeps the gap to the next pass.
+   * of its wait, and it waits until the first read of the starts. Each other hold closes with the outcome `restart`. The
+   * last pass keeps the gap to the next pass.
    */
   #restoreCapHolds(): void {
     for (const hold of this.#store.openCapHolds()) {
-      if (this.#broker.get(hold.leaseId)?.state === "waiting") this.#capHolds.set(hold.leaseId, { since: hold.since, reason: hold.reason });
-      else this.#store.closeCapHold(hold.leaseId, this.#startedAt, "restart");
+      if (this.#broker.get(hold.leaseId)?.state === "waiting") {
+        this.#capHolds.set(hold.leaseId, { since: hold.since, reason: hold.reason });
+        this.#capRestored.add(hold.leaseId);
+      } else {
+        this.#store.closeCapHold(hold.leaseId, this.#startedAt, "restart");
+      }
     }
     this.#capPassAt = this.#store.lastCapPassAt();
   }

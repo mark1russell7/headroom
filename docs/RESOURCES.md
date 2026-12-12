@@ -1470,6 +1470,7 @@ On 2026-12-12 at 01:25Z, 9 leases waited for the start cap. The computer started
 **The pass.** The cap does not change. The oldest lease that waited 5 minutes for the cap gets a pass, and the cap lets it start (`startCapPass()` in `start-cap.ts`):
 
 - The pass goes to the lease with the oldest start of its wait for the cap. A restart of the daemon keeps that start.
+- After a restart, the computer has no read of its starts for one read. Before H294, each lease that waited for the cap started at once in that time. Thus a lease that waited for the cap keeps its wait until the first read, for at most 2 minutes.
 - The pass stays with its lease while the lease waits for the cap. A new pass comes at least 2 minutes after the last one. That is the window of the measured rate, so the rate holds each pass before the next one.
 - With k leases in the line, each one starts at most 5 + 2 (k - 1) minutes after its wait started, plus one read.
 - No pass comes while the forecast of the kernel pools is 0 or less, at the level of the automatic drain. Thus the pass keeps the protection of H233 and H278.
