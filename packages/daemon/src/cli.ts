@@ -33,6 +33,7 @@
  * - `headroom config reap-auto on|off`: the setting of a later automatic reap. In this version it stops no process (H183).
  * - `headroom config start-cap <steps>|off`: the cap on the process starts at the grant of a lease (H197).
  * - `headroom report leases [--days 7] [--json]`: how well the leases ask for the memory of their jobs, with a walk-forward replay of the rule (H78).
+ * - `headroom report pool [--days 7] [--level 0.99] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
  * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
  * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <id>`, `headroom resume-plan`.
@@ -97,6 +98,10 @@ import {
   startCapLine,
   startCapPassLine,
   START_CAP_DEFAULT,
+  isGrantPolicy,
+  parseGrantPolicy,
+  policyText,
+  POOLED_LEVEL,
   startsLine,
   thermalLine,
   TRACE_HOLD_KINDS,
@@ -117,6 +122,7 @@ import {
   type Lease,
   type Peer,
   type PoolTags,
+  type PoolView,
   type ProcessInfo,
   type Sampler,
   type SessionRef,
@@ -157,6 +163,7 @@ import { autoSlots, BROWSER_SLOT } from "./slots.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
 import { runRefusal } from "./native-paths.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
+import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
 import { leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, SET_ROLES_FILE, usageFileLine } from "./status-lines.ts";
@@ -1520,8 +1527,41 @@ function printConfig(config: Config): void {
         : `start-cap: ${startCapText(steps)}${byDefault}. A lease waits while the starts of the computer, of the new jobs and of its job go above the cap.`,
     );
   }
+  // h296: a daemon of an older version has no setting grantPolicy.
+  if (config.grantPolicy !== undefined) {
+    console.log(
+      config.grantPolicy.mode === "holds"
+        ? "grant-policy: holds (the default). The broker keeps the unused part of the hold of each granted lease."
+        : `grant-policy: ${policyText(config.grantPolicy)}. The broker counts the use of each granted lease and one pooled margin for the growth of all.`,
+    );
+  }
   // H179: a daemon of an older version has no setting alerts.
   if (config.alerts !== undefined) for (const line of alertsLines(config.alerts)) console.log(line);
+}
+
+/** The usage of `headroom config grant-policy` (h296). */
+const GRANT_POLICY_USAGE =
+  "Usage: headroom config grant-policy (show the policy and the pooled margin), headroom config grant-policy holds|pooled|pooled:<level>, for example pooled:0.99, or headroom config grant-policy --clear (the default: holds)";
+
+/**
+ * `headroom config grant-policy holds|pooled[:level]` sets the grant policy of the memory (h296). `--clear` gives the
+ * default: the rule of the holds. With no value, the command shows the policy and the pooled margin of the granted leases.
+ */
+async function grantPolicyConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  if (extra || (clear && value !== undefined)) return (console.error(GRANT_POLICY_USAGE), 2);
+  if (value === undefined && !clear) {
+    const view = await connection.call<PoolView>(["resources", "grant"], {});
+    const shadow = view.policy.mode === "holds" ? ` (a shadow at ${policyText({ mode: "pooled", level: POOLED_LEVEL })})` : "";
+    console.log(`grant-policy: ${policyText(view.policy)}.`);
+    console.log(
+      `pooled margin${shadow}: ${Math.round(view.marginMb)} MB for ${view.members} granted leases (mean growth ${Math.round(view.meanMb)} MB, SD ${Math.round(view.sdMb)} MB), and ${Math.round(view.dipsMb)} MB of dips below the peaks so far. The holds keep ${Math.round(view.holdsMb)} MB for the same leases.`,
+    );
+    return 0;
+  }
+  const policy = value === undefined ? null : parseGrantPolicy(value);
+  if (value !== undefined && policy === null) return (console.error(GRANT_POLICY_USAGE), 2);
+  printConfig(await connection.call<Config>(["config", "set"], { grantPolicy: policy }));
+  return 0;
 }
 
 /** `headroom config start-cap <steps>|off` sets the cap on the process starts at a grant (H197). `--clear` gives the default. */
@@ -1784,9 +1824,10 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "start-trace" || name === "startTrace") return startTraceConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "start-trace-hold" || name === "startTraceHold") return startTraceHoldConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "start-cap" || name === "startCap") return startCapConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "grant-policy" || name === "grantPolicy") return grantPolicyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     console.error(
-      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
+      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
     );
     return 2;
   }
@@ -2002,9 +2043,17 @@ async function main(argv: string[]): Promise<number> {
       return showThermal(values.json === true);
     }
     case "report": {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { days: { type: "string" }, json: { type: "boolean" } } });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { days: { type: "string" }, level: { type: "string" }, json: { type: "boolean" } } });
       const days = Number(values.days ?? 7);
-      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0)) return (console.error(`Usage: ${REPORT_USAGE}`), 2);
+      // h296: the walk-forward replay of the grant policy of the memory.
+      if (positionals[0] === "pool" && positionals.length === 1) {
+        const level = Number(values.level ?? POOLED_LEVEL);
+        if (!(Number.isInteger(days) && days >= 2) || !isGrantPolicy({ mode: "pooled", level })) return (console.error(`Usage: ${POOL_REPORT_USAGE}`), 2);
+        const pool = readPoolReport(databasePath(), days, Date.now(), level);
+        console.log(values.json === true ? JSON.stringify(pool, null, 2) : poolReportLines(pool).join("\n"));
+        return 0;
+      }
+      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined) return (console.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}`), 2);
       const report = readLeaseReport(databasePath(), days, Date.now());
       console.log(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
       return 0;

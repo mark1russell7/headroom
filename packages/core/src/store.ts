@@ -23,6 +23,8 @@ import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.t
 import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "./reap.ts";
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
+import type { PoolLease, PoolMemorySample } from "./pool-replay.ts";
+import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, type SpawnClass } from "./spawn.ts";
 import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
@@ -411,6 +413,57 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
   }));
 }
 
+/** The history of the leases and the memory that the replay of the grant policy reads (h296). */
+export interface PoolHistory {
+  readonly leases: readonly PoolLease[];
+  readonly memory: readonly PoolMemorySample[];
+}
+
+/**
+ * This function reads the history of the replay of the grant policy (h296), from `since` to `until`. The history has
+ * the leases that ran with a memory amount, and the memory samples. It only reads. A lease inside another lease (h290) is not in it, because the
+ * peak of its outer lease has its use. A database before step 4 of the schema has no keys, so each kind is `null`.
+ */
+export function poolHistory(db: DatabaseSync, since: number, until: number): PoolHistory {
+  const memory = db
+    .prepare("SELECT at, total_mb, available_mb FROM memory WHERE at >= ? AND at < ? ORDER BY at")
+    .all(since, until)
+    .map((row) => ({ at: Number(row["at"]), totalMb: Number(row["total_mb"]), availableMb: Number(row["available_mb"]) }));
+  return { leases: poolLeases(db, since, until), memory };
+}
+
+/**
+ * This function reads the leases of a history of the grant policy (h296), the oldest request first. Each lease has no
+ * parent and a memory amount. It was requested in the window, then granted and ended.
+ */
+export function poolLeases(db: DatabaseSync, since: number, until: number): PoolLease[] {
+  const hasKeys = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lease_keys'").get() !== undefined;
+  const kind = hasKeys ? "k.kind" : "NULL AS kind";
+  const join = hasKeys ? "LEFT JOIN lease_keys k ON k.lease_id = l.id" : "";
+  const number = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+  return db
+    .prepare(
+      `SELECT l.id, l.job, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, l.priority, l.loan_ms, l.requested_at, l.granted_at,
+         l.ended_at, ${kind} FROM leases l ${join}
+       WHERE l.requested_at >= ? AND l.requested_at < ? AND l.granted_at IS NOT NULL AND l.ended_at IS NOT NULL AND l.parent IS NULL
+         AND json_extract(l.amounts, '$.memory') > 0
+       ORDER BY l.requested_at, l.id`,
+    )
+    .all(since, until)
+    .map((row) => ({
+      id: String(row["id"]),
+      job: String(row["job"]),
+      kind: row["kind"] === null || row["kind"] === undefined ? null : String(row["kind"]),
+      amountMb: Number(row["memory_mb"]),
+      peakMb: number(row["peak_mb"]),
+      priority: Number(row["priority"] ?? 0),
+      loanMs: number(row["loan_ms"]),
+      requestedAt: Number(row["requested_at"]),
+      grantedAt: Number(row["granted_at"]),
+      endedAt: Number(row["ended_at"]),
+    }));
+}
+
 /** The tables of H183. Step 3 of the schema makes them. */
 const REAP_SCHEMA = `
 CREATE TABLE IF NOT EXISTS reap_shadow (
@@ -514,6 +567,11 @@ export interface Config {
    * default is `START_CAP_DEFAULT`, and an empty list turns the cap off.
    */
   readonly startCap: StartCap;
+  /**
+   * The grant policy of the memory (h296). The default is the rule of the holds. The pooled policy counts each granted
+   * lease at its peak so far, with one margin for the growth of all of them.
+   */
+  readonly grantPolicy: GrantPolicy;
   /**
    * The alert limits that differ from the defaults (H179), by the names of `AlertRules`. A computer with its own lines (for
    * example a hold of the jobs below 2 GB of available memory) sets them here. The default is no differences.
@@ -732,6 +790,11 @@ export class Store {
       .map(toLease);
   }
 
+  /** This function reads the ended leases of the grant policy that were requested in a window (h296), from `poolLeases`. */
+  poolLeases(since: number, until: number): PoolLease[] {
+    return poolLeases(this.#db, since, until);
+  }
+
   /** This function reads the active leases: the waiting and the granted ones. */
   activeLeases(): Lease[] {
     return this.#db.prepare("SELECT * FROM leases WHERE state IN ('waiting', 'granted')").all().map(toLease);
@@ -766,12 +829,13 @@ export class Store {
       startTrace: traceKindsOf(values.get("startTrace")),
       startTraceHold: traceKindsOf(values.get("startTraceHold"), TRACE_HOLD_KINDS),
       startCap: startCapOf(values.get("startCap")),
+      grantPolicy: grantPolicyOf(values.get("grantPolicy")),
       alerts: alertRulesOf(values.get("alerts")),
     };
   }
 
   /**
-   * This function sets one setting. `null` removes it. The value of `health`, `alerts` and `startCap` is its JSON text. The value of
+   * This function sets one setting. `null` removes it. The value of `health`, `alerts`, `startCap` and `grantPolicy` is its JSON text. The value of
    * `presence`, `worktreeAutoClean` and `reapAuto` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
@@ -1610,6 +1674,22 @@ export function readResourceSamples(path: string, from: number, to: number, ids:
     const rows = db.prepare(`SELECT at, id, capacity, used, free FROM resource_samples WHERE at >= ? AND at <= ?${only} ORDER BY at, id`).all(from, to, ...(ids ?? []));
     const nullable = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
     return rows.map((row) => ({ at: Number(row["at"]), id: String(row["id"]), capacity: nullable(row["capacity"]), used: nullable(row["used"]), free: nullable(row["free"]) }));
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * This function reads the history of the leases and samples up to `until` from a store file, and the stored memory
+ * reserve (h296). It opens the file read-only, so `headroom report pool` replays the history with no daemon. The reserve
+ * is `null` when the store has no valid setting.
+ */
+export function readPoolHistory(path: string, until: number): { readonly history: PoolHistory; readonly reserveMb: number | null } {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE name = 'memoryReserveMb'").get();
+    const stored = row === undefined ? Number.NaN : Number(row["value"]);
+    return { history: poolHistory(db, 0, until), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
   } finally {
     db.close();
   }

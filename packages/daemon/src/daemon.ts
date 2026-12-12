@@ -25,6 +25,7 @@ import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDi
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
+import { grantMetrics } from "./grant-metrics.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
@@ -294,6 +295,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // H294: the metrics of the start cap come after the start of the telemetry, so they use its meter provider. Each pass
   // also goes to the log.
   const capMetrics = startCapMetrics(() => engine.startCapStatus());
+  // h296: the pooled margin beside the room of the holds, also as a shadow under the rule of the holds.
+  const poolMetrics = grantMetrics(() => engine.grantPool());
   const offCapHold = engine.onCapHold((hold) => {
     capMetrics.hold(hold);
     if (hold.outcome === "passed") log(`The start cap gave a pass to the lease ${hold.leaseId} (${hold.job.slice(0, 120)} of ${hold.holder}) after ${Math.round(((hold.until ?? hold.since) - hold.since) / 1000)} s of wait (H294).`);
@@ -385,6 +388,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     stopped = true;
     offCapHold();
     capMetrics.stop();
+    poolMetrics.stop();
     unwatch?.();
     clearInterval(timer);
     clearInterval(sweeper);
