@@ -33,13 +33,17 @@ export function leaseRow(lease: Lease, amounts: string, gpu: string | null, use:
  * This function gives the parts of the grant of an inner lease for its row (h321), for example "draws 900 MB: 600 MB
  * from its outer leases, 300 MB free, 0 MB lent". It gives `null` for a lease with no grant inside a tree.
  */
-export function drawText(_draw: LeaseDraw | null): string | null {
-  return null;
+export function drawText(draw: LeaseDraw | null): string | null {
+  if (draw === null) return null;
+  const total = draw.chainMb + draw.freeMb + draw.lentMb;
+  return `draws ${diskSize(total)}: ${diskSize(draw.chainMb)} from its outer leases, ${diskSize(draw.freeMb)} free, ${diskSize(draw.lentMb)} lent`;
 }
 
 /** This function puts the row of a lease at its depth in the tree of leases (h321). The row of an inner lease starts with "└". */
-export function treeRow(row: string, _depth: number): string {
-  return row;
+export function treeRow(row: string, depth: number): string {
+  if (depth <= 0) return row;
+  const indent = /^ */.exec(row)?.[0] ?? "";
+  return `${indent}${"  ".repeat(depth - 1)}└ ${row.slice(indent.length)}`;
 }
 
 /**

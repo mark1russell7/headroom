@@ -8,6 +8,8 @@
  * takes from the idle holds of the waiting outer jobs of other trees. A reader sees the lent memory and the count of the
  * lends. A reader also sees the inner leases that no end of a lease can fit, and the count of the cancels.
  *
+ * h321: the end of an outer lease ends its inner leases. A reader sees the count of these ends.
+ *
  * The metrics come from the global meter provider, so call `innerMetrics` after the start of the telemetry. With no
  * meter provider, the API gives a meter that records nothing.
  */
@@ -65,7 +67,8 @@ export function innerMetrics(read: () => InnerWaits & Partial<LeaseTreeView>, me
   const lends = meter.createObservableCounter(INNER_LENDS_METRIC, { description: "The grants that took a lent part", unit: "{lease}" });
   const stuck = meter.createObservableGauge(INNER_STUCK_METRIC, { description: "The inner leases that no end of a lease can fit", unit: "{lease}" });
   const deadlocks = meter.createObservableCounter(INNER_DEADLOCKS_METRIC, { description: "The inner leases that the broker cancelled to end a cycle of waits", unit: "{lease}" });
-  const observables = [waiting, oldest, lent, lends, stuck, deadlocks];
+  const parentEnds = meter.createObservableCounter(INNER_PARENT_ENDS_METRIC, { description: "The inner leases that ended with their outer lease", unit: "{lease}" });
+  const observables = [waiting, oldest, lent, lends, stuck, deadlocks, parentEnds];
   const observe = (result: BatchObservableResult): void => {
     let now: InnerWaits & Partial<LeaseTreeView>;
     try {
@@ -79,6 +82,7 @@ export function innerMetrics(read: () => InnerWaits & Partial<LeaseTreeView>, me
     if (now.lends !== undefined) result.observe(lends, now.lends);
     if (now.stuck !== undefined) result.observe(stuck, now.stuck);
     if (now.deadlocks !== undefined) result.observe(deadlocks, now.deadlocks);
+    if (now.parentEnds !== undefined) result.observe(parentEnds, now.parentEnds);
   };
   meter.addBatchObservableCallback(observe, observables);
   // The granted inner leases whose wait is in the histogram. A lease leaves the set at its end, so the set holds only

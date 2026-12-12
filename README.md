@@ -1060,6 +1060,19 @@ A job can start other jobs with `headroom run`, for example a worker session tha
 - `headroom fits --claim 3g` tests a claim with a dry tick. The store keeps the claim of each lease (step 15 of the store).
 - The gauges `headroom.lease.inner.waiting` and `headroom.lease.inner.oldest_wait` give the inner leases that wait. The histogram `headroom.lease.inner.wait.duration` gives the wait of each inner lease.
 
+### The tree of the leases (h243, h321)
+
+An inner lease and its outer leases make a tree. The tree holds one room. An inner lease takes the unused hold of its chain of outer leases first. Then it takes the free room, then the idle holds of other trees (h243).
+
+- The end of an outer lease ends its waiting and granted inner leases in the same tick. The end goes down the tree. The reason of each inner lease names its outer lease, for example `its outer lease claude (4a4fb407) ended (h321)`.
+- A detached job (`headroom run --detach`) does not end with its outer lease. The daemon starts its client outside the job of the outer lease. The store keeps this mark (step 17 of the store).
+- A lease whose request came after the end of its outer lease does not end.
+- The end of a lease does not stop a process. The job object of the outer job stops the processes of its inner jobs. With `--keep` or a hand release of the outer lease, an inner job can continue after the end of its lease.
+- The temp sweep keeps the TEMP folder of an ended outer lease while an inner lease of it is active. The client of an inner job uses the TEMP folder of its outer job. `headroom disk` counts these folders as live.
+- `headroom status` shows each inner lease under its outer lease. Its row gives the parts of its grant, for example "draws 900 MB: 600 MB from its outer leases, 300 MB free, 0 MB lent".
+- `headroom status --json` gives the tree in `leaseTree`: the ID, the parent, the depth and the parts of the grant of each active lease. The dashboard shows the same tree.
+- The counter `headroom.lease.inner.parent_ends` gives the inner leases that ended with their outer lease.
+
 ### The grant policy of the memory (h296)
 
 The broker keeps room for the growth of each granted lease. The default rule is the rule of the holds: it keeps the unused part of the hold of each lease. On 2026-12-12, the holds were 1.91 times the peaks of the jobs, and each hold had its own margin, so the margins added.

@@ -229,7 +229,30 @@ export interface TreeRow<T extends TreeLease> {
  * parents comes last, from its first lease in the list.
  */
 export function leaseTreeOrder<T extends TreeLease>(leases: readonly T[]): TreeRow<T>[] {
-  return leases.map((lease) => ({ lease, depth: 0 }));
+  const ids = new Set(leases.map((lease) => lease.id));
+  const children = new Map<string, T[]>();
+  const roots: T[] = [];
+  for (const lease of leases) {
+    if (lease.parent === undefined || lease.parent === lease.id || !ids.has(lease.parent)) {
+      roots.push(lease);
+      continue;
+    }
+    const list = children.get(lease.parent) ?? [];
+    list.push(lease);
+    children.set(lease.parent, list);
+  }
+  const rows: TreeRow<T>[] = [];
+  const seen = new Set<string>();
+  const visit = (lease: T, depth: number): void => {
+    if (seen.has(lease.id)) return;
+    seen.add(lease.id);
+    rows.push({ lease, depth });
+    for (const child of children.get(lease.id) ?? []) visit(child, depth + 1);
+  };
+  for (const root of roots) visit(root, 0);
+  // A loop of parents has no root, so its leases are not in the rows yet.
+  for (const lease of leases) visit(lease, 0);
+  return rows;
 }
 
 /**
@@ -238,5 +261,13 @@ export function leaseTreeOrder<T extends TreeLease>(leases: readonly T[]): TreeR
  * outer lease stays while an inner lease of it is active.
  */
 export function liveTempIds(leases: readonly TreeLease[]): Set<string> {
-  return new Set(leases.filter((lease) => lease.state === "waiting" || lease.state === "granted").map((lease) => lease.id));
+  const parents = new Map(leases.map((lease) => [lease.id, lease.parent]));
+  const live = new Set<string>();
+  for (const lease of leases) {
+    if (lease.state !== "waiting" && lease.state !== "granted") continue;
+    live.add(lease.id);
+    // The chain stops at a lease that is live already, so a loop of parents ends.
+    for (let id = lease.parent; id !== undefined && !live.has(id); id = parents.get(id)) live.add(id);
+  }
+  return live;
 }

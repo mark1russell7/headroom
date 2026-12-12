@@ -58,6 +58,7 @@ import {
   dockerLine,
   leaseGpuText,
   kindOf,
+  leaseTreeOrder,
   MB,
   powerLine,
   isBrowserLease,
@@ -166,7 +167,7 @@ import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from
 import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
-import { leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, SET_ROLES_FILE, usageFileLine } from "./status-lines.ts";
+import { drawText, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, SET_ROLES_FILE, treeRow, usageFileLine } from "./status-lines.ts";
 import * as service from "./service.ts";
 
 const HELP = `headroom: the memory and job broker of this computer
@@ -506,12 +507,15 @@ function printStatus(status: DaemonStatus): void {
   const free = Object.entries(status.free).map(([name, amount]) => `${name} ${amountText(name, amount)}`);
   console.log(`Free for a new lease: ${free.join(", ")} (reserve ${mb(status.reserveMb)}).`);
   console.log(status.leases.length === 0 ? "\nNo active leases." : "\nActive leases:");
-  for (const lease of status.leases) {
+  // h321: the tree of the leases. Each inner lease is under its outer lease, with the parts of its grant. A daemon of an
+  // older version gives no parts.
+  for (const { lease, depth } of leaseTreeOrder(status.leases)) {
     const amounts = Object.entries(lease.amounts).map(([name, amount]) => `${name} ${amountText(name, amount)}`).join(", ");
     // H36: the GPU memory of the job and its peak.
     // H62: the memory use of a granted lease against its stated memory.
-    const use = leaseUseText(status.leaseUse?.find((each) => each.id === lease.id));
-    console.log(leaseRow(lease, amounts, leaseGpuText(lease, status.gpu), use));
+    const parts = [leaseUseText(status.leaseUse?.find((each) => each.id === lease.id)), drawText(status.leaseTree?.find((each) => each.id === lease.id)?.draw ?? null)];
+    const use = parts.filter((part) => part !== null).join("  ");
+    console.log(treeRow(leaseRow(lease, amounts, leaseGpuText(lease, status.gpu), use === "" ? null : use), depth));
   }
   console.log("\nMemory by owner (private, then in RAM now):");
   for (const owner of status.owners.slice(0, 14)) {

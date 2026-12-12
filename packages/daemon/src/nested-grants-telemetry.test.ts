@@ -129,6 +129,7 @@ describe("the telemetry of a grant in a lease tree (h243)", () => {
       [INNER_LENDS_METRIC]: 1,
       [INNER_STUCK_METRIC]: 1,
       [INNER_DEADLOCKS_METRIC]: 0,
+      [INNER_PARENT_ENDS_METRIC]: 0,
     });
     now += MINUTE + 1;
     b.tick(cap(2200));
