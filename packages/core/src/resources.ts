@@ -23,6 +23,7 @@ import { gpuOwners, gpuOwnersText, type GpuAdapter, type GpuRead } from "./gpu.t
 import { batteryParts, batteryState, cpuWatts, minutesText, ownersWattsText, powerOwners, systemWatts, type BatteryState } from "./power.ts";
 import type { ServiceHealth, ServiceState } from "./services.ts";
 import { jobsOverBudget, NO_START_BUDGET, startBudgetAlertText, type JobOverBudget, type StartBudget } from "./start-budget.ts";
+import { startCapAlertText, type StartCapReading } from "./start-cap.ts";
 import { countText, STARTS_WINDOW_MS, topStartsText, type ProcessStarts } from "./starts.ts";
 import { heatHolds, heatMessage, heatOwners, type ThermalState } from "./thermal.ts";
 import { percentText, sourceText, type TracedStarts } from "./trace.ts";
@@ -130,6 +131,8 @@ export interface Readings {
   readonly leasePeaks?: ReadonlyMap<string, number> | undefined;
   /** The start budget of each granted lease, by lease id (H233). The start budget rule reads it. A lease with no budget has no entry. */
   readonly leaseStartBudgets?: ReadonlyMap<string, StartBudget> | undefined;
+  /** The leases that waited one minute or more for the start cap, and the sources of the starts (H294). The start cap rule reads it. */
+  readonly startCap?: StartCapReading | undefined;
   /** The forecasts of each instance, the nearest first (H32). The forecast rules read them. */
   readonly forecasts?: ReadonlyMap<ResourceId, readonly Forecast[]> | undefined;
   /**
@@ -255,6 +258,8 @@ export interface AlertText {
   readonly subject: string;
   readonly message: string;
   readonly mb: number;
+  /** H294: the sessions that the alert names, so a reader can route it to each of them. */
+  readonly sessions?: readonly string[] | undefined;
 }
 
 /** The facts of an alert on an instance. */
@@ -1432,6 +1437,20 @@ const PROCS: Resource = {
         text: ({ readings }) => {
           const over = leasesOverBudget(readings);
           return { subject: over.length === 1 ? (over[0]?.job ?? "job") : "jobs", mb: 0, message: startBudgetAlertText(over) };
+        },
+      },
+      {
+        // H294: leases waited one minute or more for the start cap. The text and the field sessions name the sessions with
+        // the most starts outside their jobs, so a reader can tell each of them to start fewer processes.
+        type: "check",
+        alert: "start-cap",
+        alertId: () => "start-cap",
+        instance: "procs",
+        level: ({ readings }) => (readings.startCap === undefined ? null : "warning"),
+        text: ({ readings }) => {
+          const reading = readings.startCap;
+          if (reading === undefined) return { subject: "start cap", mb: 0, message: "No lease waits for the start cap." };
+          return { subject: "start cap", mb: 0, message: startCapAlertText(reading), sessions: reading.sources.map((each) => each.session) };
         },
       },
     ],

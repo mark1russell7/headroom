@@ -16,13 +16,15 @@
  *   the limit gets a refusal. This applies also under `headroom run` and with a lot of free memory. See `native-paths.ts`.
  * - The gate of links between checkouts (H223) comes next. It refuses an install that writes the links of another
  *   checkout, and a delete that breaks them. The refusal names the link. See `link-gate.ts`.
+ * - H294: a call that goes on can get a notice of the start cap for its session. The answer then has
+ *   `hookSpecificOutput.additionalContext` and no permission decision.
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { hostNameOf, isLoopbackHost } from "@procedures/client";
 import type { HostFaceFactory } from "@procedures/peer";
-import { SpanStatusCode } from "@opentelemetry/api";
-import { denied, hookOutput, type Status } from "./hook-rating.ts";
+import { SpanStatusCode, trace } from "@opentelemetry/api";
+import { denied, hookOutput, noticed, type Status } from "./hook-rating.ts";
 import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync } from "./spans.ts";
 import { inRequestSpan } from "./telemetry.ts";
 
@@ -49,6 +51,11 @@ export interface HookFaceOptions {
    * checkout, or `null`. It comes after the gate of native paths. A failure lets the command go on. See `link-gate.ts`.
    */
   readonly links?: ((command: string, cwd: string | null, sessionId: string | null) => Promise<string | null>) | undefined;
+  /**
+   * The notice of the start cap for a session (H294), or `null`. A call that goes on gets it as more context. A
+   * failure gives no notice. The function keeps the rate limit of the notices.
+   */
+  readonly notice?: ((sessionId: string) => string | null) | undefined;
 }
 
 function answer(res: ServerResponse, code: number, body: string, type: string): void {
@@ -101,19 +108,19 @@ export function hookAnswer(body: string, status: () => Status | null): { readonl
  */
 export async function hookVerdict(
   body: string,
-  options: Pick<HookFaceOptions, "status" | "native" | "links">,
+  options: Pick<HookFaceOptions, "status" | "native" | "links" | "notice">,
 ): Promise<{ readonly code: number; readonly json: string }> {
   const rated = inChildSpan(HOOK_RATING_SPAN, {}, () => hookAnswer(body, options.status));
   type Gate = NonNullable<HookFaceOptions["native"]>;
   const gates: (readonly [string, Gate])[] = [];
   if (options.native !== undefined) gates.push(["native-paths", options.native]);
   if (options.links !== undefined) gates.push(["links", options.links]);
-  if (rated.code !== 200 || gates.length === 0) return rated;
+  if (rated.code !== 200 || (gates.length === 0 && options.notice === undefined)) return rated;
   const event = JSON.parse(body === "" ? "{}" : body) as { tool_input?: { command?: unknown }; cwd?: unknown; session_id?: unknown } | null;
-  const command = event?.tool_input?.command;
-  if (typeof command !== "string" || command.trim() === "") return rated;
-  const cwd = typeof event?.cwd === "string" && event.cwd !== "" ? event.cwd : null;
   const sessionId = typeof event?.session_id === "string" && event.session_id !== "" ? event.session_id : null;
+  const command = event?.tool_input?.command;
+  if (typeof command !== "string" || command.trim() === "") return withNotice(rated, sessionId, options.notice);
+  const cwd = typeof event?.cwd === "string" && event.cwd !== "" ? event.cwd : null;
   for (const [name, gate] of gates) {
     // A gate that throws, also before its promise, lets the command go on. Its span then has the status error.
     const refusal = await inChildSpanAsync(HOOK_GATE_SPAN, { "headroom.hook.gate": name }, async (span) => {
@@ -129,7 +136,29 @@ export async function hookVerdict(
     });
     if (refusal !== null) return { code: 200, json: JSON.stringify(denied(refusal)) };
   }
-  return rated;
+  return withNotice(rated, sessionId, options.notice);
+}
+
+/**
+ * This function adds the notice of the start cap of a session to an answer that lets the call go on (H294). A refusal and
+ * an answer for no session stay as they are. A notice that throws gives no notice. The active span gets the attribute
+ * `headroom.hook.notice`.
+ */
+function withNotice(
+  rated: { readonly code: number; readonly json: string },
+  sessionId: string | null,
+  notice: HookFaceOptions["notice"],
+): { readonly code: number; readonly json: string } {
+  if (notice === undefined || sessionId === null || rated.code !== 200 || rated.json !== "{}") return rated;
+  let text: string | null = null;
+  try {
+    text = notice(sessionId);
+  } catch (error) {
+    trace.getActiveSpan()?.recordException(error instanceof Error ? error : String(error));
+  }
+  if (text === null) return rated;
+  trace.getActiveSpan()?.setAttribute("headroom.hook.notice", "start-cap");
+  return { code: 200, json: JSON.stringify(noticed(text)) };
 }
 
 /** This function gives the face of the hook for the host of the daemon. */

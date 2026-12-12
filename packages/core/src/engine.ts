@@ -27,7 +27,25 @@ import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
 import { NO_STARTS, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
 import { forecastCap, jobsOverBudget, machineStartRate, NO_START_BUDGET, startBudget, startPaceOf, startSlowOf, statedStartBudget, type StartBudget, type StartPaceRule, type StartSlow } from "./start-budget.ts";
-import { capAt, checkStartCap, START_CAP_WAIT_START, startCapConflict, type StartCap, type StartCapFacts, type StartCapStatus } from "./start-cap.ts";
+import {
+  capAt,
+  checkStartCap,
+  START_CAP_BOUND_MS,
+  START_CAP_NOTICE_AFTER_MS,
+  START_CAP_NOTICE_EVERY_MS,
+  START_CAP_PASS_GAP_MS,
+  START_CAP_WAIT_START,
+  startCapConflict,
+  startCapNoticeText,
+  startCapPass,
+  startCapSources,
+  type StartCap,
+  type StartCapFacts,
+  type StartCapHold,
+  type StartCapHoldOutcome,
+  type StartCapReading,
+  type StartCapStatus,
+} from "./start-cap.ts";
 import { largeFileDirs, largeFiles, type LargeFile } from "./disks.ts";
 import { findJobs, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
 import { availableParallelism, homedir } from "node:os";
@@ -544,7 +562,7 @@ export interface Alerts {
 export type { ResourcePoint } from "./forecast.ts";
 
 /** The parts of a history (H201). */
-export const HISTORY_PARTS = ["memory", "owners", "leases", "resources", "sleeps"] as const;
+export const HISTORY_PARTS = ["memory", "owners", "leases", "resources", "sleeps", "capHolds"] as const;
 export type HistoryPart = (typeof HISTORY_PARTS)[number];
 
 /** The history since a time. */
@@ -556,6 +574,8 @@ export interface History {
   readonly resources: Readonly<Record<ResourceId, readonly ResourcePoint[]>>;
   /** The sleeps of the computer in the window, the oldest first (H30). A chart draws no line across a sleep. */
   readonly sleeps: readonly Sleep[];
+  /** The holds of the start cap that started in the window, the oldest first (H294). A daemon of an older version has none. */
+  readonly capHolds?: readonly StartCapHold[] | undefined;
 }
 
 /** This function rounds an amount of a resource to 2 decimals, so a long history stays small. */
@@ -701,6 +721,23 @@ export class Engine {
   readonly #usage: UsageReader;
   /** The facts of the conditions at one time, so one tick reads the settings one time (H31). It also keeps the limit of H47. */
   #facts: { readonly at: number; readonly facts: ConditionFacts; readonly floor: number; readonly spawnHeavy: number; readonly startCap: StartCap } | null = null;
+  /** H294: the start of the wait for the start cap of each waiting lease, by lease id. The store keeps a copy for a restart. */
+  readonly #capHolds = new Map<string, { readonly since: number; readonly reason: string }>();
+  /** H294: the leases that waited for the start cap at the start of the daemon. They keep their wait until a read of the starts. */
+  readonly #capRestored = new Set<string>();
+  /**
+   * H294: the lease with the pass of the start cap and the time of the pass. The pass stays with the lease while it waits
+   * for the cap. Thus all the reads in one tick give the same pass, also on a clock that moves in the tick.
+   */
+  #capPass: { readonly at: number; readonly id: string } | null = null;
+  /** H294: the time of the last pass, and the counts of the grants with a pass and of the notices since the start. */
+  #capPassAt: number | null = null;
+  #capPasses = 0;
+  #capNotices = 0;
+  /** H294: the time of the last notice of the start cap to each session, by session id. */
+  readonly #capNoticeAt = new Map<string, number>();
+  /** H294: the listeners of the ends of the holds of the start cap. */
+  readonly #capListeners = new Set<(hold: StartCapHold) => void>();
   /** The expected start rate of a job with no runs and the time of its read (H197). The engine reads it again after 10 minutes. */
   #firstRuns: { readonly at: number; readonly rate: number | null } | null = null;
   /**
@@ -817,6 +854,7 @@ export class Engine {
       endOf: (lease) => (this.#leaseEndsDir === null ? null : readLeaseEnd(this.#leaseEndsDir, lease.id)),
     });
     this.#broker.restore(this.#store.activeLeases());
+    this.#restoreCapHolds();
     this.#bootedAt = this.#sampler.bootedAt?.() ?? 0;
     this.#onDrainStart = options.onDrainStart ?? (() => undefined);
     this.#resumePlan = options.resumePlan ?? (() => null);
@@ -1864,6 +1902,7 @@ export class Engine {
       leases: has.has("leases") ? this.#store.endedLeases(since, undefined, until) : [],
       resources,
       sleeps: has.has("sleeps") ? this.#store.sleepsSince(since, until) : [],
+      capHolds: has.has("capHolds") ? this.#store.capHoldsSince(since, until) : [],
     };
   }
 
@@ -1884,6 +1923,39 @@ export class Engine {
   onChange(listener: (changed: readonly Lease[]) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  /** This function calls the listener at the end of each hold of the start cap (H294). It gives a function that removes the listener. */
+  onCapHold(listener: (hold: StartCapHold) => void): () => void {
+    this.#capListeners.add(listener);
+    return () => this.#capListeners.delete(listener);
+  }
+
+  /** This function gives the start cap at this time (H197), with its pass and the sources of the starts (H294). */
+  startCapStatus(): StartCapStatus {
+    return this.#startCapStatus();
+  }
+
+  /**
+   * This function gives the notice of the start cap for a session, or `null` (H294). A session gets a notice when a lease
+   * waited one minute for the cap and the session is a source of the starts. A session gets at most one notice in 5
+   * minutes. The hook gives the notice to the session with its next command.
+   */
+  startCapNotice(sessionId: string): string | null {
+    const session = this.#sessions.find((each) => each.sessionId === sessionId);
+    if (session === undefined) return null;
+    const now = this.#now();
+    const last = this.#capNoticeAt.get(sessionId);
+    if (last !== undefined && now - last >= 0 && now - last < START_CAP_NOTICE_EVERY_MS) return null;
+    // The hook asks at each tool call, so a cheap test of the waits comes before the reading.
+    const waits = this.#capWaits();
+    if (waits.length === 0 || now - Math.min(...waits.map((each) => each.since)) < START_CAP_NOTICE_AFTER_MS) return null;
+    const reading = this.#startCapReading();
+    const source = reading?.sources.find((each) => each.session === session.name);
+    if (reading === undefined || source === undefined) return null;
+    this.#capNoticeAt.set(sessionId, now);
+    this.#capNotices += 1;
+    return startCapNoticeText(source, reading.waiting, reading.cap);
   }
 
   /**
@@ -2074,6 +2146,8 @@ export class Engine {
         leaseContainers: this.#leaseContainers(this.#broker.leases()),
         // H233: the start budget rule compares the starts of each granted lease with its budget.
         leaseStartBudgets: this.#leaseStartBudgets(),
+        // H294: the alert of the start cap names the sessions with the most starts outside their jobs.
+        startCap: this.#startCapReading(),
       },
       this.#alertRules,
     );
@@ -2493,8 +2567,9 @@ export class Engine {
    * This function gives the facts of the start cap at this time (H197). Without a known boot, the time since the boot is
    * long, so the cap after the slow start applies.
    */
-  #startCapFacts(): StartCapFacts {
+  #startCapFacts(pass = true): StartCapFacts {
     const { facts, spawnHeavy, startCap } = this.#conditionFacts();
+    const forecast = this.#forecastRate();
     return {
       now: facts.now,
       machine: facts.starts,
@@ -2504,8 +2579,83 @@ export class Engine {
       heavyLimit: spawnHeavy,
       windowMs: RECENT_STARTS_MS,
       progressMs: HEAD_WAIT_DEFAULT_MS,
-      forecast: this.#forecastRate(),
+      forecast,
+      pass: pass ? this.#capPassOf(facts.now, forecast) : null,
+      boundMs: START_CAP_BOUND_MS,
+      // After the first window, a failed read of the starts does not hold the restored leases.
+      restored: facts.now - this.#startedAt < RECENT_STARTS_MS ? this.#capRestored : undefined,
     };
+  }
+
+  /** This function gives the leases that wait for the start cap at this time, each with the start of its wait (H294). */
+  #capWaits(): { readonly lease: Lease; readonly since: number }[] {
+    return this.#broker
+      .leases()
+      .filter((lease) => lease.state === "waiting" && lease.reason?.startsWith(START_CAP_WAIT_START) === true)
+      .map((lease) => ({ lease, since: this.#capHolds.get(lease.id)?.since ?? lease.requestedAt }));
+  }
+
+  /**
+   * This function gives the id of the lease with the pass of the start cap, or `null` (H294). The pass stays with its lease
+   * while the lease waits for the cap. A new pass starts the gap at once. Thus a tick gives at most one pass, also when
+   * the lease with the pass starts in the same tick. No pass applies while the kernel pools are at the level of the drain.
+   */
+  #capPassOf(now: number, forecast: number | null): string | null {
+    if (forecast !== null && forecast <= 0) return null;
+    const waits = this.#capWaits().map(({ lease, since }) => ({ id: lease.id, since, requestedAt: lease.requestedAt }));
+    const held = this.#capPass?.id;
+    if (held !== undefined && waits.some((each) => each.id === held)) return held;
+    const id = startCapPass({ now, waits, lastPassAt: this.#capPassAt, forecast, boundMs: START_CAP_BOUND_MS, gapMs: START_CAP_PASS_GAP_MS });
+    if (id !== null) {
+      this.#capPass = { at: now, id };
+      this.#capPassAt = now;
+    }
+    return id;
+  }
+
+  /**
+   * This function reads the open holds of the start cap after a restart (H294). A lease that still waits keeps the start
+   * of its wait, and it waits until the first read of the starts. Each other hold closes with the outcome `restart`. The
+   * last pass keeps the gap to the next pass.
+   */
+  #restoreCapHolds(): void {
+    for (const hold of this.#store.openCapHolds()) {
+      if (this.#broker.get(hold.leaseId)?.state === "waiting") {
+        this.#capHolds.set(hold.leaseId, { since: hold.since, reason: hold.reason });
+        this.#capRestored.add(hold.leaseId);
+      } else {
+        this.#store.closeCapHold(hold.leaseId, this.#startedAt, "restart");
+      }
+    }
+    this.#capPassAt = this.#store.lastCapPassAt();
+  }
+
+  /**
+   * This function keeps the record of each hold of the start cap (H294). A hold opens when a lease first waits for the cap.
+   * It closes when the lease no longer waits: a grant with the pass of this time is a pass.
+   */
+  #trackCapHolds(changed: readonly Lease[]): void {
+    const now = this.#now();
+    for (const lease of changed) {
+      const open = this.#capHolds.get(lease.id);
+      if (lease.state === "waiting") {
+        if (open === undefined && lease.reason?.startsWith(START_CAP_WAIT_START) === true) {
+          this.#capHolds.set(lease.id, { since: now, reason: lease.reason });
+          this.#store.openCapHold({ leaseId: lease.id, job: lease.job, holder: lease.holder, since: now, reason: lease.reason });
+        }
+        continue;
+      }
+      if (open === undefined) continue;
+      this.#capHolds.delete(lease.id);
+      const holds = this.#capPass?.id === lease.id;
+      if (holds) this.#capPass = null;
+      const passed = holds && lease.state === "granted";
+      if (passed) this.#capPasses += 1;
+      const outcome: StartCapHoldOutcome = passed ? "passed" : lease.state === "granted" ? "granted" : "ended";
+      this.#store.closeCapHold(lease.id, now, outcome);
+      const hold: StartCapHold = { leaseId: lease.id, job: lease.job, holder: lease.holder, since: open.since, until: now, outcome, reason: open.reason };
+      for (const listener of this.#capListeners) listener(hold);
+    }
   }
 
   /**
@@ -2529,11 +2679,33 @@ export class Engine {
 
   /** This function gives the start cap for the status (H197). */
   #startCapStatus(): StartCapStatus {
-    const facts = this.#startCapFacts();
-    const waiting = this.#broker.leases().filter((lease) => lease.state === "waiting" && lease.reason?.startsWith(START_CAP_WAIT_START) === true).length;
+    // A read of the status gives no pass.
+    const facts = this.#startCapFacts(false);
+    const waits = this.#capWaits();
     const forecast = facts.forecast ?? null;
     const cap = forecastCap(capAt(facts.cap, facts.sinceBootMs), forecast);
-    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting, prior: Math.round(facts.prior), forecast, cap };
+    const oldest = waits.length === 0 ? null : Math.max(0, facts.now - Math.min(...waits.map((each) => each.since)));
+    const pass = {
+      boundMs: START_CAP_BOUND_MS,
+      gapMs: START_CAP_PASS_GAP_MS,
+      oldestMs: oldest,
+      lastPassAt: this.#capPassAt,
+      passes: this.#capPasses,
+      notices: this.#capNotices,
+      sources: cap === null ? [] : startCapSources(this.#starts.owners, cap),
+    };
+    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting: waits.length, prior: Math.round(facts.prior), forecast, cap, pass };
+  }
+
+  /**
+   * This function gives the reading of the start cap for its alert (H294), or `undefined` when no lease waited for the cap
+   * for one minute.
+   */
+  #startCapReading(): StartCapReading | undefined {
+    const status = this.#startCapStatus();
+    const oldest = status.pass?.oldestMs ?? null;
+    if (status.cap === null || oldest === null || oldest < START_CAP_NOTICE_AFTER_MS) return undefined;
+    return { cap: status.cap, waiting: status.waiting, oldestMs: oldest, sources: status.pass?.sources ?? [] };
   }
 
   /**
@@ -2925,6 +3097,7 @@ export class Engine {
   #persist(changed: readonly Lease[]): void {
     if (changed.length === 0) return;
     for (const lease of changed) this.#store.saveLease(lease);
+    this.#trackCapHolds(changed);
     for (const listener of this.#listeners) listener(changed);
     this.#notice(changed);
   }

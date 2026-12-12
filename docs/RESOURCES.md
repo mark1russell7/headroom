@@ -1438,7 +1438,7 @@ All 5 bugchecks of 2026-11-15 to 2026-11-17 came at a high 10-minute start rate 
 - Each other job counts as the 90th percentile of the real peaks of the last 200 first runs. A first run is a run with no past runs at its request. The engine reads them again every 10 minutes. With no first runs, the value is the spawn-heavy limit.
 - On 2026-11-17, the 5,592 first runs had a median of 18 and a 90th percentile of 150. Of them, 1.9 % went above 600. The last 200 gave 162.
 
-**Progress.** A light job, at most 1 % of the cap, does not wait: under the square law, it adds at most 2 % to the risk. A lease that waits longer than the head wait of H178 (10 minutes) stops counting its own rate. Then it starts when the computer and the new leases are under the cap, so no lease waits for ever.
+**Progress.** A light job, at most 1 % of the cap, does not wait: under the square law, it adds at most 2 % to the risk. A lease that waits longer than the head wait of H178 (10 minutes) stops counting its own rate. Then it starts when the computer and the new leases are under the cap. That alone is not a bound: see H294.
 
 **The default values.** They come from the start log of 2026-11-17 (1,050 grants in 5 hours, H193):
 
@@ -1460,8 +1460,29 @@ waits for the start cap: the computer starts 1,350 a minute and this job adds 60
 - The link comes from 5 cases. The start rate can be a symptom of the cause and not the cause.
 - **The test of H188.** When a system fails, it can stop new processes with `0xC0000142`, and the callers can start them again. No traced start failed with that code before 4 bugchecks (475 samples of `procs:failed` from 2026-11-17 00:44Z). The start log had none in 543,711 exits, also before the bugcheck of 22:48Z. Other NTSTATUS codes were in the log, so it can read such a code. The event logs of Windows had none too. Thus the high rate is not a retry storm of a system that fails. A decline that does not show as `0xC0000142` is not tested.
 - The values come from 5 hours of the start log. Derive them again when the log has 7 days.
-- Only the leases wait. The starts of the sessions, the services and Docker go on. In the log, the leases made 14 % to 30 % of the starts.
+- Only the leases wait. The starts of the sessions, the services and Docker go on. In the log, the leases made 14 % to 30 % of the starts. H294 tells the sessions with the most starts to slow down.
 - Without a read of the starts, no lease waits.
+
+### H294: a bound on the wait for the start cap
+
+On 2026-12-12 at 01:25Z, 9 leases waited for the start cap. The computer started 1,527 processes a minute, and the jobs added 271. The cap was 1,000, from the floor of the forecast of the kernel pools. One session made 769 starts a minute, and only 97 of them were in its jobs. After the head wait of 10 minutes, a lease stops counting its own rate. But the own commands of the sessions kept the computer above the cap alone, so the leases waited with no end.
+
+**The pass.** The cap does not change. The oldest lease that waited 5 minutes for the cap gets a pass, and the cap lets it start (`startCapPass()` in `start-cap.ts`):
+
+- The pass goes to the lease with the oldest start of its wait for the cap. A restart of the daemon keeps that start.
+- After a restart, the computer has no read of its starts for one read. Before H294, each lease that waited for the cap started at once in that time. Thus a lease that waited for the cap keeps its wait until the first read, for at most 2 minutes.
+- The pass stays with its lease while the lease waits for the cap. A new pass comes at least 2 minutes after the last one. That is the window of the measured rate, so the rate holds each pass before the next one.
+- With k leases in the line, each one starts at most 5 + 2 (k - 1) minutes after its wait started, plus one read.
+- No pass comes while the forecast of the kernel pools is 0 or less, at the level of the automatic drain. Thus the pass keeps the protection of H233 and H278.
+
+**The sources.** A session is a source when its own commands, outside its jobs, start 10 % of the cap or more. The cap names at most 3 of them, the most first. After a lease waited 1 minute for the cap:
+
+- The hook gives each source a notice at its next command, at most once in 5 minutes. The notice is the `additionalContext` of the answer of the hook, so the command goes on.
+- The alert `start-cap` names the sources in its text and in its field `sessions`, so a reader can route the alert to each session.
+
+**The records.** The table `start_cap_holds` keeps each hold. A row has the lease, its job and holder, the start and the end of the wait, the first reason and the outcome. The outcome is `passed`, `granted`, `ended` or `restart`. `history` gives the holds in the part `capHolds`. The daemon gives the metrics `headroom.start_cap.waiting`, `headroom.start_cap.oldest_wait`, `headroom.start_cap.passes`, `headroom.start_cap.notices` and `headroom.start_cap.hold.duration`, with the outcome as an attribute.
+
+**The gate.** `start-cap-pass.test.ts` is a model of the broker on the real engine. The sessions start 1,140 to 1,920 processes a minute, above the cap of 1,000, and 2 to 7 jobs arrive. Each job must start within 5 + 2 (k - 1) minutes plus one read. Without the pass, each job waits to the end of the model.
 
 ### H36: the GPU of each process
 
