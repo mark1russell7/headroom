@@ -1,6 +1,6 @@
 /**
- * The metrics of the hold of the first request (H178, h316). A reader sees the head wait in force, the first request
- * that keeps its place at this time, and the count of the backfill starts: the grants ahead of the first request while
+ * The metrics of the hold of the first request (H178, h316). A reader sees the head wait in force and the first request
+ * that keeps its place. A reader also sees the count of the backfill starts: the grants ahead of the first request while
  * it keeps its place. The metrics come from the global meter provider, so call `headMetrics` after the start of the
  * telemetry. With no meter provider, the API gives a meter that records nothing.
  */

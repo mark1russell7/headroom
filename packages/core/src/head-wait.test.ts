@@ -12,7 +12,7 @@ const CAPACITY: Capacity = { totalMb: 16_000, availableMb: 8000, pools: {} };
 
 /**
  * The overrun rule of the hold of the first request (H178, h316). A job can run past its expected run. Then the start of
- * the first request moves later, by the time that the job has left. The broker never stops a lease that went first.
+ * the first request moves later, by the time that the job has left. The broker does not stop a lease that went first.
  */
 describe("the hold of the first request after 1 minute of wait (h316)", () => {
   it("holds the place of the first request after 1 minute, moves its start after an overrun, and stops no lease that went first", () => {

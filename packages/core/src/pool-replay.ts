@@ -71,8 +71,8 @@ export interface StandingLease {
 }
 
 /**
- * The options of the broker that a replay can change: the rule of the long holds and its parts (h308), and the head wait
- * and the backfill bound of the hold of the first request (h316).
+ * The options of the broker that a replay can change. They are the rule of the long holds and its parts (h308). They are
+ * also the head wait and the backfill bound of the hold of the first request (h316).
  */
 export type ReplayBrokerOptions = Pick<BrokerOptions, "holdRule" | "holdMargin" | "holdStepMb" | "floorOf" | "headWaitMs" | "backfillMs">;
 

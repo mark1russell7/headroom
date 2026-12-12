@@ -127,8 +127,8 @@ export interface JobExit {
  * The default head wait (H178, h316): after this wait, the first request keeps its place. A later request then goes first
  * only when it cannot delay the start of the first request (EASY backfill).
  *
- * It was 10 minutes. The replay of 2026-12-12 07:35 to 08:31 UTC (85 leases, 8 pushes, the run ladder of each lease) gave
- * these sums of the waits of the 8 pushes: 140.4 minutes at 10 minutes, and 51.5 at 1 minute. At 2 and 5 minutes the sum
+ * It was 10 minutes. A replay of 2026-12-12 07:35 to 08:31 UTC measured the values (85 leases, 8 pushes, the run ladder of
+ * each lease). The 8 pushes waited 140.4 minutes in sum at 10 minutes, and 51.5 at 1 minute. At 2 and 5 minutes the sum
  * did not change, and at 15 and 30 seconds it was the same as at 1 minute. The longest wait of a lease went from 40.0 to
  * 25.9 minutes. The cost: the largest lease (3000 MB) waited 13.0 minutes, not 12.7. The start cap keeps its own wait of
  * 10 minutes (`START_CAP_PROGRESS_MS`).
