@@ -356,7 +356,7 @@ describe("Broker", () => {
       expect(broker.fits({ ...request, amounts: { memory: 6900 } }, cap(8000)).fits).toBe(true);
     });
 
-    it("keeps the amount of a lease that the read does not measure, and of a lease after a restart until 30 minutes of new measures", () => {
+    it("keeps the amount of a lease that the read does not measure, and of a lease after a restart with no kept records until 30 minutes of new measures", () => {
       const { broker, advance } = setup({ use: (lease) => (lease.job === "stack" ? null : 32) });
       broker.request({ holder: "graph", job: "stack", amounts: { memory: 1000 }, pid: 5 });
       const server = broker.request({ holder: "assistant", job: "serve", amounts: { memory: 1000 }, pid: 6 });
@@ -373,6 +373,23 @@ describe("Broker", () => {
       restarted.broker.tick(cap(8000));
       expect(restarted.broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 968);
       restarted.advance(21 * MIN);
+      restarted.broker.tick(cap(8000));
+      expect(restarted.broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 8);
+    });
+
+    it("keeps the hold of a long lease over a restart with its kept records (h289)", () => {
+      const { broker, advance } = setup({ use: () => 32 });
+      const server = broker.request({ holder: "assistant", job: "serve", amounts: { memory: 1000 }, pid: 6 });
+      broker.tick(cap(8000));
+      broker.tick(cap(8000));
+      advance(31 * MIN);
+      broker.tick(cap(8000));
+      expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 8);
+      const restarted = setup({ use: () => 32 });
+      restarted.advance(31 * MIN);
+      restarted.broker.restore([{ ...(broker.get(server.id) as Lease) }]);
+      restarted.broker.restorePeaks(broker.takePeaks().saved);
+      // The first tick after the start holds the measured use at once, not the amount for 30 minutes more.
       restarted.broker.tick(cap(8000));
       expect(restarted.broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 8);
     });

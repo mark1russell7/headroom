@@ -11,7 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
-import { isActive, type Lease, type LeaseState, type Loan } from "./broker.ts";
+import { isActive, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord } from "./broker.ts";
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
 import type { MemoryPeak, PeakKind, PeakPoint, PeakSummary } from "./memory-peaks.ts";
@@ -183,7 +183,20 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(CAP_HOLDS_SCHEMA);
   },
+  // h289: the measured peak of each id of each granted lease, the time of its first measure and the peaks of the slots of its
+  // recent window (h232). A restart reads them again.
+  (db) => {
+    db.exec(LEASE_PEAKS_SCHEMA);
+  },
 ];
+
+/** The table of the measured peaks of the granted leases (h289). A row goes when its lease loses its grant. */
+const LEASE_PEAKS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS lease_peaks (
+  lease_id TEXT NOT NULL, resource TEXT NOT NULL, peak REAL NOT NULL, since INTEGER NOT NULL, slots TEXT NOT NULL,
+  PRIMARY KEY (lease_id, resource)
+);
+`;
 
 /** The table of the holds of the start cap (H294). A row opens at the first wait for the cap and closes at its end. */
 const CAP_HOLDS_SCHEMA = `
@@ -764,6 +777,34 @@ export class Store {
         lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
         lease.parent ?? null,
       );
+  }
+
+  /**
+   * This function writes the changes of the measured peaks of the granted leases (h289). It removes the rows of the
+   * dropped leases first, then writes the new and the grown records.
+   */
+  saveLeasePeaks(changes: PeakChanges): void {
+    if (changes.saved.length === 0 && changes.dropped.length === 0) return;
+    transaction(this.#db, () => {
+      const drop = this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id = ?");
+      for (const id of changes.dropped) drop.run(id);
+      const save = this.#db.prepare(
+        `INSERT INTO lease_peaks (lease_id, resource, peak, since, slots) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (lease_id, resource) DO UPDATE SET peak = excluded.peak, since = excluded.since, slots = excluded.slots`,
+      );
+      for (const record of changes.saved) save.run(record.leaseId, record.id, record.peak, record.since, JSON.stringify(record.slots));
+    });
+  }
+
+  /** This function reads the measured peaks of the granted leases (h289). */
+  leasePeaks(): LeasePeak[] {
+    return this.#db
+      .prepare("SELECT p.lease_id, p.resource, p.peak, p.since, p.slots FROM lease_peaks p JOIN leases l ON l.id = p.lease_id WHERE l.state = 'granted' ORDER BY p.lease_id, p.resource")
+      .all()
+      .map((row) => ({
+        leaseId: String(row["lease_id"]), id: String(row["resource"]), peak: Number(row["peak"]), since: Number(row["since"]),
+        slots: slotsOf(row["slots"]),
+      }));
   }
 
   /** This function reads the leases whose id starts with a prefix, the newest first. A full id gives at most one lease. */
@@ -1567,6 +1608,7 @@ export class Store {
     this.#db.prepare("DELETE FROM peak_holders WHERE last_at < ?").run(before);
     this.#db.prepare("DELETE FROM leases WHERE ended_at IS NOT NULL AND ended_at < ?").run(leasesBefore);
     this.#db.prepare("DELETE FROM lease_keys WHERE lease_id NOT IN (SELECT id FROM leases)").run();
+    this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id NOT IN (SELECT id FROM leases WHERE state = 'granted')").run();
     this.#db.prepare("DELETE FROM reap_shadow WHERE last_at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM reap_log WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM native_refusals WHERE at < ?").run(reapBefore);
@@ -1692,5 +1734,20 @@ export function readPoolHistory(path: string, until: number): { readonly history
     return { history: poolHistory(db, 0, until), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
   } finally {
     db.close();
+  }
+}
+
+/** This function reads the slots of a kept record of the measured use (h289). A text that is not a list of slots gives no slots. */
+function slotsOf(text: unknown): PeakRecord["slots"] {
+  try {
+    const value: unknown = JSON.parse(String(text));
+    if (!Array.isArray(value)) return [];
+    return value.flatMap((slot: unknown) => {
+      if (typeof slot !== "object" || slot === null) return [];
+      const { start, peak } = slot as Record<string, unknown>;
+      return typeof start === "number" && typeof peak === "number" ? [{ start, peak }] : [];
+    });
+  } catch {
+    return [];
   }
 }
