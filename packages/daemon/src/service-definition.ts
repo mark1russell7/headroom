@@ -113,6 +113,15 @@ export function windowsArg(arg: string): string {
 }
 
 /**
+ * This function gives the user of the scheduled task: the domain and the name, with one backslash between them. With no
+ * domain, it gives the name only. In a template, a single backslash escapes the dollar sign of the next placeholder.
+ * Thus the code has two backslashes (h298).
+ */
+export function windowsTaskUser(domain: string | undefined, name: string): string {
+  return domain ? `${domain}\\${name}` : name;
+}
+
+/**
  * This function gives the definition of the scheduled task for a user, for example `HOST\name`. One trigger
  * starts the task at logon. A second trigger starts it every few minutes from the time of the install. When the
  * daemon runs, the task ignores the second start.

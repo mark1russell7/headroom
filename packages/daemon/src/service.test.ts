@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Connection } from "./client.ts";
-import { acrossLines, argsAfterCli, CLEAN_STOP_WAIT_MS, helperCommandLine, stopCleanly, pendingLine, runningJobs, serviceCommand, systemdArg, systemdArgs, systemdUnit, windowsArg, windowsArgs, windowsTaskXml, type ServiceCommand } from "./service.ts";
+import { acrossLines, argsAfterCli, CLEAN_STOP_WAIT_MS, helperCommandLine, stopCleanly, pendingLine, runningJobs, serviceCommand, systemdArg, systemdArgs, systemdUnit, windowsArg, windowsArgs, windowsTaskUser, windowsTaskXml, type ServiceCommand } from "./service.ts";
 
 const command: ServiceCommand = {
   node: "C:\\Program Files\\nodejs\\node.exe",
@@ -40,6 +40,24 @@ describe("windowsTaskXml", () => {
     expect(text).toContain("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>");
     expect(text).toContain("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>");
   });
+});
+
+describe("windowsTaskUser (h298)", () => {
+  /** This function reads each UserId of a task definition. */
+  const userIds = (text: string): string[] => [...text.matchAll(/<UserId>([^<]*)<\/UserId>/g)].map((match) => match[1] ?? "");
+
+  it("gives the domain and the name to each UserId of the task", () => {
+    const user = windowsTaskUser("CORP", "alice");
+    expect(user).toBe("CORP\\alice");
+    expect(userIds(windowsTaskXml(command, user))).toEqual(["CORP\\alice", "CORP\\alice"]);
+  });
+
+  it("gives the name only when no domain is set", () => {
+    expect(userIds(windowsTaskXml(command, windowsTaskUser(undefined, "alice")))).toEqual(["alice", "alice"]);
+    expect(windowsTaskUser("", "alice")).toBe("alice");
+  });
+
+  it("escapes a name for XML", () => expect(userIds(windowsTaskXml(command, windowsTaskUser("A&B", "c<d")))).toEqual(["A&amp;B\\c&lt;d", "A&amp;B\\c&lt;d"]));
 });
 
 describe("helperCommandLine", () => {

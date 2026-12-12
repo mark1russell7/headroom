@@ -20,7 +20,7 @@ import { headroomHome, logPath, readDiscovery, takePlannedStop, writePlannedStop
 import { stableCli } from "./deploy.ts";
 import type { DaemonStatus, StopAnswer } from "./procedures.ts";
 import type { IdleRestartState, PendingRestart } from "./restart.ts";
-import { SERVICE_NAME, windowsArg, type ServiceCommand } from "./service-definition.ts";
+import { SERVICE_NAME, windowsArg, windowsTaskUser, type ServiceCommand } from "./service-definition.ts";
 import { serviceManagerOf, type ExecResult, type ServiceHost, type ServiceManager } from "./service-manager.ts";
 
 /**
@@ -29,7 +29,7 @@ import { serviceManagerOf, type ExecResult, type ServiceHost, type ServiceManage
  */
 export const DAEMON_TITLE = "headroom-daemon";
 
-export { argsAfterCli, SERVICE_NAME, systemdArg, systemdArgs, systemdUnit, windowsArg, windowsArgs, windowsTaskXml, type ServiceCommand } from "./service-definition.ts";
+export { argsAfterCli, SERVICE_NAME, systemdArg, systemdArgs, systemdUnit, windowsArg, windowsArgs, windowsTaskUser, windowsTaskXml, type ServiceCommand } from "./service-definition.ts";
 
 /**
  * This function gives the command of the service: this Node and a CLI, with the arguments of `serve`. The default CLI
@@ -45,9 +45,7 @@ function unitPath(): string {
 }
 
 function windowsUser(): string {
-  const domain = process.env["USERDOMAIN"];
-  const name = userInfo().username;
-  return domain ? `${domain}\${name}` : name;
+  return windowsTaskUser(process.env["USERDOMAIN"], userInfo().username);
 }
 
 /** This function starts a program, prints what it writes, and gives its exit code. */
