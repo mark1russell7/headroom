@@ -39,7 +39,23 @@ export const RUN_OPTIONS = {
   starts: { type: "string" },
   // h305: the claim of the lease: the most memory of the job and its inner jobs at one time.
   claim: { type: "string" },
+  // h309: the kind of the job. The young holds of a kind come from the own peaks of its past runs.
+  kind: { type: "string" },
 } as const;
+
+/** The longest kind of `--kind` in characters (h309). The daemon refuses a longer kind. */
+export const KIND_OPTION_MAX = 500;
+
+/**
+ * This function reads `--kind name` (h309): a text of 1 to `KIND_OPTION_MAX` characters, with no space at its ends. It
+ * gives `null` without the option, and an error text for a wrong value.
+ */
+export function kindOption(value: string | undefined): string | null | { readonly error: string } {
+  if (value === undefined) return null;
+  const kind = value.trim();
+  if (kind.length === 0 || kind.length > KIND_OPTION_MAX) return { error: `--kind needs a name of 1 to ${KIND_OPTION_MAX} characters, for example --kind headless-worker.` };
+  return kind;
+}
 
 /**
  * This function reads `--claim 3g` (h305): a memory amount above 0, in MB. It gives `null` without the option, and an

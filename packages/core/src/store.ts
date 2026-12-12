@@ -23,6 +23,7 @@ import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.t
 import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "./reap.ts";
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
+import { KIND_PEAKS_KEPT, KIND_RUN_MIN_MS, runKind } from "./young-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
 import type { PoolLease, PoolMemorySample } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
@@ -31,7 +32,7 @@ import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, type SpawnClass } from ".
 import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
 import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource, type SizedPeak } from "./predict.ts";
-import type { Amounts, McpServerSpec, OwnerKind, OwnerUsage, PoolTag, SessionLoad, SystemMemory } from "./types.ts";
+import { MEMORY, type Amounts, type McpServerSpec, type OwnerKind, type OwnerUsage, type PoolTag, type SessionLoad, type SystemMemory } from "./types.ts";
 
 /** One stored memory sample. */
 export interface MemoryRow extends SystemMemory {
@@ -199,7 +200,66 @@ const MIGRATIONS: readonly Migration[] = [
     addMissingColumns(db, "lease_peaks", { growth: "REAL" });
     db.exec(HOLD_GROWTHS_SCHEMA);
   },
+  // h309: the kind of each lease, and the own peaks of the ended leases of each kind. The young holds of a kind come from them.
+  // The step fills them from the keyed leases of the file, so a kind does not wait for new runs.
+  (db) => {
+    addMissingColumns(db, "leases", { kind: "TEXT" });
+    db.exec(KIND_PEAKS_SCHEMA);
+    fillKinds(db);
+  },
 ];
+
+/**
+ * This function fills the kinds of a file of step 16 (h309).
+ *
+ * - Each keyed lease that waits or runs gets the kind of its key, so its end adds its own peak.
+ * - Each released keyed lease with a run of `KIND_RUN_MIN_MS` or more, a peak and no inner lease gives a row of `kind_peaks`.
+ *   Its peak is the peak of its job object. That peak is not below the own peak, so the hold of its kind is not too low.
+ * - A lease with an inner lease gives no row, because the peak of its job object has the use of its inner jobs.
+ * - Only the last `KIND_PEAKS_KEPT` rows of each kind go in.
+ */
+function fillKinds(db: DatabaseSync): void {
+  const rows = db
+    .prepare(
+      `SELECT l.id, l.state, l.peak_mb, l.granted_at, l.ended_at, k.* FROM leases l JOIN lease_keys k ON k.lease_id = l.id
+       WHERE l.state IN ('waiting', 'granted')
+          OR (l.state = 'released' AND l.peak_mb > 0 AND l.granted_at IS NOT NULL AND l.ended_at - l.granted_at >= ?
+              AND NOT EXISTS (SELECT 1 FROM leases i WHERE i.parent = l.id))
+       ORDER BY l.ended_at, l.id`,
+    )
+    .all(KIND_RUN_MIN_MS);
+  const ended = new Map<string, { readonly id: string; readonly peak: number; readonly runMs: number; readonly endedAt: number }[]>();
+  const named = db.prepare("UPDATE leases SET kind = ? WHERE id = ?");
+  for (const row of rows) {
+    const kind = runKind(toKeyRow(row)?.key);
+    if (kind === null) continue;
+    const id = String(row["id"]);
+    if (row["state"] !== "released") {
+      named.run(kind, id);
+      continue;
+    }
+    const endedAt = Number(row["ended_at"]);
+    const runs = ended.get(kind) ?? [];
+    runs.push({ id, peak: Number(row["peak_mb"]), runMs: endedAt - Number(row["granted_at"]), endedAt });
+    ended.set(kind, runs);
+  }
+  const kept = db.prepare("INSERT OR REPLACE INTO kind_peaks (lease_id, resource, kind, peak, run_ms, ended_at) VALUES (?, ?, ?, ?, ?, ?)");
+  for (const [kind, runs] of ended) {
+    for (const run of runs.slice(-KIND_PEAKS_KEPT)) kept.run(run.id, MEMORY, kind, run.peak, run.runMs, run.endedAt);
+  }
+}
+
+/**
+ * The table of the own peaks of the ended leases of each kind (h309). Each row is the peak of one id of one lease since
+ * its grant, with no inner lease. The store keeps the last `KIND_PEAKS_KEPT` rows of each kind and id.
+ */
+const KIND_PEAKS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS kind_peaks (
+  lease_id TEXT NOT NULL, resource TEXT NOT NULL, kind TEXT NOT NULL, peak REAL NOT NULL, run_ms INTEGER NOT NULL, ended_at INTEGER NOT NULL,
+  PRIMARY KEY (lease_id, resource)
+);
+CREATE INDEX IF NOT EXISTS kind_peaks_kind ON kind_peaks (kind, resource, ended_at);
+`;
 
 /** The table of the growths of the long leases at their ends (h308). Each row is the largest growth of one id of one lease. */
 const HOLD_GROWTHS_SCHEMA = `
@@ -786,8 +846,8 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent, claim)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim, kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
@@ -805,7 +865,7 @@ export class Store {
         lease.unmet === undefined ? null : JSON.stringify(lease.unmet), lease.cpuCap ?? null, lease.peakCores ?? null, lease.peakGpuMb ?? null,
         lease.cancelledBy ?? null, lease.folder ?? null,
         lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
-        lease.parent ?? null, lease.claim ?? null,
+        lease.parent ?? null, lease.claim ?? null, lease.kind ?? null,
       );
   }
 
@@ -815,7 +875,8 @@ export class Store {
    */
   saveLeasePeaks(changes: PeakChanges, now: number = Date.now()): void {
     const growths = changes.growths ?? [];
-    if (changes.saved.length === 0 && changes.dropped.length === 0 && growths.length === 0) return;
+    const kindPeaks = changes.kindPeaks ?? [];
+    if (changes.saved.length === 0 && changes.dropped.length === 0 && growths.length === 0 && kindPeaks.length === 0) return;
     transaction(this.#db, () => {
       const drop = this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id = ?");
       for (const id of changes.dropped) drop.run(id);
@@ -827,7 +888,27 @@ export class Store {
       // h308: the growth of each long lease at its end. The margin of the long holds reads the last of them.
       const grew = this.#db.prepare("INSERT OR REPLACE INTO hold_growths (lease_id, resource, growth, ended_at) VALUES (?, ?, ?, ?)");
       for (const growth of growths) grew.run(growth.leaseId, growth.id, growth.growth, now);
+      // h309: the own peak of each ended lease of a known kind. Only the last `KIND_PEAKS_KEPT` of each kind and id stay.
+      const kept = this.#db.prepare("INSERT OR REPLACE INTO kind_peaks (lease_id, resource, kind, peak, run_ms, ended_at) VALUES (?, ?, ?, ?, ?, ?)");
+      const prune = this.#db.prepare(
+        `DELETE FROM kind_peaks WHERE kind = ? AND resource = ? AND lease_id NOT IN
+           (SELECT lease_id FROM kind_peaks WHERE kind = ? AND resource = ? ORDER BY ended_at DESC, lease_id DESC LIMIT ?)`,
+      );
+      for (const peak of kindPeaks) kept.run(peak.leaseId, peak.id, peak.kind, peak.peak, Math.round(peak.runMs), now);
+      for (const kind of new Set(kindPeaks.map((peak) => JSON.stringify([peak.kind, peak.id])))) {
+        const [name, id] = JSON.parse(kind) as [string, string];
+        prune.run(name, id, name, id, KIND_PEAKS_KEPT);
+      }
     });
+  }
+
+  /** This function reads the own peaks of the ended leases of a kind for an id, the oldest first (h309). */
+  kindPeaks(kind: string, id: string, limit: number = KIND_PEAKS_KEPT): number[] {
+    return this.#db
+      .prepare("SELECT peak FROM kind_peaks WHERE kind = ? AND resource = ? ORDER BY ended_at DESC, lease_id DESC LIMIT ?")
+      .all(kind, id, limit)
+      .map((row) => Number(row["peak"]))
+      .reverse();
   }
 
   /** This function reads the growths of the long leases of an id at their ends, the newest first (h308). */
@@ -1746,6 +1827,7 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["loan"] === null || row["loan"] === undefined ? {} : { loan: JSON.parse(String(row["loan"])) as Loan }),
     ...(row["parent"] === null || row["parent"] === undefined ? {} : { parent: String(row["parent"]) }),
     ...(row["claim"] === null || row["claim"] === undefined ? {} : { claim: Number(row["claim"]) }),
+    ...(row["kind"] === null || row["kind"] === undefined ? {} : { kind: String(row["kind"]) }),
   };
 }
 

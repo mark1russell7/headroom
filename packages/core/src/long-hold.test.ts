@@ -118,7 +118,7 @@ describe("the hold of a long lease in the broker (h308)", () => {
     run(broker, clock, 2, 12_000);
     expect(broker.holdOf(lease.id, "memory")).toBe(453 + 200);
     expect(broker.free(cap(12_000))["memory"]).toBe(12_000 - 2048 - 200);
-    expect(broker.holds()).toEqual({ statedMb: 2400, heldMb: 453 + 200, lowered: 1, margin: LONG_HOLD_MARGIN });
+    expect(broker.holds()).toEqual({ statedMb: 2400, heldMb: 453 + 200, lowered: 1, young: 0, margin: LONG_HOLD_MARGIN });
     // With the default step, the peak times the margin is the most.
     const plain = brokerAt(clock, () => 453);
     const other = plain.request({ holder: "worker", job: "worker-22", amounts: { memory: 2400 }, pid: 6 });

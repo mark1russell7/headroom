@@ -4,8 +4,9 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, HEAD_WAIT_DEFAULT_MS, isActive, type Capacity, type Fits, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseRequest, type PoolView } from "./broker.ts";
+import { Broker, HEAD_WAIT_DEFAULT_MS, isActive, type Capacity, type Fits, type HoldView, type InnerWaits, type JobExit, type KindBreak, type Lease, type LeaseRequest, type PoolView } from "./broker.ts";
 import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
+import { kindPeak, runKind } from "./young-hold.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
 import { conditionWait, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
@@ -388,14 +389,16 @@ export interface ConfigChange {
 }
 
 /**
- * This function redacts a request (H186). The name of its job and the command of its key get a mark in place of each
- * secret. A request with no secret stays the same object.
+ * This function redacts a request (H186). The name of its job, the command of its key and its stated kind (h309) get a
+ * mark in place of each secret. A request with no secret stays the same object.
  */
 function redactRequest(request: LeaseRequest): LeaseRequest {
   const job = redactCommand(request.job);
   const key = request.key === undefined || request.key === null ? request.key : redactKey(request.key);
   const belowPeak = request.belowPeak === undefined ? undefined : redactCommand(request.belowPeak);
-  return job === request.job && key === request.key && belowPeak === request.belowPeak ? request : { ...request, job, key, belowPeak };
+  // h309: a stated kind is a text of the store too.
+  const kind = request.kind === undefined ? undefined : redactCommand(request.kind);
+  return job === request.job && key === request.key && belowPeak === request.belowPeak && kind === request.kind ? request : { ...request, job, key, belowPeak, kind };
 }
 
 /** This function gives the presence rules from the settings (H33). */
@@ -605,6 +608,10 @@ export class Engine {
   readonly #floors = new Map<string, number | null>();
   /** The margin of the long holds of the memory, from the growths of the past long leases (h308). */
   #holdMargin = LONG_HOLD_MARGIN;
+  /** The peak of the memory of each kind (h309), read from the store at its first use and again after a new own peak of the kind. */
+  readonly #kindPeaks = new Map<string, number | null>();
+  /** The listeners of the young leases with a use above the hold of their kind (h309). */
+  readonly #kindBreakListeners = new Set<(event: KindBreak) => void>();
   /** The start budget of each granted lease (H233), read from the store one time at its first use. */
   readonly #startBudgets = new Map<string, StartBudget>();
   readonly #now: () => number;
@@ -848,6 +855,8 @@ export class Engine {
       // h308: the hold of a long lease follows its measured use, with the margin from data and the floor of its command.
       holdMargin: (id) => (id === MEMORY ? this.#holdMargin : LONG_HOLD_MARGIN),
       floorOf: (lease) => this.#leaseFloor(lease.id),
+      // h309: a young lease of a known kind holds the peak of its kind times the margin.
+      kindPeakOf: (lease, id) => (id === MEMORY && lease.kind !== undefined ? this.#kindPeakOf(lease.kind) : null),
       // The admit part of the kind of each id tells the part of a granted lease that its job uses.
       used: (lease, id) => {
         const readings = this.#readings;
@@ -1182,7 +1191,10 @@ export class Engine {
     const decision = decideFloor(request.amounts["memory"], key === null ? null : this.floorOf(key), request.belowPeak);
     if (decision.kind === "refuse") throw new PeakFloorError(decision.statedMb, decision.floor);
     this.#readPresence(this.#clock());
-    const lease = this.#broker.request(request, this.spawnClass(request.job, request.holder, request.spawnHeavy));
+    // h309: the stated kind, or the kind from the key. A lease with no key and no stated kind has none.
+    const { kind: stated, ...rest } = request;
+    const kind = runKind(key, stated);
+    const lease = this.#broker.request(kind === null ? rest : { ...rest, kind }, this.spawnClass(request.job, request.holder, request.spawnHeavy));
     this.#persist([lease]);
     // H78: the key and the predictions of the lease come before the first tick, so its expected run time uses the key.
     if (key !== null) this.#saveKey(lease, key, { floorMb: decision.floor?.floorMb ?? null, belowPeak: decision.kind === "below" ? decision.reason : null });
@@ -2016,6 +2028,28 @@ export class Engine {
   onChange(listener: (changed: readonly Lease[]) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  /**
+   * This function calls the listener when a young lease uses more than the hold of its kind (h309). From that measure, the
+   * lease holds its stated amount. It gives a function that removes the listener.
+   */
+  onKindBreak(listener: (event: KindBreak) => void): () => void {
+    this.#kindBreakListeners.add(listener);
+    return () => this.#kindBreakListeners.delete(listener);
+  }
+
+  /**
+   * This function gives the peak of the memory of a kind (h309): the 95th percentile of the own peaks of its last ended
+   * leases, or `null` with too few runs. The engine reads the store one time for each kind, and again after a new peak.
+   */
+  #kindPeakOf(kind: string): number | null {
+    const kept = this.#kindPeaks.get(kind);
+    if (kept !== undefined) return kept;
+    const peak = kindPeak(this.#store.kindPeaks(kind, MEMORY));
+    if (this.#kindPeaks.size >= KEYS_KEPT) this.#kindPeaks.clear();
+    this.#kindPeaks.set(kind, peak);
+    return peak;
   }
 
   /** This function calls the listener at the end of each hold of the start cap (H294). It gives a function that removes the listener. */
@@ -3202,6 +3236,9 @@ export class Engine {
     this.#store.saveLeasePeaks(peaks, this.#now());
     // h308: a new growth of a long lease at its end changes the margin of the long holds.
     if ((peaks.growths?.length ?? 0) > 0) this.#holdMargin = holdMargin(this.#store.holdGrowths(MEMORY));
+    // h309: a new own peak of a kind changes the hold of its young leases at the next read.
+    for (const peak of peaks.kindPeaks ?? []) this.#kindPeaks.delete(peak.kind);
+    for (const event of peaks.kindBreaks ?? []) for (const listener of this.#kindBreakListeners) listener(event);
     if (changed.length === 0) return;
     for (const lease of changed) this.#store.saveLease(lease);
     this.#trackCapHolds(changed);

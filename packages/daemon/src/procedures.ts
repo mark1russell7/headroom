@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, KIND_MAX_LENGTH, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
@@ -103,6 +103,15 @@ const LeaseInput = z.object({
     .optional()
     .describe(
       "The claim of the lease in MB of memory, with --claim (h305): the most memory that the job and its inner jobs use at one time. The lease starts when the claim fits and holds it. An inner job in the claim never waits for memory.",
+    ),
+  kind: z
+    .string()
+    .trim()
+    .min(1)
+    .max(KIND_MAX_LENGTH)
+    .optional()
+    .describe(
+      "The kind of the job, with --kind (h309). Without it, the command of the key with no variable arguments gives the kind. A young lease of a kind with 5 or more past runs holds the 95th percentile of the own peaks of the kind times the margin, not its stated memory.",
     ),
 });
 type LeaseInput = z.infer<typeof LeaseInput>;
@@ -511,6 +520,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           startBudget: input.startBudget,
           parent: input.parent,
           claim: input.claim,
+          kind: input.kind,
         });
         span?.setAttributes(leaseAttributes(decided));
         // The job start is a child of the decision, because the decision admitted the job.

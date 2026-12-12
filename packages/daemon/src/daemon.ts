@@ -25,7 +25,7 @@ import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDi
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
-import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
+import { grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics } from "./grant-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
@@ -311,6 +311,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const poolMetrics = grantMetrics(() => engine.grantPool());
   // h308: the stated memory and the holds of the granted leases, beside the metrics of the grant policy.
   const longHoldMetrics = holdMetrics(() => engine.holdView());
+  // h309: each young lease with a use above the hold of its kind is a count and a line of the log.
+  const breakMetrics = kindBreakMetrics();
+  const offKindBreak = engine.onKindBreak((event) => {
+    breakMetrics.broke(event);
+    log(kindBreakLine(event));
+  });
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   const leaseInnerMetrics = innerMetrics(() => engine.innerWaits());
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
@@ -404,6 +410,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     if (stopped) return;
     stopped = true;
     offCapHold();
+    offKindBreak();
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();

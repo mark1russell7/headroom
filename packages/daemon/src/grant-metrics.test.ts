@@ -7,13 +7,17 @@ import {
   GRANT_HELD_METRIC,
   GRANT_HOLD_MARGIN_METRIC,
   GRANT_HOLDS_METRIC,
+  GRANT_KIND_BREAKS_METRIC,
   GRANT_LOWERED_METRIC,
   GRANT_MARGIN_METRIC,
   GRANT_MEMBERS_METRIC,
   GRANT_POLICY_ATTRIBUTE,
   GRANT_STATED_METRIC,
+  GRANT_YOUNG_METRIC,
   grantMetrics,
   holdMetrics,
+  kindBreakLine,
+  kindBreakMetrics,
 } from "./grant-metrics.ts";
 
 /** A reader that collects when the test asks. */
@@ -72,13 +76,15 @@ describe("the metrics of the long holds (h308)", () => {
     const reader = new TestReader();
     const provider = new MeterProvider({ readers: [reader] });
     // 2026-12-12 08:30Z: four leases stated 4374 MB. A server and a worker held less after 30 minutes of measures.
-    let view: HoldView = { statedMb: 4374, heldMb: 2883, lowered: 2, margin: 1.25 };
+    // h309: one of the two is a young worker on the hold of its kind.
+    let view: HoldView = { statedMb: 4374, heldMb: 2883, lowered: 2, young: 1, margin: 1.25 };
     const metrics = holdMetrics(() => view, provider.getMeter("test"));
     expect(Object.fromEntries(await collect(reader))).toEqual({
       [GRANT_STATED_METRIC]: { value: 4374, attributes: {} },
       [GRANT_HELD_METRIC]: { value: 2883, attributes: {} },
       [GRANT_LOWERED_METRIC]: { value: 2, attributes: {} },
       [GRANT_HOLD_MARGIN_METRIC]: { value: 1.25, attributes: {} },
+      [GRANT_YOUNG_METRIC]: { value: 1, attributes: {} },
     });
     view = { ...view, heldMb: 4374, lowered: 0 };
     expect((await collect(reader)).get(GRANT_LOWERED_METRIC)?.value).toBe(0);
@@ -94,5 +100,32 @@ describe("the metrics of the long holds (h308)", () => {
     expect(await capture.metricPoints()).toEqual([]);
     metrics.stop();
     await capture.shutdown();
+  });
+});
+
+describe("the breaks of the young holds of a kind (h309)", () => {
+  const event = { leaseId: "l1", id: "memory", kind: '["other","fleet",".",true,"claude -p --name worker-<n>"]', used: 1240.4, held: 1001.7, amount: 2400 };
+
+  it("counts each break", async () => {
+    // The capture of the SDK gives the name and the attributes of each point. The reader gives the value of the counter.
+    const capture = captureTelemetry();
+    const captured = kindBreakMetrics(capture.meterProvider.getMeter("test"));
+    captured.broke(event);
+    expect(await capture.metricPoints()).toEqual([{ name: GRANT_KIND_BREAKS_METRIC, attributes: {} }]);
+    await capture.shutdown();
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    const breaks = kindBreakMetrics(provider.getMeter("test"));
+    breaks.broke(event);
+    breaks.broke({ ...event, leaseId: "l2" });
+    expect((await collect(reader)).get(GRANT_KIND_BREAKS_METRIC)?.value).toBe(2);
+    await provider.shutdown();
+  });
+
+  it("gives a line of the log with the use, the hold of the kind and the stated memory", () => {
+    expect(kindBreakLine(event)).toBe(
+      'The young lease l1 used 1240 MB, above the hold of its kind (1002 MB). It holds its stated 2400 MB again (h309). Kind: ["other","fleet",".",true,"claude -p --name worker-<n>"]',
+    );
+    expect(kindBreakLine({ ...event, kind: "k".repeat(300) }).endsWith(`Kind: ${"k".repeat(120)}`)).toBe(true);
   });
 });
