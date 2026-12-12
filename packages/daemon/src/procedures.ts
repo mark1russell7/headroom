@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
@@ -306,6 +306,13 @@ const ConfigSetInput = z.object({
     .optional()
     .describe(
       "The cap on the process starts of the computer at the grant of a lease (H197): steps by the time since the boot, the first at afterMs 0, for example [{\"afterMs\":0,\"perMinute\":1822},{\"afterMs\":3600000,\"perMinute\":3500}]. [] turns the cap off. null gives the default.",
+    ),
+  grantPolicy: z
+    .union([z.object({ mode: z.literal("holds") }).strict(), z.object({ mode: z.literal("pooled"), level: z.number().gt(0.5).lt(1) }).strict()])
+    .nullable()
+    .optional()
+    .describe(
+      "The grant policy of the memory (h296): {\"mode\":\"holds\"} counts the unused part of the hold of each lease, {\"mode\":\"pooled\",\"level\":0.99} counts the use of each lease and one pooled margin at the level. null gives the default: holds.",
     ),
   alerts: AlertsChangeInput.nullable()
     .optional()
@@ -693,6 +700,20 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     })
     .build() as AnyProcedure;
 
+  const grant = createProcedure()
+    .path(["resources", "grant"])
+    .input(zodAdapter<Empty>(Empty))
+    .output(anything<PoolView>())
+    .meta({
+      description:
+        "Give the grant policy of the memory and the pooled margin of the granted leases (h296), beside the room that the rule of the holds keeps for them. Under the holds, the margin is a shadow at p99.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false, idempotent: true },
+    })
+    .handler(async (): Promise<PoolView> => engine.grantPool())
+    .build() as AnyProcedure;
+
   const alerts = createProcedure()
     .path(["resources", "alerts"])
     .input(zodAdapter<Empty>(Empty))
@@ -793,7 +814,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Config>())
     .meta({
       description:
-        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops no process in this version (H183). startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). alerts: the alert limits that differ from the defaults (H179).",
+        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops no process in this version (H183). startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
@@ -820,6 +841,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           startTrace: input.startTrace,
           startTraceHold: input.startTraceHold,
           startCap: input.startCap,
+          grantPolicy: input.grantPolicy,
           alerts: input.alerts,
         };
         return engine.setConfig(change);
@@ -903,7 +925,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<ReapEntry[]> => engine.reapLog())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog];
+  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, grant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog];
 }
 
 const RestartWhenIdleInput = z.object({

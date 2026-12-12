@@ -151,7 +151,11 @@ export {
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
 export { Broker, DRY_TICK_ID, FITS_DEFAULT, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
-export type { BrokerOptions, Capacity, Fits, JobExit, Lease, LeaseMeasures, LeaseRequest, LeaseState, Loan } from "./broker.ts";
+export type { BrokerOptions, Capacity, Fits, JobExit, Lease, LeaseMeasures, LeaseRequest, LeaseState, Loan, PoolView } from "./broker.ts";
+export { addGrowth, EMPTY_POOL, grantPolicyOf, growthOf, HOLDS_POLICY, isGrantPolicy, parseGrantPolicy, POOL_MIN_RUNS, poolMargin, POOLED_LEVEL, POOLED_POLICY, policyText, ratioTable } from "./pool.ts";
+export type { GrantPolicy, Growth, HoldsPolicy, PooledPolicy, PoolSums, RatioTable } from "./pool.ts";
+export { poolGate, poolReplay, poolRunMeasures, poolTables, REPLAY_DRAIN_MS, REPLAY_TICK_MS, RISK_MARGIN, tableOf, useAt } from "./pool-replay.ts";
+export type { PoolGate, PoolGateOptions, PoolLease, PoolMemorySample, PoolReplayOptions, PoolReplayRun, PoolRunMeasures, PoolTables, PoolTablesOptions, ReplayMinute, ReplayWait } from "./pool-replay.ts";
 export {
   averageRate,
   BROWSER_SLOT,
@@ -280,8 +284,8 @@ export {
   RUNGS,
 } from "./predict.ts";
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
-export { keyedLeases, NO_FLOOR, readResourceSamples } from "./store.ts";
-export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow } from "./store.ts";
+export { keyedLeases, NO_FLOOR, poolHistory, poolLeases, readResourceSamples } from "./store.ts";
+export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
 export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";

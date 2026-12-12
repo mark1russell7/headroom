@@ -1043,6 +1043,20 @@ headroom: lease 4f7c2a9e for pnpm install, granted on a loan of 400 MB, which en
 headroom: the loan ended at its time limit, and the job does not fit in the free memory with no loan (H219). The client stops the job (exit 75).
 ```
 
+### The grant policy of the memory (h296)
+
+The broker keeps room for the growth of each granted lease. The default rule is the rule of the holds: it keeps the unused part of the hold of each lease. On 2026-12-12, the holds were 1.91 times the peaks of the jobs, and each hold had its own margin, so the margins added.
+
+The pooled policy counts each granted lease at its measured use and its peak so far. It keeps one margin for the growth of all the leases. The growth of a lease comes from the peak ratios of the earlier runs of its kind (peak over amount, the leases of the last 7 days). The margin is the sum of the mean growths plus a t quantile times the square root of the sum of their variances. It is not more than the room that the holds keep for the same leases. Thus in each state, the pooled policy grants each lease that the holds grant. A lease over its amount counts at its real use.
+
+- `headroom config grant-policy` shows the policy and the pooled margin of the granted leases. Under the holds, the margin is a shadow at p99 beside the room of the holds.
+- `headroom config grant-policy pooled:0.99` sets the pooled policy at a level. `holds` and `--clear` set the default again.
+- The procedure `resources.grant` gives the same view. The gauges `headroom.grant.pooled_margin`, `headroom.grant.holds`, `headroom.grant.dips` and `headroom.grant.members` give it to the telemetry, with the policy as an attribute.
+
+`headroom report pool [--days 7] [--level 0.99] [--json]` is the gate. It opens the store read-only and replays the leases of each day on the real broker, under the holds and under the pooled policy. Each day learns its tables only from the leases that ended before it.
+
+The store keeps the peak of each lease, not its use at each minute. Thus the replay has two models of the use: the peak from the grant (ramp 0), and a straight line to the peak at the end (ramp 1). The gate passes when the p90 of the waits goes down and the risk does not go up beyond its noise floor. The risk is the share of the minutes with a use above the memory less the reserve. The floor is the noise of an A/A run (the holds again, on a second grid of ticks), and at least 0.1 points. The flip replays the pooled policy with each peak ratio at half its value. The risk goes up, so the gate fails.
+
 ### A deploy beside the release that runs (H234)
 
 Before H234, a deploy was `git pull`, then `pnpm install`, then a restart, all in the checkout that the CLI and the daemon run from. On 2026-11-15 and on 2026-11-28, the pull brought the import of a new package. Each `headroom` command failed until the install ended.
