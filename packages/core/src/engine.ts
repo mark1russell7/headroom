@@ -4,7 +4,7 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, isActive, type Capacity, type Fits, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseRequest, type PoolView } from "./broker.ts";
+import { Broker, isActive, type Capacity, type Fits, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
 import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
@@ -1378,6 +1378,16 @@ export class Engine {
   /** This function gives the inner leases that wait at this time, and the longest wait of one of them (h305). */
   innerWaits(): InnerWaits {
     return this.#broker.innerWaits();
+  }
+
+  /** This function gives the parts of the grant of an inner lease: from its chain, from the free room, and lent (h243). */
+  drawOf(leaseId: string): LeaseDraw | null {
+    return this.#broker.drawOf(leaseId);
+  }
+
+  /** This function gives the room that the lease trees lend at this time (h243). It also gives the counts of the lends and of the cancels. */
+  leaseTree(): LeaseTreeView {
+    return this.#broker.leaseTree();
   }
 
   /** This function gives the key of a lease (H78), from the request or from the store after a restart. A lease of an older client has none. */

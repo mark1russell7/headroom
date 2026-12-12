@@ -15,6 +15,7 @@ import type { SpawnClass } from "./spawn.ts";
 import type { JobKey } from "./predict.ts";
 import { addGrowth, EMPTY_POOL, growthOf, HOLDS_POLICY, POOLED_LEVEL, poolMargin, type GrantPolicy, type Growth, type PoolSums, type RatioTable } from "./pool.ts";
 import { growthRatio, HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, type LongHoldRule } from "./long-hold.ts";
+import { deadlockStep, drawnOf, drawOf as treeDraw, heldNodes, unusedOf, type Draw, type DrawSource, type TreeFacts, type Waiter, type WaitNode } from "./lease-tree.ts";
 import { MEMORY, type Amounts } from "./types.ts";
 
 /** The state of a lease. Only `waiting` and `granted` are active. */
@@ -143,6 +144,40 @@ export const HEAD_WAIT_DEFAULT_MS = 60_000;
  * jobs, its first 6 pushes waited up to 6 minutes, not 2.
  */
 export const HEAD_WAIT_UNKNOWN_RUN_MS = 600_000;
+
+/**
+ * The default grace time of a cycle of waits (h243). An inner lease that no end of a lease can fit is stuck. After this
+ * time of a stuck lease, the broker cancels the youngest stuck inner lease. Thus no tree of jobs waits for ever.
+ */
+export const DEADLOCK_GRACE_DEFAULT_MS = 600_000;
+
+/** The start of the reason of an inner lease that the broker cancelled to end a cycle of waits (h243). */
+export const DEADLOCK_REASON_START = "cancelled to end a cycle of waits";
+
+/** The reason of an inner lease that the broker cancelled to end a cycle of waits (h243). */
+export const DEADLOCK_REASON: string = `${DEADLOCK_REASON_START} (h243): the outer jobs wait for their inner jobs, and no end of a lease can give the room. Give the outer job a claim for its inner jobs (headroom run --claim).`;
+
+/** The parts of the grant of an inner lease (h243), in MB of memory. */
+export interface LeaseDraw {
+  /** The part from the unused holds of its chain of outer leases. */
+  readonly chainMb: number;
+  /** The part from the free room. */
+  readonly freeMb: number;
+  /** The part that other lease trees lent from the idle holds of their waiting outer jobs. */
+  readonly lentMb: number;
+}
+
+/** The counts of the lease trees at one time (h243). The metrics of the daemon read them. */
+export interface LeaseTreeView {
+  /** The memory that the granted inner leases borrowed from the idle holds of other trees, in MB. */
+  readonly lentMb: number;
+  /** The grants with a lent part, since the start of the broker. */
+  readonly lends: number;
+  /** The inner leases that the broker cancelled to end a cycle of waits, since the start of the broker. */
+  readonly deadlocks: number;
+  /** The inner leases that no end of a lease can fit at the last tick. */
+  readonly stuck: number;
+}
 
 /** A lease and its history. */
 export interface Lease {
@@ -362,6 +397,11 @@ export interface BrokerOptions {
    * A lease with no table keeps the rule of the holds, also under the pooled policy. The default gives `null`.
    */
   readonly ratios?: ((lease: Lease) => RatioTable | null) | undefined;
+  /**
+   * The grace time of a cycle of waits of the inner leases (h243). After it, the broker cancels the youngest stuck inner
+   * lease. The default is 10 minutes (`DEADLOCK_GRACE_DEFAULT_MS`).
+   */
+  readonly deadlockMs?: number | undefined;
 }
 
 /** The pooled count of the memory at one time (h296). The metrics and the procedure `resources.grant` read it. */
@@ -598,6 +638,23 @@ export class Broker {
   #headHeld: string | null = null;
   /** The later leases that started before a first request that kept its place (h316). */
   #backfills = 0;
+  /** The grace time of a cycle of waits (h243). */
+  readonly #deadlockMs: number;
+  /** The granted leases by the id of their outer lease (h243), or `null` after a change of a lease. */
+  #childIndex: Map<string, Lease[]> | null = null;
+  /**
+   * The room that each granted inner lease borrowed from the idle hold of each lender (h243). The keys are the borrower,
+   * then the lender, then the id. The part counts in the hold of the borrower, not in the unused hold of the lender.
+   */
+  readonly #borrowed = new Map<string, Map<string, Record<ResourceId, number>>>();
+  /** The parts of the grant of each inner lease (h243), for the spans of the daemon. */
+  readonly #draws = new Map<string, LeaseDraw>();
+  /** The time since when each stuck inner lease is stuck (h243). */
+  #stuckSince = new Map<string, number>();
+  /** The counts of the lease trees (h243). */
+  #lends = 0;
+  #deadlocks = 0;
+  #stuck = 0;
 
   constructor(options: BrokerOptions = {}) {
     this.#options = options;
@@ -628,6 +685,7 @@ export class Broker {
     this.#loanMaxMs = options.loanMaxMs ?? LOAN_MAX_DEFAULT_MS;
     this.#grant = options.grant ?? HOLDS_POLICY;
     this.#ratios = options.ratios ?? (() => null);
+    this.#deadlockMs = options.deadlockMs ?? DEADLOCK_GRACE_DEFAULT_MS;
   }
 
   /** This function gives the head wait in force, the first request that keeps its place, and the backfill starts (h316). */
@@ -660,6 +718,7 @@ export class Broker {
       if (lease.state === "waiting") this.#rejoin.add(lease.id);
       this.#leases.set(lease.id, { ...lease, heartbeatAt: Math.max(lease.heartbeatAt, now) });
     }
+    this.#childIndex = null;
   }
 
   /**
@@ -733,8 +792,7 @@ export class Broker {
       ...(request.parent !== undefined && this.#leases.has(request.parent) ? { parent: request.parent } : {}),
       ...(request.claim === undefined ? {} : { claim: request.claim }),
     };
-    this.#leases.set(lease.id, lease);
-    return lease;
+    return this.#set(lease);
   }
 
   /**
@@ -749,6 +807,8 @@ export class Broker {
     for (const id of this.#held) copy.#held.add(id);
     for (const id of this.#rejoin) copy.#rejoin.add(id);
     for (const [id, peaks] of this.#peaks) copy.#peaks.set(id, new Map(peaks));
+    // h243: the borrowed parts. The stuck times stay out of the copy, so a dry tick cancels no lease.
+    for (const [borrower, lenders] of this.#borrowed) copy.#borrowed.set(borrower, new Map([...lenders].map(([lender, amounts]) => [lender, { ...amounts }])));
     copy.request(request, spawn);
     copy.tick(capacity);
     const lease = copy.#leases.get(DRY_TICK_ID);
@@ -854,8 +914,14 @@ export class Broker {
   /** This function removes the ended leases that ended before a time. The store keeps their history. */
   forget(endedBefore: number): void {
     for (const [id, lease] of this.#leases) {
-      if (!isActive(lease) && (lease.endedAt ?? 0) < endedBefore) this.#leases.delete(id);
+      if (!isActive(lease) && (lease.endedAt ?? 0) < endedBefore) {
+        this.#leases.delete(id);
+        this.#draws.delete(id);
+        this.#borrowed.delete(id);
+        this.#stuckSince.delete(id);
+      }
     }
+    this.#childIndex = null;
   }
 
   /**
@@ -881,6 +947,24 @@ export class Broker {
       oldestMs = Math.max(oldestMs ?? 0, now - lease.requestedAt);
     }
     return { waiting, oldestMs };
+  }
+
+  /**
+   * This function gives the parts of the grant of an inner lease in MB of memory (h243). The parts come from its chain of
+   * outer leases, from the free room and from other trees. A lease that got no grant inside a tree gives `null`.
+   */
+  drawOf(leaseId: string): LeaseDraw | null {
+    return this.#draws.get(leaseId) ?? null;
+  }
+
+  /** This function gives the counts of the lease trees (h243): the lent memory, the lends, the ended cycles of waits and the stuck leases. */
+  leaseTree(): LeaseTreeView {
+    let lentMb = 0;
+    for (const [borrower, lenders] of this.#borrowed) {
+      if (this.#leases.get(borrower)?.state !== "granted") continue;
+      for (const amounts of lenders.values()) lentMb += amounts[MEMORY] ?? 0;
+    }
+    return { lentMb, lends: this.#lends, deadlocks: this.#deadlocks, stuck: this.#stuck };
   }
 
   /**
@@ -951,19 +1035,65 @@ export class Broker {
     // h296: a lease in the pool counts at its peak so far. The measured free room has its use, so it holds only the dip below its peak.
     const member = this.#pools(id, room) ? this.#memberOf(lease, now) : null;
     if (member !== null) return member.heldMb;
-    const held = room.mode === "measured" ? this.#holdOf(lease, id, now) - (this.#used(lease, id) ?? 0) : amount;
-    // h290: the granted leases of the inner jobs took their room from this hold first.
-    return Math.max(0, held - this.#drawnOf(lease, id));
+    // h290, h243: the granted inner leases took the room of their subtrees from this hold first. The borrowers of other
+    // trees took a part of it too. A counted id has no use.
+    return unusedOf(lease.id, this.#facts(id, room, now));
   }
 
   /**
-   * This function gives the sum of the amounts of an id of the granted leases whose outer lease is this lease (h290). An
-   * inner lease with a claim takes its claim (h305).
+   * This function gives the part of the hold of an id of a granted lease that its inner leases and its borrowers took
+   * (h290, h243). An inner lease takes the room of its subtree. That room is the larger of two values: its hold (its
+   * claim, h305), and its use plus the rooms of its own inner leases.
    */
-  #drawnOf(lease: Lease, id: ResourceId): number {
-    let drawn = 0;
-    for (const each of this.#leases.values()) if (each.state === "granted" && each.parent === lease.id) drawn += heldAmounts(each)[id] ?? 0;
-    return drawn;
+  #drawnOf(lease: Lease, id: ResourceId, room: Room, now: number): number {
+    return drawnOf(lease.id, this.#facts(id, room, now));
+  }
+
+  /** This function gives the granted leases by the id of their outer lease (h243). A change of a lease clears it. */
+  #children(): Map<string, Lease[]> {
+    if (this.#childIndex !== null) return this.#childIndex;
+    const index = new Map<string, Lease[]>();
+    for (const lease of this.#leases.values()) {
+      if (lease.state !== "granted" || lease.parent === undefined) continue;
+      const list = index.get(lease.parent) ?? [];
+      list.push(lease);
+      index.set(lease.parent, list);
+    }
+    this.#childIndex = index;
+    return index;
+  }
+
+  /**
+   * This function gives the facts of the lease trees for an id (h243). The hold of a measured id is the hold of the
+   * grant check (h308). Its use is the measured use of the own job of the lease. A counted id holds its amount and
+   * has no use. A lease with no amount of the id holds 0.
+   */
+  #facts(id: ResourceId, room: Room, now: number): TreeFacts {
+    const children = this.#children();
+    const measured = room.mode === "measured";
+    return {
+      children: (leaseId) => (children.get(leaseId) ?? []).map((each) => each.id),
+      hold: (leaseId) => {
+        const lease = this.#leases.get(leaseId);
+        if (lease === undefined || heldAmounts(lease)[id] === undefined) return 0;
+        return measured ? this.#holdOf(lease, id, now) : (heldAmounts(lease)[id] ?? 0);
+      },
+      used: (leaseId) => {
+        const lease = this.#leases.get(leaseId);
+        return measured && lease !== undefined ? (this.#used(lease, id) ?? 0) : 0;
+      },
+      lent: (leaseId) => this.#lentOf(leaseId, id),
+    };
+  }
+
+  /** This function gives the part of an id that the granted inner leases of other trees borrowed from a lease (h243). */
+  #lentOf(lenderId: string, id: ResourceId): number {
+    let lent = 0;
+    for (const [borrower, lenders] of this.#borrowed) {
+      const part = lenders.get(lenderId)?.[id];
+      if (part !== undefined && this.#leases.get(borrower)?.state === "granted") lent += part;
+    }
+    return lent;
   }
 
   /**
@@ -984,30 +1114,36 @@ export class Broker {
   }
 
   /**
-   * This function gives the unused hold of the granted parent of a waiting lease (h290), for each id of the lease. A lease
-   * with no granted parent gets no part.
+   * This function gives the draw of each id of a waiting inner lease (h290, h305, h243). The room has three parts:
+   * the unused hold of its outer leases, the free room above 0 and the idle holds of other trees. The part of
+   * the chain adds no new promise, because the outer leases can grow to their holds anyway. Thus a free room below 0 does
+   * not cancel the hold of the chain.
+   *
+   * A lender is a granted lease outside the chain with a waiting inner lease: its job waits, so its unused hold is idle.
+   * Only a measured id lends, because a slot is a lock. A lease with a claim lends no memory (h305), and the pool holds no
+   * unused room of its members (h296).
    */
-  #parentPart(lease: Lease, parent: Lease | undefined, capacity: Capacity, now: number): Record<string, number> {
-    const part: Record<string, number> = {};
-    if (parent === undefined) return part;
-    for (const id of Object.keys(heldAmounts(lease))) {
-      const each = this.#room(id, capacity);
-      // h296: a parent in the pool holds no unused room. The inner lease adds its own growth to the pool.
-      if (this.#pools(id, each) && this.#memberOf(parent, now) !== null) continue;
-      part[id] = this.#heldOf(parent, id, each, now);
+  #drawsOf(lease: Lease, needs: Amounts, ancestors: readonly Lease[], free: Record<string, number>, capacity: Capacity, now: number, lend = true): Record<ResourceId, Draw> {
+    const draws: Record<ResourceId, Draw> = {};
+    const chainIds = new Set([lease.id, ...ancestors.map((each) => each.id)]);
+    const waitingParents = new Set<string>();
+    for (const each of this.#leases.values()) if (each.state === "waiting" && each.parent !== undefined) waitingParents.add(each.parent);
+    for (const [id, need] of Object.entries(needs)) {
+      const room = this.#room(id, capacity);
+      const pooled = this.#pools(id, room);
+      // h296: an outer lease in the pool holds no unused room. The inner lease adds its own growth to the pool.
+      const chain: DrawSource[] = ancestors.filter((each) => !(pooled && this.#memberOf(each, now) !== null)).map((each) => ({ id: each.id, unused: this.#heldOf(each, id, room, now) }));
+      const lenders: DrawSource[] = [];
+      if (lend && room.mode === "measured" && !pooled) {
+        for (const each of this.#leases.values()) {
+          if (each.state !== "granted" || chainIds.has(each.id) || !waitingParents.has(each.id)) continue;
+          if (heldAmounts(each)[id] === undefined || (id === MEMORY && each.claim !== undefined)) continue;
+          lenders.push({ id: each.id, unused: this.#heldOf(each, id, room, now) });
+        }
+      }
+      draws[id] = treeDraw(need, chain, free[id] ?? 0, lenders);
     }
-    return part;
-  }
-
-  /**
-   * This function gives the room of a waiting lease (h290, h305). The room is the unused hold of its granted parent, plus
-   * the free room above 0. The part of the parent adds no new promise, because the parent can grow to its
-   * hold anyway. Thus a free room below 0 does not cancel the hold of the parent. A lease with no part gets the free room.
-   */
-  #roomOf(free: Record<string, number>, part: Record<string, number>): Record<string, number> {
-    const room = { ...free };
-    for (const [id, value] of Object.entries(part)) room[id] = value + Math.max(0, free[id] ?? 0);
-    return room;
+    return draws;
   }
 
   /**
@@ -1027,7 +1163,7 @@ export class Broker {
         if (id === MEMORY && lease.claim !== undefined) continue;
         const used = this.#used(lease, id);
         if (used === null) continue;
-        lendable[id] = (lendable[id] ?? 0) + Math.max(0, this.#holdOf(lease, id, now) - used - this.#drawnOf(lease, id));
+        lendable[id] = (lendable[id] ?? 0) + Math.max(0, this.#holdOf(lease, id, now) - used - this.#drawnOf(lease, id, room, now));
       }
     }
     return lendable;
@@ -1123,9 +1259,13 @@ export class Broker {
       changed.push(this.#set({ ...lease, state: "expired", endedAt: now, reason }));
     }
 
+    // h243: the inner leases go first. Each outer job waits for its inner job, so the room of an inner lease ends a wait of
+    // two jobs or more. Then the order of the priority, then the order of the requests.
     const waiting = [...this.#leases.values()]
       .filter((lease) => lease.state === "waiting")
-      .sort((a, b) => this.#rank(b, now) - this.#rank(a, now) || a.requestedAt - b.requestedAt);
+      .map((lease) => ({ lease, inner: this.#ancestors(lease).length > 0 ? 1 : 0 }))
+      .sort((a, b) => b.inner - a.inner || this.#rank(b.lease, now) - this.#rank(a.lease, now) || a.lease.requestedAt - b.lease.requestedAt)
+      .map((each) => each.lease);
     this.#measure(capacity, now);
     const free = this.#free(capacity, waiting.flatMap((lease) => Object.keys(lease.amounts)), now);
     // h296: the pool of the granted leases, as the free room counts it. Each grant of this tick adds its growth to the pool.
@@ -1140,13 +1280,19 @@ export class Broker {
     let place = 0;
     // H178: the reservation of the first request after its long wait. A later request goes first only when it cannot delay it.
     let hold: Hold | null = null;
+    // h243: the free room that the waiting inner leases keep from the leases with no parent. The keeper is the first inner lease that keeps a part.
+    const kept: Record<string, number> = {};
+    let keeper: Lease | null = null;
+    // h243: the inner leases that wait for room at the end of the loop, for the check of a cycle of waits.
+    const innerShort: Array<{ lease: Lease; needs: Amounts }> = [];
     for (const waitingLease of waiting) {
       let lease = waitingLease;
       const never = this.#neverFits(lease, capacity);
       if (never) {
         this.#held.delete(lease.id);
         changed.push(this.#set({ ...lease, state: "cancelled", endedAt: now, reason: never }));
-        place += 1;
+        // h243: an inner lease has no place in the queue.
+        if (this.#ancestors(lease).length === 0) place += 1;
         continue;
       }
       // h291: a lease from the store gets no grant before its client calls. A grant with no client holds room that no job uses.
@@ -1163,32 +1309,54 @@ export class Broker {
       }
       // The conditions held after a wait for them: the lease keeps the time for the timeline of the dashboard.
       if (this.#held.delete(lease.id)) lease = this.#set({ ...lease, conditionsMetAt: now });
-      const index = place;
-      place += 1;
       // h290: the job of a lease inside a granted lease keeps its outer job running. The outer job waits for it, so no rule
       // of the queue makes it wait: not the hold of the first request, not a lease that waits before it, not a conflict with
-      // an outer lease. It waits only for room, and it takes the unused room of its parent first.
+      // an outer lease. It waits only for room, and it takes the unused room of its chain of outer leases first (h243).
       const ancestors = this.#ancestors(lease);
       const inner = ancestors.length > 0;
-      // h305: the room of an inner lease is the unused hold of its parent, plus the free room above 0.
-      const part = this.#parentPart(lease, ancestors[0], capacity, now);
-      const room = this.#roomOf(free, part);
+      // h243: an inner lease has no place in the queue, so it does not become the first request of a hold.
+      const index = inner ? -1 : place;
+      if (!inner) place += 1;
+      // h243: a lease with no parent gets the free room less the room that the inner leases that wait keep.
+      const open: Record<string, number> = { ...free };
+      for (const [id, part] of Object.entries(kept)) open[id] = (open[id] ?? 0) - part;
       const others = inner ? granted.filter((each) => !ancestors.includes(each)) : granted;
       const conflict = (): string | null => this.#conflictOf(lease, others, inner ? [] : before);
-      const delays = (): string | null => (hold === null || inner ? null : this.#delays(lease, hold, now, free, granted, capacity));
+      const delays = (): string | null => (hold === null || inner ? null : this.#delays(lease, hold, now, open, granted, capacity));
       // h296: under the pooled policy, a lease in the pool needs the growth of the margin, not its amount.
       const { needs, pool: grown } = this.#needsOf(lease, pool, capacity, now);
-      const short = this.#shortOf(needs, room) ?? conflict() ?? delays();
+      // h305, h243: an inner lease gets the unused hold of its chain, the free room above 0 and the idle holds of other trees.
+      const draws = inner ? this.#drawsOf(lease, needs, ancestors, free, capacity, now) : null;
+      const room: Record<string, number> = draws === null ? open : { ...free };
+      const loanRoom: Record<string, number> = { ...room };
+      for (const [id, draw] of Object.entries(draws ?? {})) {
+        room[id] = draw.room;
+        // H219: a loan of an inner lease uses no lent room, so the loan does not count the idle holds two times.
+        loanRoom[id] = draw.room - draw.lentRoom;
+      }
+      const tight = this.#shortOf(needs, room);
+      // h243: a lease with no parent that fits in the free room, but not beside the inner leases that wait, waits for them.
+      const keeps = tight !== null && keeper !== null && !inner && this.#shortOf(needs, free) === null ? `waits for the inner job (${keeper.job}) that keeps the free room` : null;
+      const short = keeps ?? tight ?? conflict() ?? delays();
       // H219: a job that can borrow, and that does not fit in the free room, can start in the room that the long leases lend.
       const admits = (): boolean => conflict() === null && delays() === null;
-      const loan = short === null ? null : this.#loanFor(lease, room, lendable, admits, now);
+      const loan = short === null ? null : this.#loanFor(lease, loanRoom, lendable, admits, now);
       if (short === null || loan !== null) {
         // The amounts of a loan come off the free room too, so a second loan cannot borrow the same room. The part that
-        // the parent gives (h290) comes off the hold of the parent, and the next `#heldOf` of the parent tells it. h305:
-        // the lease takes the unused hold of its parent first, also when the free room is below 0. Only the rest comes off the free room.
+        // the chain gives (h290, h243) comes off the holds of the chain, and the next `#heldOf` tells it. h305: the lease
+        // takes the unused holds of its chain first, also when the free room is below 0. h243: the lent part comes off the
+        // holds of the lenders. Only the rest comes off the free room.
+        const lent = loan === null ? this.#borrow(lease, draws ?? {}) : 0;
         for (const [name, amount] of Object.entries(needs)) {
-          const fromParent = Math.min(amount, Math.max(0, part[name] ?? 0));
-          free[name] = (free[name] ?? 0) - (amount - fromParent);
+          const draw = draws?.[name];
+          const fromChain = draw === undefined ? 0 : draw.chain.reduce((sum, part) => sum + part.amount, 0);
+          const fromLent = draw === undefined || loan !== null ? 0 : draw.lent.reduce((sum, part) => sum + part.amount, 0);
+          free[name] = (free[name] ?? 0) - (amount - fromChain - fromLent);
+        }
+        const memoryDraw = draws?.[MEMORY];
+        if (memoryDraw !== undefined) {
+          const chainMb = memoryDraw.chain.reduce((sum, part) => sum + part.amount, 0);
+          this.#draws.set(lease.id, { chainMb, freeMb: Math.max(0, (needs[MEMORY] ?? 0) - chainMb - lent), lentMb: lent });
         }
         pool = grown;
         const next = this.#set({ ...lease, state: "granted", grantedAt: now, reason: null, ...(loan === null ? {} : { loan }) });
@@ -1200,11 +1368,96 @@ export class Broker {
       }
       before.push(lease);
       if (lease.reason !== short || lease !== waitingLease) changed.push(this.#set({ ...lease, reason: short }));
+      if (inner && tight !== null) {
+        innerShort.push({ lease, needs });
+        // h243: a waiting inner lease keeps the free room that it can use. Thus a later lease with no parent does not take
+        // it. Its outer jobs wait for it.
+        for (const [id, need] of Object.entries(needs)) {
+          const fromChain = draws?.[id]?.chain.reduce((sum, part) => sum + part.amount, 0) ?? 0;
+          const part = Math.min(Math.max(0, (free[id] ?? 0) - (kept[id] ?? 0)), Math.max(0, need - fromChain));
+          if (part <= 0) continue;
+          kept[id] = (kept[id] ?? 0) + part;
+          keeper ??= lease;
+        }
+      }
       // The first request keeps its place after a long wait: from now on, a later request goes first only when it cannot delay it.
-      if (index === 0 && now - lease.requestedAt > this.#headWaitMs) hold = this.#holdFor(lease, capacity, free, granted, now);
+      if (index === 0 && now - lease.requestedAt > this.#headWaitMs) hold = this.#holdFor(lease, capacity, open, granted, now);
     }
     this.#headHeld = hold === null ? null : hold.head.id;
+    changed.push(...this.#endCycles(innerShort, capacity, free, now));
     return changed;
+  }
+
+  /**
+   * This function records the parts that an inner lease borrows from the idle holds of other trees (h243). It gives the
+   * sum of its memory parts. The parts count in the drawn room of each lender, so a second inner lease cannot use them.
+   */
+  #borrow(lease: Lease, draws: Record<ResourceId, Draw>): number {
+    const lenders = new Map<string, Record<ResourceId, number>>();
+    for (const [id, draw] of Object.entries(draws)) {
+      for (const part of draw.lent) {
+        const amounts = lenders.get(part.id) ?? {};
+        amounts[id] = (amounts[id] ?? 0) + part.amount;
+        lenders.set(part.id, amounts);
+      }
+    }
+    if (lenders.size === 0) return 0;
+    this.#borrowed.set(lease.id, lenders);
+    this.#lends += 1;
+    let lent = 0;
+    for (const amounts of lenders.values()) lent += amounts[MEMORY] ?? 0;
+    return lent;
+  }
+
+  /**
+   * This function ends a cycle of waits of the inner leases (h243). An inner lease is stuck when it does not fit, also
+   * after the end of each granted lease outside its chain that can end. A lease cannot end when its job waits for an inner
+   * job, or when its job has no expected end (H225). After a lease was stuck for `deadlockMs`, the broker cancels the
+   * youngest stuck lease whose own tree blocks it, else the youngest stuck lease. Its outer job then goes on.
+   */
+  #endCycles(innerShort: ReadonlyArray<{ lease: Lease; needs: Amounts }>, capacity: Capacity, free: Record<string, number>, now: number): Lease[] {
+    if (innerShort.length === 0) {
+      this.#stuckSince = new Map();
+      this.#stuck = 0;
+      return [];
+    }
+    const active = [...this.#leases.values()].filter(isActive);
+    const held = heldNodes(
+      active.map((lease): WaitNode => ({ id: lease.id, parent: lease.parent, state: lease.state === "granted" ? "granted" : "waiting", endless: lease.state === "granted" && this.#endOfRun(lease, now) === Number.POSITIVE_INFINITY })),
+    );
+    const granted = active.filter((lease) => lease.state === "granted");
+    const waiters: Waiter[] = [];
+    for (const { lease, needs } of innerShort) {
+      if (this.#leases.get(lease.id)?.state !== "waiting") continue;
+      const ancestors = this.#ancestors(lease);
+      const chain = new Set(ancestors.map((each) => each.id));
+      const afterEnds: Record<string, number> = { ...free };
+      const afterAll: Record<string, number> = { ...free };
+      for (const each of granted) {
+        if (chain.has(each.id)) continue;
+        for (const id of Object.keys(needs)) {
+          if (heldAmounts(each)[id] === undefined) continue;
+          const back = this.#backOf(each, id, capacity, now);
+          afterAll[id] = (afterAll[id] ?? 0) + back;
+          if (!held.has(each.id)) afterEnds[id] = (afterEnds[id] ?? 0) + back;
+        }
+      }
+      // The held leases still lend their idle holds. After the end of all the other trees, no lease lends.
+      const roomOf = (draws: Record<ResourceId, Draw>): Record<string, number> => Object.fromEntries(Object.entries(draws).map(([id, draw]) => [id, draw.room]));
+      const roomAfterEnds = roomOf(this.#drawsOf(lease, needs, ancestors, afterEnds, capacity, now));
+      const roomAfterAll = roomOf(this.#drawsOf(lease, needs, ancestors, afterAll, capacity, now, false));
+      waiters.push({ id: lease.id, requestedAt: lease.requestedAt, need: needs, roomAfterEnds, roomAfterAll });
+    }
+    const step = deadlockStep(waiters, this.#stuckSince, now, this.#deadlockMs);
+    this.#stuckSince = step.since;
+    // The cancelled lease is no longer stuck.
+    this.#stuck = step.stuck.filter((id) => id !== step.victim).length;
+    if (step.victim === null) return [];
+    const victim = this.#leases.get(step.victim);
+    if (victim === undefined) return [];
+    this.#deadlocks += 1;
+    this.#held.delete(victim.id);
+    return [this.#set({ ...victim, state: "cancelled", endedAt: now, reason: DEADLOCK_REASON })];
   }
 
   /**
@@ -1393,9 +1646,10 @@ export class Broker {
    */
   #backOf(lease: Lease, id: ResourceId, capacity: Capacity, now: number): number {
     const amount = heldAmounts(lease)[id] ?? 0;
-    // h290: the leases of the inner jobs give back the part that they took from this hold.
-    const drawn = this.#drawnOf(lease, id);
     const room = this.#room(id, capacity);
+    // h290, h243: the leases of the inner jobs give back the part that they took from this hold. The part that a borrower
+    // took stays with the borrower.
+    const drawn = this.#drawnOf(lease, id, room, now);
     if (room.mode !== "measured") return Math.max(0, amount - drawn);
     // h296: the end of a lease in the pool gives back its use, the part that the pool counts, and its mean growth up to its cap.
     const member = this.#pools(id, room) ? this.#memberOf(lease, now) : null;
@@ -1558,8 +1812,16 @@ export class Broker {
   }
 
   #set(lease: Lease): Lease {
+    const before = this.#leases.get(lease.id);
+    // h243: a new state or a new outer lease changes the lease trees.
+    if (before?.state !== lease.state || before.parent !== lease.parent) this.#childIndex = null;
     this.#leases.set(lease.id, lease);
-    if (!isActive(lease)) this.#rejoin.delete(lease.id);
+    if (!isActive(lease)) {
+      this.#rejoin.delete(lease.id);
+      // h243: an ended borrower gives the lent room back to its lenders.
+      this.#borrowed.delete(lease.id);
+      this.#stuckSince.delete(lease.id);
+    }
     return lease;
   }
 }

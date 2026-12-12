@@ -10,6 +10,7 @@ import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts"
 import { longPathRefusal, nativeLongPath, refusalRow, type NativeImages } from "./native-paths.ts";
 import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, type PendingRestart } from "./restart.ts";
 import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
+import { drawAttributes } from "./inner-metrics.ts";
 import { inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
@@ -448,8 +449,9 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     if (!lease) throw new Error(`No lease has the id ${id}`);
     return lease;
   };
-  // h316: the decision span also has the head wait in force, so a trace tells the rule of the queue at the grant.
-  const decisionAttributes = (lease: Lease) => ({ ...leaseAttributes(lease), [HEAD_WAIT_ATTRIBUTE]: engine.headView().headWaitMs });
+  // h316: the decision span also has the head wait in force, so a trace tells the rule of the queue at the grant. h243: the
+  // span of the grant of an inner lease also has the parts of its memory from its chain, from the free room and lent.
+  const decisionAttributes = (lease: Lease) => ({ ...leaseAttributes(lease), [HEAD_WAIT_ATTRIBUTE]: engine.headView().headWaitMs, ...drawAttributes(engine.drawOf(lease.id)) });
   // In a span of the host, the decision of the engine is a child span with the state of the lease.
   const decide = (request: () => Lease): Lease =>
     inChildSpan(LEASE_DECISION_SPAN, {}, (span) => {

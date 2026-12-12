@@ -315,7 +315,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // h316: the head wait in force, the first request that keeps its place and the backfill starts ahead of it.
   const queueHeadMetrics = headMetrics(() => engine.headView());
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
-  const leaseInnerMetrics = innerMetrics(() => engine.innerWaits());
+  // h243: the counts of the lease trees go with the waits of the inner leases.
+  const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
   const offCapHold = engine.onCapHold((hold) => {
     capMetrics.hold(hold);
