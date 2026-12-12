@@ -11,7 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
-import { isActive, type Lease, type LeaseState, type Loan, type PeakChanges, type PeakRecord } from "./broker.ts";
+import { isActive, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord } from "./broker.ts";
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
 import type { MemoryPeak, PeakKind, PeakPoint, PeakSummary } from "./memory-peaks.ts";
@@ -23,6 +23,8 @@ import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.t
 import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "./reap.ts";
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
+import type { PoolLease, PoolMemorySample } from "./pool-replay.ts";
+import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, type SpawnClass } from "./spawn.ts";
 import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
@@ -181,7 +183,8 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(CAP_HOLDS_SCHEMA);
   },
-  // h289: the measured peak of each id of each granted lease, and the time of its first measure. A restart reads them again.
+  // h289: the measured peak of each id of each granted lease, the time of its first measure and the peaks of the slots of its
+  // recent window (h232). A restart reads them again.
   (db) => {
     db.exec(LEASE_PEAKS_SCHEMA);
   },
@@ -190,7 +193,8 @@ const MIGRATIONS: readonly Migration[] = [
 /** The table of the measured peaks of the granted leases (h289). A row goes when its lease loses its grant. */
 const LEASE_PEAKS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS lease_peaks (
-  lease_id TEXT NOT NULL, resource TEXT NOT NULL, peak REAL NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (lease_id, resource)
+  lease_id TEXT NOT NULL, resource TEXT NOT NULL, peak REAL NOT NULL, since INTEGER NOT NULL, slots TEXT NOT NULL,
+  PRIMARY KEY (lease_id, resource)
 );
 `;
 
@@ -422,6 +426,57 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
   }));
 }
 
+/** The history of the leases and the memory that the replay of the grant policy reads (h296). */
+export interface PoolHistory {
+  readonly leases: readonly PoolLease[];
+  readonly memory: readonly PoolMemorySample[];
+}
+
+/**
+ * This function reads the history of the replay of the grant policy (h296), from `since` to `until`. The history has
+ * the leases that ran with a memory amount, and the memory samples. It only reads. A lease inside another lease (h290) is not in it, because the
+ * peak of its outer lease has its use. A database before step 4 of the schema has no keys, so each kind is `null`.
+ */
+export function poolHistory(db: DatabaseSync, since: number, until: number): PoolHistory {
+  const memory = db
+    .prepare("SELECT at, total_mb, available_mb FROM memory WHERE at >= ? AND at < ? ORDER BY at")
+    .all(since, until)
+    .map((row) => ({ at: Number(row["at"]), totalMb: Number(row["total_mb"]), availableMb: Number(row["available_mb"]) }));
+  return { leases: poolLeases(db, since, until), memory };
+}
+
+/**
+ * This function reads the leases of a history of the grant policy (h296), the oldest request first. Each lease has no
+ * parent and a memory amount. It was requested in the window, then granted and ended.
+ */
+export function poolLeases(db: DatabaseSync, since: number, until: number): PoolLease[] {
+  const hasKeys = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lease_keys'").get() !== undefined;
+  const kind = hasKeys ? "k.kind" : "NULL AS kind";
+  const join = hasKeys ? "LEFT JOIN lease_keys k ON k.lease_id = l.id" : "";
+  const number = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+  return db
+    .prepare(
+      `SELECT l.id, l.job, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, l.priority, l.loan_ms, l.requested_at, l.granted_at,
+         l.ended_at, ${kind} FROM leases l ${join}
+       WHERE l.requested_at >= ? AND l.requested_at < ? AND l.granted_at IS NOT NULL AND l.ended_at IS NOT NULL AND l.parent IS NULL
+         AND json_extract(l.amounts, '$.memory') > 0
+       ORDER BY l.requested_at, l.id`,
+    )
+    .all(since, until)
+    .map((row) => ({
+      id: String(row["id"]),
+      job: String(row["job"]),
+      kind: row["kind"] === null || row["kind"] === undefined ? null : String(row["kind"]),
+      amountMb: Number(row["memory_mb"]),
+      peakMb: number(row["peak_mb"]),
+      priority: Number(row["priority"] ?? 0),
+      loanMs: number(row["loan_ms"]),
+      requestedAt: Number(row["requested_at"]),
+      grantedAt: Number(row["granted_at"]),
+      endedAt: Number(row["ended_at"]),
+    }));
+}
+
 /** The tables of H183. Step 3 of the schema makes them. */
 const REAP_SCHEMA = `
 CREATE TABLE IF NOT EXISTS reap_shadow (
@@ -525,6 +580,11 @@ export interface Config {
    * default is `START_CAP_DEFAULT`, and an empty list turns the cap off.
    */
   readonly startCap: StartCap;
+  /**
+   * The grant policy of the memory (h296). The default is the rule of the holds. The pooled policy counts each granted
+   * lease at its peak so far, with one margin for the growth of all of them.
+   */
+  readonly grantPolicy: GrantPolicy;
   /**
    * The alert limits that differ from the defaults (H179), by the names of `AlertRules`. A computer with its own lines (for
    * example a hold of the jobs below 2 GB of available memory) sets them here. The default is no differences.
@@ -729,19 +789,22 @@ export class Store {
       const drop = this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id = ?");
       for (const id of changes.dropped) drop.run(id);
       const save = this.#db.prepare(
-        `INSERT INTO lease_peaks (lease_id, resource, peak, since) VALUES (?, ?, ?, ?)
-         ON CONFLICT (lease_id, resource) DO UPDATE SET peak = excluded.peak, since = excluded.since`,
+        `INSERT INTO lease_peaks (lease_id, resource, peak, since, slots) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (lease_id, resource) DO UPDATE SET peak = excluded.peak, since = excluded.since, slots = excluded.slots`,
       );
-      for (const record of changes.saved) save.run(record.leaseId, record.id, record.peak, record.since);
+      for (const record of changes.saved) save.run(record.leaseId, record.id, record.peak, record.since, JSON.stringify(record.slots));
     });
   }
 
   /** This function reads the measured peaks of the granted leases (h289). */
-  leasePeaks(): PeakRecord[] {
+  leasePeaks(): LeasePeak[] {
     return this.#db
-      .prepare("SELECT p.lease_id, p.resource, p.peak, p.since FROM lease_peaks p JOIN leases l ON l.id = p.lease_id WHERE l.state = 'granted'")
+      .prepare("SELECT p.lease_id, p.resource, p.peak, p.since, p.slots FROM lease_peaks p JOIN leases l ON l.id = p.lease_id WHERE l.state = 'granted' ORDER BY p.lease_id, p.resource")
       .all()
-      .map((row) => ({ leaseId: String(row["lease_id"]), id: String(row["resource"]), peak: Number(row["peak"]), since: Number(row["since"]) }));
+      .map((row) => ({
+        leaseId: String(row["lease_id"]), id: String(row["resource"]), peak: Number(row["peak"]), since: Number(row["since"]),
+        slots: slotsOf(row["slots"]),
+      }));
   }
 
   /** This function reads the leases whose id starts with a prefix, the newest first. A full id gives at most one lease. */
@@ -766,6 +829,11 @@ export class Store {
       )
       .all(job, holder, holder, since, since, options.limit ?? 100)
       .map(toLease);
+  }
+
+  /** This function reads the ended leases of the grant policy that were requested in a window (h296), from `poolLeases`. */
+  poolLeases(since: number, until: number): PoolLease[] {
+    return poolLeases(this.#db, since, until);
   }
 
   /** This function reads the active leases: the waiting and the granted ones. */
@@ -802,12 +870,13 @@ export class Store {
       startTrace: traceKindsOf(values.get("startTrace")),
       startTraceHold: traceKindsOf(values.get("startTraceHold"), TRACE_HOLD_KINDS),
       startCap: startCapOf(values.get("startCap")),
+      grantPolicy: grantPolicyOf(values.get("grantPolicy")),
       alerts: alertRulesOf(values.get("alerts")),
     };
   }
 
   /**
-   * This function sets one setting. `null` removes it. The value of `health`, `alerts` and `startCap` is its JSON text. The value of
+   * This function sets one setting. `null` removes it. The value of `health`, `alerts`, `startCap` and `grantPolicy` is its JSON text. The value of
    * `presence`, `worktreeAutoClean` and `reapAuto` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
@@ -1649,5 +1718,36 @@ export function readResourceSamples(path: string, from: number, to: number, ids:
     return rows.map((row) => ({ at: Number(row["at"]), id: String(row["id"]), capacity: nullable(row["capacity"]), used: nullable(row["used"]), free: nullable(row["free"]) }));
   } finally {
     db.close();
+  }
+}
+
+/**
+ * This function reads the history of the leases and samples up to `until` from a store file, and the stored memory
+ * reserve (h296). It opens the file read-only, so `headroom report pool` replays the history with no daemon. The reserve
+ * is `null` when the store has no valid setting.
+ */
+export function readPoolHistory(path: string, until: number): { readonly history: PoolHistory; readonly reserveMb: number | null } {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE name = 'memoryReserveMb'").get();
+    const stored = row === undefined ? Number.NaN : Number(row["value"]);
+    return { history: poolHistory(db, 0, until), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
+  } finally {
+    db.close();
+  }
+}
+
+/** This function reads the slots of a kept record of the measured use (h289). A text that is not a list of slots gives no slots. */
+function slotsOf(text: unknown): PeakRecord["slots"] {
+  try {
+    const value: unknown = JSON.parse(String(text));
+    if (!Array.isArray(value)) return [];
+    return value.flatMap((slot: unknown) => {
+      if (typeof slot !== "object" || slot === null) return [];
+      const { start, peak } = slot as Record<string, unknown>;
+      return typeof start === "number" && typeof peak === "number" ? [{ start, peak }] : [];
+    });
+  } catch {
+    return [];
   }
 }

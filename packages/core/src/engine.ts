@@ -4,7 +4,9 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, HEAD_WAIT_DEFAULT_MS, isActive, type Capacity, type Fits, type JobExit, type Lease, type LeaseRequest } from "./broker.ts";
+import { Broker, HEAD_WAIT_DEFAULT_MS, isActive, type Capacity, type Fits, type JobExit, type Lease, type LeaseRequest, type PoolView } from "./broker.ts";
+import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
+import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
 import { conditionWait, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
 import { isAbsolute } from "node:path";
 import { CounterTracker, type OwnerCores, type OwnerReads, type OwnerWrites, type ProcessReads } from "./counters.ts";
@@ -344,6 +346,8 @@ export interface ConfigChange {
   readonly rolesFile?: string | null | undefined;
   /** The memory that a lease does not take (H60): a whole number of MB from 0 to the memory of the computer. `null` gives the default of 1024. */
   readonly memoryReserveMb?: number | null | undefined;
+  /** The grant policy of the memory (h296). `null` gives the default: the rule of the holds. */
+  readonly grantPolicy?: GrantPolicy | null | undefined;
   /** The cores that the broker keeps for Mark (H23): a number from 0 to the count of processors. `null` gives the default of 2. */
   readonly cpuReserve?: number | null | undefined;
   /** The presence rules (H33): true for on, false for off. `null` gives the default: on. */
@@ -532,6 +536,12 @@ const LEASE_KEEP_MS = 7 * 24 * 3_600_000;
 /** H178: the engine keeps the expected run time of a job for this time. Thus a tick reads the store at most one time a minute for each job. */
 const RUN_TIME_KEEP_MS = 60_000;
 
+/** The time that the engine keeps the tables of the peak ratios of the grant policy (h296): one hour. */
+const GRANT_TABLES_KEEP_MS = 3_600_000;
+
+/** The window of the leases of the tables of the peak ratios (h296): 7 days, the retention of the ended leases. */
+const GRANT_TABLES_WINDOW_MS = 7 * 24 * 3_600_000;
+
 /** The most keys of leases that the engine keeps for the expected run time (H78). The store keeps each key. */
 const KEYS_KEPT = 2000;
 /** A window shorter than this counts as this long, so one short write does not give a large speed. */
@@ -594,6 +604,8 @@ export class Engine {
   readonly #startBudgets = new Map<string, StartBudget>();
   readonly #now: () => number;
   #reserveMb: number;
+  /** The tables of the peak ratios of the grant policy (h296), with the time of their read. */
+  #grantTables: { readonly at: number; readonly tables: PoolTables } | null = null;
   readonly #processEveryMs: number;
   /** The snapshots of the non-paged pool by tag, in MB, of the last hour. */
   #tags: { readonly at: number; readonly tags: ReadonlyMap<string, number>; readonly paged: ReadonlyMap<string, number> }[] = [];
@@ -825,6 +837,9 @@ export class Engine {
     this.#broker = new Broker({
       now: this.#now,
       reserveMb: this.#reserveMb,
+      // h296: the grant policy of the memory, and the table of the peak ratios of each lease for the pooled margin.
+      grant: this.#store.config().grantPolicy,
+      ratios: (lease) => this.#ratiosOf(lease),
       // The admit part of the kind of each id tells the part of a granted lease that its job uses.
       used: (lease, id) => {
         const readings = this.#readings;
@@ -1313,6 +1328,33 @@ export class Engine {
     return ms;
   }
 
+  /**
+   * This function gives the table of the peak ratios of a lease (h296). It is the table of the kind of its key, or the
+   * table of all the runs. The tables come from `poolTables` over the leases of the last 7 days, as in the replay of
+   * `headroom report pool`. The engine reads them again each hour.
+   */
+  #ratiosOf(lease: Lease): RatioTable | null {
+    return tableOf(this.#tables(), this.#keyOf(lease.id)?.kind ?? null);
+  }
+
+  /** This function gives the tables of the peak ratios (h296). The engine keeps them for one hour. */
+  #tables(): PoolTables {
+    const now = this.#now();
+    const kept = this.#grantTables;
+    if (kept !== null && now - kept.at < GRANT_TABLES_KEEP_MS && now >= kept.at) return kept.tables;
+    const tables = poolTables(this.#store.poolLeases(now - GRANT_TABLES_WINDOW_MS, now), now);
+    this.#grantTables = { at: now, tables };
+    return tables;
+  }
+
+  /**
+   * This function gives the pooled margin of the granted leases (h296). Under the rule of the holds, the view is a shadow:
+   * the margin at the default level, beside the room that the holds keep.
+   */
+  grantPool(): PoolView {
+    return this.#broker.pool(POOLED_LEVEL);
+  }
+
   /** This function gives the key of a lease (H78), from the request or from the store after a restart. A lease of an older client has none. */
   #keyOf(id: string): JobKey | null {
     const kept = this.#keys.get(id);
@@ -1724,6 +1766,10 @@ export class Engine {
     const startTrace = change.startTrace === undefined || change.startTrace === null ? change.startTrace : traceKindsText(change.startTrace);
     const startTraceHold = change.startTraceHold === undefined || change.startTraceHold === null ? change.startTraceHold : traceKindsText(change.startTraceHold);
     const startCap = change.startCap === undefined || change.startCap === null ? change.startCap : checkStartCap(change.startCap);
+    const grantPolicy = change.grantPolicy;
+    if (grantPolicy !== undefined && grantPolicy !== null && !isGrantPolicy(grantPolicy)) {
+      throw new RangeError("The grant policy must be the holds, or pooled with a level above 0.5 and below 1");
+    }
     if (jobTemp !== undefined) this.#store.setConfig("jobTemp", jobTemp);
     if (health !== undefined) this.#store.setConfig("health", health);
     if (limit !== undefined) this.#store.setConfig("spawnHeavy", limit === null ? null : String(limit));
@@ -1760,6 +1806,11 @@ export class Engine {
     }
     // H197: an empty list is a setting: the cap off.
     if (startCap !== undefined) this.#store.setConfig("startCap", startCap === null ? null : JSON.stringify(startCap));
+    if (grantPolicy !== undefined) {
+      // h296: the store keeps the policy as JSON. The broker uses the new policy at its next tick.
+      this.#store.setConfig("grantPolicy", grantPolicy === null ? null : JSON.stringify(grantPolicy));
+      this.#broker.setPolicy(this.#store.config().grantPolicy);
+    }
     if (alerts !== undefined) {
       // H179: an empty set is no setting. The next sample examines the new limits.
       this.#store.setConfig("alerts", alerts === null || Object.keys(alerts).length === 0 ? null : JSON.stringify(alerts));
@@ -1775,8 +1826,8 @@ export class Engine {
       this.#readPresence(this.#now(), true);
     }
     // H31: a new floor or a new usage file can let a waiting lease start. H23: a smaller CPU reserve can too. H47: a higher
-    // limit can too. H33: a change of the presence rules can too. H197: a higher start cap can too.
-    if (floor !== undefined || usageFile !== undefined || reserve !== undefined || limit !== undefined || presence || startCap !== undefined) {
+    // limit can too. H33: a change of the presence rules can too. H197: a higher start cap can too. h296: a pooled margin can too.
+    if (floor !== undefined || usageFile !== undefined || reserve !== undefined || limit !== undefined || presence || startCap !== undefined || grantPolicy !== undefined) {
       this.#facts = null;
       this.#persist(this.#broker.tick(this.capacity()));
     }

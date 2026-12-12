@@ -1,9 +1,10 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { random } from "@mark1russell7/rigor-generators";
 import { describe, expect, it } from "vitest";
-import { Broker, type Capacity, type Lease, type PeakRecord } from "./broker.ts";
+import { Broker, type Capacity, type Lease, type LeasePeak } from "./broker.ts";
 import { Engine } from "./engine.ts";
 import type { Sampler } from "./sampler.ts";
 import { Store } from "./store.ts";
@@ -75,14 +76,14 @@ describe("Broker.takePeaks and restorePeaks (h289)", () => {
     // The measures of a lease start at the first tick after its grant.
     expect(broker.takePeaks()).toEqual({ saved: [], dropped: [] });
     broker.tick(cap(8000));
-    expect(broker.takePeaks()).toEqual({ saved: [{ leaseId: lease.id, id: "memory", peak: 300, since: 1_000_000 }], dropped: [] });
+    expect(broker.takePeaks()).toEqual({ saved: [{ leaseId: lease.id, id: "memory", peak: 300, since: 1_000_000, slots: [{ start: 0, peak: 300 }] }], dropped: [] });
     clock.now += MIN;
     used = 200;
     broker.tick(cap(8000));
     expect(broker.takePeaks()).toEqual({ saved: [], dropped: [] });
     used = 450;
     broker.tick(cap(8000));
-    expect(broker.takePeaks()).toEqual({ saved: [{ leaseId: lease.id, id: "memory", peak: 450, since: 1_000_000 }], dropped: [] });
+    expect(broker.takePeaks()).toEqual({ saved: [{ leaseId: lease.id, id: "memory", peak: 450, since: 1_000_000, slots: [{ start: 0, peak: 450 }] }], dropped: [] });
     used = 500;
     broker.tick(cap(8000));
     broker.release(lease.id, "done");
@@ -101,10 +102,10 @@ describe("Broker.takePeaks and restorePeaks (h289)", () => {
     const restarted = brokerAt(clock, () => 100);
     restarted.restore(broker.leases());
     restarted.restorePeaks([
-      { leaseId: granted.id, id: "memory", peak: 640, since: 900_000 },
-      { leaseId: waiting.id, id: "memory", peak: 640, since: 900_000 },
-      { leaseId: "gone", id: "memory", peak: 640, since: 900_000 },
-      { leaseId: granted.id, id: "gpu", peak: Number.NaN, since: 900_000 },
+      { leaseId: granted.id, id: "memory", peak: 640, since: 900_000, slots: [{ start: 0, peak: 640 }] },
+      { leaseId: waiting.id, id: "memory", peak: 640, since: 900_000, slots: [{ start: 0, peak: 640 }] },
+      { leaseId: "gone", id: "memory", peak: 640, since: 900_000, slots: [{ start: 0, peak: 640 }] },
+      { leaseId: granted.id, id: "gpu", peak: Number.NaN, since: 900_000, slots: [] },
     ]);
     expect(restarted.peakOf(granted.id, "memory")).toBe(640);
     expect(restarted.peakOf(granted.id, "gpu")).toBeNull();
@@ -119,7 +120,7 @@ describe("Broker.takePeaks and restorePeaks (h289)", () => {
       const use = new Map<string, number>();
       const broker = brokerAt(clock, (lease) => use.get(lease.id) ?? null);
       // The model of the store: the rows after each change.
-      const rows = new Map<string, PeakRecord>();
+      const rows = new Map<string, LeasePeak>();
       const apply = (): void => {
         const changes = broker.takePeaks();
         for (const id of changes.dropped) for (const [key, row] of rows) if (row.leaseId === id) rows.delete(key);
@@ -139,7 +140,8 @@ describe("Broker.takePeaks and restorePeaks (h289)", () => {
           if (draw.next() < 0.8) use.set(id, Math.floor(draw.next() * 1600));
           else use.delete(id);
         }
-        clock.now += Math.floor(draw.next() * 5 * MIN);
+        // Steps of up to 1 hour, so the slots of the window change and the oldest slots leave the window of 24 hours.
+        clock.now += Math.floor(draw.next() * 60 * MIN);
         broker.tick(cap(9000));
         apply();
         const restarted = brokerAt(clock, (lease) => use.get(lease.id) ?? null);
@@ -153,6 +155,31 @@ describe("Broker.takePeaks and restorePeaks (h289)", () => {
 });
 
 describe("Store lease peaks (h289)", () => {
+  it("reads a slots text that is not a list of slots as no slots", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "headroom-h289-")), "slots.db");
+    const store = new Store(path);
+    store.saveLease({
+      id: "a", holder: "shop", job: "a", amounts: { memory: 1000 }, priority: 0, pid: 5, ttlMs: 60_000, state: "granted",
+      requestedAt: 0, grantedAt: 0, endedAt: null, heartbeatAt: 0, reason: null, peakMb: null,
+    });
+    store.saveLeasePeaks({ saved: [{ leaseId: "a", id: "memory", peak: 90, since: 50, slots: [{ start: 0, peak: 90 }] }], dropped: [] });
+    store.close();
+    const raw = new DatabaseSync(path);
+    raw.exec(`UPDATE lease_peaks SET slots = '{"start": 0'`);
+    raw.exec(`INSERT INTO lease_peaks (lease_id, resource, peak, since, slots) VALUES ('a', 'disk', 5, 50, '[{"start": 0, "peak": "x"}, null, 3, {"start": 3600000, "peak": 7}]')`);
+    raw.close();
+    const reopened = new Store(path);
+    try {
+      expect(reopened.leasePeaks()).toEqual([
+        { leaseId: "a", id: "disk", peak: 5, since: 50, slots: [{ start: 3_600_000, peak: 7 }] },
+        { leaseId: "a", id: "memory", peak: 90, since: 50, slots: [] },
+      ]);
+    } finally {
+      reopened.close();
+    }
+  });
+
+
   it("removes the dropped leases first, reads only the granted leases, and prunes the rest", () => {
     const store = new Store(":memory:");
     try {
@@ -162,19 +189,19 @@ describe("Store lease peaks (h289)", () => {
       });
       store.saveLease(lease("a", "granted"));
       store.saveLease(lease("b", "granted"));
-      store.saveLeasePeaks({ saved: [{ leaseId: "a", id: "memory", peak: 300, since: 5 }, { leaseId: "b", id: "memory", peak: 700, since: 6 }], dropped: [] });
+      store.saveLeasePeaks({ saved: [{ leaseId: "a", id: "memory", peak: 300, since: 5, slots: [{ start: 0, peak: 300 }] }, { leaseId: "b", id: "memory", peak: 700, since: 6, slots: [] }], dropped: [] });
       // A lease that loses its grant and gets a new one in the same changes keeps only its new record.
-      store.saveLeasePeaks({ saved: [{ leaseId: "a", id: "memory", peak: 90, since: 50 }], dropped: ["a"] });
+      store.saveLeasePeaks({ saved: [{ leaseId: "a", id: "memory", peak: 90, since: 50, slots: [{ start: 0, peak: 90 }] }], dropped: ["a"] });
       expect(store.leasePeaks()).toEqual([
-        { leaseId: "a", id: "memory", peak: 90, since: 50 },
-        { leaseId: "b", id: "memory", peak: 700, since: 6 },
+        { leaseId: "a", id: "memory", peak: 90, since: 50, slots: [{ start: 0, peak: 90 }] },
+        { leaseId: "b", id: "memory", peak: 700, since: 6, slots: [] },
       ]);
       store.saveLease(lease("b", "released"));
-      expect(store.leasePeaks()).toEqual([{ leaseId: "a", id: "memory", peak: 90, since: 50 }]);
+      expect(store.leasePeaks()).toEqual([{ leaseId: "a", id: "memory", peak: 90, since: 50, slots: [{ start: 0, peak: 90 }] }]);
       store.prune(0, 0, 0);
       store.saveLease(lease("b", "granted"));
       // The prune removed the row of the ended lease.
-      expect(store.leasePeaks()).toEqual([{ leaseId: "a", id: "memory", peak: 90, since: 50 }]);
+      expect(store.leasePeaks()).toEqual([{ leaseId: "a", id: "memory", peak: 90, since: 50, slots: [{ start: 0, peak: 90 }] }]);
     } finally {
       store.close();
     }

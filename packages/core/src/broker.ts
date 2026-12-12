@@ -13,6 +13,7 @@ import type { LeaseEnd } from "./ends.ts";
 import type { JobUsage, ResourceId, Room } from "./resources.ts";
 import type { SpawnClass } from "./spawn.ts";
 import type { JobKey } from "./predict.ts";
+import { addGrowth, EMPTY_POOL, growthOf, HOLDS_POLICY, POOLED_LEVEL, poolMargin, type GrantPolicy, type Growth, type PoolSums, type RatioTable } from "./pool.ts";
 import { MEMORY, type Amounts } from "./types.ts";
 
 /** The state of a lease. Only `waiting` and `granted` are active. */
@@ -235,6 +236,11 @@ export interface BrokerOptions {
    * The default is 30 minutes.
    */
   readonly longRunMs?: number | undefined;
+  /**
+   * The peak of the hold of a long lease is the peak of this recent window, not the peak since the grant (h232). Thus an
+   * old burst stops to hold room, and a job that peaks each day keeps its hold. The default is 24 hours.
+   */
+  readonly peakWindowMs?: number | undefined;
   /** The memory that the broker keeps free, in MB. The default is 1024. */
   readonly reserveMb?: number | undefined;
   /** A waiting request gains 1 of priority for each period of this length. The default is 1 minute. */
@@ -293,6 +299,34 @@ export interface BrokerOptions {
    * waits as usual. The default is 2 minutes.
    */
   readonly loanMaxMs?: number | undefined;
+  /**
+   * The grant policy of the memory (h296). The default is `HOLDS_POLICY`: each granted lease holds its amount until its
+   * job uses more. With the policy `pooled`, each granted lease counts at its peak so far, and one margin covers the
+   * growth of all of them. `setPolicy()` changes it.
+   */
+  readonly grant?: GrantPolicy | undefined;
+  /**
+   * This function gives the table of the peak ratios of the kind of a lease (h296), or `null` when too few runs are known.
+   * A lease with no table keeps the rule of the holds, also under the pooled policy. The default gives `null`.
+   */
+  readonly ratios?: ((lease: Lease) => RatioTable | null) | undefined;
+}
+
+/** The pooled count of the memory at one time (h296). The metrics and the procedure `resources.grant` read it. */
+export interface PoolView {
+  readonly policy: GrantPolicy;
+  /** The count of the granted leases in the pool: the leases with a table and a measured use. */
+  readonly members: number;
+  /** The pooled margin, in MB: the room that the pool keeps for the growth of its members. */
+  readonly marginMb: number;
+  /** The sum of the mean growths of the members, in MB. */
+  readonly meanMb: number;
+  /** The square root of the sum of the variances of the growths of the members, in MB. */
+  readonly sdMb: number;
+  /** The sum of the parts of the peaks so far that the members do not use at this time, in MB. */
+  readonly dipsMb: number;
+  /** The room that the rule of the holds keeps for the same leases, in MB: the sum of the unused parts of their holds. */
+  readonly holdsMb: number;
 }
 
 /** The id of the request of a dry tick (H220). No real lease has this id, because the broker makes UUIDs. */
@@ -315,25 +349,39 @@ export interface Fits {
 
 const ACTIVE: ReadonlySet<LeaseState> = new Set(["waiting", "granted"]);
 
-/**
- * The measured peak of one id of a granted lease, and the time of its first measure (H187). The store keeps each record,
- * so a restart of the daemon reads it again (h289).
- */
-export interface PeakRecord {
-  readonly leaseId: string;
-  readonly id: ResourceId;
-  readonly peak: number;
-  readonly since: number;
-}
-
-/** The changes of the peak records since the last read (h289): the new and the grown records, and the leases that lost their records. */
-export interface PeakChanges {
-  readonly saved: readonly PeakRecord[];
-  readonly dropped: readonly string[];
-}
-
 /** The margin on the peak of a lease that holds its measured use after a long run (H187). */
 export const LONG_HOLD_MARGIN = 1.25;
+
+/** The default window of the peak of the hold of a long lease: 24 hours (h232). */
+export const PEAK_WINDOW_DEFAULT_MS = 86_400_000;
+
+/** The window of the peak has this count of slots. A measure leaves the window between 1 window and 1 window plus 1 slot after it (h232). */
+export const PEAK_WINDOW_SLOTS = 24;
+
+/** The record of the measured use of an id of a granted lease (H187, h232). */
+export interface PeakRecord {
+  /** The peak since the grant (H62). */
+  readonly peak: number;
+  /** The time of the first measure. */
+  readonly since: number;
+  /** The peak of each slot of the recent window that has a measure, the oldest first. */
+  readonly slots: readonly { readonly start: number; readonly peak: number }[];
+}
+
+/**
+ * The kept record of the measured use of one id of a granted lease (h289). It has the peak, the time of the first
+ * measure and the peak of each slot of the window. The store keeps each record, so a restart reads it again.
+ */
+export interface LeasePeak extends PeakRecord {
+  readonly leaseId: string;
+  readonly id: ResourceId;
+}
+
+/** The changes of the kept records since the last read (h289): the new and the changed records, and the leases that lost their records. */
+export interface PeakChanges {
+  readonly saved: readonly LeasePeak[];
+  readonly dropped: readonly string[];
+}
 
 /** The reason of a waiting lease from the store that no client called for in its heartbeat limit after a restart of the daemon. */
 export const NO_REJOIN_REASON = "no client came back after a restart of the daemon";
@@ -406,6 +454,8 @@ export class Broker {
   readonly #isAlive: (pid: number) => boolean;
   readonly #used: (lease: Lease, id: ResourceId) => number | null;
   readonly #longRunMs: number;
+  readonly #peakSlotMs: number;
+  readonly #peakWindowMs: number;
   readonly #reserveMb: number;
   readonly #agingMs: number;
   readonly #headWaitMs: number;
@@ -418,6 +468,9 @@ export class Broker {
   readonly #condition: (lease: Lease) => string | null;
   readonly #recordedEnd: (lease: Lease) => LeaseEnd | null;
   readonly #loanMaxMs: number;
+  /** The grant policy of the memory (h296). */
+  #grant: GrantPolicy;
+  readonly #ratios: (lease: Lease) => RatioTable | null;
   /** The waiting leases that waited for a condition at the last tick (H31). */
   readonly #held = new Set<string>();
   /**
@@ -425,10 +478,10 @@ export class Broker {
    * heartbeat limit with no call, also when a process has its process ID.
    */
   readonly #rejoin = new Set<string>();
-  /** The peak of the measured use of each id of each granted lease, and the time of its first measure (H187). */
-  readonly #peaks = new Map<string, Map<ResourceId, { peak: number; since: number }>>();
-  /** The peak records that changed since the last `takePeaks()`, by lease and id, and the leases that lost their records (h289). */
-  readonly #savedPeaks = new Map<string, PeakRecord>();
+  /** The record of the measured use of each id of each granted lease (H187, h232). */
+  readonly #peaks = new Map<string, Map<ResourceId, PeakRecord>>();
+  /** The records that changed since the last `takePeaks()`, by lease and id, and the leases that lost their records (h289). */
+  readonly #savedPeaks = new Map<string, LeasePeak>();
   readonly #droppedPeaks = new Set<string>();
   /** The options of this broker. A dry tick makes a copy of the broker with them (H220). */
   readonly #options: BrokerOptions;
@@ -441,6 +494,8 @@ export class Broker {
     const usedMb = options.usedMb ?? (() => 0);
     this.#used = options.used ?? ((lease, id) => (id === MEMORY ? usedMb(lease) : null));
     this.#longRunMs = options.longRunMs ?? 1_800_000;
+    this.#peakWindowMs = options.peakWindowMs ?? PEAK_WINDOW_DEFAULT_MS;
+    this.#peakSlotMs = this.#peakWindowMs / PEAK_WINDOW_SLOTS;
     this.#reserveMb = options.reserveMb ?? 1024;
     this.#agingMs = options.agingMs ?? 60_000;
     this.#headWaitMs = options.headWaitMs ?? HEAD_WAIT_DEFAULT_MS;
@@ -453,6 +508,18 @@ export class Broker {
     this.#condition = options.condition ?? (() => null);
     this.#recordedEnd = options.endOf ?? (() => null);
     this.#loanMaxMs = options.loanMaxMs ?? LOAN_MAX_DEFAULT_MS;
+    this.#grant = options.grant ?? HOLDS_POLICY;
+    this.#ratios = options.ratios ?? (() => null);
+  }
+
+  /** This function gives the grant policy of the memory (h296). */
+  policy(): GrantPolicy {
+    return this.#grant;
+  }
+
+  /** This function changes the grant policy of the memory (h296). The next tick uses it. */
+  setPolicy(policy: GrantPolicy): void {
+    this.#grant = policy;
   }
 
   /**
@@ -473,23 +540,25 @@ export class Broker {
   }
 
   /**
-   * This function adds the peak records that a store kept, after `restore()` (h289). Only a record of a granted lease
-   * that the broker knows counts. Thus a restart keeps the measured hold of each lease, and does not start its
-   * `longRunMs` again. Before the first read of the use after the start, a lease holds its amount.
+   * This function adds the records of the measured use that a store kept, after `restore()` (h289). Only a record of a
+   * granted lease that the broker knows counts. Thus a restart keeps the measured hold of each lease, and does not start
+   * its `longRunMs` again. Before the first read of the use after the start, a lease holds its amount.
    */
-  restorePeaks(records: Iterable<PeakRecord>): void {
+  restorePeaks(records: Iterable<LeasePeak>): void {
     for (const record of records) {
       if (this.#leases.get(record.leaseId)?.state !== "granted") continue;
       if (!(Number.isFinite(record.peak) && record.peak >= 0 && Number.isFinite(record.since))) continue;
-      const peaks = this.#peaks.get(record.leaseId) ?? new Map<ResourceId, { peak: number; since: number }>();
-      peaks.set(record.id, { peak: record.peak, since: record.since });
+      const slots = record.slots.filter((slot) => Number.isFinite(slot.start) && Number.isFinite(slot.peak) && slot.peak >= 0);
+      const peaks = this.#peaks.get(record.leaseId) ?? new Map<ResourceId, PeakRecord>();
+      peaks.set(record.id, { peak: record.peak, since: record.since, slots });
       this.#peaks.set(record.leaseId, peaks);
     }
   }
 
   /**
-   * This function gives the changes of the peak records since its last call, and clears them (h289). A record changes
-   * at its first measure and when its peak grows, so the count of changes of a lease has a bound.
+   * This function gives the changes of the records of the measured use since its last call, and clears them (h289). A
+   * record changes at its first measure, when a peak grows and when a new slot of the window starts. Thus the count of
+   * changes of a lease has a bound.
    */
   takePeaks(): PeakChanges {
     const changes = { saved: [...this.#savedPeaks.values()], dropped: [...this.#droppedPeaks] };
@@ -547,7 +616,7 @@ export class Broker {
    * the hold of a long first request (H178). The state of this broker does not change, and the id maker of the options is not used.
    */
   fits(request: LeaseRequest, capacity: Capacity, spawn?: SpawnClass): Fits {
-    const copy = new Broker({ ...this.#options, newId: () => DRY_TICK_ID });
+    const copy = new Broker({ ...this.#options, grant: this.#grant, newId: () => DRY_TICK_ID });
     for (const [id, lease] of this.#leases) copy.#leases.set(id, lease);
     for (const id of this.#held) copy.#held.add(id);
     for (const id of this.#rejoin) copy.#rejoin.add(id);
@@ -692,6 +761,8 @@ export class Broker {
       const room = this.#room(id, capacity, base);
       let left = room.mode === "measured" ? (room.free ?? 0) - room.reserve : room.capacity - room.reserve;
       for (const lease of granted) left -= this.#heldOf(lease, id, room, now);
+      // h296: the pooled policy keeps one margin for the growth of all the granted leases in the pool.
+      if (this.#pools(id, room)) left -= poolMargin(this.#poolOf(granted, now), this.#level());
       free[id] = left;
     }
     return free;
@@ -704,6 +775,9 @@ export class Broker {
   #heldOf(lease: Lease, id: ResourceId, room: Room, now: number): number {
     const amount = lease.amounts[id];
     if (amount === undefined) return 0;
+    // h296: a lease in the pool counts at its peak so far. The measured free room has its use, so it holds only the dip below its peak.
+    const member = this.#pools(id, room) ? this.#memberOf(lease, now) : null;
+    if (member !== null) return member.heldMb;
     const held = room.mode === "measured" ? this.#holdOf(lease, id, now) - (this.#used(lease, id) ?? 0) : amount;
     // h290: the granted leases of the inner jobs took their room from this hold first.
     return Math.max(0, held - this.#drawnOf(lease, id));
@@ -740,7 +814,12 @@ export class Broker {
   #roomOf(lease: Lease, parent: Lease | undefined, free: Record<string, number>, capacity: Capacity, now: number): Record<string, number> {
     if (parent === undefined) return free;
     const room = { ...free };
-    for (const id of Object.keys(lease.amounts)) room[id] = (room[id] ?? 0) + this.#heldOf(parent, id, this.#room(id, capacity), now);
+    for (const id of Object.keys(lease.amounts)) {
+      const each = this.#room(id, capacity);
+      // h296: the pool holds no unused room of a parent. The inner lease adds its own growth to the pool.
+      if (this.#pools(id, each)) continue;
+      room[id] = (room[id] ?? 0) + this.#heldOf(parent, id, each, now);
+    }
     return room;
   }
 
@@ -754,7 +833,9 @@ export class Broker {
     for (const lease of this.#leases.values()) {
       if (lease.state !== "granted" || lease.loan !== undefined) continue;
       for (const id of Object.keys(lease.amounts)) {
-        if (this.#room(id, capacity).mode !== "measured" || !this.#measuredLong(lease, id, now)) continue;
+        const room = this.#room(id, capacity);
+        // h296: the pool holds no unused room of a lease, so a lease in the pool lends nothing.
+        if (room.mode !== "measured" || this.#pools(id, room) || !this.#measuredLong(lease, id, now)) continue;
         const used = this.#used(lease, id);
         if (used === null) continue;
         lendable[id] = (lendable[id] ?? 0) + Math.max(0, this.#holdOf(lease, id, now) - used - this.#drawnOf(lease, id));
@@ -774,10 +855,10 @@ export class Broker {
    * conflict, and it must not delay the first request of a hold. The loan has the part of each id above the free room.
    */
   #loanFor(lease: Lease, free: Record<string, number>, lendable: Record<string, number>, admits: () => boolean, now: number): Loan | null {
-    if (!this.#canBorrow(lease) || this.#shortOf(lease, free) === null) return null;
+    if (!this.#canBorrow(lease) || this.#shortOf(lease.amounts, free) === null) return null;
     const room: Record<string, number> = { ...free };
     for (const [id, part] of Object.entries(lendable)) room[id] = (room[id] ?? 0) + part;
-    if (this.#shortOf(lease, room) !== null || !admits()) return null;
+    if (this.#shortOf(lease.amounts, room) !== null || !admits()) return null;
     const amounts: Record<string, number> = {};
     for (const [id, amount] of Object.entries(lease.amounts)) {
       const part = amount - Math.max(0, free[id] ?? 0);
@@ -857,6 +938,8 @@ export class Broker {
       .sort((a, b) => this.#rank(b, now) - this.#rank(a, now) || a.requestedAt - b.requestedAt);
     this.#measure(capacity, now);
     const free = this.#free(capacity, waiting.flatMap((lease) => Object.keys(lease.amounts)), now);
+    // h296: the pool of the granted leases, as the free room counts it. Each grant of this tick adds its growth to the pool.
+    let pool = this.#pools(MEMORY, this.#room(MEMORY, capacity)) ? this.#poolOf([...this.#leases.values()].filter((lease) => lease.state === "granted"), now) : EMPTY_POOL;
     // H219: the loans end first, so an ended loan gives its room back to the queue of this tick.
     changed.push(...this.#endLoans(capacity, free, now));
     const lendable = this.#lendable(capacity, now);
@@ -901,17 +984,20 @@ export class Broker {
       const others = inner ? granted.filter((each) => !ancestors.includes(each)) : granted;
       const conflict = (): string | null => this.#conflictOf(lease, others, inner ? [] : before);
       const delays = (): string | null => (hold === null || inner ? null : this.#delays(lease, hold, now, free, granted, capacity));
-      const short = this.#shortOf(lease, room) ?? conflict() ?? delays();
+      // h296: under the pooled policy, a lease in the pool needs the growth of the margin, not its amount.
+      const { needs, pool: grown } = this.#needsOf(lease, pool, capacity, now);
+      const short = this.#shortOf(needs, room) ?? conflict() ?? delays();
       // H219: a job that can borrow, and that does not fit in the free room, can start in the room that the long leases lend.
       const admits = (): boolean => conflict() === null && delays() === null;
       const loan = short === null ? null : this.#loanFor(lease, room, lendable, admits, now);
       if (short === null || loan !== null) {
         // The amounts of a loan come off the free room too, so a second loan cannot borrow the same room. The part that
         // the parent gives (h290) comes off the hold of the parent, and the next `#heldOf` of the parent tells it.
-        for (const [name, amount] of Object.entries(lease.amounts)) {
+        for (const [name, amount] of Object.entries(needs)) {
           const fromParent = Math.min(amount, Math.max(0, (room[name] ?? 0) - (free[name] ?? 0)));
           free[name] = (free[name] ?? 0) - amount + fromParent;
         }
+        pool = grown;
         const next = this.#set({ ...lease, state: "granted", grantedAt: now, reason: null, ...(loan === null ? {} : { loan }) });
         granted.push(next);
         changed.push(next);
@@ -979,7 +1065,7 @@ export class Broker {
       if (at === Number.POSITIVE_INFINITY) break;
       for (const id of Object.keys(lease.amounts)) room[id] = (room[id] ?? 0) + this.#backOf(lease, id, capacity, now);
       left.splice(left.indexOf(lease), 1);
-      if (this.#shortOf(head, room) === null && this.#conflictOf(head, left, []) === null) {
+      if (this.#shortOf(head.amounts, room) === null && this.#conflictOf(head, left, []) === null) {
         const extra = Object.fromEntries(Object.entries(room).map(([id, value]) => [id, value - (head.amounts[id] ?? 0)]));
         return { head, startAt: at, extra };
       }
@@ -989,9 +1075,9 @@ export class Broker {
 
   /**
    * This function records the measured use of each granted lease at a tick (H187). The record of each measured id has its
-   * peak and the time of its first measure. A lease that is not granted loses its record. A lease holds its measured use
-   * only after a full `longRunMs` of measures. A restart of the daemon keeps each record (h289): `takePeaks()` gives each
-   * change to the store.
+   * peak and the time of its first measure. It also has the peak of each slot of the recent window (h232). A lease that is
+   * not granted loses its record. A lease holds its measured use only after a full `longRunMs` of measures. A restart of
+   * the daemon keeps each record (h289): `takePeaks()` gives each change to the store.
    */
   #measure(capacity: Capacity, now: number): void {
     for (const id of this.#peaks.keys()) {
@@ -1006,22 +1092,40 @@ export class Broker {
         if (this.#room(id, capacity).mode !== "measured") continue;
         const used = this.#used(lease, id);
         if (used === null) continue;
-        const peaks = this.#peaks.get(lease.id) ?? new Map<ResourceId, { peak: number; since: number }>();
+        const peaks = this.#peaks.get(lease.id) ?? new Map<ResourceId, PeakRecord>();
         const last = peaks.get(id);
-        const next = { peak: Math.max(last?.peak ?? 0, used), since: last?.since ?? now };
+        // h232: a new object each time, so the copy of a dry tick keeps its own records.
+        const next = { peak: Math.max(last?.peak ?? 0, used), since: last?.since ?? now, slots: this.#slotsAt(last?.slots ?? [], used, now) };
         peaks.set(id, next);
         this.#peaks.set(lease.id, peaks);
-        // The store removes the dropped leases first, so a lease that gets a new grant keeps only its new records.
-        if (last === undefined || next.peak > last.peak) this.#savedPeaks.set(`${lease.id} ${id}`, { leaseId: lease.id, id, ...next });
+        // h289: the store removes the dropped leases first, so a lease that gets a new grant keeps only its new records.
+        if (last === undefined || peakChanged(last, next)) this.#savedPeaks.set(`${lease.id} ${id}`, { leaseId: lease.id, id, ...next });
       }
     }
   }
 
   /**
+   * This function adds a measure to the slots of the recent window, and drops each slot that is out of the window
+   * (h232). The window holds at most `PEAK_WINDOW_SLOTS` + 1 slots.
+   */
+  #slotsAt(slots: PeakRecord["slots"], used: number, now: number): PeakRecord["slots"] {
+    const start = Math.floor(now / this.#peakSlotMs) * this.#peakSlotMs;
+    const kept = this.#recentSlots(slots, now);
+    const tail = kept.at(-1);
+    if (tail?.start === start) return [...kept.slice(0, -1), { start, peak: Math.max(tail.peak, used) }];
+    return [...kept, { start, peak: used }];
+  }
+
+  /** This function gives the slots that are in the recent window at a time (h232). */
+  #recentSlots(slots: PeakRecord["slots"], now: number): PeakRecord["slots"] {
+    return slots.filter((slot) => slot.start + this.#peakSlotMs > now - this.#peakWindowMs);
+  }
+
+  /**
    * This function gives the part of a measured id that a granted lease holds (H187). Before a full `longRunMs` of
-   * measures, it is the amount. After it, it is the peak times `LONG_HOLD_MARGIN`, or the use at this time when that is
-   * more. Thus a server that asked for 1024 MB and uses 32 MB holds 40 MB after 30 minutes. A job that uses more than
-   * its amount holds what it uses.
+   * measures, it is the amount. After it, it is the peak of the recent window times `LONG_HOLD_MARGIN`, or the use at
+   * this time when that is more. Thus a server that asked for 1024 MB and uses 32 MB holds 40 MB after 30 minutes. A
+   * job that uses more than its amount holds what it uses. A burst older than the window holds no room (h232).
    */
   #holdOf(lease: Lease, id: ResourceId, now: number): number {
     const amount = lease.amounts[id] ?? 0;
@@ -1029,7 +1133,8 @@ export class Broker {
     if (record === undefined || !this.#measuredLong(lease, id, now)) return amount;
     const used = this.#used(lease, id);
     if (used === null) return amount;
-    return Math.max(record.peak * LONG_HOLD_MARGIN, used);
+    const recent = Math.max(0, ...this.#recentSlots(record.slots, now).map((slot) => slot.peak));
+    return Math.max(recent * LONG_HOLD_MARGIN, used);
   }
 
   /** This function tells if the broker measured an id of a granted lease for a full `longRunMs` (H187). */
@@ -1057,7 +1162,11 @@ export class Broker {
     const amount = lease.amounts[id] ?? 0;
     // h290: the leases of the inner jobs give back the part that they took from this hold.
     const drawn = this.#drawnOf(lease, id);
-    if (this.#room(id, capacity).mode !== "measured") return Math.max(0, amount - drawn);
+    const room = this.#room(id, capacity);
+    if (room.mode !== "measured") return Math.max(0, amount - drawn);
+    // h296: the end of a lease in the pool gives back its use, the part that the pool counts, and its mean growth up to its cap.
+    const member = this.#pools(id, room) ? this.#memberOf(lease, now) : null;
+    if (member !== null) return (this.#used(lease, id) ?? 0) + member.heldMb + Math.min(member.growth.meanMb, member.capMb);
     return Math.max(this.#holdOf(lease, id, now) - drawn, this.#used(lease, id) ?? 0);
   }
 
@@ -1120,12 +1229,91 @@ export class Broker {
   }
 
   /** This function tells which amount does not fit at this time, or gives `null` when all fit. */
-  #shortOf(lease: Lease, free: Record<string, number>): string | null {
-    for (const [name, amount] of Object.entries(lease.amounts)) {
+  #shortOf(amounts: Amounts, free: Record<string, number>): string | null {
+    for (const [name, amount] of Object.entries(amounts)) {
       const left = free[name] ?? 0;
       if (amount > left) return `waits for ${name}: needs ${amount}, ${Math.max(0, Math.floor(left))} free`;
     }
     return null;
+  }
+
+  /**
+   * This function gives the pooled count of the memory at this time (h296). Under the policy of the holds, it gives the
+   * pool that the pooled policy counts at the level `POOLED_LEVEL`. Thus the metrics show the gain before a switch.
+   */
+  pool(shadowLevel: number = POOLED_LEVEL): PoolView {
+    const granted = [...this.#leases.values()].filter((lease) => lease.state === "granted");
+    const now = this.#now();
+    let sums = EMPTY_POOL;
+    let dipsMb = 0;
+    let holdsMb = 0;
+    for (const lease of granted) {
+      const member = this.#memberOf(lease, now);
+      if (member === null) continue;
+      sums = addGrowth(sums, member.growth, member.capMb);
+      dipsMb += member.heldMb;
+      holdsMb += member.holdsMb;
+    }
+    const level = this.#grant.mode === "pooled" ? this.#grant.level : shadowLevel;
+    return { policy: this.#grant, members: sums.members, marginMb: poolMargin(sums, level), meanMb: sums.meanMb, sdMb: Math.sqrt(sums.varianceMb2), dipsMb, holdsMb };
+  }
+
+  /** This function tells if the pooled policy counts an id of a room (h296): the measured memory under the policy `pooled`. */
+  #pools(id: ResourceId, room: Room): boolean {
+    return this.#grant.mode === "pooled" && id === MEMORY && room.mode === "measured";
+  }
+
+  /** This function gives the level of the pooled margin, or 1 under the policy of the holds. */
+  #level(): number {
+    return this.#grant.mode === "pooled" ? this.#grant.level : 1;
+  }
+
+  /**
+   * This function gives a lease as a member of the pool (h296), or `null` when the lease keeps the rule of the holds.
+   * A lease keeps that rule when it has no memory amount or no table, or when it is granted with no measured use. A
+   * waiting lease grows from 0, and its cap is its amount.
+   *
+   * - `holdsMb` is the room that the rule of the holds keeps for a granted lease: the unused part of its hold.
+   * - `heldMb` is the part that the pool counts: the dip below the peak so far, at most `holdsMb`. A lease over its hold
+   *   thus counts at its real use.
+   * - `capMb` is the rest of `holdsMb`: the most margin that the lease can need. Thus the pool does not keep more room
+   *   than the rule of the holds.
+   */
+  #memberOf(lease: Lease, now: number): { readonly growth: Growth; readonly heldMb: number; readonly capMb: number; readonly holdsMb: number } | null {
+    const amount = lease.amounts[MEMORY];
+    if (amount === undefined) return null;
+    const table = this.#ratios(lease);
+    if (table === null) return null;
+    if (lease.state !== "granted") return { growth: growthOf(amount, 0, table), heldMb: 0, capMb: amount, holdsMb: amount };
+    const used = this.#used(lease, MEMORY);
+    if (used === null) return null;
+    const peak = Math.max(this.peakOf(lease.id, MEMORY) ?? 0, used);
+    const holdsMb = Math.max(0, this.#holdOf(lease, MEMORY, now) - used);
+    const heldMb = Math.min(peak - used, holdsMb);
+    return { growth: growthOf(amount, peak, table), heldMb, capMb: holdsMb - heldMb, holdsMb };
+  }
+
+  /** This function gives the sums of the pool of the granted leases with a growth (h296). */
+  #poolOf(granted: readonly Lease[], now: number): PoolSums {
+    let pool = EMPTY_POOL;
+    for (const lease of granted) {
+      const member = this.#memberOf(lease, now);
+      if (member !== null) pool = addGrowth(pool, member.growth, member.capMb);
+    }
+    return pool;
+  }
+
+  /**
+   * This function gives the amounts that a waiting lease needs at this tick (h296), and the pool after its grant. Under the
+   * pooled policy, a lease with a growth needs the growth of the margin, in whole MB. Each other lease needs its amounts.
+   */
+  #needsOf(lease: Lease, pool: PoolSums, capacity: Capacity, now: number): { readonly needs: Amounts; readonly pool: PoolSums } {
+    if (lease.amounts[MEMORY] === undefined || !this.#pools(MEMORY, this.#room(MEMORY, capacity))) return { needs: lease.amounts, pool };
+    const member = this.#memberOf(lease, now);
+    if (member === null) return { needs: lease.amounts, pool };
+    const next = addGrowth(pool, member.growth, member.capMb);
+    const level = this.#level();
+    return { needs: { ...lease.amounts, [MEMORY]: Math.max(0, Math.ceil(poolMargin(next, level) - poolMargin(pool, level))) }, pool: next };
   }
 
   #set(lease: Lease): Lease {
@@ -1133,4 +1321,15 @@ export class Broker {
     if (!isActive(lease)) this.#rejoin.delete(lease.id);
     return lease;
   }
+}
+
+/**
+ * This function tells if a record of the measured use changed (h289): a higher peak, or a change of the slots. A slot
+ * changes only at the end of the list: a new slot, or a higher peak of the last slot. A new slot can drop old slots.
+ */
+function peakChanged(last: PeakRecord, next: PeakRecord): boolean {
+  if (next.peak !== last.peak || next.slots.length !== last.slots.length) return true;
+  const a = last.slots.at(-1);
+  const b = next.slots.at(-1);
+  return a?.start !== b?.start || a?.peak !== b?.peak;
 }
