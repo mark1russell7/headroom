@@ -317,16 +317,32 @@ export async function restartFromDaemon(pid: number, log: (line: string) => void
 export interface RestartWhenIdleOptions {
   /** True: cancel the restart that waits. */
   readonly cancel?: boolean | undefined;
+  /** The bound of the wait, in ms (h297). At the bound, the daemon restarts also while leases wait. The default of the daemon is 10 minutes. */
+  readonly boundMs?: number | undefined;
 }
+
+/** This function gives the hours and the minutes of a time in UTC, for example `21:05`. */
+const utcMinutes = (at: number): string => new Date(at).toISOString().slice(11, 16);
 
 /** This function writes the line of a restart that waits for an idle queue. */
 export function pendingLine(pending: PendingRestart): string {
-  return `A restart waits for an idle queue (asked at ${new Date(pending.askedAt).toISOString().slice(11, 16)} UTC).`;
+  const bound = pending.boundAt === undefined ? "" : `, at ${utcMinutes(pending.boundAt)} UTC at the latest`;
+  return `A restart waits for an idle queue (asked at ${utcMinutes(pending.askedAt)} UTC${bound}).`;
 }
 
 /**
- * This function asks the daemon to restart itself at the first tick when no lease waits. It does not wait. Without a
- * daemon, it starts the normal restart. It gives the exit code.
+ * This function writes the answer to a request for a restart for an idle queue. A daemon before h297 gives no bound, and
+ * then the line names no bound.
+ */
+export function whenIdleLine(state: IdleRestartState): string {
+  const boundAt = state.pending?.boundAt;
+  const bound = boundAt === undefined ? "" : `, or at ${utcMinutes(boundAt)} UTC at the latest. At the bound, each lease that waits keeps its place`;
+  return `headroom restarts when no lease waits${bound} (now: ${state.waiting} waiting).`;
+}
+
+/**
+ * This function asks the daemon to restart itself at the first tick when no lease waits, or at the bound (h297). It does
+ * not wait. Without a daemon, it starts the normal restart. It gives the exit code.
  */
 export async function restartWhenIdle(options: RestartWhenIdleOptions = {}): Promise<number> {
   const cancel = options.cancel === true;
@@ -338,7 +354,7 @@ export async function restartWhenIdle(options: RestartWhenIdleOptions = {}): Pro
   }
   let state: IdleRestartState;
   try {
-    state = await connection.call<IdleRestartState>(["service", "restartWhenIdle"], { cancel });
+    state = await connection.call<IdleRestartState>(["service", "restartWhenIdle"], { cancel, ...(options.boundMs === undefined ? {} : { boundMs: options.boundMs }) });
   } catch (error) {
     if (isNetworkError(error)) {
       if (cancel) return (console.log("The daemon does not answer, so no restart waits."), 0);
@@ -351,7 +367,7 @@ export async function restartWhenIdle(options: RestartWhenIdleOptions = {}): Pro
   }
   if (cancel) console.log(state.restarting ? "The restart started already." : "No restart waits for an idle queue.");
   else if (state.restarting) console.log("headroom restarts.");
-  else console.log(`headroom restarts when no lease waits (now: ${state.waiting} waiting).`);
+  else console.log(whenIdleLine(state));
   return 0;
 }
 

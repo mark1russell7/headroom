@@ -30,11 +30,12 @@ import {
   type DeployResult,
   type RollbackOps,
 } from "./deploy.ts";
+import { parseTime } from "./parse.ts";
 import { databasePath, headroomHome, startLogPath } from "./paths.ts";
 import * as service from "./service.ts";
 import { writeCommandFiles } from "./shell-gone.ts";
 
-export const DEPLOY_USAGE = "headroom deploy [<ref>] [--checkout <dir>] [--releases <dir>] [--no-fetch] [--no-restart] | headroom deploy --rollback [--no-restart] | headroom deploy --status [--json]";
+export const DEPLOY_USAGE = "headroom deploy [<ref>] [--checkout <dir>] [--releases <dir>] [--no-fetch] [--no-restart | --bound 10m] | headroom deploy --rollback [--no-restart] | headroom deploy --status [--json]";
 
 /** This function gives the main checkout of the git repository that holds a folder, or `null`. */
 export function checkoutOf(folder: string): string | null {
@@ -109,6 +110,8 @@ export async function deployCommand(args: readonly string[]): Promise<number> {
       releases: { type: "string" },
       "no-fetch": { type: "boolean" },
       "no-restart": { type: "boolean" },
+      // h297: the bound of the wait for an idle queue before the restart.
+      bound: { type: "string" },
       rollback: { type: "boolean" },
       status: { type: "boolean" },
       json: { type: "boolean" },
@@ -151,7 +154,7 @@ export async function deployCommand(args: readonly string[]): Promise<number> {
       if (values["no-restart"] === true) console.log("headroom: no restart. The daemon runs the old code until: headroom service restart --when-idle");
       return 0;
     }
-    return service.restartWhenIdle({});
+    return service.restartWhenIdle({ boundMs: values.bound === undefined ? undefined : parseTime(values.bound) });
   } finally {
     unlock();
   }

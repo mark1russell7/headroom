@@ -28,7 +28,7 @@ import { TracedStore } from "./spans.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
-import { IdleRestart } from "./restart.ts";
+import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
 import { defaultRoots, readWorktreePlan, readWorktreeRecord, worktreeRulesKey } from "./worktree-cli.ts";
@@ -171,13 +171,15 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     });
     log(`The daemon before this one (process ${unclean}) stopped without a clean stop.`);
   }
-  // `headroom service restart --when-idle`: the daemon waits for an idle queue, and then it restarts itself.
+  // `headroom service restart --when-idle`: the daemon waits for an idle queue, and then it restarts itself. h297: at the
+  // bound of the wait, it restarts also while leases wait. The clean stop of h291 keeps each waiting client.
   let stopSelf = (_reason: string): void => undefined;
   const idle: IdleRestart = new IdleRestart({
     // H31: a lease that waits for a condition does not hold the restart. The new daemon keeps it.
     waiting: () => engine.status().leases.filter(waitsForRoom).length,
-    restart: () => {
-      log("No lease waits, so the restart for an idle queue starts.");
+    restart: (start) => {
+      log(idleRestartLine(start));
+      recordIdleRestart(start);
       restartFromDaemon(process.pid, log).then(
         (stops) => {
           if (stops) stopSelf("the restart for an idle queue");
