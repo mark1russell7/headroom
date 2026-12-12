@@ -192,6 +192,12 @@ CREATE TABLE IF NOT EXISTS start_cap_holds (
 CREATE INDEX IF NOT EXISTS start_cap_holds_since ON start_cap_holds (since);
 `;
 
+/**
+ * The one order of the holds of the start cap (H294). The first key is the start of the wait. The next keys are the end,
+ * with the open holds last, and the lease id. Two holds can start in the same tick, and the lease ids are random. Thus the order needs all three parts.
+ */
+const CAP_HOLD_ORDER = "since, until NULLS LAST, lease_id";
+
 /** The table of the refusals of the gate of long native paths (H203). Step 6 of the schema makes it. */
 const REFUSAL_SCHEMA = `
 CREATE TABLE IF NOT EXISTS native_refusals (
@@ -1403,9 +1409,12 @@ export class Store {
     this.#db.prepare("UPDATE start_cap_holds SET until = ?, outcome = ? WHERE lease_id = ? AND until IS NULL").run(until, outcome, leaseId);
   }
 
-  /** This function reads the open holds of the start cap (H294). A restart of the daemon reads them to keep the start of each wait. */
+  /**
+   * This function reads the open holds of the start cap (H294), in the order of `capHoldsSince`. A restart of the daemon
+   * reads them to keep the start of each wait.
+   */
   openCapHolds(): StartCapHold[] {
-    return this.#db.prepare("SELECT * FROM start_cap_holds WHERE until IS NULL ORDER BY since").all().map(capHold);
+    return this.#db.prepare(`SELECT * FROM start_cap_holds WHERE until IS NULL ORDER BY ${CAP_HOLD_ORDER}`).all().map(capHold);
   }
 
   /** This function gives the time of the last grant with a pass of the start cap (H294), or `null`. */
@@ -1415,11 +1424,12 @@ export class Store {
   }
 
   /**
-   * This function reads the holds of the start cap (H294) that started at or after a time and before the end time, the
-   * oldest first. The end time is not in the window, and by default the window has no end.
+   * This function reads the holds of the start cap (H294) that started at or after a time and before the end time. The end
+   * time is not in the window, and by default the window has no end. The order is `CAP_HOLD_ORDER`: the start of the wait,
+   * then the end of the wait with the open holds last, then the lease id. Thus each reader gets one order.
    */
   capHoldsSince(since: number, until: number = Number.MAX_SAFE_INTEGER): StartCapHold[] {
-    return this.#db.prepare("SELECT * FROM start_cap_holds WHERE since >= ? AND since < ? ORDER BY since, lease_id").all(since, until).map(capHold);
+    return this.#db.prepare(`SELECT * FROM start_cap_holds WHERE since >= ? AND since < ? ORDER BY ${CAP_HOLD_ORDER}`).all(since, until).map(capHold);
   }
 
   /** This function writes the memory peaks of one minute (H62 part 5). Each command gets a mark in place of each secret (H186). */

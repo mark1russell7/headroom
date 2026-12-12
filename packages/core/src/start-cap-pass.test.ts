@@ -123,6 +123,35 @@ describe("the records of the holds of the start cap in the store (H294)", () => 
     expect(store.capHoldsSince(0).map((each) => each.leaseId)).toEqual(["c", "d"]);
     store.close();
   });
+
+  it.each(Array.from({ length: 20 }, (_, index) => index + 1))(
+    "gives the holds in one order: the start, then the end with the open holds last, then the id, for each order of the writes (seed %i)",
+    (seed) => {
+      const draw = random(`h294-cap-hold-order-${seed}`);
+      const hex = (): string => Array.from({ length: 8 }, () => draw.int(0, 15).toString(16)).join("");
+      // Few starts and ends, so many holds tie on the start and on the end, as holds of one tick do.
+      const holds = Array.from({ length: draw.int(2, 12) }, (_, index) => ({
+        leaseId: `${hex()}-${index}`,
+        since: draw.int(1, 3) * 1000,
+        until: draw.int(0, 3) === 0 ? null : draw.int(4, 6) * 1000,
+      }));
+      const expected = [...holds]
+        .sort((a, b) => a.since - b.since || (a.until ?? Infinity) - (b.until ?? Infinity) || (a.leaseId < b.leaseId ? -1 : a.leaseId > b.leaseId ? 1 : 0))
+        .map((each) => each.leaseId);
+      const reads = [holds, [...holds].reverse()].map((writes) => {
+        const store = new Store(":memory:");
+        for (const hold of writes) store.openCapHold({ leaseId: hold.leaseId, job: "tsc", holder: "shop", since: hold.since, reason: START_CAP_WAIT_START });
+        for (const hold of writes) if (hold.until !== null) store.closeCapHold(hold.leaseId, hold.until, "granted");
+        const read = { all: store.capHoldsSince(0).map((each) => each.leaseId), open: store.openCapHolds().map((each) => each.leaseId) };
+        store.close();
+        return read;
+      });
+      for (const read of reads) {
+        expect(read.all, `seed ${draw.seed}`).toEqual(expected);
+        expect(read.open, `seed ${draw.seed}`).toEqual(expected.filter((id) => holds.find((each) => each.leaseId === id)?.until === null));
+      }
+    },
+  );
 });
 
 /** An engine with a cap of 1,000 starts a minute and reads of 10 seconds. The session shop is the process 100. */
@@ -215,9 +244,10 @@ describe("the pass of the start cap in the engine (H294)", () => {
     // The quiet reads take the rate under the cap before the bound.
     clock.reads(engine, 12, 0);
     expect(engine.get(quiet.id)?.state).toBe("granted");
+    // The two holds start in the same tick, so the end of each wait gives the order, not the random lease ids.
     expect(store.capHoldsSince(0).map((each) => [each.leaseId, each.outcome])).toEqual([
-      [quiet.id, "granted"],
       [gone.id, "ended"],
+      [quiet.id, "granted"],
     ]);
     expect(engine.status().startCap?.pass?.passes).toBe(0);
     engine.close();
