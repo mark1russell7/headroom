@@ -168,7 +168,7 @@ const queues = fc.array(
 );
 const SEED = seedOf("h316 no starvation");
 
-describe("no starvation in the queue (direction 116, h316)", () => {
+describe("no starvation in the queue (h316)", () => {
   it("starts each request, stops no lease that went first, and starts each first request in the bound, under each arrival order", () => {
     fc.assert(
       fc.property(queues, (jobs) => starvation(runQueue(jobs, HEAD_WAIT_DEFAULT_MS)) === null),

@@ -91,7 +91,7 @@ function measures(run: PoolReplayRun): { pushSum: number; largest: number; longe
 }
 
 /**
- * The replay gate (h316): the 8 pushes wait at most 52 minutes in sum. The no-starvation gate (direction 116): the largest
+ * The replay gate (h316): the 8 pushes wait at most 52 minutes in sum. The no-starvation gate: the largest
  * lease waits at most 13 minutes, each lease waits at most 26 minutes, and each lease starts. The bounds are the
  * measures of the 1-minute head wait, rounded up to the next minute.
  */
