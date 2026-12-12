@@ -4,11 +4,15 @@
  * each inner lease adds its wait to a histogram, with its state after the wait as an attribute. With claims of the outer
  * jobs, the inner leases do not wait for memory. Then the count stays at 0.
  *
+ * h243: an inner lease takes from the unused holds of its chain of outer leases first, then from the free room. Then it
+ * takes from the idle holds of the waiting outer jobs of other trees. A reader sees the lent memory and the count of the
+ * lends. A reader also sees the inner leases that no end of a lease can fit, and the count of the cancels.
+ *
  * The metrics come from the global meter provider, so call `innerMetrics` after the start of the telemetry. With no
  * meter provider, the API gives a meter that records nothing.
  */
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";
-import type { InnerWaits, Lease } from "@headroom/core";
+import type { InnerWaits, Lease, LeaseDraw, LeaseTreeView } from "@headroom/core";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The inner leases that wait at this time. */
@@ -17,6 +21,27 @@ export const INNER_WAITING_METRIC = "headroom.lease.inner.waiting";
 export const INNER_OLDEST_WAIT_METRIC = "headroom.lease.inner.oldest_wait";
 /** The wait of each inner lease from its request to its grant or its end, in seconds, with the attribute `headroom.lease.state`. */
 export const INNER_WAIT_METRIC = "headroom.lease.inner.wait.duration";
+/** The memory that the idle holds of other trees lend to the granted inner leases at this time, in MB (h243). */
+export const INNER_LENT_METRIC = "headroom.lease.inner.lent";
+/** The count of the grants that took a lent part, since the start of the daemon (h243). */
+export const INNER_LENDS_METRIC = "headroom.lease.inner.lends";
+/** The inner leases that no end of a lease can fit at this time: the leases of a cycle of waits (h243). */
+export const INNER_STUCK_METRIC = "headroom.lease.inner.stuck";
+/** The count of the inner leases that the broker cancelled to end a cycle of waits, since the start of the daemon (h243). */
+export const INNER_DEADLOCKS_METRIC = "headroom.lease.inner.deadlocks";
+
+/** The part of the memory of an inner lease from the unused holds of its chain of outer leases, in MB (h243). */
+export const DRAW_CHAIN_ATTRIBUTE = "headroom.lease.draw.chain";
+/** The part of the memory of an inner lease from the free room, in MB (h243). */
+export const DRAW_FREE_ATTRIBUTE = "headroom.lease.draw.free";
+/** The part of the memory of an inner lease from the idle holds of other trees, in MB (h243). */
+export const DRAW_LENT_ATTRIBUTE = "headroom.lease.draw.lent";
+
+/** This function gives the span attributes of the parts of the grant of an inner lease (h243). A lease with no parts gives none. */
+export function drawAttributes(draw: LeaseDraw | null): Record<string, number> {
+  if (draw === null) return {};
+  return { [DRAW_CHAIN_ATTRIBUTE]: draw.chainMb, [DRAW_FREE_ATTRIBUTE]: draw.freeMb, [DRAW_LENT_ATTRIBUTE]: draw.lentMb };
+}
 
 /** The metrics of the inner leases: the record of the changed leases, and the stop of the observations. */
 export interface InnerMetrics {
@@ -26,16 +51,21 @@ export interface InnerMetrics {
 }
 
 /**
- * This function starts the metrics of the inner leases. `read` gives the waits of the inner leases of the engine. A read
- * that throws gives no observation in that collection.
+ * This function starts the metrics of the inner leases. `read` gives the waits of the inner leases of the engine, and the
+ * counts of the lease trees (h243). A read that throws gives no observation in that collection. A count of the trees that
+ * the read does not give has no observation.
  */
-export function innerMetrics(read: () => InnerWaits, meter: Meter = metrics.getMeter(SERVICE_NAME)): InnerMetrics {
+export function innerMetrics(read: () => InnerWaits & Partial<LeaseTreeView>, meter: Meter = metrics.getMeter(SERVICE_NAME)): InnerMetrics {
   const waiting = meter.createObservableGauge(INNER_WAITING_METRIC, { description: "The inner leases that wait", unit: "{lease}" });
   const oldest = meter.createObservableGauge(INNER_OLDEST_WAIT_METRIC, { description: "The longest wait of a waiting inner lease", unit: "s" });
   const waits = meter.createHistogram(INNER_WAIT_METRIC, { description: "The wait of each inner lease from its request to its grant or its end", unit: "s" });
-  const observables = [waiting, oldest];
+  const lent = meter.createObservableGauge(INNER_LENT_METRIC, { description: "The memory that idle holds of other trees lend to the granted inner leases", unit: "MB" });
+  const lends = meter.createObservableCounter(INNER_LENDS_METRIC, { description: "The grants that took a lent part", unit: "{lease}" });
+  const stuck = meter.createObservableGauge(INNER_STUCK_METRIC, { description: "The inner leases that no end of a lease can fit", unit: "{lease}" });
+  const deadlocks = meter.createObservableCounter(INNER_DEADLOCKS_METRIC, { description: "The inner leases that the broker cancelled to end a cycle of waits", unit: "{lease}" });
+  const observables = [waiting, oldest, lent, lends, stuck, deadlocks];
   const observe = (result: BatchObservableResult): void => {
-    let now: InnerWaits;
+    let now: InnerWaits & Partial<LeaseTreeView>;
     try {
       now = read();
     } catch {
@@ -43,6 +73,10 @@ export function innerMetrics(read: () => InnerWaits, meter: Meter = metrics.getM
     }
     result.observe(waiting, now.waiting);
     result.observe(oldest, (now.oldestMs ?? 0) / 1000);
+    if (now.lentMb !== undefined) result.observe(lent, now.lentMb);
+    if (now.lends !== undefined) result.observe(lends, now.lends);
+    if (now.stuck !== undefined) result.observe(stuck, now.stuck);
+    if (now.deadlocks !== undefined) result.observe(deadlocks, now.deadlocks);
   };
   meter.addBatchObservableCallback(observe, observables);
   // The granted inner leases whose wait is in the histogram. A lease leaves the set at its end, so the set holds only

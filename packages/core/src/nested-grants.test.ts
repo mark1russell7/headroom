@@ -245,7 +245,7 @@ describe("the end of a cycle of waits (h243)", () => {
   });
 });
 
-/** A job of the model: its amount, the part of the amount that it uses, its own run, and the jobs that it runs in turn. */
+/** A job of the model: its amount, the part of the amount that it uses, its own run and its inner jobs. */
 interface ModelJob {
   readonly amountMb: number;
   readonly usePct: number;
