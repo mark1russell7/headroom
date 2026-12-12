@@ -128,12 +128,12 @@ export interface JobExit {
  * only when it cannot delay the start of the first request (EASY backfill).
  *
  * It was 10 minutes. A replay of 2026-12-12 07:35 to 08:31 UTC measured the values (85 leases, 8 pushes, the run ladder of
- * each lease). The 8 pushes waited 140.4 minutes in sum at 10 minutes, and 51.5 at 1 minute. At 2 and 5 minutes the sum
- * did not change, and at 15 and 30 seconds it was the same as at 1 minute. The longest wait of a lease went from 40.0 to
+ * each lease). The 8 pushes waited 140.3 minutes in sum at 10 minutes, and 51.4 at 1 minute. At 0, 15 and 30 seconds the
+ * sums were the same as at 1 minute. At 2 and 5 minutes they were the same as at 10 minutes. The longest wait of a lease went from 40.0 to
  * 25.9 minutes. The cost: the largest lease (3000 MB) waited 13.0 minutes, not 12.7. The start cap keeps its own wait of
  * 10 minutes (`START_CAP_PROGRESS_MS`).
  */
-export const HEAD_WAIT_DEFAULT_MS = 600_000;
+export const HEAD_WAIT_DEFAULT_MS = 60_000;
 
 /** A lease and its history. */
 export interface Lease {

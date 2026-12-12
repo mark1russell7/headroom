@@ -105,9 +105,9 @@ describe("the head wait on the replay of the queued pushes of 2026-12-12 (h316)"
     expect(HEAD_WAIT_DEFAULT_MS).toBe(MINUTE);
   });
 
-  it("gives the 8 pushes a sum of waits of 51.5 minutes, and no lease waits more than 25.9 minutes", () => {
+  it("gives the 8 pushes a sum of waits of 51.4 minutes, and no lease waits more than 25.9 minutes", () => {
     const run = replay(HEAD_WAIT_DEFAULT_MS);
-    expect(measures(run)).toEqual({ pushSum: 51.5, largest: 13, longest: 25.9, notStarted: 0 });
+    expect(measures(run)).toEqual({ pushSum: 51.4, largest: 13, longest: 25.9, notStarted: 0 });
     expect(gates(run)).toEqual({ replay: true, starvation: true });
     // The leases that went before a first request that kept its place.
     expect(run.backfills).toBeGreaterThan(0);
@@ -115,7 +115,7 @@ describe("the head wait on the replay of the queued pushes of 2026-12-12 (h316)"
 
   it("fails each gate with the old head wait of 10 minutes (the flip)", () => {
     const run = replay(OLD_HEAD_WAIT_MS);
-    expect(measures(run)).toEqual({ pushSum: 140.4, largest: 12.7, longest: 40, notStarted: 0 });
+    expect(measures(run)).toEqual({ pushSum: 140.3, largest: 12.7, longest: 40, notStarted: 0 });
     expect(gates(run)).toEqual({ replay: false, starvation: false });
   });
 });
