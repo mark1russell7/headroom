@@ -5,24 +5,23 @@
  * replays the leases of each day of the window on the real broker, under the rule of the holds and under the pooled
  * policy. The tables of the peak ratios of a day come only from the leases that ended before that day.
  *
- * - The store keeps the peak of each lease, not its use at each minute. Thus the replay runs two models of the use of a
- *   job over its run: its peak from the grant (ramp 0), and a straight line to its peak at its end (ramp 1).
- * - The gate of each model passes when the p90 of the waits goes down, and the risk of a use over the budget does not go up
- *   beyond its noise floor. The intervals are cluster bootstraps over the hours of the window. The noise floor comes from
- *   an A/A run: the rule of the holds again, on a second grid of ticks. A rise under the margin of practical effect
- *   (`RISK_MARGIN`) is no result.
+ * - The store keeps the peak of each lease, not its use at each minute. Thus the replay has two models of the use of a
+ *   job. Ramp 0 is its peak from the grant. Ramp 1 is a straight line to its peak at its end.
+ * - The gate of each model passes when the p90 of the waits goes down and the risk does not go up beyond its noise
+ *   floor. The risk is the share of the minutes with a use over the budget. The intervals are cluster bootstraps over
+ *   the hours of the window. The noise floor comes from an A/A run: the rule of the holds again, on a second grid of
+ *   ticks. A rise under the margin of practical effect (`RISK_MARGIN`) is no result.
  * - The flip replays the pooled policy with each peak ratio of the tables at half its value: a margin that is too small.
  *   It shows that the gate can fail.
  */
 
-import { DatabaseSync } from "node:sqlite";
 import {
   HOLDS_POLICY,
   MEMORY_RESERVE_DEFAULT_MB,
   poolGate,
   POOLED_LEVEL,
-  poolHistory,
   poolReplay,
+  readPoolHistory,
   REPLAY_TICK_MS,
   type GrantPolicy,
   type PoolGate,
@@ -34,7 +33,7 @@ import { kindOf } from "./job-key.ts";
 /** The usage of the report. */
 export const POOL_REPORT_USAGE = "headroom report pool [--days 7] [--level 0.99] [--json]";
 
-/** The two models of the use of a job over its run: its peak from the grant, and a straight line to its peak at its end. */
+/** The two models of the use of a job over its run. Ramp 0 is its peak from the grant. Ramp 1 is a straight line to its peak. */
 export const POOL_RAMPS: readonly number[] = [0, 1];
 
 /** The factor of the peak ratios of the flip: a margin that is too small. */
@@ -124,15 +123,8 @@ export function poolReport(history: PoolHistory, options: PoolReportOptions): Po
 
 /** This function reads the report from a store file. It opens the file read-only. */
 export function readPoolReport(path: string, days: number, until: number, level: number = POOLED_LEVEL): PoolReport {
-  const db = new DatabaseSync(path, { readOnly: true });
-  try {
-    const row = db.prepare("SELECT value FROM settings WHERE name = 'memoryReserveMb'").get();
-    const stored = Number(row?.["value"]);
-    const reserveMb = Number.isFinite(stored) && stored >= 0 ? stored : MEMORY_RESERVE_DEFAULT_MB;
-    return poolReport(poolHistory(db, 0, until), { folds: localFolds(until, days), reserveMb, level });
-  } finally {
-    db.close();
-  }
+  const { history, reserveMb } = readPoolHistory(path, until);
+  return poolReport(history, { folds: localFolds(until, days), reserveMb: reserveMb ?? MEMORY_RESERVE_DEFAULT_MB, level });
 }
 
 /** This function gives a number with a fixed count of decimals and its sign. */

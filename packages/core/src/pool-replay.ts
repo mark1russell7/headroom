@@ -6,13 +6,13 @@
  *
  * - The folds are days. The tables of the peak ratios of fold k come only from the leases that ended before its start.
  *   A fold with no table is not scored, because the pooled policy then keeps the rule of the holds.
- * - The store keeps the peak of each lease, not its use at each minute. Thus the use of a job over its run is a model with
- *   one number, the ramp: 0 gives the peak from the grant, 1 gives a straight line from 0 at the grant to the peak at the
- *   end. The replay runs at the two ends, and the gate holds only when it passes at each of them.
- * - The load of the other processes at each memory sample is the measured use of the computer, less the model use of the
- *   real leases that ran at that time. The replay keeps it, and adds the model use of the leases that it granted.
- * - The risk is the share of the memory samples at which the sum of the use of the granted jobs passes the budget: the
- *   memory less the load of the other processes and less the reserve.
+ * - The store keeps the peak of each lease, not its use at each minute. Thus the use of a job over its run is a model
+ *   with one number, the ramp. Ramp 0 gives the peak from the grant. Ramp 1 gives a straight line from 0 at the grant
+ *   to the peak at the end. The replay runs at the two ends, and the gate holds only when it passes at each of them.
+ * - The other load at each memory sample is the measured use of the computer, less the model use of the real leases.
+ *   The replay keeps it, and adds the model use of the leases that it granted.
+ * - The risk is the share of the memory samples at which the use of the granted jobs passes the budget. The budget is
+ *   the memory less the load of the other processes and less the reserve.
  */
 
 import { bootstrapClusters, noiseFloor, quantile, sorted, type Interval } from "@mark1russell7/rigor-statistics";
@@ -183,8 +183,8 @@ function foldOf(folds: readonly number[], at: number): number {
 }
 
 /**
- * This function gives the load of the other processes at each memory sample, in MB: the measured use of the computer,
- * less the model use of the leases that ran at that time. It is at least 0.
+ * This function gives the load of the other processes at each memory sample, in MB. It is the measured use of the
+ * computer, less the model use of the leases that ran at that time. It is at least 0.
  */
 function otherLoads(leases: readonly PoolLease[], memory: readonly PoolMemorySample[], ramp: number): number[] {
   const byGrant = [...leases].sort((a, b) => a.grantedAt - b.grantedAt);
@@ -398,8 +398,8 @@ export function poolRunMeasures(run: PoolReplayRun, scored: ReadonlySet<number>)
 }
 
 /**
- * The margin of practical effect of the risk: 0.1 points. It is under 1.5 minutes a day more of use in the reserve, and
- * 7% of the risk of the holds in the replay of 12-11 (1.4%). The reserve is for this use, so a smaller rise is no harm.
+ * The margin of practical effect of the risk: 0.1 points. It is under 1.5 minutes a day more of use in the reserve.
+ * It is 7% of the risk of the holds in the replay of 12-11 (1.4%). The reserve is for this use, so a smaller rise is no harm.
  */
 export const RISK_MARGIN = 0.001;
 
@@ -430,8 +430,8 @@ export interface PoolGate {
   /** The change of the risk: the policy less the holds, with its interval over the hour clusters. */
   readonly riskChange: Interval;
   /**
-   * The noise floor of the risk: 2 standard deviations of the A/A differences of the risk over the scored folds, or the
-   * margin of practical effect when it is larger.
+   * The noise floor of the risk. It is 2 standard deviations of the A/A differences of the risk in the scored folds.
+   * When the margin of practical effect is larger, the floor is that margin.
    */
   readonly riskFloor: number;
   readonly waitDown: boolean;
@@ -440,11 +440,15 @@ export interface PoolGate {
 }
 
 /**
- * This function gives the gate of a policy against the rule of the holds (h296). The two runs replay the same history with
- * the same model. The scored folds are the folds with a table in the run of the policy. The gate passes when the high
- * end of the interval of the change of the p90 wait is below 0, and the high end of the interval of the change of the
- * risk is at or below the noise floor of the risk (the A/A noise of the replay, or the margin of practical effect). The intervals are cluster bootstraps over the hours of the history,
- * because the leases and the samples of one hour share their load.
+ * This function gives the gate of a policy against the rule of the holds (h296). The two runs replay the same history
+ * with the same model. The scored folds are the folds with a table in the run of the policy. The gate has two parts:
+ *
+ * - The high end of the interval of the change of the p90 wait is below 0.
+ * - The high end of the interval of the change of the risk is at or below the noise floor of the risk. The floor is the
+ *   A/A noise of the replay, or the margin of practical effect.
+ *
+ * The intervals are cluster bootstraps over the hours of the history, because the leases and the samples of one hour
+ * share their load.
  */
 export function poolGate(holds: PoolReplayRun, policy: PoolReplayRun, options: PoolGateOptions = {}): PoolGate {
   if (holds.ramp !== policy.ramp || holds.reserveMb !== policy.reserveMb) throw new RangeError("The two runs of a gate must use the same model");

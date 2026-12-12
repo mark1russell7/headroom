@@ -5,14 +5,14 @@
  * over the peak of its job, so the margins add. The peaks of independent jobs do not come at the same time. Thus one
  * margin for all the granted leases is much smaller than the sum of their margins.
  *
- * - The grant policy is data. The policy `holds` is the rule of before h296. The policy `pooled` counts each granted lease
- *   at its own peak so far, and adds one margin for the growth of all the granted leases and of the next lease.
- * - The growth of a lease is the memory that its job can still add above its peak so far. Its law comes from the past runs
- *   of the same kind: the peak of each run over its amount, at or above the ratio that the lease has now.
- * - The margin is the sum of the mean growths, plus the quantile of the t law at the level of the policy, times the
- *   square root of the sum of the variances. A lease that uses more than its amount counts at its real use.
+ * - The grant policy is data. The policy `holds` is the rule of before h296. The policy `pooled` counts each granted
+ *   lease at its own peak so far. It adds one margin for the growth of all the granted leases and of the next lease.
+ * - The growth of a lease is the memory that its job can still add above its peak so far. Its law comes from the past
+ *   runs of the same kind. It uses the peak of each run over its amount, at or above the ratio of the lease.
+ * - The margin is the sum of the mean growths, plus a t quantile times the square root of the sum of the variances.
+ *   The t quantile is at the level of the policy. A lease that uses more than its amount counts at its real use.
  * - The margin is at most the room that the rule of the holds keeps for the same leases. Thus the pooled policy grants
- *   each lease that the rule of the holds grants. The law of the growth has a long tail, and with few leases in the pool,
+ *   each lease that the rule of the holds grants. The law of the growth has a long tail. With few leases in the pool,
  *   the t bound alone is larger than the holds (the replay of 12-11).
  */
 
@@ -85,8 +85,8 @@ export function grantPolicyOf(value: string | undefined): GrantPolicy {
 }
 
 /**
- * The table of the peak ratios of one kind of job (h296): the peak of each past run over its amount, from the smallest
- * to the largest. `tails[k]` is the running summary of the ratios from index `k` to the end. The last entry is empty.
+ * The table of the peak ratios of one kind of job (h296). Each ratio is the peak of a past run over its amount. The
+ * ratios go from the smallest to the largest. `tails[k]` is the running summary of the ratios from index `k` to the end. The last entry is empty.
  */
 export interface RatioTable {
   readonly ratios: readonly number[];
@@ -160,8 +160,8 @@ export const EMPTY_POOL: PoolSums = { meanMb: 0, varianceMb2: 0, runs: Number.PO
 
 /**
  * This function adds a growth to the sums of a pool. A growth with no run adds a member with no growth. `capMb` is the
- * most margin that the member can need: the room that the rule of the holds keeps for it above the part that the pool
- * counts. With no cap, the margin of the pool has no cap.
+ * most margin that the member can need. It is the room that the rule of the holds keeps for the member, above the part
+ * that the pool counts. With no cap, the margin of the pool has no cap.
  */
 export function addGrowth(pool: PoolSums, growth: Growth, capMb: number = Number.POSITIVE_INFINITY): PoolSums {
   return {
@@ -174,8 +174,8 @@ export function addGrowth(pool: PoolSums, growth: Growth, capMb: number = Number
 }
 
 /**
- * This function gives the pooled margin of a pool, in MB: the sum of the mean growths, plus the quantile of the t law at
- * the level, times the square root of the sum of the variances, and at most the cap of the pool. The degrees of freedom
+ * This function gives the pooled margin of a pool, in MB. It is the sum of the mean growths, plus a t quantile at the
+ * level times the square root of the sum of the variances. It is at most the cap of the pool. The degrees of freedom
  * are the fewest runs of a member, less 1. A pool with no spread gives the sum of the means.
  */
 export function poolMargin(pool: PoolSums, level: number): number {

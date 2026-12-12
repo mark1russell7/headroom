@@ -284,7 +284,7 @@ export {
   RUNGS,
 } from "./predict.ts";
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
-export { keyedLeases, NO_FLOOR, poolHistory, poolLeases, readResourceSamples } from "./store.ts";
+export { keyedLeases, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";

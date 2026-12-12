@@ -1,8 +1,7 @@
 /**
- * The metrics of the grant policy of the memory (h296). A reader sees the pooled margin of the granted leases, the room
- * that the rule of the holds keeps for the same leases, the dips below the peaks so far and the count of the members of
- * the pool. Under the rule of the holds, the margin is a shadow at p99, so the two values can be compared live before a
- * change of the policy. The attribute `headroom.grant.policy` names the policy, for example `holds` or `pooled p99`.
+ * The metrics of the grant policy of the memory (h296). A reader sees the pooled margin of the granted leases. It also
+ * sees the room of the holds for the same leases, the dips below the peaks so far and the count of the members. Under the rule of the holds, the margin is a shadow at p99. Thus the two values can be compared live
+ * before a change of the policy. The attribute `headroom.grant.policy` names the policy, for example `holds` or `pooled p99`.
  * The metrics come from the global meter provider, so call `grantMetrics` after the start of the telemetry.
  */
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";

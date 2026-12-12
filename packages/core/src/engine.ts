@@ -1327,8 +1327,8 @@ export class Engine {
   }
 
   /**
-   * This function gives the table of the peak ratios of a lease (h296): the table of the kind of its key, or the table of
-   * all the runs. The tables come from `poolTables` over the leases of the last 7 days, as in the replay of
+   * This function gives the table of the peak ratios of a lease (h296). It is the table of the kind of its key, or the
+   * table of all the runs. The tables come from `poolTables` over the leases of the last 7 days, as in the replay of
    * `headroom report pool`. The engine reads them again each hour.
    */
   #ratiosOf(lease: Lease): RatioTable | null {

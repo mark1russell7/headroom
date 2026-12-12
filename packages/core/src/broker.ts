@@ -1140,7 +1140,7 @@ export class Broker {
 
   /**
    * This function gives the pooled count of the memory at this time (h296). Under the policy of the holds, it gives the
-   * pool that the pooled policy would count, at the level `POOLED_LEVEL`. Thus the metrics show the gain before a switch.
+   * pool that the pooled policy counts at the level `POOLED_LEVEL`. Thus the metrics show the gain before a switch.
    */
   pool(shadowLevel: number = POOLED_LEVEL): PoolView {
     const granted = [...this.#leases.values()].filter((lease) => lease.state === "granted");
@@ -1170,15 +1170,15 @@ export class Broker {
   }
 
   /**
-   * This function gives a lease as a member of the pool (h296), or `null` when the lease keeps the rule of the holds: it
-   * has no memory amount, no table, or it is a granted lease with no measured use. A waiting lease grows from 0, and its
-   * cap is its amount.
+   * This function gives a lease as a member of the pool (h296), or `null` when the lease keeps the rule of the holds.
+   * A lease keeps that rule when it has no memory amount or no table, or when it is granted with no measured use. A
+   * waiting lease grows from 0, and its cap is its amount.
    *
    * - `holdsMb` is the room that the rule of the holds keeps for a granted lease: the unused part of its hold.
    * - `heldMb` is the part that the pool counts: the dip below the peak so far, at most `holdsMb`. A lease over its hold
    *   thus counts at its real use.
-   * - `capMb` is the rest of `holdsMb`: the most margin that the lease can need. So the pool never keeps more room than
-   *   the rule of the holds.
+   * - `capMb` is the rest of `holdsMb`: the most margin that the lease can need. Thus the pool does not keep more room
+   *   than the rule of the holds.
    */
   #memberOf(lease: Lease, now: number): { readonly growth: Growth; readonly heldMb: number; readonly capMb: number; readonly holdsMb: number } | null {
     const amount = lease.amounts[MEMORY];

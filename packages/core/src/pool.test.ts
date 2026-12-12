@@ -1,7 +1,7 @@
 import { random } from "@mark1russell7/rigor-generators";
 import { describe, expect, it } from "vitest";
 import { Broker, type Capacity, type Lease } from "./broker.ts";
-import { addGrowth, EMPTY_POOL, growthOf, HOLDS_POLICY, isGrantPolicy, policyText, poolMargin, POOLED_POLICY, ratioTable, type RatioTable } from "./pool.ts";
+import { addGrowth, EMPTY_POOL, growthOf, HOLDS_POLICY, isGrantPolicy, policyText, poolMargin, POOLED_POLICY, ratioTable, type GrantPolicy, type RatioTable } from "./pool.ts";
 
 // h296: the holds of the leases were 1.91 times the peaks of their jobs (12-12, 8501 leases in 7 days), because each
 // amount has its own margin. One pooled margin for the growth of all the granted leases keeps the same cover with less room.
@@ -111,7 +111,7 @@ describe("the pooled margin (h296)", () => {
 });
 
 describe("the broker under the pooled policy (h296)", () => {
-  const make = (policy = POOLED_POLICY, table: RatioTable | null = ratioTable(uniform(0.2, 0.4, 100))) => {
+  const make = (policy: GrantPolicy = POOLED_POLICY, table: RatioTable | null = ratioTable(uniform(0.2, 0.4, 100))) => {
     let now = 1_000_000;
     let id = 0;
     const used = new Map<string, number>();

@@ -420,8 +420,8 @@ export interface PoolHistory {
 }
 
 /**
- * This function reads the history of the replay of the grant policy (h296): the leases that ran with a memory amount, and
- * the memory samples, from `since` to `until`. It only reads. A lease inside another lease (h290) is not in it, because the
+ * This function reads the history of the replay of the grant policy (h296), from `since` to `until`. The history has
+ * the leases that ran with a memory amount, and the memory samples. It only reads. A lease inside another lease (h290) is not in it, because the
  * peak of its outer lease has its use. A database before step 4 of the schema has no keys, so each kind is `null`.
  */
 export function poolHistory(db: DatabaseSync, since: number, until: number): PoolHistory {
@@ -433,8 +433,8 @@ export function poolHistory(db: DatabaseSync, since: number, until: number): Poo
 }
 
 /**
- * This function reads the leases of a history of the grant policy (h296): the leases with no parent and a memory amount
- * that were requested in a window, then granted and ended, the oldest request first.
+ * This function reads the leases of a history of the grant policy (h296), the oldest request first. Each lease has no
+ * parent and a memory amount. It was requested in the window, then granted and ended.
  */
 export function poolLeases(db: DatabaseSync, since: number, until: number): PoolLease[] {
   const hasKeys = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lease_keys'").get() !== undefined;
@@ -1674,6 +1674,22 @@ export function readResourceSamples(path: string, from: number, to: number, ids:
     const rows = db.prepare(`SELECT at, id, capacity, used, free FROM resource_samples WHERE at >= ? AND at <= ?${only} ORDER BY at, id`).all(from, to, ...(ids ?? []));
     const nullable = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
     return rows.map((row) => ({ at: Number(row["at"]), id: String(row["id"]), capacity: nullable(row["capacity"]), used: nullable(row["used"]), free: nullable(row["free"]) }));
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * This function reads the history of the leases and samples up to `until` from a store file, and the stored memory
+ * reserve (h296). It opens the file read-only, so `headroom report pool` replays the history with no daemon. The reserve
+ * is `null` when the store has no valid setting.
+ */
+export function readPoolHistory(path: string, until: number): { readonly history: PoolHistory; readonly reserveMb: number | null } {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE name = 'memoryReserveMb'").get();
+    const stored = row === undefined ? Number.NaN : Number(row["value"]);
+    return { history: poolHistory(db, 0, until), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
   } finally {
     db.close();
   }
