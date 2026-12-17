@@ -336,6 +336,29 @@ export { COMMAND_CUT, COMMAND_HEAD, COMMAND_MAX, commandText, isOrphanOwner, kee
 export type { ProcessRecord, RecordChanges } from "./orphans.ts";
 export { gainAt, gainPerMinute, HANDLE_HOLDERS_SHOWN, HandleTracker, handleStatus, handlesLines, handlesText, HANDLES_FLOOR, HANDLES_TRAIL_MS } from "./handles.ts";
 export type { HandleHolder, HandleStatus } from "./handles.ts";
+export {
+  checkSafeStopImages,
+  decide as decideSafeStop,
+  freeCommitMb,
+  isSafeStopImage,
+  SAFE_STOP_COMMIT_RATIO,
+  SAFE_STOP_HANDLES,
+  SAFE_STOP_IMAGES_DEFAULT,
+  SAFE_STOP_IMAGES_MAX,
+  SAFE_STOP_NOTICE_MS,
+  SAFE_STOPS_SHOWN,
+  safeStopText,
+} from "./safe-stop.ts";
+export type {
+  SafeStopBasis,
+  SafeStopConfig,
+  SafeStopDecision,
+  SafeStopEvent,
+  SafeStopOutcome,
+  SafeStopRecord,
+  SafeStopSnapshot,
+  SafeStopStatus,
+} from "./safe-stop.ts";
 export type { Attribution, JobTree, KeptOwner, OwnerRule, ParentRecord, SessionRef } from "./owners.ts";
 export { isClaudeProgram, isLoopback, mergeRoles, parseRoleFile, parseRoles, PEER_MAX_DEPTH, PeerError, PeerResolver, RoleBook, roleOf, startedFirst } from "./peer.ts";
 export {
