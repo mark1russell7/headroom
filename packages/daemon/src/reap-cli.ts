@@ -31,7 +31,7 @@ export interface ReapOutput {
 const CONSOLE: ReapOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
 
 /** This function writes a time as UTC to the minute: "2026-11-15 10:02Z". */
-function when(at: number): string {
+export function when(at: number): string {
   return `${new Date(at).toISOString().slice(0, 16).replace("T", " ")}Z`;
 }
 

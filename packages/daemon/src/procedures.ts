@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
@@ -295,6 +295,19 @@ const ConfigSetInput = z.object({
     .nullable()
     .optional()
     .describe("The automatic reap (H183). In this version true stops no process: the daemon only writes the shadow log. null gives the default: false."),
+  safeStopImages: z
+    .array(z.string().min(1).max(255))
+    .max(SAFE_STOP_IMAGES_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "The images that the safe stop can stop, for example [\"SystemSettings.exe\"]. headroom stops such a process when it holds more than 2,000,000 handles and 10 % or less of the commit is free. Add an image only with a decision of the owner of the computer, because a stop loses unsaved work. [] turns the safe stop off. null gives the default: SystemSettings.exe.",
+    ),
+  safeStopDryRun: z
+    .boolean()
+    .nullable()
+    .optional()
+    .describe("The dry run of the safe stop. true: headroom writes a record of each stop that it would do, and stops no process. null gives the default: false."),
   startTrace: z
     .array(z.string())
     .nullable()
@@ -830,7 +843,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Config>())
     .meta({
       description:
-        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops no process in this version (H183). startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
+        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops no process in this version (H183). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
@@ -854,6 +867,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           autoDrainMb: input.autoDrainMb,
           worktreeAutoClean: input.worktreeAutoClean,
           reapAuto: input.reapAuto,
+          safeStopImages: input.safeStopImages,
+          safeStopDryRun: input.safeStopDryRun,
           startTrace: input.startTrace,
           startTraceHold: input.startTraceHold,
           startCap: input.startCap,
@@ -941,7 +956,21 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<ReapEntry[]> => engine.reapLog())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, grant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog];
+  const safeStops = createProcedure()
+    .path(["resources", "safeStops"])
+    .input(zodAdapter<Empty>(Empty))
+    .output(anything<SafeStopRecord[]>())
+    .meta({
+      description:
+        "Give the records of the safe stop, the newest first: each listed program that held more than 2,000,000 handles while the commit was almost full, with its handles, the free commit, the outcome and the reason.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
+    .build() as AnyProcedure;
+
+  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, grant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
 }
 
 const RestartWhenIdleInput = z.object({
