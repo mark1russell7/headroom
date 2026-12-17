@@ -8,7 +8,8 @@
  * - The tracker keeps the handles of each process at each read of the last 7 minutes. The rule needs 5 minutes for the
  *   gain and 2 minutes for the clear. A read keeps only the processes with 1,000 handles or more, so the reads stay small.
  * - The text of the alert names the process, its owner from its record (`orphans.ts`), its command line and its age.
- * - headroom does not stop the process. The owner stops it by its process ID.
+ * - The alert stops no process. The owner stops it by its process ID. Only the safe stop (`safe-stop.ts`) stops a process:
+ *   a listed program with more than 2,000,000 handles, when the commit is almost full.
  */
 
 import type { TrailPoint } from "./cpu.ts";

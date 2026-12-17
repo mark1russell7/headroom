@@ -76,6 +76,27 @@ import {
   type ShadowView,
 } from "./reap.ts";
 import { HandleTracker, handleStatus, type HandleStatus } from "./handles.ts";
+import {
+  checkSafeStopImages,
+  decide,
+  freeCommitMb,
+  isSafeStopImage,
+  SAFE_STOP_COMMIT_RATIO,
+  SAFE_STOP_HANDLES,
+  SAFE_STOP_NOTICE_MS,
+  SAFE_STOPS_SHOWN,
+  safeStopAlert,
+  safeStopKey,
+  safeStopSnapshot,
+  type SafeStopBasis,
+  type SafeStopConfig,
+  type SafeStopDecision,
+  type SafeStopEvent,
+  type SafeStopOutcome,
+  type SafeStopRecord,
+  type SafeStopSnapshot,
+  type SafeStopStatus,
+} from "./safe-stop.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
@@ -217,8 +238,8 @@ export interface EngineOptions {
   /** This function gives the file of the resume plan and the time of its last write (H34), or `null` without a file. */
   readonly resumePlan?: (() => ResumePlanFile | null) | undefined;
   /**
-   * This function stops one process for `headroom reap <pid>` (H183). Only a process of the session that asks gets a stop.
-   * The default is `process.kill(pid)`. The tests give a fake.
+   * This function stops one process for `headroom reap <pid>` (H183), for a cancel of a job and for the safe stop. The
+   * default is `process.kill(pid)`. It starts no process, so it also works when the memory is full. The tests give a fake.
    */
   readonly stopProcess?: ((pid: number) => void) | undefined;
   /**
@@ -343,6 +364,11 @@ export interface Status {
    */
   readonly handles: HandleStatus | null;
   /**
+   * The safe stop (`safe-stop.ts`): its list of images, its dry run, its lines and its last records. A daemon of an older
+   * version gives none.
+   */
+  readonly safeStop?: SafeStopStatus;
+  /**
    * Docker (H38): each container with its owner, its memory and its cores, the VM and the disk use of Docker. It is `null`
    * when the Docker engine does not answer.
    */
@@ -383,6 +409,13 @@ export interface ConfigChange {
   readonly worktreeAutoClean?: boolean | null | undefined;
   /** The automatic reap (H183): true for on, false for off. `null` gives the default: off. In this version, on stops no process. */
   readonly reapAuto?: boolean | null | undefined;
+  /**
+   * The images that the safe stop can stop, for example `["SystemSettings.exe"]`. An empty list turns the safe stop off, and
+   * `null` gives the default.
+   */
+  readonly safeStopImages?: readonly string[] | null | undefined;
+  /** The dry run of the safe stop: true writes the records and stops no process. `null` gives the default: false. */
+  readonly safeStopDryRun?: boolean | null | undefined;
   /**
    * The owner kinds of the start trace (H188), for example `["session", "mcp"]`. An empty list turns the trace off, and
    * `null` gives the default: `session`, `mcp`, `service` and `docker`.
@@ -816,7 +849,18 @@ export class Engine {
    * skip a session file that Claude Code writes at that time. The key keeps the process of the session out of `headroom reap`.
    */
   readonly #sessionKeys = new Set<string>();
-  /** The stop of one process for `headroom reap <pid>` (H183). */
+  /** The settings of the safe stop. The engine keeps them, so the rule needs no read of the store when the memory is full. */
+  #safeStop: SafeStopConfig;
+  /** The last decision of the safe stop for each live listed process, by `processKey()`. */
+  readonly #safeStopBasis = new Map<string, SafeStopBasis>();
+  /** The last outcome of the safe stop for each live process, by `processKey()`. One process gets one record of each outcome. */
+  readonly #safeStopOutcome = new Map<string, SafeStopOutcome>();
+  /** The last records of the safe stop, the newest first, at most `SAFE_STOPS_SHOWN`. */
+  #safeStops: readonly SafeStopRecord[] = [];
+  /** The records of the safe stop that the store could not write, the oldest first. Each read of the processes tries again. */
+  #safeStopsUnsaved: readonly SafeStopRecord[] = [];
+  readonly #safeStopListeners = new Set<(event: SafeStopEvent) => void>();
+  /** The stop of one process for `headroom reap <pid>` (H183), for a cancel of a job and for the safe stop. */
   readonly #stopProcess: (pid: number) => void;
   /** The role registry: `resources.peer` (H46) and the owners of the containers (H38) read it. */
   readonly #roles: RoleBook;
@@ -856,6 +900,8 @@ export class Engine {
     this.#peers = this.#peerResolver(this.#roles);
     this.#dockerSource = options.docker ?? (() => undefined);
     this.#stopProcess = options.stopProcess ?? ((pid) => process.kill(pid));
+    this.#safeStop = this.#safeStopConfig();
+    this.#readSafeStops();
     this.#usage = new UsageReader(options.readUsage);
     this.#broker = new Broker({
       now: this.#now,
@@ -1084,12 +1130,15 @@ export class Engine {
     const now = this.#clock();
     this.#memory = this.#sampler.memory();
     if (now - this.#processesAt >= this.#processEveryMs) {
+      const sinceMs = now - this.#processesAt;
       this.#processesAt = now;
       this.#previous = this.#processes;
       this.#processes = this.#sampler.processes();
       // H205: a session file whose ID is in use by another process is not a session: not an owner, not kept out of a reap.
       this.#sessions = liveSessions(readSessions(this.#sessionsDir), this.#processes);
       this.#rememberSessions();
+      // The safe stop comes before each write to the store, because a write can fail when the commit is full.
+      this.#checkSafeStop(now, sinceMs);
       // H48: an orphan gets the owner of its record, with the label `(orphan)`.
       // H182: the records also keep the parent, its start and the session of each process.
       const { owners, ownerOf, sessionOf, refused } = attribute(this.#processes, this.#sessions, this.#memory, undefined, this.#servers(), this.#records.byKey());
@@ -1761,6 +1810,145 @@ export class Engine {
     }
   }
 
+  /** This function reads the settings of the safe stop from the store. */
+  #safeStopConfig(): SafeStopConfig {
+    const { safeStopImages, safeStopDryRun } = this.#store.config();
+    return { images: safeStopImages, dryRun: safeStopDryRun };
+  }
+
+  /**
+   * This function reads the records of the safe stop back at the start of the engine. A process with a record gets no second
+   * record. The alert of each record of the last `SAFE_STOP_NOTICE_MS` shows again, with the time of its record.
+   */
+  #readSafeStops(): void {
+    const records = this.#store.safeStops();
+    this.#safeStops = records.slice(0, SAFE_STOPS_SHOWN);
+    const now = this.#now();
+    // The oldest record comes first, so the last record of a process gives its outcome and its alert.
+    for (const record of records.toReversed()) {
+      this.#safeStopOutcome.set(safeStopKey(record), record.outcome);
+      if (record.at + SAFE_STOP_NOTICE_MS <= now) continue;
+      const alert = safeStopAlert(record);
+      this.#events.set(alert.id, { alert, until: record.at + SAFE_STOP_NOTICE_MS });
+      this.#alerts.set(alert.id, { ...alert, since: record.at });
+    }
+  }
+
+  /**
+   * This function runs the safe stop on the last read of the processes. `decide()` gives the decision for each listed
+   * process. `sinceMs` is the time since the read before, for the gain of the handles.
+   */
+  #checkSafeStop(now: number, sinceMs: number): void {
+    this.#saveSafeStops();
+    const live = new Set(this.#processes.map((info) => processKey(info)));
+    for (const map of [this.#safeStopBasis, this.#safeStopOutcome]) for (const key of map.keys()) if (!live.has(key)) map.delete(key);
+    for (const info of this.#processes) {
+      if (!isSafeStopImage(info.name, this.#safeStop.images)) continue;
+      const key = processKey(info);
+      const snapshot = safeStopSnapshot(info, this.#memory);
+      const decision = decide(snapshot, this.#safeStop);
+      const changed = this.#safeStopBasis.get(key) !== decision.basis;
+      this.#safeStopBasis.set(key, decision.basis);
+      if (decision.action === "stop") this.#safeStopProcess(now, sinceMs, info, snapshot, decision);
+      else if (changed) this.#tellSafeStop({ at: now, snapshot, decision, record: null, call: null });
+    }
+  }
+
+  /**
+   * This function does a stop decision of the safe stop. Windows can need minutes to end a process with many handles, so a
+   * stopped process gets no second stop. A failed stop gets a new try at the next read.
+   */
+  #safeStopProcess(now: number, sinceMs: number, info: ProcessInfo, snapshot: SafeStopSnapshot, decision: SafeStopDecision): void {
+    const key = processKey(info);
+    const before = this.#safeStopOutcome.get(key);
+    if (before === "stopped" || (before === "would-stop" && this.#safeStop.dryRun)) return;
+    let outcome: SafeStopOutcome = this.#safeStop.dryRun ? "would-stop" : "stopped";
+    let cause = "";
+    let call: SafeStopEvent["call"] = null;
+    const kept = this.#safeStopGuard(info);
+    if (kept !== null) {
+      outcome = "kept";
+      cause = `, but ${kept}`;
+    } else if (!this.#safeStop.dryRun) {
+      const from = this.#now();
+      try {
+        this.#stopProcess(info.pid);
+      } catch (error) {
+        outcome = "failed";
+        cause = `, but the stop failed: ${error instanceof Error ? error.message : String(error)}`;
+      }
+      call = { from, to: this.#now() };
+    }
+    const earlier = this.#previous.find((each) => processKey(each) === key)?.handles;
+    const handles = snapshot.handles ?? 0;
+    const record: SafeStopRecord = {
+      at: now,
+      image: info.name,
+      pid: info.pid,
+      created: Math.round(info.startedAt ?? 0),
+      handles,
+      handlesPerSecond: earlier === undefined || !(sinceMs > 0) ? null : Math.round((handles - earlier) / (sinceMs / 1000)),
+      freeCommitMb: freeCommitMb(snapshot),
+      commitLimitMb: snapshot.commitLimitMb,
+      outcome,
+      reason: `${decision.reason}${cause}`,
+    };
+    this.#safeStopOutcome.set(key, outcome);
+    if (before !== outcome) {
+      this.#safeStops = [record, ...this.#safeStops].slice(0, SAFE_STOPS_SHOWN);
+      this.#safeStopsUnsaved = [...this.#safeStopsUnsaved, record];
+      this.#saveSafeStops();
+      this.note(safeStopAlert(record), SAFE_STOP_NOTICE_MS);
+    }
+    // Each try of a stop gives an event. A guard that keeps the same process again gives none.
+    if (before !== outcome || call !== null) this.#tellSafeStop({ at: now, snapshot, decision, record, call });
+  }
+
+  /**
+   * This function gives the reason to keep a process that the safe stop can stop, or `null`. The guards are the guards of
+   * `reap()`: a session, the daemon, a client of a lease, and a new process with the same process ID.
+   */
+  #safeStopGuard(info: ProcessInfo): string | null {
+    const sessions = this.#sessionPids();
+    const own = this.#headroomPids();
+    if (sessions.has(info.pid) || isSessionProgram(info.name)) return "it is the process of a session";
+    if (own.has(info.pid)) return "it is the daemon or the client of an active lease";
+    if (hostsKept(info, this.#processes, new Set([...sessions, ...own]))) return "a session, the daemon or the client of an active lease runs below it";
+    const start = this.#sampler.processStart?.(info.pid);
+    if (start === undefined || info.startedAt === undefined) return "its start is not readable, so headroom cannot prove that it is the same process";
+    return Math.abs(start - info.startedAt) > 1 ? "its process ID belongs to a new process" : null;
+  }
+
+  /** This function writes the records of the safe stop to the store. A record that the store refuses stays for the next read. */
+  #saveSafeStops(): void {
+    while (this.#safeStopsUnsaved[0] !== undefined) {
+      try {
+        this.#store.saveSafeStop(this.#safeStopsUnsaved[0]);
+      } catch {
+        return;
+      }
+      this.#safeStopsUnsaved = this.#safeStopsUnsaved.slice(1);
+    }
+  }
+
+  #tellSafeStop(event: SafeStopEvent): void {
+    for (const listener of this.#safeStopListeners) listener(event);
+  }
+
+  /**
+   * This function calls the listener for each new decision of the safe stop on a listed process, and for each try of a stop.
+   * It gives a function that removes the listener.
+   */
+  onSafeStop(listener: (event: SafeStopEvent) => void): () => void {
+    this.#safeStopListeners.add(listener);
+    return () => this.#safeStopListeners.delete(listener);
+  }
+
+  /** This function gives the records of the safe stop, the newest first, also a record that the store could not write yet. */
+  safeStops(): SafeStopRecord[] {
+    return [...this.#safeStopsUnsaved.toReversed(), ...this.#store.safeStops()];
+  }
+
   /** This function gives the shadow log of the automatic reap rule, with the rule and the setting `reapAuto` (H183). */
   reapShadow(): ShadowView {
     const rows = this.#store.reapShadow();
@@ -1834,6 +2022,9 @@ export class Engine {
     if (autoClean !== undefined && autoClean !== null && typeof autoClean !== "boolean") throw new RangeError("The automatic worktree cleanup must be true, false or null");
     const reapAuto = change.reapAuto;
     if (reapAuto !== undefined && reapAuto !== null && typeof reapAuto !== "boolean") throw new RangeError("The automatic reap must be true, false or null");
+    const safeStopImages = change.safeStopImages === undefined || change.safeStopImages === null ? change.safeStopImages : checkSafeStopImages(change.safeStopImages);
+    const safeStopDryRun = change.safeStopDryRun;
+    if (safeStopDryRun !== undefined && safeStopDryRun !== null && typeof safeStopDryRun !== "boolean") throw new RangeError("The dry run of the safe stop must be true, false or null");
     const startTrace = change.startTrace === undefined || change.startTrace === null ? change.startTrace : traceKindsText(change.startTrace);
     const startTraceHold = change.startTraceHold === undefined || change.startTraceHold === null ? change.startTraceHold : traceKindsText(change.startTraceHold);
     const startCap = change.startCap === undefined || change.startCap === null ? change.startCap : checkStartCap(change.startCap);
@@ -1867,6 +2058,9 @@ export class Engine {
     }
     if (autoClean !== undefined) this.#store.setConfig("worktreeAutoClean", autoClean === null ? null : autoClean ? "on" : "off");
     if (reapAuto !== undefined) this.#store.setConfig("reapAuto", reapAuto === null ? null : reapAuto ? "on" : "off");
+    if (safeStopImages !== undefined) this.#store.setConfig("safeStopImages", safeStopImages === null ? null : JSON.stringify(safeStopImages));
+    if (safeStopDryRun !== undefined) this.#store.setConfig("safeStopDryRun", safeStopDryRun === null ? null : safeStopDryRun ? "on" : "off");
+    if (safeStopImages !== undefined || safeStopDryRun !== undefined) this.#safeStop = this.#safeStopConfig();
     if (startTrace !== undefined) {
       this.#store.setConfig("startTrace", startTrace);
       this.#setTraceKinds(this.#store.config().startTrace);
@@ -2007,6 +2201,7 @@ export class Engine {
       thermal: this.thermalStatus(),
       gpu: gpuStatus(this.#gpu, this.#ownership, new Map(this.#processes.map((info) => [info.pid, info.name]))),
       handles: handleStatus(this.#processes, this.#ownership.ownerOf, (info) => this.#records.get(info), this.#alertRules.handlesWarn),
+      safeStop: { ...this.#safeStop, handles: SAFE_STOP_HANDLES, commitRatio: SAFE_STOP_COMMIT_RATIO, last: this.#safeStops },
       docker: this.#docker,
       syncs: this.#store.syncs(),
       self: {

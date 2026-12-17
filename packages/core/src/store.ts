@@ -20,6 +20,7 @@ import { BATTERY_FLOOR_DEFAULT, type LeaseConditions, type UnmetCondition } from
 import { CPU_RESERVE_DEFAULT } from "./cpu.ts";
 import { AWAY_AFTER_DEFAULT_MS, BUSY_WAIT_DEFAULT_MS, PRESENT_RESERVE_DEFAULT } from "./presence.ts";
 import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.ts";
+import { safeStopImagesOf, type SafeStopOutcome, type SafeStopRecord } from "./safe-stop.ts";
 import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "./reap.ts";
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
@@ -202,6 +203,10 @@ const MIGRATIONS: readonly Migration[] = [
   // h321: the mark of a detached job. A restart keeps it, so the end of the outer lease does not end the job after the restart.
   (db) => {
     addMissingColumns(db, "leases", { detached: "INTEGER" });
+  },
+  // The records of the safe stop: each stop of a listed program that filled the memory with its handles.
+  (db) => {
+    db.exec(SAFE_STOP_SCHEMA);
   },
 ];
 
@@ -517,6 +522,16 @@ CREATE TABLE IF NOT EXISTS reap_log (
 CREATE INDEX IF NOT EXISTS reap_log_at ON reap_log (at);
 `;
 
+/** The table of the records of the safe stop (`safe-stop.ts`). Step 18 of the schema makes it. */
+const SAFE_STOP_SCHEMA = `
+CREATE TABLE IF NOT EXISTS safe_stops (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, image TEXT NOT NULL, pid INTEGER NOT NULL, created INTEGER NOT NULL,
+  handles INTEGER NOT NULL, handles_per_second REAL, free_commit_mb REAL NOT NULL, commit_limit_mb REAL NOT NULL,
+  outcome TEXT NOT NULL, reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS safe_stops_at ON safe_stops (at);
+`;
+
 /** The most rows that one read of the shadow log or of the reap log gives (H183). */
 export const REAP_ROWS_MAX = 200;
 
@@ -588,6 +603,13 @@ export interface Config {
    * of the shadow log only after 7 days of shadow log with no wrong case.
    */
   readonly reapAuto: boolean;
+  /**
+   * The images that the safe stop can stop (`safe-stop.ts`). The default has only `SystemSettings.exe`, and an empty list
+   * turns the safe stop off. A new image is a decision of the owner of the computer.
+   */
+  readonly safeStopImages: readonly string[];
+  /** The dry run of the safe stop: false by default. True: the safe stop writes its records and stops no process. */
+  readonly safeStopDryRun: boolean;
   /**
    * The owner kinds of the start trace (H188). The daemon puts their processes in job objects, and also the processes of
    * the granted leases. Then it names each start in their trees. The default is `session`, `mcp`, `service` and `docker`. An
@@ -914,6 +936,8 @@ export class Store {
       autoDrainMb: autoDrainOf(values.get("autoDrainMb")),
       worktreeAutoClean: values.get("worktreeAutoClean") === "on",
       reapAuto: values.get("reapAuto") === "on",
+      safeStopImages: safeStopImagesOf(values.get("safeStopImages")),
+      safeStopDryRun: values.get("safeStopDryRun") === "on",
       startTrace: traceKindsOf(values.get("startTrace")),
       startTraceHold: traceKindsOf(values.get("startTraceHold"), TRACE_HOLD_KINDS),
       startCap: startCapOf(values.get("startCap")),
@@ -923,8 +947,8 @@ export class Store {
   }
 
   /**
-   * This function sets one setting. `null` removes it. The value of `health`, `alerts`, `startCap` and `grantPolicy` is its JSON text. The value of
-   * `presence`, `worktreeAutoClean` and `reapAuto` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * This function sets one setting. `null` removes it. The value of `health`, `alerts`, `startCap`, `safeStopImages` and
+   * `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {
@@ -1519,6 +1543,32 @@ export class Store {
       .map(reapEntry);
   }
 
+  /** This function writes one record of the safe stop. */
+  saveSafeStop(record: SafeStopRecord): void {
+    this.#db
+      .prepare("INSERT INTO safe_stops (at, image, pid, created, handles, handles_per_second, free_commit_mb, commit_limit_mb, outcome, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(record.at, record.image, record.pid, record.created, record.handles, record.handlesPerSecond, record.freeCommitMb, record.commitLimitMb, record.outcome, record.reason);
+  }
+
+  /** This function reads the records of the safe stop, the newest first, at most `REAP_ROWS_MAX` rows. */
+  safeStops(): SafeStopRecord[] {
+    return this.#db
+      .prepare("SELECT * FROM safe_stops ORDER BY at DESC, id DESC LIMIT ?")
+      .all(REAP_ROWS_MAX)
+      .map((row) => ({
+        at: Number(row["at"]),
+        image: String(row["image"]),
+        pid: Number(row["pid"]),
+        created: Number(row["created"]),
+        handles: Number(row["handles"]),
+        handlesPerSecond: row["handles_per_second"] === null ? null : Number(row["handles_per_second"]),
+        freeCommitMb: Number(row["free_commit_mb"]),
+        commitLimitMb: Number(row["commit_limit_mb"]),
+        outcome: String(row["outcome"]) as SafeStopOutcome,
+        reason: String(row["reason"]),
+      }));
+  }
+
   /** This function writes one row of the log of the refusals of long native paths (H203). */
   saveNativeRefusal(entry: NativeRefusalEntry): void {
     this.#db
@@ -1641,8 +1691,8 @@ export class Store {
   /**
    * This function removes the samples older than a time, and the leases that ended before the second time. The closed
    * holds of the start cap (H294) go with the leases. The second time is the first time by default. The rows of the
-   * shadow log, of the reap log (H183) and of the refusals (H203) go before the third time. The third time is the second
-   * time by default.
+   * shadow log, of the reap log (H183), of the safe stop and of the refusals (H203) go before the third time. The third
+   * time is the second time by default.
    */
   prune(before: number, leasesBefore: number = before, reapBefore: number = leasesBefore): void {
     this.#db.prepare("DELETE FROM sleeps WHERE to_at < ?").run(before);
@@ -1658,6 +1708,7 @@ export class Store {
     this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id NOT IN (SELECT id FROM leases WHERE state = 'granted')").run();
     this.#db.prepare("DELETE FROM reap_shadow WHERE last_at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM reap_log WHERE at < ?").run(reapBefore);
+    this.#db.prepare("DELETE FROM safe_stops WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM native_refusals WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM start_cap_holds WHERE until IS NOT NULL AND until < ?").run(leasesBefore);
   }

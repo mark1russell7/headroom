@@ -1,6 +1,7 @@
 /**
  * The child spans of the daemon, under the span of the host of a call. A lease decision, a job start and a write of a lease
- * row are child spans. A tick of the engine has no span of the host, so it starts no trace of its own. This module loads
+ * row are child spans. A tick of the engine has no span of the host, so it starts no trace of its own.
+ * Only a new decision of the safe stop starts one (`safe-stop-telemetry.ts`). This module loads
  * only the API of OpenTelemetry, so a client can import it.
  */
 import { Store, type Lease } from "@headroom/core";

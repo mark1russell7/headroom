@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { uptime as systemUptime } from "node:os";
-import { createSampler, DockerReader, Engine, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
+import { createSampler, DockerReader, Engine, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -28,6 +28,7 @@ import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
+import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
@@ -318,6 +319,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // h243: the counts of the lease trees go with the waits of the inner leases.
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
+  // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
+  const recordSafeStop = safeStopTelemetry();
+  const offSafeStop = engine.onSafeStop((event) => {
+    recordSafeStop(event);
+    if (event.record !== null) log(safeStopText(event.record));
+  });
   const offCapHold = engine.onCapHold((hold) => {
     capMetrics.hold(hold);
     if (hold.outcome === "passed") log(`The start cap gave a pass to the lease ${hold.leaseId} (${hold.job.slice(0, 120)} of ${hold.holder}) after ${Math.round(((hold.until ?? hold.since) - hold.since) / 1000)} s of wait (H294).`);
@@ -408,6 +415,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     if (stopped) return;
     stopped = true;
     offCapHold();
+    offSafeStop();
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();

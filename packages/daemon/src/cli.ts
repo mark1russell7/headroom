@@ -31,6 +31,7 @@
  * - `headroom cancel <id> | --job <name> [--holder <h>] [--all]`: take a waiting lease off the queue. Its job does not start.
  * - `headroom reap [--all] | <pid> | --shadow | --log`: the processes whose parent is proven gone, and a stop of a process of the own session (H183).
  * - `headroom config reap-auto on|off`: the setting of a later automatic reap. In this version it stops no process (H183).
+ * - `headroom config safe-stop-images <images>|off` and `safe-stop-dry-run on|off`: the programs of the safe stop, and its dry run.
  * - `headroom config start-cap <steps>|off`: the cap on the process starts at the grant of a lease (H197).
  * - `headroom report leases [--days 7] [--json]`: how well the leases ask for the memory of their jobs, with a walk-forward replay of the rule (H78).
  * - `headroom report pool [--days 7] [--level 0.99] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
@@ -148,6 +149,7 @@ import { DOCKER_USAGE, dockerCommand } from "./docker-cli.ts";
 import { PEAKS_USAGE, peaksCommand } from "./peaks-cli.ts";
 import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.ts";
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
+import { SAFE_STOP_USAGE, safeStopChange, safeStopConfigLines, safeStopLines } from "./safe-stop-cli.ts";
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
@@ -268,6 +270,11 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom config reap-auto [on | off | --clear]
                The setting of a later automatic reap. off is the default. In this version, on stops
                no process: the daemon only writes the shadow log of headroom reap --shadow.
+  headroom config safe-stop-images [<image>[,<image>] | off | --clear]
+               The programs that headroom stops when they hold more than 2,000,000 handles and the commit
+               is almost full. The default: SystemSettings.exe. off: headroom stops no program.
+  headroom config safe-stop-dry-run [on | off | --clear]
+               on: the safe stop writes a record and stops no process. off is the default.
   headroom config start-cap [<steps> | off | --clear]
                The cap on the process starts of the computer at the grant of a lease. A step is
                <perMinute>@<time after the boot>, for example 1822@0,3500@60m (the default). off: no cap.
@@ -442,6 +449,7 @@ function printStatus(status: DaemonStatus): void {
   if (load) console.log(`Session: ${load.processes} processes${load.userObjects === null ? "" : `, ${load.userObjects} USER and ${load.gdiObjects ?? 0} GDI objects`}.`);
   // H48: the handles of all the processes, and the top 3 processes only when one is above the warning line.
   for (const line of handlesLines(status.handles)) console.log(line);
+  for (const line of safeStopLines(status.safeStop)) console.log(line);
   const disks = status.disks ?? [];
   if (disks.length > 0) {
     const each = disks.map((disk) => {
@@ -1512,6 +1520,7 @@ function printConfig(config: Config): void {
         : "reap-auto: off (the default). The daemon writes the shadow log (headroom reap --shadow) and stops no process.",
     );
   }
+  for (const line of safeStopConfigLines(config)) console.log(line);
   // H188: a daemon of an older version has no setting startTrace.
   if (Array.isArray(config.startTrace)) {
     const byDefault = config.startTrace.length === TRACED_KINDS.length && TRACED_KINDS.every((kind) => config.startTrace.includes(kind)) ? " (the default)" : "";
@@ -1835,13 +1844,19 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "auto-drain") return autoDrainConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "worktree-auto-clean" || name === "worktrees.autoClean") return worktreeAutoCleanConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "reap-auto" || name === "reapAuto") return reapAutoConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "safe-stop-images" || name === "safe-stop-dry-run") {
+    const change = safeStopChange(name, value, values.clear === true, positionals.length > 2);
+    if (change === undefined) return (console.error(`Usage: ${SAFE_STOP_USAGE}`), 2);
+    printConfig(await connection.call<Config>(["config", "set"], change));
+    return 0;
+  }
   if (name === "start-trace" || name === "startTrace") return startTraceConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "start-trace-hold" || name === "startTraceHold") return startTraceHoldConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "start-cap" || name === "startCap") return startCapConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "grant-policy" || name === "grantPolicy") return grantPolicyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     console.error(
-      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
+      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
     );
     return 2;
   }

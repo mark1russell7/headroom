@@ -47,6 +47,9 @@
  * - `over`: a granted lease with a memory peak of 2 times its stated memory or more, and at least 1 GB above it (H62). The
  *   message names the 3 largest excesses. The free memory for new leases counts this use already (H187).
  *
+ * - `safe-stop`: headroom stopped a listed program that filled the memory with its handles (`safe-stop.ts`). The engine adds
+ *   this alert after the decision, so `detect()` has no rule for it.
+ *
  * The alerts only report. headroom does not stop a process for an alert.
  *
  * The rules of each kind are in the alert part of its resource (`resources.ts`). `detect()` examines them in the
@@ -101,6 +104,7 @@ export type AlertKind =
   | "docker"
   | "worktree"
   | "reap"
+  | "safe-stop"
   | "over"
   | "start-budget"
   | "start-cap";

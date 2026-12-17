@@ -236,6 +236,7 @@ The alerts of today go onto the rules with no change to their ids, kinds, messag
 | `runaway:<pid>` | `memory` | Outlier: a process above 4096 MB, with no lease. Docker, the system and the kernel are not examined. |
 | `orphan:<pid>` | `memory` | Outlier: a process above 1024 MB with an owner of the kind `other`, whose parent stopped. |
 | `runaway:handles:<pid>` | `handles` | Trail (H48): a process above 100,000 handles, or a gain of more than 20,000 in 5 minutes. Critical above 500,000. Clear after 2 minutes under the line. |
+| `safe-stop:<pid>:<start>` | none | An event of the safe stop, not a rule of a resource. It stays for 24 hours. |
 | `stop:*` | none | An event of the daemon, not a rule of a resource. It stays as it is. |
 
 - The pool tags, the new large files and the top writers come from `explain()`. Thus `detect()` adds no special text for a kind.
@@ -1538,7 +1539,7 @@ H48 shipped in one change. These parts are as built:
 - **Alert `handles`**: a new rule type, `trail`, on the trail of one counter of each process. The id is `runaway:handles:<pid>`.
 - The rule gives a warning above 100,000 handles, or for a gain above 20,000 handles in 5 minutes. Above 500,000 handles, the alert is critical. The alert starts at the first read past a line.
 - The alert ends when the process ends, or after 2 minutes under its line. A critical alert falls to a warning after 2 minutes under 500,000.
-- The rule examines each process, also a process of the system or of Docker. headroom does not stop the process. The owner stops it by its process ID.
+- The rule examines each process, also a process of the system or of Docker. The alert stops no process. The owner stops it by its process ID. Only the [safe stop](#the-safe-stop) stops a process.
 - **The text**: `find.exe (pid 27056) holds 1,313,105 handles, +40,000 a minute. It started 44 min ago. Owner: session:server-stack tools (orphan, parent ended). Command: find / -name WIRE-PROTOCOL.md -path *procedures*. The owner stops it by its pid.`
 - **Admit and enforce**: none. A job object has no limit of handles.
 
@@ -1566,6 +1567,38 @@ H48 shipped in one change. These parts are as built:
 - On 2026-10-25 at 06:05, the sum was 200,020 handles in 479 processes. The top 3 were `System` (12,510), `explorer.exe` (7,468) and `dwm.exe` (3,094).
 
 `headroom status` gives the sum of the handles, for example `Handles: 200,020 in all`. When one process is above 100,000 handles, it also names the 3 processes with the most handles. Each one has its owner and its command line. `Status.handles` gives the same data.
+
+### The safe stop
+
+**The incident.** On 2026-12-17, the Settings app of Windows (`SystemSettings.exe`) was open for days. Then it began to open approximately 24,000 handles each second.
+
+- In 5 minutes it held 8.5 million handles. The paged pool grew from 7.4 GB to 60 GB, and 9 MB of the commit was free.
+- The alert `runaway:handles` came in time, and the automatic drain held the new jobs. But headroom did not stop the app. A person stopped it. After the stop, the pool fell to 6.8 GB in some minutes.
+
+**The rule.** `decide(snapshot, config)` in `safe-stop.ts` has no side effect. It gives `stop` or `keep`, with the reason. A stop needs all three conditions:
+
+- The image name is in the list `safeStopImages`. The function compares the full name, without case.
+- The process holds more than 2,000,000 handles. A process at 2,000,000 stays.
+- The commit is at 90 % of its limit or above, so 10 % or less is free. This is the default line of the alert `commit`. A change of the alert limits does not change it.
+
+A read with no count of handles or with no commit limit gives a keep. The gain of the handles is in the record, but it is not a condition.
+
+**The stop.** The engine examines the listed processes at each read of the processes, every 10 seconds.
+
+- The check comes before the writes to the store, because a write can fail when the commit is full. A record that the store refuses stays in memory, and the next read tries again.
+- The stop is `process.kill(pid)`, the same call as in `headroom reap`. It starts no process and no shell. A new process needs commit, and in this state the computer has none.
+- The guards of `headroom reap` also apply. headroom keeps the daemon, a process of a session and the client of a lease. It also keeps each process that has one of them below it. It also compares the start of the live process with the start of the read.
+- Windows can need minutes to end a process with many handles. Thus a stopped process gets no second stop. A failed stop gets a new try at the next read.
+
+**The settings.** `headroom config safe-stop-images <images>|off` sets the list, with commas between the images. The default is `SystemSettings.exe`. A new image is a decision of the owner of the computer, because a stop loses unsaved work. A stored list that is not valid gives an empty list, so no program gets a stop.
+
+`headroom config safe-stop-dry-run on|off` sets the dry run, and off is the default. In a dry run, it writes the record `would-stop` and stops no process.
+
+**The record.** The step 18 of the store adds the table `safe_stops`. The store keeps its rows for 30 days, or for the history of the samples when it is longer. A row has the time, the image, the process ID, the start, the handles and their gain. It also has the free commit, the outcome and the reason. One process gets one record for each new outcome: `stopped`, `would-stop`, `failed` or `kept`.
+
+- `Status.safeStop` gives the list, the dry run, the lines and the last 5 records. The procedure `resources.safeStops` gives the records of the store, with a limit of rows.
+- The alert `safe-stop:<pid>:<start>` shows the last record of the process for 24 hours, also after a restart of the daemon. The daemon sends no message to a person.
+- Each new decision on a listed process is a span `safe stop decision`. Each call that stops a process is a child span `safe stop`. A decision that repeats gives no span. The metrics are `headroom.safe_stop.decisions` and `headroom.safe_stop.outcomes`.
 
 ### H183: headroom reap and the shadow log
 

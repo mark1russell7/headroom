@@ -290,7 +290,26 @@ On 2026-10-25, a subagent started `find / -name ... | head -3` in Git Bash. The 
 - **The handles.** The daemon reads the handles of each process in the call that gives the processor times. It starts no process and no timer.
 - **The alert `handles`.** A warning comes when one process holds more than 100,000 handles, or gains more than 20,000 handles in 5 minutes. Above 500,000 handles, the alert is critical.
 - The alert names the process, its handles and their gain in one minute, its age, its owner and its command line. It ends when the process ends, or after 2 minutes under its line.
-- headroom does not stop the process. The owner stops it by its process ID.
+- The alert stops no process. The owner stops it by its process ID. The [safe stop](#the-safe-stop) is the one exception.
+
+### The safe stop
+
+On 2026-12-17, the Settings app of Windows opened more than 20,000 handles each second. In 5 minutes it held 8.5 million handles, and 9 MB of the commit was free. In that state a computer can fail before a person reads an alert. Thus headroom stops such a program on its own, but only when all three conditions are true:
+
+- The image of the process is in a list. The list has only `SystemSettings.exe` by default.
+- The process holds more than 2,000,000 handles.
+- 10 % or less of the commit limit is free.
+
+```sh
+headroom config safe-stop-images off       # stop no program
+headroom config safe-stop-dry-run on       # write the records, and stop no process
+headroom config safe-stop-images --clear   # the default list
+```
+
+- Each stop is a record in the store and an alert `safe-stop` for 24 hours. `headroom status` and `headroom status --json` show the last 5 records.
+- Add an image only with a decision of the owner of the computer. A stop loses the work that the program did not save.
+
+The design is in [docs/RESOURCES.md](docs/RESOURCES.md#the-safe-stop).
 
 ### Orphans that a session stops (H183)
 
@@ -943,6 +962,7 @@ The alerts tell about a problem before the memory runs out. `headroom status` sh
 | `runaway` | One process holds more than 4 GB with no lease. Docker and the system are not examined. |
 | `orphan` | A process with no owner holds more than 1 GB, and its parent stopped. |
 | `handles` | One process holds more than 100,000 handles (a warning) or more than 500,000 (critical), or gains more than 20,000 handles in 5 minutes. The id is `runaway:handles:<pid>`. The alert names the owner, also after the parent ended, and the command line (H48). |
+| `safe-stop` | headroom stopped a listed program that filled the memory with its handles, or tried to. The id is `safe-stop:<pid>:<start>`, and the alert stays for 24 hours. |
 | `memory` | Less than 1 GB of memory is available. |
 | `cache` | The system file cache holds 4 GB or more, and less than 6 GB of memory is available (a warning) or less than 1 GB (critical). The alert names the owners that read and wrote most in the last hour (H50). |
 | `reader` | An owner of the kind `system` or `other`, for example Windows Search, read 50 GB or more in the last hour, and less than 2 GB of memory is available. The alert names its processes of the last minute and the next step (H192). |

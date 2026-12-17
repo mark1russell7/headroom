@@ -32,6 +32,18 @@ describe("the procedure config.set", () => {
     return new Engine({ sampler, store: new Store(join(dir, "config.db")), sessionsDir: "/nowhere" });
   }
 
+  it("carries the list and the dry run of the safe stop to the engine", async () => {
+    const procedures = resourceProcedures(engine());
+    const base = await configSet(procedures, {});
+    expect([base.safeStopImages, base.safeStopDryRun]).toEqual([["SystemSettings.exe"], false]);
+    const changed = await configSet(procedures, { safeStopImages: ["SystemSettings.exe", "Widgets.exe"], safeStopDryRun: true });
+    expect([changed.safeStopImages, changed.safeStopDryRun]).toEqual([["SystemSettings.exe", "Widgets.exe"], true]);
+    expect((await configSet(procedures, { safeStopImages: [] })).safeStopImages).toEqual([]);
+    for (const bad of [{ safeStopImages: [""] }, { safeStopImages: ["*.exe"] }, { safeStopImages: "a.exe" }, { safeStopDryRun: "on" }]) await expect(configSet(procedures, bad)).rejects.toThrow();
+    const again = await configSet(procedures, { safeStopImages: null, safeStopDryRun: null });
+    expect([again.safeStopImages, again.safeStopDryRun]).toEqual([["SystemSettings.exe"], false]);
+  });
+
   it("carries the memory reserve to the engine (H60)", async () => {
     const each = engine();
     const procedures = resourceProcedures(each);
