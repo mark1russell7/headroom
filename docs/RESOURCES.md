@@ -1806,6 +1806,8 @@ On 2026-10-25, the available memory fell two times, and the reaper of Claude Cod
 
 **The amount.** `PEAK_RULE` is the 90th percentile of the peaks, 10% more and 128 MB more, rounded up to 64 MB, and at least 256 MB. `LEGACY_RULE` is the rule of before H78: the 90th percentile and 25% more. The fit uses `leastSquares` of `@mark1russell7/rigor-statistics` on the logs, and holds the count of packages in the range of its runs.
 
+**The push.** The kind `push` is a `git push`, with no package filter in its key. `predictMemory` reads the rungs `key` and `repo` of a push before the rung `job`, and takes the larger amount. The amount is at least `PUSH_RULE`: the 95th percentile of the peaks and 30% more. `PEAK_RULE` alone gives less than that for a peak above 640 MB. The gate is `push-lease.test.ts`: it fails when the lease of a push is below that amount. `suggest-telemetry.ts` gives the span and the counter of each suggestion.
+
 **The store.** Step 4 adds the table `lease_keys` (one row for each lease with a key) and its index `lease_keys_ladder` on `(kind, repo, filter, warm, lock)`. The row keeps the key, and the amount, the rung, the runs and the run time of the ladder at the request. `prune` removes the rows of the leases that it removes.
 
 **The replay.** `replayLeases` in `packages/core/src/replay.ts` gives the amount of a rule at each request from the runs that ended before it. `headroom report leases` replays the base and a grid of 47 rules. The over gate uses the upper end of the 95% Wilson interval (`wilson` of rigor-statistics). The run of 2026-11-16:
