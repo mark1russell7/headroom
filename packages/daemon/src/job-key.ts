@@ -39,10 +39,11 @@ export const NO_FACTS: FolderFacts = { repo: null, lock: null, packages: null, w
  * The order of the kinds for a line with more than one command. The kind of the line is the first kind of a part in this
  * order. The order goes from the kind with the highest median peak to the kind with the lowest. The medians come from
  * the 7316 leases with a peak in the 7 days before 2026-11-16, with the kind from the job text. They are: browser
- * 2707 MB, build 530 MB, test 460 MB, typecheck 414 MB, install 380 MB, lint 236 MB. `other` comes last, because it is no kind: a line
- * with a part of a known kind takes that kind.
+ * 2707 MB, build 530 MB, test 460 MB, typecheck 414 MB, install 380 MB, lint 236 MB. `push` comes after
+ * them: a push peaks at 184 MB in the median. `other` comes last, because it is no kind: a line with a part of a known
+ * kind takes that kind.
  */
-const KIND_ORDER: readonly JobKind[] = ["browser", "build", "test", "typecheck", "install", "lint", "other"];
+const KIND_ORDER: readonly JobKind[] = ["browser", "build", "test", "typecheck", "install", "lint", "push", "other"];
 
 /** The commands of a package manager that install packages. */
 const INSTALL_WORDS: ReadonlySet<string> = new Set(["install", "i", "ci", "add", "remove", "rm", "uninstall", "un", "update", "up", "upgrade", "fetch", "dedupe", "rebuild", "import"]);
@@ -61,6 +62,9 @@ const WRAPPERS: ReadonlySet<string> = new Set(["time", "timeout", "nice", "cross
 
 /** The options of Node.js that take the next word as their value. */
 const NODE_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--input-type"]);
+
+/** The options of git before its command that take the next word as their value. */
+const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
 
 /** The kind of each program by its name. */
 const PROGRAM_KINDS: ReadonlyMap<string, JobKind> = new Map<string, JobKind>([
@@ -203,6 +207,8 @@ function programKind(words: readonly string[], depth = 0): JobKind {
   if (MANAGERS.has(name)) return managerKind(name, rest, depth);
   if (RUNNERS.has(name)) return programKind(skipOptions(rest), depth + 1);
   if (SCRIPT_HOSTS.has(name)) return scriptHostKind(rest, depth);
+  // Only the command `push` of git is a push: `git stash push` and `git subtree push` start with another command.
+  if (name === "git") return skipOptions(rest, GIT_VALUE_OPTIONS)[0] === "push" ? "push" : "other";
   if (BUILD_WITH_WORD.has(name)) return rest.includes("build") ? "build" : "other";
   return PROGRAM_KINDS.get(name) ?? "other";
 }
@@ -379,14 +385,18 @@ export function readFacts(folder: string): FolderFacts {
   };
 }
 
-/** This function gives the key of a command from the facts of its folder (H78). It is pure. */
+/**
+ * This function gives the key of a command from the facts of its folder (H78). It is pure. A git push sends the whole
+ * repository, so its key has no package filter: a push from each folder of a repository has one key.
+ */
 export function jobKey(argv: readonly string[], facts: FolderFacts): JobKey {
   const text = argv.join(" ");
+  const kind = kindOf(text);
   return {
-    kind: kindOf(text),
+    kind,
     repo: facts.repo === null ? null : facts.repo.slice(0, 200),
     lock: facts.lock,
-    filter: filterOf(text) ?? facts.folder,
+    filter: kind === "push" ? null : (filterOf(text) ?? facts.folder),
     warm: facts.warm,
     packages: facts.packages,
     command: normalizeCommand(text),

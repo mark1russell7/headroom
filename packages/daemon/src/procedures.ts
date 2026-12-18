@@ -12,6 +12,7 @@ import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, typ
 import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
+import { tracedSuggestion } from "./suggest-telemetry.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
 
@@ -23,7 +24,7 @@ const Amounts = z.record(z.string().min(1).max(64), z.number().min(0)).describe(
  */
 const JobKeyInput = z
   .object({
-    kind: z.enum(JOB_KINDS).describe("The kind of the job: install, test, typecheck, build, lint, browser or other"),
+    kind: z.enum(JOB_KINDS).describe("The kind of the job: install, test, typecheck, build, lint, browser, push or other"),
     repo: z.string().min(1).max(200).nullable().describe("The name of the git repository of the job, or null outside a repository"),
     lock: z.string().regex(/^[0-9a-f]{16}$/).nullable().describe("The first 16 hex characters of the SHA-256 of the lockfile, or null with no lockfile"),
     filter: z.string().min(1).max(1000).nullable().describe("The sorted --filter values, else the package folder from the repository root, or null"),
@@ -816,12 +817,12 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Suggestion>())
     .meta({
       description:
-        "Give a memory amount and the cores for a job from the peaks of its last runs. With a key, the ladder of H78 goes from the job to its key, its repository, a fit over the repositories and its kind",
+        "Give a memory amount and the cores for a job from the peaks of its last runs. With a key, the ladder of H78 goes from the job to its key, its repository, a fit over the repositories and its kind. A git push takes the larger amount of its key and its repository",
       args: ["job"],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
     })
-    .handler(async (input: SuggestInput): Promise<Suggestion> => engine.suggest(input.job, input.holder, input.key ?? null))
+    .handler(async (input: SuggestInput): Promise<Suggestion> => tracedSuggestion(input.key ?? null, () => engine.suggest(input.job, input.holder, input.key ?? null)))
     .build() as AnyProcedure;
 
   const configGet = createProcedure()

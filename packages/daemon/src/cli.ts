@@ -135,7 +135,7 @@ import {
 import { createPrinter } from "@mark1russell7/text/print";
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
-import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, jobTraceEnv, waitForGrant, type Connection } from "./client.ts";
+import { answers, callWithKey, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, jobTraceEnv, waitForGrant, type Connection } from "./client.ts";
 import { DEFAULT_PORT, fileLog, serve } from "./daemon.ts";
 import { stableCli } from "./deploy.ts";
 import { DEPLOY_USAGE, deployCommand } from "./deploy-cli.ts";
@@ -199,6 +199,7 @@ const HELP = `headroom: the memory and job broker of this computer
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
                (kind, repository, lockfile and package), its repository, a fit on the count of packages, its kind.
+               A git push takes the larger amount of its key and its repository, and at least their p95 times 1.3.
                With no run: ${AUTO_DEFAULT_MB} MB, and the line says "no read". headroom report leases gives the measures.
                The floor of a command is the peak of its last run times 1.1. A lower --mem gets a refusal (exit 75),
                and --mem auto gives at least the floor. --below-peak "<reason>": start below the floor, and keep the reason.
@@ -1058,7 +1059,7 @@ async function run(argv: string[]): Promise<number> {
   // --mem auto and --cpu auto: the peaks of the last runs of this job, or of its key, give the amounts.
   const suggestion =
     values.mem === "auto" || values.cpu === "auto"
-      ? await connection.call<Suggestion>(["resources", "suggest"], { job, holder, ...(key === null ? {} : { key }) }).catch(() => null)
+      ? await callWithKey<Suggestion>(connection, ["resources", "suggest"], { job, holder, ...(key === null ? {} : { key }) }).catch(() => null)
       : null;
   if (values.mem === "auto") {
     amounts["memory"] = suggestion?.memoryMb ?? AUTO_DEFAULT_MB;
@@ -1121,8 +1122,7 @@ async function run(argv: string[]): Promise<number> {
     const { pid: _pid, ...withoutProcess } = request;
     const args = ["--holder", holder, "--log", log, ...argv.filter((_, index) => !detachAt.has(index))];
     const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-    const deferred = await connection
-      .call<Lease>(["resources", "defer"], { ...withoutProcess, log, start: { args, cwd: process.cwd(), env, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT) } })
+    const deferred = await callWithKey<Lease>(connection, ["resources", "defer"], { ...withoutProcess, log, start: { args, cwd: process.cwd(), env, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT) } })
       .catch((error: unknown) => {
         // H215: a refusal of the floor ends the run here. A detached client gets the same refusal, so it does not start.
         if (isPeakFloorRefusal(error)) return error;
@@ -1136,7 +1136,7 @@ async function run(argv: string[]): Promise<number> {
     return code;
   }
   const askLease = (to: Connection): Promise<Lease> =>
-    adopt === undefined ? to.call<Lease>(["resources", "lease"], request) : to.call<Lease>(["resources", "adopt"], { id: adopt, pid: process.pid });
+    adopt === undefined ? callWithKey<Lease>(to, ["resources", "lease"], request) : to.call<Lease>(["resources", "adopt"], { id: adopt, pid: process.pid });
   let first: Lease;
   try {
     first = await askLease(connection);

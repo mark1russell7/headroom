@@ -37,6 +37,20 @@ describe("kindOf (H78)", () => {
     ["eslint .", "lint"],
     ["prettier --check .", "lint"],
     ["git status", "other"],
+    // A git push, before the kind other
+    ["git push", "push"],
+    ["git push -u origin feature", "push"],
+    ["git -C ../shop push origin HEAD:main", "push"],
+    ["git -c core.hooksPath=hooks --no-pager -C ../shop push", "push"],
+    ["/usr/bin/git push", "push"],
+    ["git.exe push", "push"],
+    ["git add . && git commit -m x && git push", "push"],
+    ['sh -c "cd ../shop && git push"', "push"],
+    ["pnpm test && git push", "test"],
+    ["git -C push status", "other"],
+    ["git stash push", "other"],
+    ["git subtree push --prefix docs origin pages", "other"],
+    ["git log push", "other"],
     // Node.js
     ["node --test src/", "test"],
     ["node --experimental-strip-types --test", "test"],
@@ -203,6 +217,12 @@ describe("jobKey (H78)", () => {
   it("takes the filter of the command before the package folder", () => {
     expect(jobKey(["pnpm", "--filter", "x", "test"], facts)).toMatchObject({ kind: "test", filter: "x" });
     expect(jobKey(["pnpm", "test"], facts)).toEqual({ kind: "test", repo: "shop", lock: "0123456789abcdef", filter: "packages/core", warm: false, packages: 900, command: "pnpm test" });
+  });
+
+  it("gives one key to the pushes of a repository, from each package folder", () => {
+    const push = { kind: "push", repo: "shop", lock: "0123456789abcdef", filter: null };
+    expect(jobKey(["git", "push"], facts)).toMatchObject(push);
+    expect(jobKey(["git", "-C", "../..", "push", "origin", "x"], { ...facts, folder: "." })).toMatchObject(push);
   });
 
   it("gives a key with null facts for a folder with no repository", () => {
