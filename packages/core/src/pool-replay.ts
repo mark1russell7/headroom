@@ -46,6 +46,9 @@ export interface PoolLease {
    * that ended before the fold.
    */
   readonly runMs?: number | null | undefined;
+  /**
+  /** The kind of the run: the young holds of a kind come from the own peaks of its past runs. A lease with no kind has none. */
+  readonly runKind?: string | undefined;
 }
 
 /**
@@ -71,10 +74,10 @@ export interface StandingLease {
 }
 
 /**
- * The options of the broker that a replay can change. They are the rule of the long holds and its parts (h308). They are
- * also the head wait and the backfill bound of the hold of the first request (h316).
+ * The options of the broker that a replay can change. They are the rule of the long holds and its parts (h308), and
+ * the peaks of the kinds. They are also the head wait and the backfill bound of the hold of the first request (h316).
  */
-export type ReplayBrokerOptions = Pick<BrokerOptions, "holdRule" | "holdMargin" | "holdStepMb" | "floorOf" | "headWaitMs" | "headWaitUnknownRunMs" | "backfillMs">;
+export type ReplayBrokerOptions = Pick<BrokerOptions, "kindPeakOf" | "holdRule" | "holdMargin" | "holdStepMb" | "floorOf" | "headWaitMs" | "headWaitUnknownRunMs" | "backfillMs">;
 
 /** One memory sample of the history. */
 export interface PoolMemorySample {
@@ -405,6 +408,7 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
         ttlMs: Number.MAX_SAFE_INTEGER,
         ...(lease.loanMs === null ? {} : { loanMs: lease.loanMs }),
         ...(lease.parent === undefined ? {} : { parent: lease.parent }),
+        ...(lease.runKind === undefined ? {} : { kind: lease.runKind }),
       });
       waiting += 1;
     }

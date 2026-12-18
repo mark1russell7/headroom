@@ -1600,6 +1600,36 @@ A read with no count of handles or with no commit limit gives a keep. The gain o
 - The alert `safe-stop:<pid>:<start>` shows the last record of the process for 24 hours, also after a restart of the daemon. The daemon sends no message to a person.
 - Each new decision on a listed process is a span `safe stop decision`. Each call that stops a process is a child span `safe stop`. A decision that repeats gives no span. The metrics are `headroom.safe_stop.decisions` and `headroom.safe_stop.outcomes`.
 
+### The young hold of a kind
+
+**The problem.** A lease gets its long hold only after 30 minutes of measures. On 2026-12-12, the own peaks of the workers were 530 to 800 MB. The replay gives each worker a stated amount of 2400 MB. Their stated holds then block the first 6 pushes for up to 36 minutes.
+
+**The rule.** `runKind` gives the kind of a lease: the kind of `--kind`, or the parts of the key with the command of `commandKind`. `kindPeak` gives the 95th percentile of the last 50 own peaks of the kind, with the method `higher`. `youngHold` gives the hold:
+
+```text
+min(stated, max(peak of the kind * margin, floor, claim))
+```
+
+The margin is the margin of the long holds. The broker measures a new lease at the next tick, and the hold starts there. A use above the hold gives back the stated amount until the long hold starts.
+
+**The store.** The step 19 adds the column `kind` to the leases and the table `kind_peaks`. The step also fills the table from the leases of the history. It takes only runs with a correct own peak:
+
+- The lease started after the first request with a parent in the store. Before that time, the peak of an outer lease has the use of its inner jobs, and no row tells it.
+- The lease has no inner lease.
+
+A store with no such run starts with no known kind. Then each young lease holds its stated amount until its kind has 5 runs.
+
+**The gate.** `long-hold-replay.test.ts` and `head-wait-replay.test.ts` replay the pushes of 2026-12-12 with workers of 2400 MB. The peak of the kind is 800 MB. This table gives the waits in minutes:
+
+| Replay | Longest of the first 6 waits | Sum of the 8 waits |
+| --- | --- | --- |
+| No run times, no kind | 36 | 156.9 |
+| No run times, known kind | 1.5 | 27.3 |
+| Run times and head wait, no kind | 25.9 | 51.5 |
+| Run times and head wait, known kind | 0.5 | 31.5 |
+
+The last 2 pushes wait for measured memory, up to 15.6 minutes, so no hold can shorten that wait. The largest lease asks for 3000 MB. With the known kind, it waits 15.4 minutes, and without it 13.0 minutes.
+
 ### H183: headroom reap and the shadow log
 
 **The incident.** On 2026-11-15, a `grep.exe` read the transcript of a session. Its parent shell ended, and the process stayed. It held 1.5 GB of private memory for 3.5 hours. No session knew that the process was its process, and no rule of headroom stopped it.

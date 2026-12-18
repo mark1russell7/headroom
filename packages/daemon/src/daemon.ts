@@ -25,7 +25,7 @@ import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDi
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
-import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
+import { grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics } from "./grant-metrics.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
@@ -315,6 +315,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const longHoldMetrics = holdMetrics(() => engine.holdView());
   // h316: the head wait in force, the first request that keeps its place and the backfill starts ahead of it.
   const queueHeadMetrics = headMetrics(() => engine.headView());
+  // Each young lease with a use above the hold of its kind is a count and a line of the log.
+  const breakMetrics = kindBreakMetrics();
+  const offKindBreak = engine.onKindBreak((event) => {
+    breakMetrics.broke(event);
+    log(kindBreakLine(event));
+  });
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   // h243: the counts of the lease trees go with the waits of the inner leases.
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
@@ -416,6 +422,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     stopped = true;
     offCapHold();
     offSafeStop();
+    offKindBreak();
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();
