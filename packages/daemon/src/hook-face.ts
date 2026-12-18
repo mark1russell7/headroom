@@ -18,6 +18,8 @@
  *   checkout, and a delete that breaks them. The refusal names the link. See `link-gate.ts`.
  * - H294: a call that goes on can get a notice of the start cap for its session. The answer then has
  *   `hookSpecificOutput.additionalContext` and no permission decision.
+ * - Each call is a child of the span that the session gives, or it has a link to the first call of its session. See
+ *   `hook-trace.ts`.
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -25,6 +27,7 @@ import { hostNameOf, isLoopbackHost } from "@procedures/client";
 import type { HostFaceFactory } from "@procedures/peer";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { denied, hookOutput, noticed, type Status } from "./hook-rating.ts";
+import { HookTraces } from "./hook-trace.ts";
 import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync } from "./spans.ts";
 import { inRequestSpan } from "./telemetry.ts";
 
@@ -56,6 +59,8 @@ export interface HookFaceOptions {
    * failure gives no notice. The function keeps the rate limit of the notices.
    */
   readonly notice?: ((sessionId: string) => string | null) | undefined;
+  /** The most sessions that the route keeps a trace root for. The default is `SESSION_ROOTS` of `hook-trace.ts`. */
+  readonly sessionRoots?: number | undefined;
 }
 
 function answer(res: ServerResponse, code: number, body: string, type: string): void {
@@ -105,19 +110,23 @@ export function hookAnswer(body: string, status: () => Status | null): { readonl
  * This function gives the verdict for the body of one request. The gates come before the rating of memory: first the
  * gate of long native paths (H203), then the gate of links between checkouts (H223). A failure of a gate lets the command go on.
  * The rating and each gate are child spans of the active span, so the trace of a hook shows where its time goes.
+ * `onSession` gets the session ID of each event that is JSON, or `null` when the event has none.
  */
 export async function hookVerdict(
   body: string,
   options: Pick<HookFaceOptions, "status" | "native" | "links" | "notice">,
+  onSession: (sessionId: string | null) => void = () => undefined,
 ): Promise<{ readonly code: number; readonly json: string }> {
   const rated = inChildSpan(HOOK_RATING_SPAN, {}, () => hookAnswer(body, options.status));
   type Gate = NonNullable<HookFaceOptions["native"]>;
   const gates: (readonly [string, Gate])[] = [];
   if (options.native !== undefined) gates.push(["native-paths", options.native]);
   if (options.links !== undefined) gates.push(["links", options.links]);
-  if (rated.code !== 200 || (gates.length === 0 && options.notice === undefined)) return rated;
+  if (rated.code !== 200) return rated;
   const event = JSON.parse(body === "" ? "{}" : body) as { tool_input?: { command?: unknown }; cwd?: unknown; session_id?: unknown } | null;
   const sessionId = typeof event?.session_id === "string" && event.session_id !== "" ? event.session_id : null;
+  onSession(sessionId);
+  if (gates.length === 0 && options.notice === undefined) return rated;
   const command = event?.tool_input?.command;
   if (typeof command !== "string" || command.trim() === "") return withNotice(rated, sessionId, options.notice);
   const cwd = typeof event?.cwd === "string" && event.cwd !== "" ? event.cwd : null;
@@ -163,6 +172,7 @@ function withNotice(
 
 /** This function gives the face of the hook for the host of the daemon. */
 export function hookFace(options: HookFaceOptions): HostFaceFactory {
+  const traces = new HookTraces(options.sessionRoots);
   return () => ({
     handler: (req: IncomingMessage, res: ServerResponse): boolean => {
       const url = new URL(req.url ?? "/", "http://localhost");
@@ -187,7 +197,9 @@ export function hookFace(options: HookFaceOptions): HostFaceFactory {
             return;
           }
           // The verdict is a span in the trace of the caller, thus each line of the log of a refusal has its trace id.
-          const { code, json } = await inRequestSpan(`POST ${HOOK_PATH}`, req.headers, () => hookVerdict(body, options));
+          const { code, json } = await inRequestSpan(`POST ${HOOK_PATH}`, req.headers, (span, joined) =>
+            hookVerdict(body, options, (sessionId) => traces.record(span, joined, sessionId)),
+          );
           answer(res, code, json, "application/json");
         },
         () => {

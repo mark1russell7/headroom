@@ -16,7 +16,7 @@
  */
 import { readFileSync } from "node:fs";
 import type { IncomingHttpHeaders } from "node:http";
-import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
+import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace, type Span } from "@opentelemetry/api";
 import { incomingContext } from "@mark1russell7/otel-ts/context";
 import { startNodeContext, type NodeContext, type NodeContextOptions } from "@mark1russell7/otel-ts/node/context";
 import { loadOtelEnv, meterProviderFromEnv, spanProcessorsFromEnv, withRuntimeMetrics, type StoppableTelemetry } from "@mark1russell7/otel-ts/node/env";
@@ -107,12 +107,15 @@ export function withTraceIds(log: (line: string) => void): (line: string) => voi
 /**
  * This function runs `work` in a span of the host named `name`. The span continues the trace of the `traceparent` header of
  * the caller. It takes no baggage from the caller. A rejection of `work` gives the span the status `error`.
+ * `work` gets the span, and `joined`: true when the caller gave a valid `traceparent`.
  */
-export async function inRequestSpan<T>(name: string, headers: IncomingHttpHeaders, work: () => Promise<T>): Promise<T> {
+export async function inRequestSpan<T>(name: string, headers: IncomingHttpHeaders, work: (span: Span, joined: boolean) => Promise<T>): Promise<T> {
   const parent = incomingContext(headers, { trust: "trace" });
+  const caller = trace.getSpanContext(parent);
+  const joined = caller !== undefined && isSpanContextValid(caller);
   const span = trace.getTracer(SERVICE_NAME).startSpan(name, { kind: SpanKind.SERVER }, parent);
   try {
-    return await context.with(trace.setSpan(parent, span), work);
+    return await context.with(trace.setSpan(parent, span), () => work(span, joined));
   } catch (error) {
     span.recordException(error instanceof Error ? error : String(error));
     span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
