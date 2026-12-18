@@ -97,7 +97,7 @@ export class GrantGate {
 
   /**
    * This function gives the verdict on a message, and does not change the gate. A bad number throws. A caller that writes
-   * the number to a store first calls `verdict`, then writes, then calls `apply`. Thus a failed write keeps no number.
+   * the number to a store first uses `verdict`, then writes, then uses `apply`. Thus a failed write keeps no number.
    */
   verdict(source: string, number: GrantNumber): GrantAdmission {
     if (!isGrantNumber(number)) throw new RangeError("A grant number has an epoch and a sequence of 0 or more");
