@@ -97,7 +97,7 @@ import {
   type SafeStopSnapshot,
   type SafeStopStatus,
 } from "./safe-stop.ts";
-import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
+import { stopTree, type TreeStop, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
 import {
@@ -167,7 +167,8 @@ import { leaseTreeOrder, liveTempIds } from "./lease-tree.ts";
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
 import { heatOwners, ThermalTracker, type ThermalRead, type ThermalStatus } from "./thermal.ts";
 import { TraceBook, traceCovers, traceKindsText, withTrace, type StartTrace } from "./trace.ts";
-import { LeaseRoots, type LeaseRoot } from "./lease-roots.ts";
+import { LEASE_ROOT_SLACK_MS, LeaseRoots, type LeaseRoot } from "./lease-roots.ts";
+import { LeaselessProcesses, NO_LEASELESS, type Leaseless } from "./leaseless.ts";
 import { diskSize } from "./units.ts";
 import type { LeaseUse } from "./lease-use.ts";
 import {
@@ -180,6 +181,7 @@ import {
   type OwnerUsage,
   type PowerMeters,
   type ProcessInfo,
+  type ProcessLink,
   type SessionInfo,
   type SessionLoad,
   type SystemMemory,
@@ -271,6 +273,32 @@ export interface LeaseTreeRow {
   readonly draw: LeaseDraw | null;
 }
 
+/**
+ * The outcome of the stop of an inner job whose outer lease ended:
+ *
+ * - `stopped`: each process of the job got its stop.
+ * - `partial`: a process of the job did not get a stop. `missed` names it.
+ * - `kept`: the client of the lease is a session, the daemon or the client of another lease, so nothing was stopped.
+ * - `gone`: the client of the lease did not run, or the lease has no process.
+ * - `failed`: the read of the processes failed. `error` gives the cause.
+ */
+export type InnerStopOutcome = "stopped" | "partial" | "kept" | "gone" | "failed";
+
+/** The stop of the job of an inner lease that ended with its outer lease. */
+export interface InnerStop {
+  /** The start and the end of the stop, in milliseconds since the epoch. */
+  readonly at: number;
+  readonly until: number;
+  /** The ended inner lease. Its reason tells what the stop did. */
+  readonly lease: Lease;
+  readonly outcome: InnerStopOutcome;
+  /** The stopped processes, in the order of the stop. */
+  readonly pids: readonly number[];
+  readonly missed: readonly TreeStopMiss[];
+  /** The cause of a failed stop. */
+  readonly error?: string;
+}
+
 /** The state of the engine at one time. */
 export interface Status {
   readonly at: number;
@@ -331,6 +359,11 @@ export interface Status {
    * grant. A daemon of an older version gives none.
    */
   readonly leaseTree?: readonly LeaseTreeRow[];
+  /**
+   * The job processes that run after the end of their lease, from the last read of the processes. Their memory is in no
+   * lease. A daemon of an older version gives none.
+   */
+  readonly leaseless?: Leaseless;
   /**
    * The power state (H30): the power source, the power mode, the lid and the efficiency mode of the jobs. It also has the
    * power request that keeps the computer awake, and the last sleep. The battery and the power are entries of `resources`.
@@ -643,6 +676,12 @@ export interface History {
 /** This function rounds an amount of a resource to 2 decimals, so a long history stays small. */
 const point = (value: number | null): number | null => (value === null ? null : Math.round(value * 100) / 100);
 
+/** This function tells what the stop of a job did, for the reason of its lease. */
+function stopText(stop: Pick<TreeStop, "stopped" | "missed">): string {
+  const count = stop.stopped.length === 1 ? "1 process" : `${stop.stopped.length} processes`;
+  return `stopped ${count}${stop.missed.length === 0 ? "" : `, ${stop.missed.length} not stopped`}`;
+}
+
 /** The engine. */
 export class Engine {
   readonly #sampler: Sampler;
@@ -860,7 +899,11 @@ export class Engine {
   /** The records of the safe stop that the store could not write, the oldest first. Each read of the processes tries again. */
   #safeStopsUnsaved: readonly SafeStopRecord[] = [];
   readonly #safeStopListeners = new Set<(event: SafeStopEvent) => void>();
-  /** The stop of one process for `headroom reap <pid>` (H183), for a cancel of a job and for the safe stop. */
+  readonly #innerStopListeners = new Set<(event: InnerStop) => void>();
+  /** The job processes with no lease, at the last read of the processes. */
+  readonly #leaselessProcesses = new LeaselessProcesses();
+  #leaseless: Leaseless = NO_LEASELESS;
+  /** The stop of one process: for `headroom reap <pid>` (H183), a cancel of a job, the safe stop and the end of an outer lease. */
   readonly #stopProcess: (pid: number) => void;
   /** The role registry: `resources.peer` (H46) and the owners of the containers (H38) read it. */
   readonly #roles: RoleBook;
@@ -1164,6 +1207,7 @@ export class Engine {
         kindOf: new Map([...owners, ...this.#owners].map((owner) => [owner.owner, owner.kind])),
         leaseOf: leasesOf(this.#processes, this.#broker.leases(), this.#leaseRootsNow),
       };
+      this.#leaseless = this.#leaselessProcesses.observe(now, this.#processes, this.#ownership.leaseOf, this.#broker.leases(), new Set([...this.#sessionPids(), process.pid]));
       // H23: the tracker keeps the processor time of each leased job and of each process tree.
       this.#groups = cpuGroups(this.#processes, this.#ownership);
       this.#counters.read(now, this.#processes, ownerOf, this.#ownership.kindOf, this.#groups);
@@ -1212,8 +1256,7 @@ export class Engine {
     // H34: the automatic drain, the end of a drain at its time --until, and its start, come before the admission of this tick.
     this.#autoDrain(now);
     this.#drainBefore(now);
-    const changed = this.#broker.tick(this.capacity());
-    this.#persist(changed);
+    const changed = this.#persist(this.#broker.tick(this.capacity()));
     this.#drainAfter(now);
     this.#recordUnmet();
     this.#keepAwake();
@@ -1587,17 +1630,75 @@ export class Engine {
       const stop =
         lease.pid === null
           ? { stopped: [], missed: [], clientFound: false }
-          : stopTree(lease.pid, { read: () => this.#sampler.processTree?.() ?? this.#processes, start: this.#sampler.processStart?.bind(this.#sampler), stop: this.#stopProcess, keep });
-      const count = stop.stopped.length === 1 ? "1 process" : `${stop.stopped.length} processes`;
-      const what = stop.clientFound ? `stopped ${count}` : "its client did not run";
-      const missed = stop.missed.length === 0 ? "" : `, ${stop.missed.length} not stopped`;
-      const ended = this.#broker.cancelRunning(lease.id, query.by, `cancelled by ${query.by} while it ran (headroom cancel): ${what}${missed}`);
+          : this.#stopJob(lease.pid, keep);
+      const ended = this.#broker.cancelRunning(lease.id, query.by, `cancelled by ${query.by} while it ran (headroom cancel): ${stop.clientFound ? stopText(stop) : "its client did not run"}`);
       if (ended === undefined || ended.state !== "cancelled") continue;
       this.#persist([ended]);
       stopped.push({ lease: ended, pids: stop.stopped, missed: stop.missed, clientFound: stop.clientFound });
     }
     this.#persist(this.#broker.tick(this.capacity()));
     return { cancelled: [], matches, stopped };
+  }
+
+  /** This function stops the client `root` of a job and each process below it, on a fresh read of the process tree (H238). */
+  #stopJob(root: number, keep: ReadonlySet<number>, isClient?: (link: ProcessLink) => boolean): TreeStop {
+    return stopTree(root, {
+      read: () => this.#sampler.processTree?.() ?? this.#processes,
+      start: this.#sampler.processStart?.bind(this.#sampler),
+      stop: this.#stopProcess,
+      keep,
+      isClient,
+    });
+  }
+
+  /**
+   * This function stops the jobs of the inner leases that ended with their outer lease. Without the stop, an inner job can
+   * run on with no lease after a hand release of the outer lease, or with `--keep`. The stop is the stop of `headroom
+   * cancel`. It does not stop a session, the daemon or the client of an active lease, for example of a detached job. The
+   * reason of each lease gets the result of its stop.
+   */
+  #stopInner(): InnerStop[] {
+    return this.#broker.takeInnerEnds().map((lease) => {
+      const at = this.#now();
+      const stop = this.#stopInnerJob(lease);
+      const note = stop.outcome === "stopped" || stop.outcome === "partial" ? stopText(stop) : stop.error === undefined ? null : `the stop failed: ${stop.error}`;
+      const noted = (note === null ? undefined : this.#broker.noteEnd(lease.id, note)) ?? lease;
+      return { at, until: this.#now(), lease: noted, outcome: stop.outcome, pids: stop.stopped, missed: stop.missed, ...(stop.error === undefined ? {} : { error: stop.error }) };
+    });
+  }
+
+  /** This function stops the job of one ended inner lease. A read that fails does not throw, so the leases still go to the store. */
+  #stopInnerJob(lease: Lease): Pick<TreeStop, "stopped" | "missed"> & { readonly outcome: InnerStopOutcome; readonly error?: string } {
+    const none = { stopped: [], missed: [] };
+    if (lease.pid === null) return { ...none, outcome: "gone" };
+    const keep = new Set([...this.#sessionPids(), ...this.#headroomPids()]);
+    const outer = lease.parent === undefined ? undefined : this.#broker.get(lease.parent);
+    if (outer !== undefined && outer.pid !== null) keep.add(outer.pid);
+    if (keep.has(lease.pid)) return { ...none, outcome: "kept" };
+    // The client ran before its request. Thus a process with a later start is a new process with the ID of the client.
+    const root = this.#leaseRootsNow.get(lease.id);
+    const isClient = (link: ProcessLink): boolean =>
+      link.startedAt !== undefined && (root?.startedAt === undefined ? link.startedAt <= lease.requestedAt + LEASE_ROOT_SLACK_MS : sameStart(link.startedAt, root.startedAt));
+    try {
+      const stop = this.#stopJob(lease.pid, keep, isClient);
+      return { stopped: stop.stopped, missed: stop.missed, outcome: !stop.clientFound ? "gone" : stop.missed.length > 0 ? "partial" : "stopped" };
+    } catch (error) {
+      return { ...none, outcome: "failed", error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * This function calls the listener for each stop of the job of an inner lease that ended with its outer lease. It gives
+   * a function that removes the listener.
+   */
+  onInnerStop(listener: (event: InnerStop) => void): () => void {
+    this.#innerStopListeners.add(listener);
+    return () => this.#innerStopListeners.delete(listener);
+  }
+
+  /** This function gives the job processes with no lease, at the last read of the processes. */
+  leaseless(): Leaseless {
+    return this.#leaseless;
   }
 
   /** This function gives a lease its process, when the daemon started its client (H64). */
@@ -2170,6 +2271,7 @@ export class Engine {
       leases: active,
       // h321: the tree of the active leases, with the parts of the grant of each inner lease.
       leaseTree: leaseTreeOrder(active).map(({ lease, depth }) => ({ id: lease.id, parent: lease.parent ?? null, depth, draw: this.#broker.drawOf(lease.id) })),
+      leaseless: this.#leaseless,
       // H62: the use of each granted lease against its stated memory, with the same rule as the over alert.
       leaseUse: leaseUses(
         {
@@ -3431,16 +3533,24 @@ export class Engine {
     this.#sampler.close();
   }
 
-  #persist(changed: readonly Lease[]): void {
+  /**
+   * This function writes the changed leases of a tick or a change to the store, and tells the listeners. First, it stops
+   * the jobs of the inner leases that ended with their outer lease. It gives the changed leases.
+   */
+  #persist(ticked: readonly Lease[]): Lease[] {
+    const stops = this.#stopInner();
+    const changed = ticked.map((lease) => stops.find((stop) => stop.lease.id === lease.id)?.lease ?? lease);
     const peaks = this.#broker.takePeaks();
     this.#store.saveLeasePeaks(peaks, this.#now());
     // h308: a new growth of a long lease at its end changes the margin of the long holds.
     if ((peaks.growths?.length ?? 0) > 0) this.#holdMargin = holdMargin(this.#store.holdGrowths(MEMORY));
-    if (changed.length === 0) return;
+    if (changed.length === 0) return changed;
     for (const lease of changed) this.#store.saveLease(lease);
     this.#trackCapHolds(changed);
     for (const listener of this.#listeners) listener(changed);
     this.#notice(changed);
+    for (const stop of stops) for (const listener of this.#innerStopListeners) listener(stop);
+    return changed;
   }
 
   /**

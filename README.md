@@ -1087,11 +1087,15 @@ An inner lease and its outer leases make a tree. The tree holds one room. An inn
 - The end of an outer lease ends its waiting and granted inner leases in the same tick. The end goes down the tree. The reason of each inner lease names its outer lease, for example `its outer lease claude (4a4fb407) ended (h321)`.
 - A detached job (`headroom run --detach`) does not end with its outer lease. The daemon starts its client outside the job of the outer lease. The store keeps this mark (step 17 of the store).
 - A lease whose request came after the end of its outer lease does not end.
-- The end of a lease does not stop a process. The job object of the outer job stops the processes of its inner jobs. With `--keep` or a hand release of the outer lease, an inner job can continue after the end of its lease.
+- The end of an outer lease also stops the job of each granted inner lease, as `headroom cancel` does: the deepest process first, the client last. The reason of the inner lease tells the result, for example "stopped 4 processes". Thus no inner job continues with no lease after a hand release of the outer lease, or with `--keep`.
+- The stop keeps a session, the daemon and the client of each active lease, for example of a detached job. It also keeps a new process with the ID of an ended client. To let a job continue after its outer job, use `headroom run --detach`.
+- A hand release does not stop the job of the released lease itself. `headroom status` counts the job processes that run after the end of their lease in the line "No lease:". The field `leaseless` of `headroom status --json` gives their count, their memory and their jobs.
+- The count of `leaseless` is a lower bound. It has only the processes that a read of the daemon saw under their lease. A restart of the daemon starts it again.
 - The temp sweep keeps the TEMP folder of an ended outer lease while an inner lease of it is active. The client of an inner job uses the TEMP folder of its outer job. `headroom disk` counts these folders as live.
 - `headroom status` shows each inner lease under its outer lease. Its row gives the parts of its grant, for example "draws 900 MB: 600 MB from its outer leases, 300 MB free, 0 MB lent".
 - `headroom status --json` gives the tree in `leaseTree`: the ID, the parent, the depth and the parts of the grant of each active lease. The dashboard shows the same tree.
 - The counter `headroom.lease.inner.parent_ends` gives the inner leases that ended with their outer lease.
+- The span `inner job stop` and the counter `headroom.lease.inner.stops` give each stop with its outcome. The counter `headroom.lease.inner.stopped_processes` gives the stopped processes. The gauges `headroom.lease.leaseless.processes` and `headroom.lease.leaseless.memory` give the job processes with no lease.
 
 ### The grant policy of the memory (h296)
 

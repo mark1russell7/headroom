@@ -307,7 +307,9 @@ export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, 
 export { replayFloor } from "./replay.ts";
 export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
 export { Engine, HISTORY_PARTS } from "./engine.ts";
-export { isChildOf, stopTree, TREE_STOP_READS, treeOrder } from "./stop-tree.ts";
+export { LEASELESS_GRACE_MS, LeaselessProcesses, NO_LEASELESS } from "./leaseless.ts";
+export type { Leaseless, LeaselessJob } from "./leaseless.ts";
+export { isChildOf, KEPT_REASON, stopTree, TREE_STOP_READS, treeOrder } from "./stop-tree.ts";
 export type { TreeStop, TreeStopMiss, TreeStopParts } from "./stop-tree.ts";
 export { gb } from "./units.ts";
 export type {
@@ -322,6 +324,8 @@ export type {
   EngineOptions,
   History,
   HistoryPart,
+  InnerStop,
+  InnerStopOutcome,
   LeaseTreeRow,
   PoolTagLine,
   PoolTagRow,
