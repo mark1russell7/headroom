@@ -97,6 +97,9 @@ import {
   type SafeStopSnapshot,
   type SafeStopStatus,
 } from "./safe-stop.ts";
+import type { RemovalStart } from "./removal-command.ts";
+import { examineRemoval, isRepeat, REMOVAL_NOTICE_MS, removalAlert, REMOVALS_KEPT, type RemovalRecord } from "./removal-watch.ts";
+import { nodeRunner, type WorktreeRunner } from "./worktrees.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
@@ -247,6 +250,8 @@ export interface EngineOptions {
    * creation time. The rows stay after a bugcheck. `null` or no value writes no log.
    */
   readonly startLogPath?: string | null | undefined;
+  /** The files and folders that the watch of the worktree removals reads (`removal-watch.ts`). The default is this computer. */
+  readonly removalRunner?: WorktreeRunner | undefined;
   /**
    * The folder of the end records of jobs (H202). A client writes the end of its job there before its release. The broker
    * reads it when the process of a lease exited with no release. `null` or no value reads no records.
@@ -860,6 +865,10 @@ export class Engine {
   /** The records of the safe stop that the store could not write, the oldest first. Each read of the processes tries again. */
   #safeStopsUnsaved: readonly SafeStopRecord[] = [];
   readonly #safeStopListeners = new Set<(event: SafeStopEvent) => void>();
+  /** The last `git worktree remove` commands that the start trace saw, the newest first, at most `REMOVALS_KEPT`. */
+  #removals: readonly RemovalRecord[] = [];
+  readonly #removalListeners = new Set<(record: RemovalRecord) => void>();
+  #removalRunner: WorktreeRunner | undefined;
   /** The stop of one process for `headroom reap <pid>` (H183), for a cancel of a job and for the safe stop. */
   readonly #stopProcess: (pid: number) => void;
   /** The role registry: `resources.peer` (H46) and the owners of the containers (H38) read it. */
@@ -888,6 +897,7 @@ export class Engine {
     this.#peaks = new PeakTracker(this.#peakMinMb, PEAK_LIMIT);
     this.#sessionsDir = options.sessionsDir ?? sessionsDir();
     this.#startLogPath = options.startLogPath ?? null;
+    this.#removalRunner = options.removalRunner;
     this.#leaseEndsDir = options.leaseEndsDir ?? null;
     this.#servers = options.servers ?? (() => new Map());
     this.#services = options.services ?? (() => []);
@@ -3369,7 +3379,7 @@ export class Engine {
     if (this.#trace === null) {
       if (this.#sampler.startTrace === undefined) return;
       try {
-        this.#trace = this.#sampler.startTrace({ logPath: this.#startLogPath });
+        this.#trace = this.#sampler.startTrace({ logPath: this.#startLogPath, onRemoval: (start) => this.#seeRemoval(start) });
       } catch (error) {
         this.#traceError = `the trace did not start: ${error instanceof Error ? error.message : String(error)}`;
         return;
@@ -3389,6 +3399,31 @@ export class Engine {
       if (key === null) this.#book.refuse(cover.root.pid, cover.startedAt);
       else this.#book.root(key, cover.root, now, cover.startedAt);
     }
+  }
+
+  /**
+   * This function examines the tree of a `git worktree remove` that just started. A tree that still holds a link gives an
+   * alert at once, with the parents of git.
+   */
+  #seeRemoval(start: RemovalStart): void {
+    if (isRepeat(start, this.#removals)) return;
+    this.#removalRunner ??= nodeRunner();
+    const record = examineRemoval(start, { runner: this.#removalRunner, ownerOf: (pid) => this.#ownership.ownerOf.get(pid) });
+    this.#removals = [record, ...this.#removals].slice(0, REMOVALS_KEPT);
+    const alert = removalAlert(record);
+    if (alert !== null) this.note(alert, REMOVAL_NOTICE_MS);
+    for (const listener of this.#removalListeners) listener(record);
+  }
+
+  /** This function calls the listener for each `git worktree remove` that the trace saw. It gives a function that removes the listener. */
+  onWorktreeRemoval(listener: (record: RemovalRecord) => void): () => void {
+    this.#removalListeners.add(listener);
+    return () => this.#removalListeners.delete(listener);
+  }
+
+  /** This function gives the last `git worktree remove` commands that the trace saw since the start of the engine, the newest first. */
+  worktreeRemovals(): readonly RemovalRecord[] {
+    return this.#removals;
   }
 
   /** This function gives the starts of the tracker with the starts of the trace (H188). */
