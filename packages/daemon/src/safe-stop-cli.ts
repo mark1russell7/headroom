@@ -1,5 +1,6 @@
 /** The texts of the safe stop for `headroom status` and `headroom config`, and the values of its two settings. */
 import { countText, SAFE_STOP_HANDLES, SAFE_STOP_IMAGES_DEFAULT, safeStopText, type Config, type ConfigChange, type SafeStopStatus } from "@headroom/core";
+import type { Printer } from "@mark1russell7/text/print";
 import { when } from "./reap-cli.ts";
 
 /** The use text of the settings of the safe stop. */
@@ -41,4 +42,20 @@ export function safeStopChange(name: string, value: string | undefined, clear: b
   if (name === "safe-stop-images") return { safeStopImages: value === undefined ? null : value === "off" ? [] : value.split(",").map((image) => image.trim()) };
   if (value !== undefined && value !== "on" && value !== "off") return undefined;
   return { safeStopDryRun: value === undefined ? null : value === "on" };
+}
+
+/** This function writes the lines of the safe stop for `headroom status` to the output of the printer. */
+export function printSafeStop(printer: Printer, status: SafeStopStatus | undefined): void {
+  for (const line of safeStopLines(status)) printer.line(line);
+}
+
+/** This function writes the lines of the two settings for `headroom config` to the output of the printer. */
+export function printSafeStopConfig(printer: Printer, config: Partial<Pick<Config, "safeStopImages" | "safeStopDryRun">>): void {
+  for (const line of safeStopConfigLines(config)) printer.line(line);
+}
+
+/** This function writes the use text of the two settings to the error stream of the printer. It gives the exit code 2. */
+export function safeStopUsage(printer: Printer): 2 {
+  printer.error(`Usage: ${SAFE_STOP_USAGE}`);
+  return 2;
 }
