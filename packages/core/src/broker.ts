@@ -95,6 +95,13 @@ export interface LeaseRequest {
    * Thus the end of the outer lease does not end this lease (h321). The daemon sets it, not the client.
    */
   readonly detached?: boolean | undefined;
+  /**
+   * The time of the place in the queue that this request takes. It comes from an earlier request of the same job and
+   * holder that ended with no run. The engine sets it, not the client. Without it, the time of the request gives the place.
+   */
+  readonly placeAt?: number | undefined;
+  /** The command that queues the job again, from the client of `headroom run --detach`. The engine redacts its secrets. */
+  readonly requeue?: string | undefined;
 }
 
 /**
@@ -258,6 +265,18 @@ export interface Lease {
   readonly claim?: number | undefined;
   /** The job is detached (H64): its client runs outside the job of its outer lease (h321). Other leases have none. */
   readonly detached?: boolean | undefined;
+  /**
+   * The time of the place of the lease in the queue. It comes from an earlier request of the same job and holder that
+   * ended with no run. A lease with no such request has none, and `requestedAt` gives its place.
+   */
+  readonly placeAt?: number | undefined;
+  /** The command that queues the job again, with a mark in place of each secret. Only a detached job has it. */
+  readonly requeue?: string | undefined;
+}
+
+/** This function gives the time that sets the place of a lease in the queue: the time of its old place, or of its request. */
+export function placeOf(lease: Pick<Lease, "requestedAt" | "placeAt">): number {
+  return lease.placeAt ?? lease.requestedAt;
 }
 
 /** The fields of a lease that the engine measures while its job runs (H47, H23, H36), and the record of a condition that stops (H31). */
@@ -544,14 +563,23 @@ export const NO_REJOIN_REASON = "no client came back after a restart of the daem
 export const REJOIN_WAIT_REASON = "waits for its client to come back after a restart of the daemon";
 
 /** The reason of a lease whose process exited with no release. */
-const EXITED = "the process exited";
+export const EXITED_REASON = "the process exited";
+
+/** The reason of a lease with no process whose heartbeat stopped. */
+export const NO_HEARTBEAT_REASON = "no heartbeat";
+
+/** The start of the reason of an inner lease that ended with its outer lease. */
+export const INNER_END_START = "its outer lease ";
+
+/** The words in the reason of a lease that cannot fit at any time. */
+export const NEVER_FITS_MARK = " is more than the capacity of ";
 
 /**
  * This function gives the reason of an inner lease that ended with its outer lease (h321), for example "its outer lease
  * claude (4a4fb407) ended (h321)".
  */
 export function innerEndReason(outer: Pick<Lease, "id" | "job">): string {
-  return `its outer lease ${outer.job} (${outer.id}) ended (h321)`;
+  return `${INNER_END_START}${outer.job} (${outer.id}) ended (h321)`;
 }
 
 /** The note after the reason of a lease that ended by the end record of its client (H202). */
@@ -810,6 +838,8 @@ export class Broker {
       ...(request.parent !== undefined && this.#leases.has(request.parent) ? { parent: request.parent } : {}),
       ...(request.claim === undefined ? {} : { claim: request.claim }),
       ...(request.detached === true ? { detached: true } : {}),
+      ...(request.placeAt === undefined ? {} : { placeAt: Math.min(now, request.placeAt) }),
+      ...(request.requeue === undefined ? {} : { requeue: request.requeue }),
     };
     return this.#set(lease);
   }
@@ -1301,7 +1331,7 @@ export class Broker {
       if (reason === null) continue;
       this.#held.delete(lease.id);
       // H202: the client wrote the end of its job, and the daemon did not answer its release. The lease ends as released.
-      const end = reason === EXITED ? this.#recordedEnd(lease) : null;
+      const end = reason === EXITED_REASON ? this.#recordedEnd(lease) : null;
       if (end !== null) {
         changed.push(this.#set(endedLease(lease, end, now)));
         continue;
@@ -1316,7 +1346,7 @@ export class Broker {
     const waiting = [...this.#leases.values()]
       .filter((lease) => lease.state === "waiting")
       .map((lease) => ({ lease, inner: this.#ancestors(lease).length > 0 ? 1 : 0 }))
-      .sort((a, b) => b.inner - a.inner || this.#rank(b.lease, now) - this.#rank(a.lease, now) || a.lease.requestedAt - b.lease.requestedAt)
+      .sort((a, b) => b.inner - a.inner || this.#rank(b.lease, now) - this.#rank(a.lease, now) || placeOf(a.lease) - placeOf(b.lease))
       .map((each) => each.lease);
     this.#measure(capacity, now);
     const free = this.#free(capacity, waiting.flatMap((lease) => Object.keys(lease.amounts)), now);
@@ -1433,7 +1463,7 @@ export class Broker {
         }
       }
       // The first request keeps its place after a long wait: from now on, a later request goes first only when it cannot delay it.
-      if (index === 0 && now - lease.requestedAt > this.#headWaitMs) hold = this.#holdFor(lease, capacity, open, granted, now);
+      if (index === 0 && now - placeOf(lease) > this.#headWaitMs) hold = this.#holdFor(lease, capacity, open, granted, now);
     }
     this.#headHeld = hold === null ? null : hold.head.id;
     changed.push(...this.#endCycles(innerShort, capacity, free, now));
@@ -1518,14 +1548,14 @@ export class Broker {
    * the daemon also ends when its client does not call in that limit.
    */
   #endOf(lease: Lease, now: number): string | null {
-    if (lease.pid !== null && !this.#isAlive(lease.pid)) return EXITED;
+    if (lease.pid !== null && !this.#isAlive(lease.pid)) return EXITED_REASON;
     if (now - lease.heartbeatAt <= lease.ttlMs) return null;
     if (this.#rejoin.has(lease.id)) return NO_REJOIN_REASON;
-    return lease.pid === null ? "no heartbeat" : null;
+    return lease.pid === null ? NO_HEARTBEAT_REASON : null;
   }
 
   #rank(lease: Lease, now: number): number {
-    return lease.priority + Math.floor((now - lease.requestedAt) / this.#agingMs);
+    return lease.priority + Math.floor((now - placeOf(lease)) / this.#agingMs);
   }
 
   /** This function tells why a lease cannot fit at any time, or gives `null` when it can fit. */
@@ -1535,7 +1565,7 @@ export class Broker {
       const room = this.#room(name, capacity);
       // H33: a reserve that is larger while Mark works does not cancel a lease. The lease waits until Mark is away.
       const limit = room.capacity - Math.min(room.reserve, room.lowestReserve ?? room.reserve);
-      if (amount > limit) return `${name}: ${amount} is more than the capacity of ${limit}`;
+      if (amount > limit) return `${name}: ${amount}${NEVER_FITS_MARK}${limit}`;
     }
     return null;
   }
@@ -1716,7 +1746,7 @@ export class Broker {
    * takes a lease only when the first request still fits beside it.
    */
   #inCap(lease: Lease, head: Lease, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity, now: number): boolean {
-    const passed = granted.filter((each) => (each.grantedAt ?? 0) > head.requestedAt);
+    const passed = granted.filter((each) => (each.grantedAt ?? 0) > placeOf(head));
     const needs = heldAmounts(head);
     return Object.entries(heldAmounts(lease)).every(([id, amount]) => {
       const need = needs[id];
@@ -1756,7 +1786,7 @@ export class Broker {
   #delays(lease: Lease, hold: Hold, now: number, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity): string | null {
     const run = this.#runOf(lease);
     // h316: the rule cannot tell the end of a job with no known run. So that job keeps the old head wait.
-    if (run === null && now - hold.head.requestedAt <= this.#headWaitUnknownRunMs) return null;
+    if (run === null && now - placeOf(hold.head) <= this.#headWaitUnknownRunMs) return null;
     const end = run === null ? Number.POSITIVE_INFINITY : now + run;
     if (end <= (hold.startAt ?? now + this.#backfillMs)) return null;
     const extra = hold.extra;

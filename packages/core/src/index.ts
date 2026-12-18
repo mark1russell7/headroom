@@ -149,7 +149,19 @@ export {
   snapshotTree,
 } from "./worktree-backup.ts";
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
-export { Broker, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
+export {
+  CLIENT_NOT_STARTED_REASON,
+  endedWithNoRun,
+  HOLDER_ENDED_REASON,
+  holderRuns,
+  keptPlace,
+  noRunCause,
+  PLACE_KEPT_MS,
+  SHELL_ENDED_REASON,
+  WAIT_ENDED_REASON,
+} from "./no-run.ts";
+export type { EndFacts, NoRunCause } from "./no-run.ts";
+export { Broker, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, placeOf, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
 export type { BrokerOptions, Capacity, Fits, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
 export { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, leaseTreeOrder, liveTempIds, unusedOf } from "./lease-tree.ts";

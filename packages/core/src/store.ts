@@ -208,6 +208,10 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(SAFE_STOP_SCHEMA);
   },
+  // The place of a job that ended with no run, for its next request, and the command that queues a detached job again.
+  (db) => {
+    addMissingColumns(db, "leases", { place_at: "INTEGER", requeue: "TEXT" });
+  },
 ];
 
 /** The table of the growths of the long leases at their ends (h308). Each row is the largest growth of one id of one lease. */
@@ -812,8 +816,8 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent, claim, detached)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim, detached, place_at, requeue)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
@@ -832,6 +836,7 @@ export class Store {
         lease.cancelledBy ?? null, lease.folder ?? null,
         lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
         lease.parent ?? null, lease.claim ?? null, lease.detached === true ? 1 : null,
+        lease.placeAt ?? null, lease.requeue ?? null,
       );
   }
 
@@ -1802,6 +1807,8 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["parent"] === null || row["parent"] === undefined ? {} : { parent: String(row["parent"]) }),
     ...(row["claim"] === null || row["claim"] === undefined ? {} : { claim: Number(row["claim"]) }),
     ...(Number(row["detached"]) === 1 ? { detached: true } : {}),
+    ...(row["place_at"] === null || row["place_at"] === undefined ? {} : { placeAt: Number(row["place_at"]) }),
+    ...(row["requeue"] === null || row["requeue"] === undefined ? {} : { requeue: String(row["requeue"]) }),
   };
 }
 
