@@ -10,9 +10,11 @@
 
 import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, openSync } from "node:fs";
-import { NO_REJOIN_REASON, type Lease } from "@headroom/core";
+import { CLIENT_NOT_STARTED_REASON, HOLDER_ENDED_REASON, NO_REJOIN_REASON, type Lease } from "@headroom/core";
 import { context, type Context } from "@opentelemetry/api";
+import { requeueText } from "./no-run-notices.ts";
 import { jobStartTrace } from "./spans.ts";
+import { waitLimit, type WaitLimit } from "./wait-limit.ts";
 
 /** The title of a client that the daemon starts. */
 export const CLIENT_TITLE = "headroom-client";
@@ -25,8 +27,8 @@ export interface DeferredStart {
   readonly env: Readonly<Record<string, string>>;
   /** The absolute path of the log file of the job. */
   readonly log: string;
-  /** The longest time in the queue, in milliseconds. */
-  readonly waitMs: number;
+  /** The longest time in the queue, in milliseconds. Without it, the job waits while its holder runs (`wait-limit.ts`). */
+  readonly waitMs?: number | undefined;
 }
 
 /** This interface is the part of the engine that the queue uses. */
@@ -34,6 +36,8 @@ export interface DeferredLeases {
   get(id: string): Lease | undefined;
   renew(id: string): Lease | undefined;
   release(id: string, reason?: string): Lease | undefined;
+  /** This function tells if a holder runs. It gives `null` when no session has the name of the holder. */
+  holderRuns(holder: string): boolean | null;
 }
 
 /** This interface holds the options of the queue. */
@@ -48,7 +52,8 @@ export interface DeferredOptions {
 
 interface Entry {
   readonly start: DeferredStart;
-  readonly deadline: number;
+  /** The limit of the wait: the time of `--wait`, or the end of the holder. */
+  readonly limit: WaitLimit;
   /** The context of the request of the job. The job start at the grant is a child span of its span. */
   readonly parent: Context;
   said: string;
@@ -67,6 +72,13 @@ export function withTraceparent(env: Readonly<Record<string, string>>, tracepare
 /** This function gives the log line of a job whose client did not come back after a restart of the daemon (h291). */
 export function noRejoinLine(job: string): string {
   return `headroom: ${job} did not start: ${NO_REJOIN_REASON}. A daemon that stops with no clean stop loses the start of each detached job that waits. Nothing ran. Start the job again.`;
+}
+
+/** This function gives the log line of a job whose wait ended. `ended` is the reason from `waitLimit`. */
+export function waitEndedLine(lease: Pick<Lease, "job" | "reason">, ended: string): string {
+  const why = lease.reason ?? "no room";
+  if (ended === HOLDER_ENDED_REASON) return `headroom: ${lease.job} did not start before the wait after the end of its holder passed (${why}). Nothing ran.`;
+  return `headroom: ${lease.job} waited too long (${why}). Nothing ran.`;
 }
 
 /** This function adds one line to a log. A log that cannot be written does not stop the queue. */
@@ -100,7 +112,9 @@ export class DeferredStarts {
 
   /** This function adds a job of a lease. Then it examines the queue, because the lease can have its grant already. */
   add(id: string, start: DeferredStart): void {
-    this.#entries.set(id, { start, deadline: this.#now() + start.waitMs, parent: context.active(), said: "" });
+    const holder = this.#leases.get(id)?.holder;
+    const limit = waitLimit({ waitMs: start.waitMs, holderRuns: () => (holder === undefined ? null : this.#leases.holderRuns(holder)), now: this.#now });
+    this.#entries.set(id, { start, limit, parent: context.active(), said: "" });
     this.tick();
   }
 
@@ -112,10 +126,15 @@ export class DeferredStarts {
   /**
    * This function gives each waiting job a client, because this process stops. The client gives the heartbeat, and it
    * waits for the next daemon. A crash does not come here: the waiting job then ends, and `headroom job` tells why.
+   *
+   * A client with no `--wait` waits while the holder runs. When the holder ended before this stop, the client cannot see
+   * that it ran. Thus the client then gets the rest of the wait as its `--wait`.
    */
   handOff(): void {
     for (const [id, entry] of this.#entries) {
-      this.#launch(id, entry.start, (reason) => this.#write(entry.start.log, `headroom: the client of the job did not start: ${reason}`));
+      const left = entry.start.waitMs === undefined ? entry.limit.leftMs() : null;
+      const start = left === null ? entry.start : { ...entry.start, args: ["--wait", `${Math.max(1, left)}ms`, ...entry.start.args] };
+      this.#launch(id, start, (reason) => this.#write(entry.start.log, `headroom: the client of the job did not start: ${reason}`));
     }
     this.#entries.clear();
   }
@@ -128,7 +147,7 @@ export class DeferredStarts {
   noteEnded(changed: readonly Lease[]): void {
     for (const lease of changed) {
       if (lease.state !== "expired" || lease.reason !== NO_REJOIN_REASON || lease.log === undefined) continue;
-      this.#write(lease.log, noRejoinLine(lease.job));
+      this.#write(lease.log, `${noRejoinLine(lease.job)}${requeueText(lease)}`);
     }
   }
 
@@ -137,7 +156,7 @@ export class DeferredStarts {
     const lease = this.#leases.get(id);
     if (lease === undefined || (lease.state !== "waiting" && lease.state !== "granted")) {
       this.#entries.delete(id);
-      this.#write(log, `headroom: the job did not start: ${lease?.reason ?? "its lease ended"}.`);
+      this.#write(log, `headroom: the job did not start: ${lease?.reason ?? "its lease ended"}.${lease === undefined ? "" : requeueText(lease)}`);
       return;
     }
     if (lease.state === "granted") {
@@ -146,16 +165,16 @@ export class DeferredStarts {
       // The client and its job join the trace of the request through the span of the job start.
       const start = { ...entry.start, env: withTraceparent(entry.start.env, jobStartTrace(lease, entry.parent)) };
       this.#launch(id, start, (reason) => {
-        this.#write(log, `headroom: the client of the job did not start: ${reason}`);
-        this.#leases.release(id, `the client did not start: ${reason}`);
+        this.#write(log, `headroom: the client of the job did not start: ${reason}${requeueText(lease)}`);
+        this.#leases.release(id, `${CLIENT_NOT_STARTED_REASON}: ${reason}`);
       });
       return;
     }
-    const now = this.#now();
-    if (now >= entry.deadline) {
+    const ended = entry.limit.ended();
+    if (ended !== null) {
       this.#entries.delete(id);
-      this.#write(log, `headroom: ${lease.job} waited too long (${lease.reason ?? "no room"}). Nothing ran.`);
-      this.#leases.release(id, "the wait ended");
+      this.#write(log, `${waitEndedLine(lease, ended)}${requeueText(lease)}`);
+      this.#leases.release(id, ended);
       return;
     }
     if (lease.reason && lease.reason !== entry.said) {
@@ -163,7 +182,7 @@ export class DeferredStarts {
       this.#write(log, `headroom: ${lease.job} ${lease.reason}`);
     }
     // No client gives the heartbeat of this lease. A renew writes to the store, so it comes only three times in each limit.
-    if (now - lease.heartbeatAt >= lease.ttlMs / 3) this.#leases.renew(id);
+    if (this.#now() - lease.heartbeatAt >= lease.ttlMs / 3) this.#leases.renew(id);
   }
 }
 

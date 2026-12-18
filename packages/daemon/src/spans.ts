@@ -36,6 +36,8 @@ export function leaseAttributes(lease: Lease): Attributes {
   if (lease.parent !== undefined) attributes["headroom.lease.parent"] = lease.parent;
   // h305: the claim of the lease in MB, the room that it holds for itself and its inner jobs.
   if (lease.claim !== undefined) attributes["headroom.lease.claim"] = lease.claim;
+  // The age of the place that the lease took from an earlier request with no run.
+  if (lease.placeAt !== undefined) attributes["headroom.lease.place.age"] = (lease.requestedAt - lease.placeAt) / 1000;
   return attributes;
 }
 

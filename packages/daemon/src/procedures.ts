@@ -5,6 +5,7 @@
 import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
+import { REQUEUE_MAX } from "./detach.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
 import { longPathRefusal, nativeLongPath, refusalRow, type NativeImages } from "./native-paths.ts";
@@ -117,12 +118,13 @@ type FitsInput = z.infer<typeof FitsInput>;
 
 const DeferInput = LeaseInput.omit({ pid: true, ttlMs: true }).extend({
   log: z.string().min(1).max(1000).describe("The absolute path of the log file of the job"),
+  requeue: z.string().min(1).max(REQUEUE_MAX).optional().describe("The command that queues the job again. The notice of a job that did not start gives it to the holder, with its secrets redacted."),
   start: z
     .object({
       args: z.array(z.string().max(32_000)).max(1000),
       cwd: z.string().min(1).max(4000),
       env: z.record(z.string().max(32_767), z.string().max(32_767)),
-      waitMs: z.number().int().positive(),
+      waitMs: z.number().int().positive().optional().describe("The longest wait in ms, from --wait. Without it, the job waits while its holder runs."),
     })
     .describe("The start of the client at the grant (H64). The daemon does not write it to the store or to its log."),
 });

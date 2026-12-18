@@ -98,6 +98,13 @@ describe("the wait of an adopted job for a daemon", () => {
     expect(sleeps).toEqual([1000, 1000, 500]);
   });
 
+  it("gives null when the wait stops, also with no deadline", async () => {
+    let looks = 0;
+    const found = await waitForDaemon(Number.POSITIVE_INFINITY, async () => null, { now: () => 0, sleep: async () => undefined, lookMs: 1000, stop: () => ++looks === 3 });
+    expect(found).toBeNull();
+    expect(looks).toBe(3);
+  });
+
   it("a job of the queue with no daemon does not run, and ends with 75", async () => {
     const home = mkdtempSync(join(tmpdir(), "headroom-adopt-"));
     try {
