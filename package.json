@@ -12,7 +12,7 @@
     "template": "template repo",
     "test": "pnpm -r --no-bail --no-sort --workspace-concurrency=1 --report-summary run test || node scripts/red-packages.ts",
     "test:windows": "pnpm -r --no-bail --no-sort --workspace-concurrency=1 --report-summary --if-present run test:windows || node scripts/red-packages.ts",
-    "typecheck": "pnpm -r run typecheck",
+    "typecheck": "pnpm -r run typecheck && tsc -p tsconfig.repo.json",
     "lint:ste": "ste-lint",
     "headroom": "node packages/daemon/src/cli.ts",
     "check:conventions": "conventions check",
