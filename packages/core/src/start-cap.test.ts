@@ -9,6 +9,7 @@ import {
   checkStartCap,
   expectedRate,
   START_CAP_DEFAULT,
+  START_CAP_RATE_RULE,
   START_CAP_WAIT_START,
   startCapConflict,
   startCapLine,
@@ -102,6 +103,23 @@ describe("the expected start rate of a lease (H197)", () => {
     expect(expectedRate(lease("a", { spawn: spawn("declared", null) }), 160, 600)).toBe(600);
     expect(expectedRate(lease("a", { spawn: spawn("history", null) }), 160, 600)).toBe(160);
     expect(expectedRate(lease("a"), 160, 600)).toBe(160);
+  });
+
+  it("uses the rate over the window of the cap with the rule window, and the peak when a class has none", () => {
+    const both = lease("a", { spawn: { ...spawn("history", 240), windowPerMinute: 70 } });
+    expect(expectedRate(both, 160, 600, "window")).toBe(70);
+    expect(expectedRate(both, 160, 600, "peak")).toBe(240);
+    expect(expectedRate(lease("a", { spawn: spawn("live", 1_400, 0) }), 160, 600, "window")).toBe(1_400);
+    expect(expectedRate(lease("a", { spawn: spawn("declared", null) }), 160, 600, "window")).toBe(600);
+    expect(expectedRate(lease("a"), 160, 600, "window")).toBe(160);
+  });
+
+  it("keeps the rule peak in the cap until the gate of the kernel pools passes", () => {
+    expect(START_CAP_RATE_RULE).toBe("peak");
+    // The sum of a grant follows the rule of its facts: 3,400 and 240 pass the cap of 3,500, and 3,400 and 70 do not.
+    const both = lease("a", { spawn: { ...spawn("history", 240), windowPerMinute: 70 } });
+    expect(startCapConflict(both, [], facts({ machine: 3_400 }))).toContain(START_CAP_WAIT_START);
+    expect(startCapConflict(both, [], facts({ machine: 3_400, rateRule: "window" }))).toBeNull();
   });
 });
 

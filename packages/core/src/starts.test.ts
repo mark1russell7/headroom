@@ -5,6 +5,8 @@ import { leasesOf, type Owners } from "./resources.ts";
 import { random } from "@mark1russell7/rigor-generators";
 import {
   isNewProcess,
+  largestStartSource,
+  poolForecastError,
   RATE_STEP_MAX_MS,
   RECENT_STARTS_MS,
   startCost,
@@ -13,6 +15,8 @@ import {
   StartTracker,
   startsLine,
   STARTS_WINDOW_MS,
+  type OwnerStarts,
+  type ProcessStarts,
   type RatePoint,
 } from "./starts.ts";
 import type { ProcessInfo } from "./types.ts";
@@ -302,6 +306,40 @@ describe("startsFromRates (H63)", () => {
       for (let at = aligned + MIN; at <= end; at += MIN) inner += rates.get(at) ?? 0;
       expect(startsFromRates(points, aligned, end), `seed ${seed}`).toBeCloseTo(inner, 6);
     }
+  });
+});
+
+describe("the largest source of the starts", () => {
+  const owner = (kind: OwnerStarts["kind"], name: string, ownPerMinute: number, jobsPerMinute = 0): OwnerStarts => ({ owner: `${kind}:${name}`, kind, perMinute: ownPerMinute + jobsPerMinute, jobsPerMinute, ownPerMinute });
+  const starts = (owners: OwnerStarts[], sources: readonly { kind: string; parent: string; name: string; perMinute: number }[] = []): ProcessStarts =>
+    ({ perMinute: 1000, exact: true, spanMs: 600_000, owners, jobs: [], ...(sources.length === 0 ? {} : { traced: { sources } }) }) as unknown as ProcessStarts;
+
+  it("adds the owners of each kind, and gives the pair of programs with the most starts of that kind", () => {
+    const owners = [owner("session", "shop", 200, 100), owner("session", "kestrel", 150), owner("mcp", "docs", 300)];
+    const sources = [
+      { kind: "mcp", parent: "node.exe", name: "node.exe", perMinute: 900 },
+      { kind: "session", parent: "bash.exe", name: "bash.exe", perMinute: 120 },
+      { kind: "session", parent: "claude.exe", name: "git.exe", perMinute: 90 },
+      { kind: "session", parent: "claude.exe", name: "git.exe", perMinute: 80 },
+    ];
+    expect(largestStartSource(starts(owners, sources))).toEqual({ kind: "session", programs: "claude.exe > git.exe" });
+    expect(largestStartSource(starts(owners))).toEqual({ kind: "session" });
+  });
+
+  it("gives the leased jobs of all the owners as one source, and null with no starts", () => {
+    expect(largestStartSource(starts([owner("session", "shop", 100, 80), owner("other", "x", 0, 90)]))).toEqual({ kind: "jobs" });
+    expect(largestStartSource(starts([]))).toBeNull();
+    expect(largestStartSource(starts([owner("session", "shop", 0)]))).toBeNull();
+  });
+});
+
+describe("the error of the forecast of the kernel pools", () => {
+  it("compares the cost of the window before with the growth of this window", () => {
+    // 1 MB for each 256 starts, then 2,560 starts with 4 MB of growth: the forecast is 6 MB too high.
+    const before = startCost(60, 100, 25_600);
+    expect(poolForecastError(before, startCost(60, 4, 2_560))).toEqual({ forecastMb: 10, realMb: 4, errorMb: 6 });
+    expect(poolForecastError(before, startCost(60, -5, 2_560))).toEqual({ forecastMb: 10, realMb: -5, errorMb: 15 });
+    expect(poolForecastError(startCost(60, -5, 2_560), before)).toBeNull();
   });
 });
 

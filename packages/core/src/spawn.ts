@@ -15,7 +15,7 @@
 
 import { quantile } from "@mark1russell7/rigor-statistics";
 import type { Lease } from "./broker.ts";
-import { countText } from "./starts.ts";
+import { countText, RECENT_STARTS_MS } from "./starts.ts";
 
 /** The slot of the browser tests. `headroom run` adds it by itself to a command that runs browser tests. */
 export const BROWSER_SLOT = "browser";
@@ -51,6 +51,11 @@ export interface SpawnClass {
    * `live`, it is the peak of this run when it went above the limit. It is `null` without a measurement.
    */
   readonly perMinute: number | null;
+  /**
+   * The learned starts in one minute over the window of the start cap (`windowStartRate`), for the rule `window` of the
+   * cap. The limit of a spawn-heavy job uses `perMinute`. A class from an option, a live class and an old class can have none.
+   */
+  readonly windowPerMinute?: number | undefined;
   /** The count of past runs that the learned peak uses. */
   readonly runs: number;
 }
@@ -81,17 +86,35 @@ export function averageRate(processes: number, ranMs: number): number {
   return (processes * MINUTE_MS) / Math.max(ranMs, SPAWN_WINDOW_MS);
 }
 
+/** The start rates of one past run, in starts a minute. */
+export interface RunStarts {
+  /** The highest rate of a 30-second window. A run with no peak, from before H47, has its average rate. */
+  readonly peak: number;
+  /** The highest rate that the run can give to the window of the start cap (`windowStartRate`). */
+  readonly window: number;
+}
+
+/**
+ * This function gives the highest rate that a run can give to a window of the start cap. It is the peak of the run, or
+ * all its starts over the window when that is lower. A run with no count of its starts gives its peak.
+ */
+export function windowStartRate(peak: number, processes: number | null, windowMs: number = RECENT_STARTS_MS): number {
+  return processes === null ? peak : Math.min(peak, (Math.max(0, processes) * MINUTE_MS) / windowMs);
+}
+
 /**
  * This function gives the spawn class of a new lease from the peaks of the past runs of its job. The job is spawn-heavy
- * when the learned peak is above the limit. `override` is the option of the run: true for `--spawn-heavy`, false for `--no-spawn-heavy`.
+ * when the learned peak is above the limit. `override` is the option of the run: true for `--spawn-heavy`, false for
+ * `--no-spawn-heavy`. `windows` is the rates of the same runs over the window of the start cap.
  */
-export function learnSpawn(peaks: readonly number[], limit: number, override?: boolean): SpawnClass {
+export function learnSpawn(peaks: readonly number[], limit: number, override?: boolean, windows: readonly number[] = []): SpawnClass {
   const learned = percentile90(peaks);
   const perMinute = learned === null ? null : Math.round(learned);
-  const runs = peaks.length;
-  if (override === true) return { heavy: true, source: "declared", perMinute, runs };
-  if (override === false) return { heavy: false, source: "opted-out", perMinute, runs };
-  return { heavy: perMinute !== null && perMinute > limit, source: "history", perMinute, runs };
+  const window = percentile90(windows);
+  const measured = { perMinute, ...(window === null ? {} : { windowPerMinute: Math.round(window) }), runs: peaks.length };
+  if (override === true) return { heavy: true, source: "declared", ...measured };
+  if (override === false) return { heavy: false, source: "opted-out", ...measured };
+  return { heavy: perMinute !== null && perMinute > limit, source: "history", ...measured };
 }
 
 /**
@@ -100,6 +123,7 @@ export function learnSpawn(peaks: readonly number[], limit: number, override?: b
  */
 export function promote(spawn: SpawnClass | undefined, rate: number, limit: number): SpawnClass | undefined {
   if (spawn?.heavy === true || spawn?.source === "opted-out" || !(rate > limit)) return spawn;
+  // The rate of this run replaces the learned rates, also the rate of the window of the cap.
   return { heavy: true, source: "live", perMinute: Math.round(rate), runs: spawn?.runs ?? 0 };
 }
 

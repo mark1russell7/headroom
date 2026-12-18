@@ -168,6 +168,22 @@ export {
 export type { LongHoldInput, LongHoldRule } from "./long-hold.ts";
 export { addGrowth, EMPTY_POOL, grantPolicyOf, growthOf, HOLDS_POLICY, isGrantPolicy, parseGrantPolicy, POOL_MIN_RUNS, poolMargin, POOLED_LEVEL, POOLED_POLICY, policyText, ratioTable } from "./pool.ts";
 export type { GrantPolicy, Growth, HoldsPolicy, PooledPolicy, PoolSums, RatioTable } from "./pool.ts";
+export {
+  bootsOf,
+  CAP_SHARE_TOLERANCE,
+  capShare,
+  capShareGate,
+  otherStarts,
+  poolForecastErrors,
+  poolLevelGate,
+  rateErrors,
+  realCapWaits,
+  ReplayCap,
+  replayStartCap,
+  StartFlow,
+  waitPart,
+} from "./cap-replay.ts";
+export type { CapHistory, CapLeaseRow, CapShareGate, CapWait, LeaseStarts, PoolLevelGate, PoolLevelHour, PoolsSample, RateErrors, ReplayPools, ReplayStartCap, StartSample, WaitPart, WaitSplit } from "./cap-replay.ts";
 export { poolGate, poolReplay, poolRunMeasures, poolTables, REPLAY_DRAIN_MS, REPLAY_TICK_MS, RISK_MARGIN, tableOf, useAt } from "./pool-replay.ts";
 export type { PoolGate, PoolGateOptions, PoolLease, PoolMemorySample, PoolReplayOptions, PoolReplayRun, PoolRunMeasures, PoolTables, PoolTablesOptions, ReplayBrokerOptions, ReplayMinute, ReplayWait, StandingLease } from "./pool-replay.ts";
 export {
@@ -191,8 +207,9 @@ export {
   startsSumConflict,
   SUM_WAIT_START,
   windowRate,
+  windowStartRate,
 } from "./spawn.ts";
-export type { SpawnClass, SpawnSource } from "./spawn.ts";
+export type { RunStarts, SpawnClass, SpawnSource } from "./spawn.ts";
 export {
   capAt,
   checkStartCap,
@@ -205,10 +222,12 @@ export {
   START_CAP_NOTICE_EVERY_MS,
   START_CAP_PASS_GAP_MS,
   START_CAP_PROGRESS_MS,
+  START_CAP_RATE_RULE,
   START_CAP_SOURCE_SHARE,
   START_CAP_SOURCES_MAX,
   START_CAP_STEPS_MAX,
   START_CAP_WAIT_START,
+  START_RATE_RULES,
   startCapAlertText,
   startCapConflict,
   startCapLine,
@@ -216,6 +235,7 @@ export {
   startCapOf,
   startCapPass,
   startCapPassLine,
+  StartCapPasses,
   startCapSources,
   startCapSum,
   unseenRate,
@@ -233,6 +253,7 @@ export type {
   StartCapStep,
   StartCapSum,
   StartCapWait,
+  StartRateRule,
 } from "./start-cap.ts";
 export {
   BATTERY_FLOOR_DEFAULT,
@@ -299,7 +320,7 @@ export {
   RUNGS,
 } from "./predict.ts";
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
-export { keyedLeases, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
+export { keyedLeases, NO_FLOOR, poolHistory, poolLeases, readCapHistory, readPoolHistory, readResourceSamples } from "./store.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
@@ -728,6 +749,8 @@ export {
   ownerStartsText,
   RATE_STEP_MAX_MS,
   StartTracker,
+  largestStartSource,
+  poolForecastError,
   RECENT_STARTS_MS,
   startCost,
   startCostText,
@@ -736,7 +759,7 @@ export {
   STARTS_WINDOW_MS,
   topStartsText,
 } from "./starts.ts";
-export type { JobStarts, OwnerStarts, ProcessStarts, RatePoint, StartCost } from "./starts.ts";
+export type { JobStarts, OwnerStarts, PoolForecastError, ProcessStarts, RatePoint, StartCost, StartSourceName } from "./starts.ts";
 export {
   jobOverBudgetText,
   jobsOverBudget,
