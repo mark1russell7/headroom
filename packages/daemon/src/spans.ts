@@ -14,6 +14,9 @@ export const SERVICE_NAME = "headroom";
 /** The name of the span of a lease decision: the engine grants a request, or puts it in the queue. */
 export const LEASE_DECISION_SPAN = "lease decision";
 
+/** The name of the span of a message to the box: the gate applies a newer number, and refuses an older number. */
+export const GRANT_ADMISSION_SPAN = "grant admission";
+
 /** The name of the span of a job start: the daemon admits the job of a granted lease. */
 export const JOB_START_SPAN = "job start";
 
@@ -36,6 +39,8 @@ export function leaseAttributes(lease: Lease): Attributes {
   if (lease.parent !== undefined) attributes["headroom.lease.parent"] = lease.parent;
   // h305: the claim of the lease in MB, the room that it holds for itself and its inner jobs.
   if (lease.claim !== undefined) attributes["headroom.lease.claim"] = lease.claim;
+  // The number of the last decision on the lease, for example 3.17: a box refuses a message with an older number.
+  if (lease.number !== undefined) attributes["headroom.grant.number"] = `${lease.number.epoch}.${lease.number.seq}`;
   return attributes;
 }
 

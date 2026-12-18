@@ -39,6 +39,8 @@ export interface TelemetryOptions {
   readonly spanProcessors?: NodeContextOptions["spanProcessors"];
   /** The meter provider of `exportProcessors`. With it, the daemon also records the metrics of the Node runtime. */
   readonly meterProvider?: NodeContextOptions["meterProvider"];
+  /** The logger provider of the log records, for example the capture of a test. None gives loggers that record nothing. */
+  readonly loggerProvider?: NodeContextOptions["loggerProvider"];
   /** The environment of the resource detectors (`OTEL_NODE_RESOURCE_DETECTORS`). The default is `process.env`. */
   readonly env?: NodeJS.ProcessEnv;
 }
@@ -54,6 +56,7 @@ export function startTelemetry(options: TelemetryOptions): StoppableTelemetry {
     resourceAttributes: { "service.version": options.version },
     ...(options.spanProcessors === undefined ? {} : { spanProcessors: options.spanProcessors }),
     ...(options.meterProvider === undefined ? {} : { meterProvider: options.meterProvider }),
+    ...(options.loggerProvider === undefined ? {} : { loggerProvider: options.loggerProvider }),
     ...(options.env === undefined ? {} : { env: options.env }),
   });
   return options.meterProvider === undefined ? started : withRuntimeMetrics(started);
