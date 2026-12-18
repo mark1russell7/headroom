@@ -31,7 +31,7 @@ export function span(ms: number): string {
 }
 
 /** This function writes a time as the local clock, with the local date before it when the day is not the day of `now`. */
-function clockOf(at: string, now: number): string {
+export function clockOf(at: string, now: number): string {
   const date = new Date(at);
   const pad = (value: number): string => String(value).padStart(2, "0");
   const day = (each: Date): string => `${each.getFullYear()}-${pad(each.getMonth() + 1)}-${pad(each.getDate())}`;

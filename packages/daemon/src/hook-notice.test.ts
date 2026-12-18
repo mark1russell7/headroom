@@ -1,7 +1,7 @@
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { afterEach, describe, expect, it } from "vitest";
-import { HOOK_PATH, hookVerdict } from "./hook-face.ts";
+import { HOOK_PATH, hookVerdict, type HookNotice } from "./hook-face.ts";
 import type { Status } from "./hook-rating.ts";
 import { inRequestSpan, startTelemetry } from "./telemetry.ts";
 
@@ -37,7 +37,7 @@ describe("the notice of the start cap in the hook (H294)", () => {
   it("gives the notice of the session as additional context to a command that goes on, and marks the span", async () => {
     const capture = capturedContext();
     const asked: string[] = [];
-    const notice = (sessionId: string): string | null => (asked.push(sessionId), sessionId === "s-shop" ? NOTICE : null);
+    const notice = (sessionId: string): HookNotice | null => (asked.push(sessionId), sessionId === "s-shop" ? { kind: "start-cap", text: NOTICE } : null);
     const verdict = await inRequestSpan(REQUEST, {}, () => hookVerdict(event("git status", "s-shop"), { status: free, notice }));
     expect(verdict).toEqual({ code: 200, json: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: NOTICE } }) });
     // A session with no notice gets the usual answer.
@@ -52,7 +52,7 @@ describe("the notice of the start cap in the hook (H294)", () => {
 
   it("keeps each refusal as it is and asks no notice for it", async () => {
     const asked: string[] = [];
-    const notice = (sessionId: string): string | null => (asked.push(sessionId), NOTICE);
+    const notice = (sessionId: string): HookNotice | null => (asked.push(sessionId), { kind: "start-cap", text: NOTICE });
     const tight = await hookVerdict(event("pnpm exec vitest run", "s-shop"), { status: () => ({ free: { memory: 1200 }, leases: [] }), notice });
     expect(tight.json).toContain("permissionDecision");
     expect(tight.json).not.toContain("additionalContext");
@@ -65,7 +65,7 @@ describe("the notice of the start cap in the hook (H294)", () => {
 
   it("lets the command go on with no notice when the notice throws, and records the error on the span", async () => {
     const capture = capturedContext();
-    const notice = (): string | null => {
+    const notice = (): HookNotice | null => {
       throw new Error("no engine");
     };
     const verdict = await inRequestSpan(REQUEST, {}, () => hookVerdict(event("git status", "s-shop"), { status: free, notice }));

@@ -90,7 +90,11 @@ import {
   presenceLine,
   programName,
   stateText,
+  holderRuns,
+  processIsAlive,
   readSessions,
+  SHELL_ENDED_REASON,
+  WAIT_ENDED_REASON,
   removeLeaseEnd,
   SPAWN_HEAVY_DEFAULT,
   spawnClassText,
@@ -142,7 +146,7 @@ import { DEPLOY_USAGE, deployCommand } from "./deploy-cli.ts";
 import { driversOf } from "./drivers.ts";
 import { mcpCommand } from "./gateway-cli.ts";
 import { diskCommand } from "./disk-cli.ts";
-import { clientArgs, detachedLine, detachedLogPath, noDaemonLine, routeLine, startDetachedClient, tellParent, waitForDaemon, windowsRelayLaunch } from "./detach.ts";
+import { clientArgs, detachedLine, detachedLogPath, noDaemonLine, requeueCommand, routeLine, startDetachedClient, tellParent, waitForDaemon, windowsRelayLaunch } from "./detach.ts";
 import { GPU_USAGE, gpuCommand } from "./gpu-cli.ts";
 import { SLOW_SAMPLE_IDS, STARTS_USAGE, startsCommand } from "./starts-cli.ts";
 import { HISTORY_USAGE, historyWindow, MEMORY_USAGE, memoryCommand, WINDOW_OPTIONS } from "./history-cli.ts";
@@ -152,9 +156,12 @@ import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
 import { printSafeStop, printSafeStopConfig, safeStopChange, safeStopUsage } from "./safe-stop-cli.ts";
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
-import { JOB_USAGE, jobCommand } from "./job-cli.ts";
+import { clockOf, JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
-import { claimOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
+import { claimOption, detachedWaitMs, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
+import { waitEndedLine } from "./deferred.ts";
+import { requeueText } from "./no-run-notices.ts";
+import { waitLimit, type WaitLimit } from "./wait-limit.ts";
 import { leftText, LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
@@ -215,6 +222,8 @@ const HELP = `headroom: the memory and job broker of this computer
                On battery, the job runs in efficiency mode (EcoQoS). --no-eco: not.
                --log file: the output of the job also goes to the end of the file.
                --detach: the job runs as a detached process, and the run returns at once. It needs --job.
+               Without --wait, a detached job waits in the queue while its session runs, and 30m after its end.
+               A job that ended in the queue keeps its place: queue the same --job again within 10m.
                The output goes to the --log file, or to a file under the folder of headroom. headroom job <name> gives the state.
                The run prints the lease id first: headroom job <id> gives the state of the job.
                --disk 5g: space on the drive of the current folder. --disk D:=5g: on the drive D:.
@@ -847,13 +856,26 @@ async function afterPlannedRestart(): Promise<Connection | null> {
   return null;
 }
 
-/** The wait of an adopted job for a daemon: the wait of the job (`--wait`, 30 minutes by default). */
-async function adoptedDaemon(wait: string | undefined): Promise<Connection | null> {
+/** This function tells if the holder of a detached client runs, from the session files. With no such session, it gives `null`. */
+function holderOfClientRuns(holder: string | undefined): boolean | null {
+  if (holder === undefined) return null;
+  try {
+    return holderRuns(holder, readSessions(), processIsAlive);
+  } catch {
+    // The session files are not readable at this time. The next look reads them again.
+    return null;
+  }
+}
+
+/** The wait of an adopted job for a daemon: the time of `--wait`. Without it, the job waits while its holder runs. */
+async function adoptedDaemon(wait: string | undefined, limit: WaitLimit | null): Promise<Connection | null> {
   console.error("headroom: the daemon does not answer. The job of the queue waits for a daemon, and it does not run without its lease.");
-  return waitForDaemon(Date.now() + parseTime(wait ?? RUN_WAIT_DEFAULT), async () => {
+  const deadline = limit === null ? Date.now() + parseTime(wait ?? RUN_WAIT_DEFAULT) : Number.POSITIVE_INFINITY;
+  const find = async (): Promise<Connection | null> => {
     const discovery = readDiscovery();
     return discovery && (await answers(discovery)) ? connectTo(discovery) : null;
-  });
+  };
+  return waitForDaemon(deadline, find, { stop: () => limit !== null && limit.ended() !== null });
 }
 
 /**
@@ -1013,7 +1035,9 @@ async function run(argv: string[]): Promise<number> {
   // H64: the daemon starts this path at the grant. Then this process exits. The relay keeps the client out of the jobs of the daemon (H202).
   if (detach && log !== null && adopt !== undefined) return startDetached(log);
 
-  let connection = connect() ?? (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait));
+  // A detached client with no --wait waits while its holder runs, as its row in the daemon does (wait-limit.ts).
+  const holderLimit = detachedClient && detachedWaitMs(values.wait) === undefined ? waitLimit({ waitMs: undefined, holderRuns: () => holderOfClientRuns(values.holder) }) : null;
+  let connection = connect() ?? (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait, holderLimit));
   // H203: a command that runs node in a folder with a native image path over the limit does not start, with no lease.
   // The daemon keeps the cache of the walks. With no daemon, or a daemon of an older version, this process walks the folders.
   // The holder goes with the check, so a refusal goes in the log of refusals under its name. The lease uses it too.
@@ -1121,8 +1145,11 @@ async function run(argv: string[]): Promise<number> {
     const { pid: _pid, ...withoutProcess } = request;
     const args = ["--holder", holder, "--log", log, ...argv.filter((_, index) => !detachAt.has(index))];
     const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+    const waitMs = detachedWaitMs(values.wait);
+    const requeue = requeueCommand(argv, holder, values.holder !== undefined);
+    const start = { args, cwd: process.cwd(), env, ...(waitMs === undefined ? {} : { waitMs }) };
     const deferred = await connection
-      .call<Lease>(["resources", "defer"], { ...withoutProcess, log, start: { args, cwd: process.cwd(), env, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT) } })
+      .call<Lease>(["resources", "defer"], { ...withoutProcess, log, ...(requeue === undefined ? {} : { requeue }), start })
       .catch((error: unknown) => {
         // H215: a refusal of the floor ends the run here. A detached client gets the same refusal, so it does not start.
         if (isPeakFloorRefusal(error)) return error;
@@ -1133,6 +1160,7 @@ async function run(argv: string[]): Promise<number> {
     if (deferred === null) return startDetached(log);
     const { line, code } = detachedLine(job, log, { kind: "lease", lease: deferred.id });
     console.log(line);
+    if (deferred.placeAt !== undefined) console.log(`headroom: job ${job} ended in the queue before. It has the place of its earlier request of ${clockOf(new Date(deferred.placeAt).toISOString(), Date.now())}.`);
     return code;
   }
   const askLease = (to: Connection): Promise<Lease> =>
@@ -1144,7 +1172,7 @@ async function run(argv: string[]): Promise<number> {
     if (isPeakFloorRefusal(error)) return floorRefused(error);
     if (!isRestartError(error)) throw error;
     // The daemon can stop for a planned restart between the discovery and the request.
-    const next = (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait));
+    const next = (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait, holderLimit));
     if (next === null && adopt !== undefined) {
       console.error(noDaemonLine(job));
       return NOT_STARTED;
@@ -1178,20 +1206,22 @@ async function run(argv: string[]): Promise<number> {
   }
   // H64: the client of a shell gives up its place when that shell ends. A detached job has no shell on purpose.
   const shellGone = detachedClient || adopt !== undefined ? (): boolean => false : shellWatch(process.env);
-  const { lease, connection: latest } = await waitForGrant(connection, first, Date.now() + parseTime(values.wait ?? RUN_WAIT_DEFAULT), shellGone);
+  const deadline = holderLimit === null ? Date.now() + parseTime(values.wait ?? RUN_WAIT_DEFAULT) : Number.POSITIVE_INFINITY;
+  const { lease, connection: latest } = await waitForGrant(connection, first, deadline, () => shellGone() || (holderLimit !== null && holderLimit.ended() !== null));
   if ((lease.state === "waiting" || lease.state === "granted") && shellGone()) {
-    await latest.call(["resources", "release"], { id: lease.id, reason: "the shell of the job ended" });
+    await latest.call(["resources", "release"], { id: lease.id, reason: SHELL_ENDED_REASON });
     console.error(`headroom: the shell of ${job} ended. Nothing ran.`);
     return NOT_STARTED;
   }
   if (lease.state === "waiting") {
-    await latest.call(["resources", "release"], { id: lease.id, reason: "the wait ended" });
-    console.error(`headroom: ${job} waited too long (${lease.reason ?? "no room"}). Nothing ran.`);
+    const ended = holderLimit?.ended() ?? WAIT_ENDED_REASON;
+    await latest.call(["resources", "release"], { id: lease.id, reason: ended });
+    console.error(`${waitEndedLine(lease, ended)}${requeueText(lease)}`);
     return 75;
   }
   // The lease ended, or headroom cancel took it off the queue.
   if (lease.state !== "granted") {
-    console.error(notStartedLine(job, lease));
+    console.error(`${notStartedLine(job, lease)}${requeueText(lease)}`);
     return NOT_STARTED;
   }
   // H19: with a temp root, the job writes its temp files under its lease. With --keep, the job keeps the TEMP of its

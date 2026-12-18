@@ -3,7 +3,7 @@
  * foreground runs in the hook (H208) read a run with this one table. Thus the two readings of a run agree.
  */
 
-import { parseMemory } from "./parse.ts";
+import { parseMemory, parseTime } from "./parse.ts";
 
 /** The options of `headroom run`. */
 export const RUN_OPTIONS = {
@@ -68,5 +68,13 @@ export function startsOption(value: string | undefined): number | null | { reado
   return starts;
 }
 
-/** The longest wait of `headroom run` for its grant when the run gives no `--wait`. */
+/** The longest wait of a `headroom run` with no `--detach` for its grant when the run gives no `--wait`. */
 export const RUN_WAIT_DEFAULT = "30m";
+
+/**
+ * This function gives the longest wait of a detached job in milliseconds. A detached job with no `--wait` has no fixed
+ * limit: it waits while its holder runs. See `wait-limit.ts`.
+ */
+export function detachedWaitMs(wait: string | undefined): number | undefined {
+  return wait === undefined ? undefined : parseTime(wait);
+}

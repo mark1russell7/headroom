@@ -28,6 +28,8 @@ import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
+import { NoRunNotices } from "./no-run-notices.ts";
+import { queueMetrics } from "./queue-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
@@ -209,6 +211,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // H64: a detached job that waits is a row here, with no process. The client starts at the grant.
   const service = serviceCommand();
   const deferred = new DeferredStarts({ leases: engine, launch: launchClient(service.node, service.cli, CLIENT_TITLE) });
+  // The end of a detached job with no run goes to its holder: in the hook, in `headroom status` and in the log.
+  const noRunNotices = new NoRunNotices({ note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id), log });
+  engine.onChange((changed) => noRunNotices.changed(changed));
   // H203: one cache of the native images of the folders, for the hook and for `headroom run`.
   const nativeImages = new NativeImages();
   // The gate of links between checkouts (H223) keeps its cache of links for the life of the daemon.
@@ -280,11 +285,18 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
           if (refusal !== null) log(`The hook refused a command for a link between checkouts (H223): ${refusal.slice(0, 400)}`);
           return refusal;
         },
+        // A session gets the end of its detached job that did not start, with the command that queues it again.
         // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap.
         notice: (sessionId) => {
+          const holder = engine.sessionName(sessionId);
+          const noRun = holder === null ? null : noRunNotices.take(holder);
+          if (noRun !== null) {
+            log(`The hook gave the notice of a job that did not start to the session ${sessionId}.`);
+            return { kind: "no-run", text: noRun };
+          }
           const text = engine.startCapNotice(sessionId);
           if (text !== null) log(`The hook gave the notice of the start cap to the session ${sessionId} (H294).`);
-          return text;
+          return text === null ? null : { kind: "start-cap", text };
         },
       }),
     }),
@@ -319,6 +331,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // h243: the counts of the lease trees go with the waits of the inner leases.
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
+  // The wait of each lease, and the count of the jobs that end with no run, by cause.
+  const queueWaitMetrics = queueMetrics(Date.now());
+  engine.onChange((changed) => queueWaitMetrics.changed(changed));
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
   const recordSafeStop = safeStopTelemetry();
   const offSafeStop = engine.onSafeStop((event) => {
