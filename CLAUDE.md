@@ -7,6 +7,7 @@
 - The server contract of the client is `~/git/client/packages/documentation/SERVER-LAYERS.md`. headroom is an app of it.
 - Do not write a listener, a signal handler, a health route or an RPC endpoint. Use `runProcedureHost`.
 - Keep the daemon small. Its target is less than 60 MB of memory. Add no dependency without a reason.
+- `pnpm test` runs the tests of each package, also after a red package. The end of the run names each red package.
 - This repository has no `.mcp.json`. Each MCP server costs memory in each session.
 - The scheduled task `headroom` starts the daemon from the folder `~/git/headroom`. Keep that folder on `main`. Make each branch in a `git worktree`.
 - After a merge that changes the daemon, start `git pull` and `pnpm install` in `~/git/headroom`. Then start `headroom service restart`.

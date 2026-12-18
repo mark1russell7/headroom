@@ -93,6 +93,9 @@ node_modules/
 *.sqlite
 *.sqlite3
 
+# The result of each package of a test run (pnpm --report-summary)
+pnpm-exec-summary.json
+
 # Build / temp
 tmp/
 temp/
