@@ -76,6 +76,9 @@ export interface StandingLease {
  */
 export type ReplayBrokerOptions = Pick<BrokerOptions, "holdRule" | "holdMargin" | "holdStepMb" | "floorOf" | "headWaitMs" | "headWaitUnknownRunMs" | "backfillMs">;
 
+/** The part of the broker that a replay uses. A queue with these methods can take the place of the broker in a replay. */
+export type ReplayBroker = Pick<Broker, "request" | "tick" | "release" | "restore" | "restorePeaks" | "forget" | "head">;
+
 /** One memory sample of the history. */
 export interface PoolMemorySample {
   readonly at: number;
@@ -103,6 +106,8 @@ export interface PoolReplayOptions {
   readonly standing?: readonly StandingLease[] | undefined;
   /** The options of the broker that the replay changes (h308). The default is the options of the engine. */
   readonly broker?: ReplayBrokerOptions | undefined;
+  /** The maker of the queue of the replay. The default makes the broker of the engine. `comparePicks` then compares two queues. */
+  readonly makeBroker?: ((options: BrokerOptions) => ReplayBroker) | undefined;
 }
 
 /** The wait of one lease in a replay run. */
@@ -292,7 +297,8 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
   const standingById = new Map(standing.map((lease) => [lease.id, lease]));
   const standingPids = new Map(standing.map((lease, index) => [Number.MAX_SAFE_INTEGER - index, lease]));
   const standingEvents = [...standing.map((lease) => lease.grantedAt), ...standing.map((lease) => lease.endedAt)].filter((at) => at > start && Number.isFinite(at));
-  const broker = new Broker({
+  const makeBroker = options.makeBroker ?? ((each: BrokerOptions): ReplayBroker => new Broker(each));
+  const broker = makeBroker({
     now: () => now,
     newId: () => requestId,
     isAlive: (pid) => {
