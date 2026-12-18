@@ -1821,7 +1821,7 @@ function reapEntry(row: Record<string, unknown>): ReapEntry {
 }
 
 /** This function reads the number of the last decision on a lease from its row. A row of an older version has none. */
-function numberOf(row: Record<string, unknown>): { number?: GrantNumber } {
+function grantNumberOfRow(row: Record<string, unknown>): { number?: GrantNumber } {
   const epoch = row["number_epoch"];
   const seq = row["number_seq"];
   if (epoch === null || epoch === undefined || seq === null || seq === undefined) return {};
@@ -1866,7 +1866,7 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["parent"] === null || row["parent"] === undefined ? {} : { parent: String(row["parent"]) }),
     ...(row["claim"] === null || row["claim"] === undefined ? {} : { claim: Number(row["claim"]) }),
     ...(Number(row["detached"]) === 1 ? { detached: true } : {}),
-    ...numberOf(row),
+    ...grantNumberOfRow(row),
   };
 }
 
