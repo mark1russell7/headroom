@@ -308,7 +308,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
 
   // H294: the metrics of the start cap come after the start of the telemetry, so they use its meter provider. Each pass
   // also goes to the log.
-  const capMetrics = startCapMetrics(() => engine.startCapStatus());
+  const capMetrics = startCapMetrics(() => engine.startCapStatus(), (lease) => engine.expectedStartRate(lease));
+  // The errors of the forecast of the cap: the start rate of each lease, and the kernel pools of each hour.
+  const offCapChange = engine.onChange((changed) => capMetrics.changed(changed));
+  const offPoolForecast = engine.onPoolForecast((error) => capMetrics.poolForecast(error));
   // h296: the pooled margin beside the room of the holds, also as a shadow under the rule of the holds.
   const poolMetrics = grantMetrics(() => engine.grantPool());
   // h308: the stated memory and the holds of the granted leases, beside the metrics of the grant policy.
@@ -415,6 +418,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     if (stopped) return;
     stopped = true;
     offCapHold();
+    offCapChange();
+    offPoolForecast();
     offSafeStop();
     capMetrics.stop();
     poolMetrics.stop();
