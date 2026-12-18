@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
@@ -13,7 +13,8 @@ import { DEFAULT_PORT, daemonPolicy, daemonRegistry, withFaces } from "./daemon.
 import { HOOK_CLIENT, HOOK_HEADER, HOOK_PATH, hookFace } from "./hook-face.ts";
 import { diskProcedures } from "./procedures.ts";
 import { HOOK_GATE_SPAN } from "./spans.ts";
-import { daemonVersion, exportProcessors, SERVICE_NAME, startTelemetry, traceWords, withTraceIds } from "./telemetry.ts";
+import { MEMORY_TOTAL_METRIC, readingMetrics, readingsOf } from "./readings.ts";
+import { daemonVersion, exportProcessors, HOST_NAME_ATTRIBUTE, SERVICE_NAME, startTelemetry, traceWords, withTraceIds } from "./telemetry.ts";
 
 /** The trace of the caller, in the `traceparent` header of a call of the hook. */
 const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -84,7 +85,8 @@ describe("the traces of the daemon", () => {
     expect(hook).toBeDefined();
     expect(hook!.kind).toBe(SpanKind.SERVER);
     expect(hook!.instrumentationScope.name).toBe(SERVICE_NAME);
-    expect(hook!.resource.attributes).toMatchObject({ "service.name": SERVICE_NAME, "service.version": "0.0.0-test" });
+    // With no name from the options, the resource has the host name of the operating system.
+    expect(hook!.resource.attributes).toMatchObject({ "service.name": SERVICE_NAME, "service.version": "0.0.0-test", [HOST_NAME_ATTRIBUTE]: hostname() });
     expect(hook!.spanContext().traceId).toBe(TRACE_ID);
     expect(hook!.parentSpanContext?.spanId).toBe(CALLER_SPAN_ID);
     // The line of the refusal has the ids of the span of the gate that refused, a child of the span of the request.
@@ -160,7 +162,7 @@ describe("the export of the spans", () => {
     expect(exporting.problem).toMatch(/needs the package @opentelemetry\/exporter-(metrics|trace)-otlp-proto/);
   });
 
-  it("sends the spans and the runtime metrics to the endpoint of the settings file, as OTLP JSON with the resource of the daemon", async () => {
+  it("sends the spans, the runtime metrics and the readings to the endpoint of the settings file, as OTLP JSON with the resource of the daemon", async () => {
     for (const name of EXPORT_VARIABLES) expect(process.env[name], `the environment of the test has ${name}`).toBeUndefined();
     const posts: { path: string; type: string; body: string }[] = [];
     const server = createServer((req, res) => {
@@ -192,18 +194,38 @@ describe("the export of the spans", () => {
     await import("@opentelemetry/instrumentation-runtime-node");
     const context = startTelemetry({
       version: "0.0.0-test",
+      hostName: "readings-test-host",
       spanProcessors: exporting.spanProcessors,
       ...(exporting.meterProvider === undefined ? {} : { meterProvider: exporting.meterProvider }),
       env: {},
     });
+    // The readings use the global meter provider, as in the daemon.
+    const readings = readingMetrics(() =>
+      readingsOf(
+        {
+          at: 0,
+          memory: { totalMb: 32_000, availableMb: 12_000, commitMb: 20_000, commitLimitMb: 40_000, kernelPagedMb: 0, kernelNonpagedMb: 0 },
+          starts: { perMinute: 0, exact: false, spanMs: 0, owners: [], jobs: [] },
+          disks: [],
+          leases: [],
+        },
+        "readings-test-host",
+      ),
+    );
     trace.getTracer(SERVICE_NAME).startSpan("export probe").end();
     await new Promise((resolve) => setTimeout(resolve, 200));
     await context.shutdown();
+    readings.stop();
 
     // The stop of the meter provider exports the last reading. The use of the event loop has a value at each reading.
     const metrics = posts.filter((post) => post.path === "/v1/metrics");
     expect(metrics.length).toBeGreaterThan(0);
     expect(metrics.map((post) => post.body).join("")).toContain("nodejs.eventloop.utilization");
+    // The readings go to the sink with the name of the computer in the resource, so the sink keeps each host apart.
+    const metricBodies = metrics.map((post) => JSON.parse(post.body) as { resourceMetrics: { resource: { attributes: { key: string; value: { stringValue?: string } }[] }; scopeMetrics: { metrics: { name: string }[] }[] }[] });
+    const withReadings = metricBodies.flatMap((body) => body.resourceMetrics).filter((each) => each.scopeMetrics.some((scope) => scope.metrics.some((metric) => metric.name === MEMORY_TOTAL_METRIC)));
+    expect(withReadings.length).toBeGreaterThan(0);
+    for (const each of withReadings) expect(each.resource.attributes.find((attribute) => attribute.key === HOST_NAME_ATTRIBUTE)?.value.stringValue).toBe("readings-test-host");
 
     const traces = posts.filter((post) => post.path === "/v1/traces");
     expect(traces).toHaveLength(1);
@@ -213,6 +235,7 @@ describe("the export of the spans", () => {
     };
     const [resourceSpans] = body.resourceSpans;
     expect(resourceSpans?.resource.attributes.find((attribute) => attribute.key === "service.name")?.value.stringValue).toBe(SERVICE_NAME);
+    expect(resourceSpans?.resource.attributes.find((attribute) => attribute.key === HOST_NAME_ATTRIBUTE)?.value.stringValue).toBe("readings-test-host");
     expect(resourceSpans?.scopeSpans.flatMap((scope) => scope.spans.map((span) => span.name))).toEqual(["export probe"]);
   });
 });

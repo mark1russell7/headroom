@@ -12,9 +12,11 @@
  * - Each call of the hook is a span (`inRequestSpan`), in the trace of the `traceparent` header of its caller.
  * - In a span of the host, a lease decision, a job start and a write of a lease row are child spans (`spans.ts`).
  * - Each line of the log of the daemon in a span gets the trace id and the span id of that span (`withTraceIds`).
+ * - The resource has the attribute `host.name`, so the sink keeps the spans and the metrics of each computer apart.
  * - A test gives a span processor with the exporter of its capture.
  */
 import { readFileSync } from "node:fs";
+import { hostname } from "node:os";
 import type { IncomingHttpHeaders } from "node:http";
 import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { incomingContext } from "@mark1russell7/otel-ts/context";
@@ -41,7 +43,14 @@ export interface TelemetryOptions {
   readonly meterProvider?: NodeContextOptions["meterProvider"];
   /** The environment of the resource detectors (`OTEL_NODE_RESOURCE_DETECTORS`). The default is `process.env`. */
   readonly env?: NodeJS.ProcessEnv;
+  /** The name of the computer: the attribute `host.name` of the resource. The default is the host name of the operating system. */
+  readonly hostName?: string;
+  /** The logger provider, for example the provider of the capture of a test. None keeps each log record in the process. */
+  readonly loggerProvider?: NodeContextOptions["loggerProvider"];
 }
+
+/** The attribute of the resource with the name of the computer, from the semantic conventions of OpenTelemetry. */
+export const HOST_NAME_ATTRIBUTE = "host.name";
 
 /**
  * This function registers the context of the traces of the daemon, with the resource of the service. With a meter provider,
@@ -51,9 +60,10 @@ export interface TelemetryOptions {
 export function startTelemetry(options: TelemetryOptions): StoppableTelemetry {
   const started: NodeContext = startNodeContext({
     serviceName: SERVICE_NAME,
-    resourceAttributes: { "service.version": options.version },
+    resourceAttributes: { "service.version": options.version, [HOST_NAME_ATTRIBUTE]: options.hostName ?? hostname() },
     ...(options.spanProcessors === undefined ? {} : { spanProcessors: options.spanProcessors }),
     ...(options.meterProvider === undefined ? {} : { meterProvider: options.meterProvider }),
+    ...(options.loggerProvider === undefined ? {} : { loggerProvider: options.loggerProvider }),
     ...(options.env === undefined ? {} : { env: options.env }),
   });
   return options.meterProvider === undefined ? started : withRuntimeMetrics(started);

@@ -5,8 +5,8 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { uptime as systemUptime } from "node:os";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { hostname, uptime as systemUptime } from "node:os";
 import { createSampler, DockerReader, Engine, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
@@ -21,7 +21,9 @@ import { McpGateway } from "./gateway.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
-import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath } from "./paths.ts";
+import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
+import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
+import { parseTailnetSettings, TAILNET_BASE_PATH, withTailnet, type TailnetSettings } from "./tailnet.ts";
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
@@ -131,6 +133,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // 15 minutes after a bugcheck, and each hook call of each session got a refused connection.
   const requested = options.port ?? DEFAULT_PORT;
   const host = "127.0.0.1";
+  // The name of this computer: the attribute `host.name` of the resource, and the field `host` of the readings.
+  const computer = hostname();
   const early = await openEarlyListener({ port: requested, host });
   const earlyAt = process.uptime();
   // The time from the boot of the computer to the bind: a hook call before it gets a refused connection.
@@ -227,6 +231,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       return deferred.size;
     }),
     ...diskProcedures(() => readSummary(diskReportPath())),
+    // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
+    readingsProcedure(() => readingsOf(engine.status(), computer)),
   ]);
 
   const token = randomBytes(32).toString("hex");
@@ -241,6 +247,15 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   if (spanExport.endpoint !== undefined) {
     log(`headroom exports its spans${spanExport.meterProvider === undefined ? "" : " and metrics"} to ${spanExport.endpoint}`);
   }
+  // The face of the tailnet: `readings.status` for the other hosts, from `tailnet.json`. With no file, the daemon serves only
+  // 127.0.0.1. A bad settings file does not stop the daemon: the daemon then opens no listener on the network.
+  let tailnet: TailnetSettings | null = null;
+  if (existsSync(tailnetSettingsPath())) {
+    const parsed = parseTailnetSettings(readFileSync(tailnetSettingsPath(), "utf8"));
+    if (parsed instanceof Error) log(`headroom serves no face on the tailnet: the settings file ${tailnetSettingsPath()} is bad: ${parsed.message}`);
+    else tailnet = parsed;
+  }
+  const withTailnetFace = (options: ProcedureHostOptions): ProcedureHostOptions => (tailnet === null ? options : withTailnet(options, tailnet, token));
   // The MCP gateway, the dashboard and the hook (H194) are faces on the same listener as the procedures: /mcp/<name>, / and
   // /hooks/pre-tool-use next to /api.
   const engineAt = process.uptime();
@@ -260,7 +275,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     declare: (svc) => {
       svc.onPhase(STOP_WORK_PHASE, () => stopWork());
     },
-    host: withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
+    host: withTailnetFace(withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
         status: () => engine.status(),
         native: async (command, cwd, sessionId) => {
           const long = await nativeLongPath(nativeImages, { command, cwd, budgetMs: HOOK_MEASURE_BUDGET_MS });
@@ -287,13 +302,14 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
           return text;
         },
       }),
-    }),
+    })),
     log,
     // The context of the traces and the metrics, with the resource of the daemon and the export. The last stop phase
     // flushes and stops it.
     telemetry: () =>
       startTelemetry({
         version: daemonVersion(),
+        hostName: computer,
         spanProcessors: spanExport.spanProcessors,
         ...(spanExport.meterProvider === undefined ? {} : { meterProvider: spanExport.meterProvider }),
       }),
@@ -317,6 +333,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const queueHeadMetrics = headMetrics(() => engine.headView());
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   // h243: the counts of the lease trees go with the waits of the inner leases.
+  // The readings of the computer for the sink: the memory, the stalls, the starts, the drives, the leases and the waits.
+  const readingsMetrics = readingMetrics(() => readingsOf(engine.status(), computer));
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
@@ -331,6 +349,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   });
   announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);
+  if (tailnet !== null) log(`headroom serves readings.status at http://${tailnet.address.includes(":") ? `[${tailnet.address}]` : tailnet.address}:${tailnet.port}${TAILNET_BASE_PATH}`);
   const seconds = (value: number): string => `${value.toFixed(1)} s`;
   log(
     `The start took ${seconds(process.uptime())} from the start of the process: the early listener at ${early instanceof Error ? "no bind" : seconds(earlyAt)}, the engine at ${seconds(engineAt)}, the close of the early listener at ${closedAt === null ? "no close" : seconds(closedAt)}.`,
@@ -422,6 +441,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     queueHeadMetrics.stop();
     offInnerChange();
     leaseInnerMetrics.stop();
+    readingsMetrics.stop();
     unwatch?.();
     clearInterval(timer);
     clearInterval(sweeper);

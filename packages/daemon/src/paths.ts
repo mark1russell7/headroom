@@ -17,6 +17,11 @@ export function otelEnvPath(): string {
   return join(headroomHome(), "otel.env");
 }
 
+/** The settings file of the face of the tailnet: `tailnet.json` in the folder of headroom. With no file, the daemon serves only `127.0.0.1`. */
+export function tailnetSettingsPath(): string {
+  return join(headroomHome(), "tailnet.json");
+}
+
 /** The SQLite file. */
 export function databasePath(): string {
   return join(headroomHome(), "headroom.db");
