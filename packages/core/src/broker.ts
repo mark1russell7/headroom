@@ -503,9 +503,12 @@ export interface HeadView {
   readonly backfills: number;
 }
 
-/** The sums of the holds of the granted leases with a memory amount at one time (h308). The metrics read them. */
+/**
+ * The sums of the holds of the granted leases with a memory amount or a claim at one time (h308). The metrics read them.
+ * The two sums use one base, the larger of the amount and the claim. Thus `heldMb` is not above `statedMb` under the rule `longHold`.
+ */
 export interface HoldView {
-  /** The sum of the stated memory of the leases, in MB. */
+  /** The sum of the stated memory of the leases, in MB. A lease with a claim above its amount states its claim. */
   readonly statedMb: number;
   /** The sum of the holds of the same leases in the grant check, in MB. */
   readonly heldMb: number;
@@ -1005,19 +1008,20 @@ export class Broker {
     return this.#holdOf(lease, id, this.#now());
   }
 
-  /** This function gives the sums of the holds of the granted leases with a memory amount (h308). The metrics read them. */
+  /** This function gives the sums of the holds of the granted leases with a memory amount or a claim (h308). The metrics read them. */
   holds(): HoldView {
     const now = this.#now();
     let statedMb = 0;
     let heldMb = 0;
     let lowered = 0;
     for (const lease of this.#leases.values()) {
-      const stated = lease.state === "granted" ? lease.amounts[MEMORY] : undefined;
+      // The hold starts from the larger of the amount and the claim, so the stated sum takes the same base.
+      const stated = lease.state === "granted" ? heldAmounts(lease)[MEMORY] : undefined;
       if (stated === undefined) continue;
       const held = this.#holdOf(lease, MEMORY, now);
       statedMb += stated;
       heldMb += held;
-      if (held < (heldAmounts(lease)[MEMORY] ?? 0)) lowered += 1;
+      if (held < stated) lowered += 1;
     }
     return { statedMb, heldMb, lowered, margin: this.#holdMargin(MEMORY) };
   }

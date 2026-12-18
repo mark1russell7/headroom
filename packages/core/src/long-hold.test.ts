@@ -127,6 +127,30 @@ describe("the hold of a long lease in the broker (h308)", () => {
     expect(plain.holdOf(other.id, "memory")).toBe(Math.max(453 * LONG_HOLD_MARGIN, 453 + HOLD_STEP_MB));
   });
 
+  it("sums the stated and the held memory of a claim on one base, so the held sum is never above the stated sum", () => {
+    const clock = { now: 0 };
+    const broker = brokerAt(clock, () => 453);
+    // `headroom run --mem 1g --claim 3g`: the lease takes its claim of 3072 MB at its grant.
+    broker.request({ holder: "worker", job: "suite", amounts: { memory: 1024 }, claim: 3072, pid: 5 });
+    broker.tick(cap(12_000));
+    expect(broker.holds()).toEqual({ statedMb: 3072, heldMb: 3072, lowered: 0, margin: LONG_HOLD_MARGIN });
+    // A long lease keeps its claim, and a worker beside it holds less than its stated amount.
+    broker.request({ holder: "worker", job: "worker-22", amounts: { memory: 2400 }, pid: 6 });
+    run(broker, clock, 32, 12_000);
+    const view = broker.holds();
+    expect(view).toEqual({ statedMb: 3072 + 2400, heldMb: 3072 + 453 * LONG_HOLD_MARGIN, lowered: 1, margin: LONG_HOLD_MARGIN });
+    expect(view.heldMb).toBeLessThanOrEqual(view.statedMb);
+  });
+
+  it("counts a lease with a claim and no memory amount in the sums, and no lease without memory", () => {
+    const broker = brokerAt({ now: 0 }, () => null);
+    broker.request({ holder: "worker", job: "suite", amounts: { cpu: 2 }, claim: 3072, pid: 5 });
+    broker.request({ holder: "worker", job: "lint", amounts: { cpu: 1 }, pid: 6 });
+    broker.tick({ ...cap(12_000), pools: { cpu: 8 } });
+    expect(broker.leases().filter((lease) => lease.state === "granted")).toHaveLength(2);
+    expect(broker.holds()).toEqual({ statedMb: 3072, heldMb: 3072, lowered: 0, margin: LONG_HOLD_MARGIN });
+  });
+
   it("caps the hold at the stated amount, and the old rule holds more", () => {
     const clock = { now: 0 };
     let used = 1803;
