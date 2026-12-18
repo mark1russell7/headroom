@@ -4,8 +4,9 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, isActive, type Capacity, type Fits, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
+import { Broker, isActive, type Capacity, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
 import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
+import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
 import { conditionWait, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
@@ -648,6 +649,8 @@ export class Engine {
   readonly #sampler: Sampler;
   readonly #store: Store;
   readonly #broker: Broker;
+  /** The gate of this box: the last applied number of each broker that sends grants to it. */
+  readonly #gate = new GrantGate();
   /** H178: the expected run time of each job and holder, with the time of the read. */
   readonly #runTimes = new Map<string, { readonly at: number; readonly ms: number | null }>();
   /** H78: the key of each lease, or `null` for a lease with no key. */
@@ -939,8 +942,11 @@ export class Engine {
       },
       // H202: a job that ended while the daemon did not answer keeps the exit from the end record of its client.
       endOf: (lease) => (this.#leaseEndsDir === null ? null : readLeaseEnd(this.#leaseEndsDir, lease.id)),
+      // The epoch goes up at each start of the engine, so each decision of this start has a newer number than each before.
+      epoch: this.#store.nextEpoch(),
     });
     this.#broker.restore(this.#store.activeLeases());
+    this.#gate.restore(this.#store.grantGate());
     // h289: the measured peaks of the granted leases. A restart does not start the long run of each lease again.
     this.#broker.restorePeaks(this.#store.leasePeaks());
     this.#holdMargin = holdMargin(this.#store.holdGrowths(MEMORY));
@@ -1434,6 +1440,27 @@ export class Engine {
   /** This function gives the sums of the stated memory and of the holds of the granted leases (h308). The metrics read them. */
   holdView(): HoldView {
     return this.#broker.holds();
+  }
+
+  /** This function gives the epoch of this start and the number of the last decision of the broker. */
+  grantNumber(): GrantNumberView {
+    return this.#broker.grantNumber();
+  }
+
+  /**
+   * This function gives the verdict of this box on a message of a broker: `source` names the broker, and `number` is the
+   * number of the message. The box applies only a newer number, and it refuses an older number. The store keeps each
+   * applied number, so a restart of the box does not forget it.
+   */
+  admitGrant(source: string, number: GrantNumber): GrantAdmission {
+    const admission = this.#gate.admit(source, number);
+    if (admission.applied) this.#store.saveGrantGate(source, admission.number);
+    return admission;
+  }
+
+  /** This function gives the last applied number of each source of this box. */
+  grantSources(): Array<readonly [string, GrantNumber]> {
+    return this.#gate.entries();
   }
 
   /** This function gives the head wait in force, the first request that keeps its place, and the backfill starts (h316). */

@@ -27,6 +27,7 @@ import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
 import type { PoolLease, PoolMemorySample } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
+import type { GrantNumber } from "./grant-number.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, type SpawnClass } from "./spawn.ts";
 import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
@@ -208,7 +209,22 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(SAFE_STOP_SCHEMA);
   },
+  // The numbers of the decisions: the number of the last decision on each lease, the epoch of the broker and the last
+  // applied number of each source of a box.
+  (db) => {
+    addMissingColumns(db, "leases", { number_epoch: "INTEGER", number_seq: "INTEGER" });
+    db.exec(GRANT_NUMBERS_SCHEMA);
+  },
 ];
+
+/**
+ * The tables of the numbers of the decisions. `grant_epoch` has one row: the epoch of the last start of the broker.
+ * `grant_gate` has the last applied number of each source of a box.
+ */
+const GRANT_NUMBERS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS grant_epoch (id INTEGER PRIMARY KEY CHECK (id = 1), epoch INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS grant_gate (source TEXT PRIMARY KEY, epoch INTEGER NOT NULL, seq INTEGER NOT NULL);
+`;
 
 /** The table of the growths of the long leases at their ends (h308). Each row is the largest growth of one id of one lease. */
 const HOLD_GROWTHS_SCHEMA = `
@@ -812,14 +828,14 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent, claim, detached)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
            peak_starts_per_min = excluded.peak_starts_per_min, spawn = excluded.spawn, conditions_met_at = excluded.conditions_met_at,
            unmet = excluded.unmet, peak_cores = excluded.peak_cores, peak_gpu_mb = excluded.peak_gpu_mb, cancelled_by = excluded.cancelled_by,
-           loan = excluded.loan`,
+           loan = excluded.loan, number_epoch = excluded.number_epoch, number_seq = excluded.number_seq`,
       )
       .run(
         lease.id, lease.holder, lease.job, JSON.stringify(lease.amounts), lease.priority, lease.pid, lease.ttlMs,
@@ -832,6 +848,7 @@ export class Store {
         lease.cancelledBy ?? null, lease.folder ?? null,
         lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
         lease.parent ?? null, lease.claim ?? null, lease.detached === true ? 1 : null,
+        lease.number?.epoch ?? null, lease.number?.seq ?? null,
       );
   }
 
@@ -914,6 +931,45 @@ export class Store {
   lease(id: string): Lease | null {
     const row = this.#db.prepare("SELECT * FROM leases WHERE id = ?").get(id);
     return row === undefined ? null : toLease(row);
+  }
+
+  /**
+   * This function makes the epoch of the broker go up, and gives the new epoch. The daemon calls it one time at each
+   * start. The write is on the disk when the function returns, so a crash does not give the same epoch two times.
+   */
+  nextEpoch(): number {
+    let epoch = 0;
+    this.#synced(() => {
+      const row = this.#db.prepare("INSERT INTO grant_epoch (id, epoch) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET epoch = epoch + 1 RETURNING epoch").get();
+      epoch = Number(row?.["epoch"]);
+    });
+    return epoch;
+  }
+
+  /** This function gives the epoch of the last start of the broker, or 0 before the first start. */
+  epoch(): number {
+    const row = this.#db.prepare("SELECT epoch FROM grant_epoch WHERE id = 1").get();
+    return row === undefined ? 0 : Number(row["epoch"]);
+  }
+
+  /**
+   * This function writes the last applied number of a source of the box. The write is on the disk when the function
+   * returns. Thus the box refuses an older number also after a crash.
+   */
+  saveGrantGate(source: string, number: GrantNumber): void {
+    this.#synced(() => {
+      this.#db
+        .prepare("INSERT INTO grant_gate VALUES (?, ?, ?) ON CONFLICT (source) DO UPDATE SET epoch = excluded.epoch, seq = excluded.seq")
+        .run(source, number.epoch, number.seq);
+    });
+  }
+
+  /** This function reads the last applied number of each source of the box. */
+  grantGate(): Array<readonly [string, GrantNumber]> {
+    return this.#db
+      .prepare("SELECT source, epoch, seq FROM grant_gate ORDER BY source")
+      .all()
+      .map((row) => [String(row["source"]), { epoch: Number(row["epoch"]), seq: Number(row["seq"]) }] as const);
   }
 
   /** This function reads the settings. A setting that the store does not have is `null`. */
@@ -1764,6 +1820,14 @@ function reapEntry(row: Record<string, unknown>): ReapEntry {
   };
 }
 
+/** This function reads the number of the last decision on a lease from its row. A row of an older version has none. */
+function numberOf(row: Record<string, unknown>): { number?: GrantNumber } {
+  const epoch = row["number_epoch"];
+  const seq = row["number_seq"];
+  if (epoch === null || epoch === undefined || seq === null || seq === undefined) return {};
+  return { number: { epoch: Number(epoch), seq: Number(seq) } };
+}
+
 function toLease(row: Record<string, unknown>): Lease {
   const nullable = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
   return {
@@ -1802,6 +1866,7 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["parent"] === null || row["parent"] === undefined ? {} : { parent: String(row["parent"]) }),
     ...(row["claim"] === null || row["claim"] === undefined ? {} : { claim: Number(row["claim"]) }),
     ...(Number(row["detached"]) === 1 ? { detached: true } : {}),
+    ...numberOf(row),
   };
 }
 
