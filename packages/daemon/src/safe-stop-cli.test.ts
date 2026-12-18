@@ -1,6 +1,7 @@
 import type { SafeStopRecord, SafeStopStatus } from "@headroom/core";
+import { createPrinter } from "@mark1russell7/text/print";
 import { describe, expect, it } from "vitest";
-import { safeStopChange, safeStopConfigLines, safeStopLines } from "./safe-stop-cli.ts";
+import { printSafeStop, printSafeStopConfig, safeStopChange, safeStopConfigLines, safeStopLines, safeStopUsage, SAFE_STOP_USAGE } from "./safe-stop-cli.ts";
 
 const record: SafeStopRecord = {
   at: 1_800_000_000_000, image: "SystemSettings.exe", pid: 9120, created: 1_799_000_000_000, handles: 8_500_000, handlesPerSecond: 28_333, freeCommitMb: 9, commitLimitMb: 80_000,
@@ -43,5 +44,33 @@ describe("the lines of the safe stop", () => {
     for (const [value, clear, extra] of [[undefined, false, false], ["", false, false], ["on", true, false], ["on", false, true], ["yes", false, false]] as const) {
       expect(safeStopChange("safe-stop-dry-run", value, clear, extra)).toBeUndefined();
     }
+  });
+});
+
+describe("the printed output of the safe stop", () => {
+  /** This function gives a printer that writes to two buffers in place of the streams of the process. */
+  function buffers() {
+    const out: string[] = [];
+    const err: string[] = [];
+    const printer = createPrinter({ out: { write: (text: string) => out.push(text) }, err: { write: (text: string) => err.push(text) } });
+    return { out, err, printer };
+  }
+
+  it("writes the status lines and the setting lines to the output", () => {
+    const { out, err, printer } = buffers();
+    printSafeStop(printer, { ...status, last: [record] });
+    printSafeStopConfig(printer, { safeStopImages: ["SystemSettings.exe"], safeStopDryRun: true });
+    printSafeStop(printer, undefined);
+    printSafeStopConfig(printer, {});
+    const lines = [...safeStopLines({ ...status, last: [record] }), ...safeStopConfigLines({ safeStopImages: ["SystemSettings.exe"], safeStopDryRun: true })];
+    expect(out).toEqual(lines.map((line) => `${line}\n`));
+    expect(err).toEqual([]);
+  });
+
+  it("writes the use text to the error stream, and gives the exit code 2", () => {
+    const { out, err, printer } = buffers();
+    expect(safeStopUsage(printer)).toBe(2);
+    expect(out).toEqual([]);
+    expect(err).toEqual([`Usage: ${SAFE_STOP_USAGE}\n`]);
   });
 });
