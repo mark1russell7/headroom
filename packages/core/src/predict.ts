@@ -14,6 +14,9 @@
  * - `kind`: the last runs of the same kind
  * - `none`: no run, so the client uses its default
  *
+ * A git push is different. Its peak comes from the hook of its repository and from the change, not from its text. Thus a
+ * push with a repository takes the larger amount of the rungs `key` and `repo` before the rung `job`. See `PUSH_RULE`.
+ *
  * Each function of this file is pure. The reads come from the store in the daemon, and from a replay of the store in
  * `headroom report leases`. Thus the backtest and the daemon use the same rule.
  */
@@ -21,7 +24,7 @@
 import { leastSquares, quantile, sd } from "@mark1russell7/rigor-statistics";
 
 /** The kinds of a job. The client finds the kind from the command. The core only compares it. */
-export const JOB_KINDS = ["install", "test", "typecheck", "build", "lint", "browser", "other"] as const;
+export const JOB_KINDS = ["install", "test", "typecheck", "build", "lint", "browser", "push", "other"] as const;
 
 /** The kind of a job, for example `test`. */
 export type JobKind = (typeof JOB_KINDS)[number];
@@ -122,6 +125,13 @@ export const LEGACY_RULE: AmountRule = { quantile: 0.9, factor: 1.25, spread: 0,
  */
 export const PEAK_RULE: AmountRule = { quantile: 0.9, factor: 1.1, spread: 0, addMb: 128, floorMb: 256, stepMb: 64 };
 
+/**
+ * The least amount of a git push: the 95th percentile of its peaks and 30% more. The peaks of a push vary with the checks
+ * that its hook starts. A push that reaches its memory limit stops with no clear error. Thus a push gets the larger
+ * amount of this rule and of the rule of each other job. With few runs, the 95th percentile is the highest peak.
+ */
+export const PUSH_RULE: AmountRule = { quantile: 0.95, factor: 1.3, spread: 0, addMb: 0, floorMb: 256, stepMb: 64 };
+
 /** The prediction of the memory of a job. */
 export interface MemoryPrediction {
   /** The amount in MB, or `null` at the rung `none`. */
@@ -182,17 +192,30 @@ export function fitPackages(runs: readonly SizedPeak[], packages: number, rule: 
 /**
  * This function predicts the memory of a job (H78). It takes the first rung with runs. Without a key, only the rung
  * `job` can have runs, as before H78. The rungs `key` and `repo` need a repo, and the fit needs a count of packages.
+ *
+ * For a git push with a repo, the rungs `key` and `repo` come before the rung `job`, and the larger amount of the two
+ * counts. Thus one light push of a new lockfile, or of the same text, does not lower the amount below the past pushes of the repo.
  */
 export function predictMemory(reads: PeakReads, key: JobKey | null | undefined, rule: AmountRule = PEAK_RULE): MemoryPrediction {
+  const push = key?.kind === "push";
   const of = (rung: Rung, peaks: readonly number[]): MemoryPrediction | null => {
-    const mb = amountOf(peaks, rule);
-    return mb === null ? null : { mb, rung, runs: peaks.length, peakMb: Math.round(Math.max(...peaks)) };
+    const base = amountOf(peaks, rule);
+    if (base === null) return null;
+    const mb = push ? Math.max(base, amountOf(peaks, PUSH_RULE) ?? 0) : base;
+    return { mb, rung, runs: peaks.length, peakMb: Math.round(Math.max(...peaks)) };
   };
+  if (push && key?.repo !== null) {
+    const ofKey = of("key", reads.key());
+    const ofRepo = of("repo", reads.repo());
+    const larger = (ofRepo?.mb ?? 0) > (ofKey?.mb ?? 0) ? ofRepo : ofKey;
+    if (larger !== null) return larger;
+  }
   const own = reads.own();
   const found = of("job", own.length > 0 ? own : reads.job());
   if (found !== null) return found;
   if (key !== null && key !== undefined) {
-    const keyed = key.repo === null ? null : (of("key", reads.key()) ?? of("repo", reads.repo()));
+    // The reads of a push came first, and they had no run.
+    const keyed = push || key.repo === null ? null : (of("key", reads.key()) ?? of("repo", reads.repo()));
     if (keyed !== null) return keyed;
     if (key.packages !== null && key.packages > 0) {
       const sized = reads.sized();

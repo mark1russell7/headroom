@@ -291,6 +291,7 @@ export {
   KIND_RUNS,
   LEGACY_RULE,
   PEAK_RULE,
+  PUSH_RULE,
   PEAK_RUNS,
   predictMemory,
   predictRunLeftMs,
