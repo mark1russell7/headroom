@@ -5,7 +5,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
 import { createSampler, DockerReader, Engine, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
@@ -23,7 +23,7 @@ import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
 import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
-import { parseTailnetSettings, TAILNET_BASE_PATH, withTailnet, type TailnetSettings } from "./tailnet.ts";
+import { readTailnetSettings, TAILNET_BASE_PATH, withTailnet } from "./tailnet.ts";
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
@@ -248,13 +248,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     log(`headroom exports its spans${spanExport.meterProvider === undefined ? "" : " and metrics"} to ${spanExport.endpoint}`);
   }
   // The face of the tailnet: `readings.status` for the other hosts, from `tailnet.json`. With no file, the daemon serves only
-  // 127.0.0.1. A bad settings file does not stop the daemon: the daemon then opens no listener on the network.
-  let tailnet: TailnetSettings | null = null;
-  if (existsSync(tailnetSettingsPath())) {
-    const parsed = parseTailnetSettings(readFileSync(tailnetSettingsPath(), "utf8"));
-    if (parsed instanceof Error) log(`headroom serves no face on the tailnet: the settings file ${tailnetSettingsPath()} is bad: ${parsed.message}`);
-    else tailnet = parsed;
-  }
+  // 127.0.0.1. A settings file that cannot be read, bad settings or an address that is on no network interface of this
+  // computer do not stop the daemon: the daemon logs the cause and opens no listener on the network.
+  const tailnet = readTailnetSettings(tailnetSettingsPath(), log);
   const withTailnetFace = (options: ProcedureHostOptions): ProcedureHostOptions => (tailnet === null ? options : withTailnet(options, tailnet, token));
   // The MCP gateway, the dashboard and the hook (H194) are faces on the same listener as the procedures: /mcp/<name>, / and
   // /hooks/pre-tool-use next to /api.

@@ -12,11 +12,18 @@
  * - After the check, the face gives the request the token of the daemon, and the host makes a span for the call
  *   (`tracingInterceptor`). The span continues the trace of the caller.
  * - The face serves only `readings.status`. Another path gets `NOT_FOUND`.
+ * - The listener of the tailnet also answers the probes of the host with no token: `/_probes/startup`, `/_probes/readiness`
+ *   and `/_probes/liveness`. A probe gives only 200 or 503. The report of the probes, with the names of the checks, is not
+ *   on a listener of the host. The option `probes` of the host is for all listeners, so the daemon cannot turn them off here.
+ * - The listener of the tailnet is not a necessary part of the daemon. When no network interface of this computer has the
+ *   address, the daemon logs the cause and starts with no listener on the network. For example, Tailscale starts after
+ *   headroom at boot. Start `headroom service restart` after the tailnet is up.
  */
 import { readFileSync } from "node:fs";
+import { networkInterfaces } from "node:os";
 import { BlockList, isIP } from "node:net";
 import type { IncomingMessage } from "node:http";
-import { metrics, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
+import { metrics, SpanKind, SpanStatusCode, trace, type Counter, type Meter } from "@opentelemetry/api";
 import { bearerOf, tokenMatches } from "@procedures/client";
 import { httpFace, LOCAL_LISTENER_KNOBS, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { READINGS_PATH } from "./readings.ts";
@@ -84,6 +91,95 @@ export function parseTailnetSettings(text: string, readText: (path: string) => s
   return { address, port, token };
 }
 
+/** The network interfaces of this computer, as `networkInterfaces()` of `node:os` gives them. */
+export type NetworkInterfaces = ReturnType<typeof networkInterfaces>;
+
+/** This function tells if a network interface of this computer has the IP address `address`. */
+export function isLocalAddress(address: string, interfaces: NetworkInterfaces = networkInterfaces()): boolean {
+  const family = isIP(address);
+  if (family === 0) return false;
+  // The block list compares the addresses, not their text: `fd7a:115c:a1e0:0::1` is `fd7a:115c:a1e0::1`.
+  const wanted = new BlockList();
+  wanted.addAddress(address, family === 4 ? "ipv4" : "ipv6");
+  return Object.values(interfaces).some((each) =>
+    (each ?? []).some((info) => {
+      const infoFamily = isIP(info.address);
+      return infoFamily !== 0 && wanted.check(info.address, infoFamily === 4 ? "ipv4" : "ipv6");
+    }),
+  );
+}
+
+/** The readers of `loadTailnetSettings`. The tests give their own. */
+export interface TailnetReaders {
+  /** This function reads a text file. It throws when the file cannot be read. */
+  readonly readText?: ((path: string) => string) | undefined;
+  /** This function gives the network interfaces of this computer. */
+  readonly interfaces?: (() => NetworkInterfaces) | undefined;
+}
+
+/** The code of a file that does not exist. */
+function isMissing(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
+}
+
+/**
+ * This function reads the settings of the face of the tailnet from the file `path`. It gives null when the file does not
+ * exist. It gives an error with the cause for a file that cannot be read and for bad settings. It also gives an error when
+ * no network interface of this computer has the address. It does not throw.
+ */
+export function loadTailnetSettings(path: string, readers: TailnetReaders = {}): TailnetSettings | Error | null {
+  const readText = readers.readText ?? ((file: string) => readFileSync(file, "utf8"));
+  let text: string;
+  try {
+    text = readText(path);
+  } catch (error) {
+    if (isMissing(error)) return null;
+    return new Error(`the settings file ${path} cannot be read: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const parsed = parseTailnetSettings(text, readText);
+  if (parsed instanceof Error) return new Error(`the settings file ${path} is bad: ${parsed.message}`);
+  let interfaces: NetworkInterfaces;
+  try {
+    interfaces = (readers.interfaces ?? networkInterfaces)();
+  } catch (error) {
+    return new Error(`the network interfaces of this computer cannot be read: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isLocalAddress(parsed.address, interfaces)) {
+    return new Error(`no network interface of this computer has the address ${parsed.address} of ${path}. Start \`headroom service restart\` after the tailnet is up`);
+  }
+  return parsed;
+}
+
+/**
+ * This function gives the settings of the face of the tailnet from the file `path`, or null. It gives null when the file
+ * does not exist, and it logs the cause and gives null when the daemon cannot use the settings. Thus the daemon then starts
+ * on `127.0.0.1` with no listener on the network.
+ */
+export function readTailnetSettings(path: string, log: (line: string) => void, readers: TailnetReaders = {}): TailnetSettings | null {
+  const settings = loadTailnetSettings(path, readers);
+  if (settings instanceof Error) {
+    log(`headroom serves no face on the tailnet: ${settings.message}.`);
+    return null;
+  }
+  return settings;
+}
+
+/** The count of the refusals of each meter. */
+const refusalCounters = new WeakMap<Meter, Counter>();
+
+/**
+ * This function adds 1 to the count of the refusals. It gets the meter at the time of the refusal. Thus the count uses the
+ * meter provider of the telemetry, also when the face starts before the telemetry.
+ */
+export function recordTailnetRefusal(meter: Meter = metrics.getMeter(SERVICE_NAME)): void {
+  let counter = refusalCounters.get(meter);
+  if (counter === undefined) {
+    counter = meter.createCounter(TAILNET_REFUSALS_METRIC, { description: "The requests that the auth check of the face of the tailnet refused", unit: "{request}" });
+    refusalCounters.set(meter, counter);
+  }
+  counter.add(1);
+}
+
 /** The options of `tailnetFace`. */
 export interface TailnetFaceOptions {
   /** The token of the tailnet: each caller sends it. */
@@ -103,7 +199,6 @@ export function tailnetFace(options: TailnetFaceOptions): HostFaceFactory {
   if (options.token.length === 0 || options.token === options.localToken) throw new Error("the token of the tailnet is empty or the same as the token of the daemon");
   return (context) => {
     const inner = httpFace({ basePath: TAILNET_BASE_PATH, expose: [READINGS_PATH.join(".")] })(context);
-    const refusals = metrics.getMeter(SERVICE_NAME).createCounter(TAILNET_REFUSALS_METRIC, { description: "The requests that the auth check of the face of the tailnet refused", unit: "{request}" });
     const handle = inner.handler;
     if (handle === undefined) throw new Error("the HTTP face gave no request handler");
     const handler = (request: IncomingMessage, response: Parameters<typeof handle>[1]): boolean => {
@@ -115,7 +210,7 @@ export function tailnetFace(options: TailnetFaceOptions): HostFaceFactory {
         });
         span.setStatus({ code: SpanStatusCode.ERROR, message: "the request has no valid token of the tailnet" });
         span.end();
-        refusals.add(1);
+        recordTailnetRefusal();
         response.statusCode = 401;
         response.setHeader("www-authenticate", "Bearer");
         response.setHeader("content-type", "application/json");
