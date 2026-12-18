@@ -132,6 +132,7 @@ import {
   type Suggestion,
   type TcpPorts,
 } from "@headroom/core";
+import { createPrinter } from "@mark1russell7/text/print";
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
 import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, jobTraceEnv, waitForGrant, type Connection } from "./client.ts";
@@ -149,7 +150,7 @@ import { DOCKER_USAGE, dockerCommand } from "./docker-cli.ts";
 import { PEAKS_USAGE, peaksCommand } from "./peaks-cli.ts";
 import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.ts";
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
-import { SAFE_STOP_USAGE, safeStopChange, safeStopConfigLines, safeStopLines } from "./safe-stop-cli.ts";
+import { printSafeStop, printSafeStopConfig, safeStopChange, safeStopUsage } from "./safe-stop-cli.ts";
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
@@ -171,6 +172,9 @@ import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
 import { drawText, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, SET_ROLES_FILE, treeRow, usageFileLine } from "./status-lines.ts";
 import * as service from "./service.ts";
+
+/** The printer of the output for a person. The new output of the CLI goes through it, not through `console`. */
+const printer = createPrinter({ out: process.stdout, err: process.stderr });
 
 const HELP = `headroom: the memory and job broker of this computer
 
@@ -449,7 +453,7 @@ function printStatus(status: DaemonStatus): void {
   if (load) console.log(`Session: ${load.processes} processes${load.userObjects === null ? "" : `, ${load.userObjects} USER and ${load.gdiObjects ?? 0} GDI objects`}.`);
   // H48: the handles of all the processes, and the top 3 processes only when one is above the warning line.
   for (const line of handlesLines(status.handles)) console.log(line);
-  for (const line of safeStopLines(status.safeStop)) console.log(line);
+  printSafeStop(printer, status.safeStop);
   const disks = status.disks ?? [];
   if (disks.length > 0) {
     const each = disks.map((disk) => {
@@ -1520,7 +1524,7 @@ function printConfig(config: Config): void {
         : "reap-auto: off (the default). The daemon writes the shadow log (headroom reap --shadow) and stops no process.",
     );
   }
-  for (const line of safeStopConfigLines(config)) console.log(line);
+  printSafeStopConfig(printer, config);
   // H188: a daemon of an older version has no setting startTrace.
   if (Array.isArray(config.startTrace)) {
     const byDefault = config.startTrace.length === TRACED_KINDS.length && TRACED_KINDS.every((kind) => config.startTrace.includes(kind)) ? " (the default)" : "";
@@ -1846,7 +1850,7 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "reap-auto" || name === "reapAuto") return reapAutoConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "safe-stop-images" || name === "safe-stop-dry-run") {
     const change = safeStopChange(name, value, values.clear === true, positionals.length > 2);
-    if (change === undefined) return (console.error(`Usage: ${SAFE_STOP_USAGE}`), 2);
+    if (change === undefined) return safeStopUsage(printer);
     printConfig(await connection.call<Config>(["config", "set"], change));
     return 0;
   }
