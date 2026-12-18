@@ -42,19 +42,19 @@ export class HookTraces {
    * This function records the session of one hook call on `span`, the span of its request. `joined` tells that the span has
    * a parent from the caller. With no telemetry, it records nothing.
    */
-  record(span: Span, joined: boolean, sessionId: string | null): void {
+  record(span: Span | undefined, joined: boolean, sessionId: string | null): void {
     // The face of the hook starts before the meter provider, so the counter comes with the first call.
     this.#calls ??= metrics.getMeter(SERVICE_NAME).createCounter(HOOK_CALLS_METRIC, { description: "The calls of the hook, by the source of their trace", unit: "{call}" });
     this.#calls.add(1, { "headroom.hook.caller": this.#relate(span, joined, sessionId) });
   }
 
   /** This function sets the session and the link of the span, and gives the relation of the call to its session. */
-  #relate(span: Span, joined: boolean, sessionId: string | null): HookCaller {
+  #relate(span: Span | undefined, joined: boolean, sessionId: string | null): HookCaller {
     const known = sessionId !== null && sessionId.length <= SESSION_ID_LIMIT ? sessionId : null;
-    if (known !== null) span.setAttribute("session.id", known);
+    if (known !== null) span?.setAttribute("session.id", known);
     if (joined) return "parent";
-    const own = span.spanContext();
-    if (known === null || !isSpanContextValid(own)) return "none";
+    const own = span?.spanContext();
+    if (span === undefined || own === undefined || known === null || !isSpanContextValid(own)) return "none";
     const root = this.#roots.get(known);
     // The call moves its session to the end of the map, so the first session of the map has the oldest call.
     this.#roots.delete(known);

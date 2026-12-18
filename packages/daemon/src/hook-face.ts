@@ -24,12 +24,13 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { hostNameOf, isLoopbackHost } from "@procedures/client";
+import { incomingContext } from "@mark1russell7/otel-ts/context";
+import { runInIncomingSpan } from "@mark1russell7/otel-ts/incoming-span";
 import type { HostFaceFactory } from "@procedures/peer";
-import { SpanStatusCode, trace } from "@opentelemetry/api";
+import { isSpanContextValid, SpanStatusCode, trace } from "@opentelemetry/api";
 import { denied, hookOutput, noticed, type Status } from "./hook-rating.ts";
 import { HookTraces } from "./hook-trace.ts";
-import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync } from "./spans.ts";
-import { inRequestSpan } from "./telemetry.ts";
+import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync, SERVICE_NAME } from "./spans.ts";
 
 /** The path of the route of the hook. */
 export const HOOK_PATH = "/hooks/pre-tool-use";
@@ -197,8 +198,14 @@ export function hookFace(options: HookFaceOptions): HostFaceFactory {
             return;
           }
           // The verdict is a span in the trace of the caller, thus each line of the log of a refusal has its trace id.
-          const { code, json } = await inRequestSpan(`POST ${HOOK_PATH}`, req.headers, (span, joined) =>
-            hookVerdict(body, options, (sessionId) => traces.record(span, joined, sessionId)),
+          const caller = trace.getSpanContext(incomingContext(req.headers));
+          const joined = caller !== undefined && isSpanContextValid(caller);
+          const tracer = trace.getTracer(SERVICE_NAME);
+          const { code, json } = await runInIncomingSpan(
+            `POST ${HOOK_PATH}`,
+            req.headers,
+            () => hookVerdict(body, options, (sessionId) => traces.record(trace.getActiveSpan(), joined, sessionId)),
+            { tracer },
           );
           answer(res, code, json, "application/json");
         },

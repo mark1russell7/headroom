@@ -3,6 +3,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Engine, STORE_NAMESPACE, type Lease, type Sampler } from "@headroom/core";
+import { runInIncomingSpan } from "@mark1russell7/otel-ts/incoming-span";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { SpanKind, trace } from "@opentelemetry/api";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
@@ -14,7 +15,7 @@ import { DeferredStarts, withTraceparent, type DeferredStart } from "./deferred.
 import { resourceProcedures } from "./procedures.ts";
 import { HOOK_PATH, hookVerdict } from "./hook-face.ts";
 import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, JOB_START_SPAN, LEASE_DECISION_SPAN, TracedStore } from "./spans.ts";
-import { inRequestSpan, startTelemetry } from "./telemetry.ts";
+import { startTelemetry } from "./telemetry.ts";
 
 const TOKEN = "trace-propagation-test-token";
 const TRACEPARENT_FORM = /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/;
@@ -229,7 +230,7 @@ describe("the trace of the hook route", () => {
 
   it("gives the rating and each gate a child span of the span of the request", async () => {
     const capture = capturedContext();
-    const verdict = await inRequestSpan(`POST ${HOOK_PATH}`, {}, () =>
+    const verdict = await runInIncomingSpan(`POST ${HOOK_PATH}`, {}, () =>
       hookVerdict(body, { status: () => null, native: async () => null, links: async () => "the install breaks a link" }),
     );
     expect(verdict.json).toContain("deny");
@@ -247,7 +248,7 @@ describe("the trace of the hook route", () => {
 
   it("marks a gate that throws as an error and lets the command go on", async () => {
     const capture = capturedContext();
-    const verdict = await inRequestSpan(`POST ${HOOK_PATH}`, {}, () =>
+    const verdict = await runInIncomingSpan(`POST ${HOOK_PATH}`, {}, () =>
       hookVerdict(body, {
         status: () => null,
         native: () => {
