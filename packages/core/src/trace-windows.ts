@@ -80,6 +80,7 @@ export function windowsStartTrace(options: StartTraceOptions = {}): StartTrace {
       if (job !== undefined) closeHandle(job);
     }
     if (!closed) events.push(...batch.events);
+    if (!closed) for (const start of batch.removals ?? []) options.onRemoval?.(start);
     if (batch.stopped === true && !closed) failure = "the completion port closed";
   });
   worker.on("error", (error: unknown) => {

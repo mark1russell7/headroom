@@ -1,6 +1,6 @@
 /**
  * The facts of one process on Windows, through a handle with `PROCESS_QUERY_LIMITED_INFORMATION`. These are its program,
- * its parent, its command line, its creation time and its exit code. The reader thread of the start trace (H188, H193) uses it. It
+ * its parent, its command line, its creation time and its exit code. Only the working folder needs a right to read the memory. The reader thread of the start trace (H188, H193) uses it. It
  * imports no module of the engine, so the thread stays small.
  */
 
@@ -16,13 +16,22 @@ const processTimes = kernel32.func(
 );
 const exitCodeOf = kernel32.func("int __stdcall GetExitCodeProcess(intptr_t process, _Out_ uint32_t *code)");
 const closeHandle = kernel32.func("int __stdcall CloseHandle(intptr_t handle)");
+const readMemory = kernel32.func("int __stdcall ReadProcessMemory(intptr_t process, uint64_t address, _Out_ uint8_t *buffer, uintptr_t size, _Out_ uintptr_t *read)");
 
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const PROCESS_VM_READ = 0x0010;
 const NAME_CHARS = 1024;
 // ProcessBasicInformation (class 0): PROCESS_BASIC_INFORMATION of 48 bytes on 64-bit Windows, with
 // InheritedFromUniqueProcessId at 40.
 const BASIC_SIZE = 48;
 const PARENT_OFFSET = 40;
+// PebBaseAddress is at 8 of the same structure. On 64-bit Windows, the PEB has the pointer to its process parameters at
+// 0x20. The parameters have the working folder, a UNICODE_STRING, at 0x38: its Length in bytes at 0 and its Buffer at 8.
+const PEB_OFFSET = 8;
+const PARAMETERS_OFFSET = 0x20n;
+const CURRENT_FOLDER_OFFSET = 0x38n;
+/** The longest text of a UNICODE_STRING, in bytes. */
+const FOLDER_BYTES = 65_534;
 // ProcessCommandLineInformation (class 60, Windows 8.1 and later): a UNICODE_STRING of 16 bytes on 64-bit Windows, with
 // its Length in bytes at 0, and then the text. The longest command line has 32,767 characters.
 const COMMAND_LINE_INFORMATION = 60;
@@ -61,6 +70,33 @@ export function commandLine(handle: number): string | null {
   if (queryProcess(handle, COMMAND_LINE_INFORMATION, command, COMMAND_BYTES, returned) !== 0) return null;
   const length = Math.min(commandView.getUint16(0, true), COMMAND_BYTES - UNICODE_STRING_SIZE);
   return Buffer.from(command.buffer, command.byteOffset + UNICODE_STRING_SIZE, length).toString("utf16le");
+}
+
+/**
+ * This function gives the working folder of a process, or `null`. It reads the memory of the process, so it opens a handle of
+ * its own. The reader of the trace uses it only for a `git worktree remove`, whose path can be relative.
+ */
+export function workingFolder(pid: number): string | null {
+  const handle = Number(openProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid));
+  if (handle === 0) return null;
+  try {
+    const read = (address: bigint, length: number): DataView | null => {
+      const bytes = new Uint8Array(length);
+      return readMemory(handle, address, bytes, length, [0]) === 0 ? null : new DataView(bytes.buffer);
+    };
+    if (queryProcess(handle, 0, basic, BASIC_SIZE, returned) !== 0) return null;
+    const peb = basicView.getBigUint64(PEB_OFFSET, true);
+    const parameters = peb === 0n ? undefined : read(peb + PARAMETERS_OFFSET, 8)?.getBigUint64(0, true);
+    if (parameters === undefined || parameters === 0n) return null;
+    const text = read(parameters + CURRENT_FOLDER_OFFSET, UNICODE_STRING_SIZE);
+    const length = text?.getUint16(0, true) ?? 0;
+    const address = text?.getBigUint64(8, true) ?? 0n;
+    if (length === 0 || length > FOLDER_BYTES || address === 0n) return null;
+    const folder = read(address, length);
+    return folder === null ? null : Buffer.from(folder.buffer).toString("utf16le");
+  } finally {
+    closeHandle(handle);
+  }
 }
 
 /** This function gives the creation time of a process as a FILETIME (units of 100 ns since 1601), or `null`. */

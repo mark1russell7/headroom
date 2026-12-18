@@ -24,6 +24,7 @@
 import type { Lease } from "./broker.ts";
 import type { LeaseRoot } from "./lease-roots.ts";
 import { sameStart } from "./owners.ts";
+import type { RemovalStart } from "./removal-command.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
 import type { StartLogStats, StartOwner } from "./start-log.ts";
 import type { Owners } from "./resources.ts";
@@ -60,6 +61,8 @@ export interface TraceBatch {
   /** The facts of the start log (H193), when the reader writes one. */
   readonly log?: StartLogStats | undefined;
   readonly events: readonly TraceEvent[];
+  /** Each `git worktree remove` that started. The reader sends a batch with one at once, before git deletes the tree. */
+  readonly removals?: readonly RemovalStart[] | undefined;
   /** The processor time of the reader thread since its start, in ms. */
   readonly cpuMs: number;
   readonly stopped?: boolean | undefined;
@@ -120,6 +123,8 @@ export interface StartTrace {
 export interface StartTraceOptions {
   /** The file of the start log (H193). `null` or no value writes no log. */
   readonly logPath?: string | null | undefined;
+  /** The trace calls this function for each `git worktree remove` that starts, at once and not at the next `drain`. */
+  readonly onRemoval?: ((start: RemovalStart) => void) | undefined;
 }
 
 /** One source of starts: an owner, a parent program and the program that it starts. */

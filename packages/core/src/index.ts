@@ -359,6 +359,9 @@ export type {
   SafeStopSnapshot,
   SafeStopStatus,
 } from "./safe-stop.ts";
+export type { ChainLink, RemovalStart } from "./removal-command.ts";
+export { removalText } from "./removal-watch.ts";
+export type { RemovalLink, RemovalOutcome, RemovalRecord } from "./removal-watch.ts";
 export type { Attribution, JobTree, KeptOwner, OwnerRule, ParentRecord, SessionRef } from "./owners.ts";
 export { isClaudeProgram, isLoopback, mergeRoles, parseRoleFile, parseRoles, PEER_MAX_DEPTH, PeerError, PeerResolver, RoleBook, roleOf, startedFirst } from "./peer.ts";
 export {

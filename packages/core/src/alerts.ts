@@ -50,6 +50,9 @@
  * - `safe-stop`: headroom stopped a listed program that filled the memory with its handles (`safe-stop.ts`). The engine adds
  *   this alert after the decision, so `detect()` has no rule for it.
  *
+ * - `worktree`: also an event. A `git worktree remove` started while its tree held a link (`removal-watch.ts`). git for Windows
+ *   can delete the files of the target. It is critical when a target is outside the tree.
+ *
  * The alerts only report. headroom does not stop a process for an alert.
  *
  * The rules of each kind are in the alert part of its resource (`resources.ts`). `detect()` examines them in the
