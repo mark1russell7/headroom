@@ -32,6 +32,7 @@ import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
+import { READ_SOURCE_ATTRIBUTE, type ReadFailureReport } from "./read-failures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
@@ -309,10 +310,14 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // H294: the metrics of the start cap come after the start of the telemetry, so they use its meter provider. Each pass
   // also goes to the log.
   const capMetrics = startCapMetrics(() => engine.startCapStatus());
+  // The first failed read of each kind of the grant gauges gives a line with the trace ids of its error record.
+  const gaugeReadFailed: ReadFailureReport = ({ name, message, id, attributes }) => {
+    log(`headroom cannot read the ${attributes?.[READ_SOURCE_ATTRIBUTE]} for its gauges: ${name}: ${message} (error record ${id})`);
+  };
   // h296: the pooled margin beside the room of the holds, also as a shadow under the rule of the holds.
-  const poolMetrics = grantMetrics(() => engine.grantPool());
+  const poolMetrics = grantMetrics(() => engine.grantPool(), undefined, gaugeReadFailed);
   // h308: the stated memory and the holds of the granted leases, beside the metrics of the grant policy.
-  const longHoldMetrics = holdMetrics(() => engine.holdView());
+  const longHoldMetrics = holdMetrics(() => engine.holdView(), undefined, gaugeReadFailed);
   // h316: the head wait in force, the first request that keeps its place and the backfill starts ahead of it.
   const queueHeadMetrics = headMetrics(() => engine.headView());
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.

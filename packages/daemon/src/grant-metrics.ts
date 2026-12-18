@@ -6,6 +6,7 @@
  */
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";
 import { policyText, type HoldView, type PoolView } from "@headroom/core";
+import { readFailures, type ReadFailureReport } from "./read-failures.ts";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The pooled margin of the granted leases, in MB. */
@@ -32,8 +33,13 @@ export interface GrantMetrics {
   stop(): void;
 }
 
-/** This function starts the metrics of the grant policy. `read` gives the pool view of the engine. A read that throws gives no observation. */
-export function grantMetrics(read: () => PoolView, meter: Meter = metrics.getMeter(SERVICE_NAME)): GrantMetrics {
+/**
+ * This function starts the metrics of the grant policy. `read` gives the pool view of the engine. A read that throws gives
+ * no observation. The counter of the failed reads counts it, and the first failure of each kind gives an error record.
+ * `report` gets that record.
+ */
+export function grantMetrics(read: () => PoolView, meter: Meter = metrics.getMeter(SERVICE_NAME), report?: ReadFailureReport): GrantMetrics {
+  const failed = readFailures("grant pool", meter, report);
   const margin = meter.createObservableGauge(GRANT_MARGIN_METRIC, { description: "The pooled margin of the granted leases", unit: "MB" });
   const holds = meter.createObservableGauge(GRANT_HOLDS_METRIC, { description: "The room that the rule of the holds keeps for the same leases", unit: "MB" });
   const dips = meter.createObservableGauge(GRANT_DIPS_METRIC, { description: "The parts of the peaks so far that the granted leases do not use", unit: "MB" });
@@ -43,7 +49,8 @@ export function grantMetrics(read: () => PoolView, meter: Meter = metrics.getMet
     let view: PoolView;
     try {
       view = read();
-    } catch {
+    } catch (error) {
+      failed(error);
       return;
     }
     const attributes = { [GRANT_POLICY_ATTRIBUTE]: policyText(view.policy) };
@@ -59,9 +66,10 @@ export function grantMetrics(read: () => PoolView, meter: Meter = metrics.getMet
 /**
  * This function starts the metrics of the long holds (h308). They are the stated memory of the granted leases, their
  * holds in the grant check, the count of the lowered holds and the margin. `read` gives the hold view of the engine. A read that
- * throws gives no observation.
+ * throws gives no observation, but a count and an error record, as in `grantMetrics`.
  */
-export function holdMetrics(read: () => HoldView, meter: Meter = metrics.getMeter(SERVICE_NAME)): GrantMetrics {
+export function holdMetrics(read: () => HoldView, meter: Meter = metrics.getMeter(SERVICE_NAME), report?: ReadFailureReport): GrantMetrics {
+  const failed = readFailures("long holds", meter, report);
   const stated = meter.createObservableGauge(GRANT_STATED_METRIC, { description: "The stated memory of the granted leases", unit: "MB" });
   const held = meter.createObservableGauge(GRANT_HELD_METRIC, { description: "The holds of the granted leases in the grant check", unit: "MB" });
   const lowered = meter.createObservableGauge(GRANT_LOWERED_METRIC, { description: "The granted leases with a hold below their stated memory", unit: "{lease}" });
@@ -71,7 +79,8 @@ export function holdMetrics(read: () => HoldView, meter: Meter = metrics.getMete
     let view: HoldView;
     try {
       view = read();
-    } catch {
+    } catch (error) {
+      failed(error);
       return;
     }
     result.observe(stated, view.statedMb);
