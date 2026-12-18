@@ -144,6 +144,16 @@ describe("the start cap in the replay of the pool", () => {
     expect(none.pools).toEqual([]);
   });
 
+  it("counts a job with no past run by the rate of the first runs, with the rule of the replay", () => {
+    // The computer starts 700 a minute, and the cap is 1,000. A first run has a peak of 400 a minute, and 100 over the window.
+    const job: Job = { id: "new", requestedAt: START + 30 * MINUTE, runMs: MINUTE, processes: 10 };
+    const history = recorded([job], new Map(), "first");
+    const samples = history.cap.samples.map((sample) => ({ ...sample, perMinute: 700, prior: { peak: 400, window: 100 } }));
+    const starts = new Map([["new", { processes: 10, spawn: { heavy: false, source: "history", perMinute: null, runs: 0 } as const }]]);
+    const held = (rateRule: "peak" | "window"): boolean => (replay(history, { ...history.cap, samples, starts, rateRule }).waits[0]?.capHoldMs ?? 0) > 0;
+    expect({ peak: held("peak"), window: held("window") }).toEqual({ peak: true, window: false });
+  });
+
   it("moves the kernel pools with the starts that the replay made earlier or later", () => {
     const { history } = truth("cap-a");
     const cost = { minutes: 60, growthMb: 100, starts: 50_000, bytesPerStart: 4096 };
