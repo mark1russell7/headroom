@@ -95,14 +95,29 @@ export class GrantGate {
     }
   }
 
-  /** This function gives the verdict on a message, and keeps its number when the message is newer. A bad number throws. */
-  admit(source: string, number: GrantNumber): GrantAdmission {
+  /**
+   * This function gives the verdict on a message, and does not change the gate. A bad number throws. A caller that writes
+   * the number to a store first calls `verdict`, then writes, then calls `apply`. Thus a failed write keeps no number.
+   */
+  verdict(source: string, number: GrantNumber): GrantAdmission {
     if (!isGrantNumber(number)) throw new RangeError("A grant number has an epoch and a sequence of 0 or more");
     const before = this.#last.get(source) ?? null;
     const verdict = grantVerdict(before, number);
-    const applied = verdict === "newer";
-    if (applied) this.#last.set(source, { epoch: number.epoch, seq: number.seq });
-    return { source, number, verdict, applied, before };
+    return { source, number, verdict, applied: verdict === "newer", before };
+  }
+
+  /** This function keeps the number of an admission that `verdict` gave, when the admission is applied. */
+  apply(admission: GrantAdmission): void {
+    if (!admission.applied) return;
+    const newer = newerGrantNumber(this.#last.get(admission.source) ?? null, admission.number);
+    if (newer !== null) this.#last.set(admission.source, { epoch: newer.epoch, seq: newer.seq });
+  }
+
+  /** This function gives the verdict on a message, and keeps its number when the message is newer. A bad number throws. */
+  admit(source: string, number: GrantNumber): GrantAdmission {
+    const admission = this.verdict(source, number);
+    this.apply(admission);
+    return admission;
   }
 
   /** This function gives the last applied number of a source, or `null`. */

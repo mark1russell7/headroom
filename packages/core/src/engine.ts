@@ -1453,8 +1453,10 @@ export class Engine {
    * applied number, so a restart of the box does not forget it.
    */
   admitGrant(source: string, number: GrantNumber): GrantAdmission {
-    const admission = this.#gate.admit(source, number);
+    // The store keeps the number before the gate in memory does. A write that throws keeps no number, so a retry applies it.
+    const admission = this.#gate.verdict(source, number);
     if (admission.applied) this.#store.saveGrantGate(source, admission.number);
+    this.#gate.apply(admission);
     return admission;
   }
 

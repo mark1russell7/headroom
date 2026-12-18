@@ -6,7 +6,9 @@ import { runModel, step } from "@mark1russell7/rigor-testkit/model";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { Broker, type Capacity, type Lease } from "./broker.ts";
+import { Engine } from "./engine.ts";
 import { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
+import type { Sampler } from "./sampler.ts";
 import { Store } from "./store.ts";
 
 // The numbers of the decisions of a broker: an epoch that goes up at each start of the daemon, and a sequence that goes
@@ -117,6 +119,24 @@ describe("the gate of a box", () => {
     expect(gate.admit("parent", n(4, 2)).verdict).toBe("same");
     expect(gate.admit("parent", n(4, 3))).toEqual({ source: "parent", number: n(4, 3), verdict: "newer", applied: true, before: n(4, 2) });
     expect(gate.entries()).toEqual([["parent", n(4, 3)]]);
+  });
+
+  it("gives a verdict with no change, and keeps the number only at the apply of a newer admission", () => {
+    const gate = new GrantGate();
+    gate.restore([["parent", n(2, 5)]]);
+    const newer = gate.verdict("parent", n(2, 6));
+    expect(newer).toEqual({ source: "parent", number: n(2, 6), verdict: "newer", applied: true, before: n(2, 5) });
+    expect(gate.last("parent")).toEqual(n(2, 5));
+    gate.apply(gate.verdict("parent", n(2, 4)));
+    expect(gate.last("parent")).toEqual(n(2, 5));
+    gate.apply(newer);
+    expect(gate.last("parent")).toEqual(n(2, 6));
+    // A late apply of an admission that is older than the last number does not lower the gate.
+    const late = gate.verdict("host", n(1, 1));
+    gate.apply(gate.verdict("host", n(1, 3)));
+    gate.apply(late);
+    expect(gate.last("host")).toEqual(n(1, 3));
+    expect(() => gate.verdict("parent", { epoch: -1, seq: 0 })).toThrow(RangeError);
   });
 });
 
@@ -236,6 +256,29 @@ describe("the numbers in the store", () => {
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
+  });
+
+  it("keeps no number in the gate when the write of the store throws, so the retry of the message applies it", () => {
+    const store = new Store(":memory:");
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+      processes: () => [],
+      close: () => undefined,
+    };
+    const engine = new Engine({ sampler, store, now: () => 1_000_000, sessionsDir: "/nowhere" });
+    const save = store.saveGrantGate.bind(store);
+    let fails = 1;
+    store.saveGrantGate = (source, number) => {
+      if (fails-- > 0) throw new Error("disk full");
+      save(source, number);
+    };
+    expect(() => engine.admitGrant("parent", n(4, 2))).toThrow("disk full");
+    expect(engine.grantSources()).toEqual([]);
+    const retry = engine.admitGrant("parent", n(4, 2));
+    expect(retry).toMatchObject({ verdict: "newer", applied: true, before: null });
+    expect(engine.grantSources()).toEqual([["parent", n(4, 2)]]);
+    expect(store.grantGate()).toEqual([["parent", n(4, 2)]]);
+    engine.close();
   });
 
   it("reads a lease of a version before the numbers with no number", () => {
