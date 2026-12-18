@@ -1919,8 +1919,8 @@ export class Broker {
 }
 
 /**
- * This function tells if a change of a lease is a decision: a new lease, a new state, or a new loan or the return of a
- * loan. A box acts on these changes only.
+ * This function tells if a change of a lease is a decision. A decision is a new lease, a new state, a new loan or the
+ * return of a loan. A box acts on these changes only.
  */
 function isDecision(before: Lease | undefined, after: Lease): boolean {
   if (before === undefined || before.state !== after.state) return true;

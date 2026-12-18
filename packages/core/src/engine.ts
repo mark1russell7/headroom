@@ -1448,7 +1448,7 @@ export class Engine {
   }
 
   /**
-   * This function gives the verdict of this box on a message of a broker: `source` names the broker, and `number` is the
+   * This function gives the verdict of this box on a message of a broker. `source` names the broker, and `number` is the
    * number of the message. The box applies only a newer number, and it refuses an older number. The store keeps each
    * applied number, so a restart of the box does not forget it.
    */
