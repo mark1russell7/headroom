@@ -4,7 +4,7 @@
  * Only a new decision of the safe stop starts one (`safe-stop-telemetry.ts`). This module loads
  * only the API of OpenTelemetry, so a client can import it.
  */
-import { Store, type Lease } from "@headroom/core";
+import { grantNumberText, Store, type Lease } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
 
@@ -16,6 +16,9 @@ export const LEASE_DECISION_SPAN = "lease decision";
 
 /** The name of the span of a message to the box: the gate applies a newer number, and refuses an older number. */
 export const GRANT_ADMISSION_SPAN = "grant admission";
+
+/** The attribute of the number of a message or of a lease, as text, for example `3.17`. */
+export const GRANT_NUMBER_ATTRIBUTE = "headroom.grant.number";
 
 /** The name of the span of a job start: the daemon admits the job of a granted lease. */
 export const JOB_START_SPAN = "job start";
@@ -40,7 +43,7 @@ export function leaseAttributes(lease: Lease): Attributes {
   // h305: the claim of the lease in MB, the room that it holds for itself and its inner jobs.
   if (lease.claim !== undefined) attributes["headroom.lease.claim"] = lease.claim;
   // The number of the last decision on the lease, for example 3.17: a box refuses a message with an older number.
-  if (lease.number !== undefined) attributes["headroom.grant.number"] = `${lease.number.epoch}.${lease.number.seq}`;
+  if (lease.number !== undefined) attributes[GRANT_NUMBER_ATTRIBUTE] = grantNumberText(lease.number);
   return attributes;
 }
 

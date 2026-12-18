@@ -6,7 +6,7 @@
  */
 import { logs, metrics, SeverityNumber, type BatchObservableResult, type Counter, type Logger, type Meter } from "@opentelemetry/api";
 import { grantNumberText, type GrantAdmission, type GrantNumberView } from "@headroom/core";
-import { SERVICE_NAME } from "./spans.ts";
+import { GRANT_NUMBER_ATTRIBUTE, SERVICE_NAME } from "./spans.ts";
 
 /** The epoch of this start of the broker. */
 export const GRANT_EPOCH_METRIC = "headroom.grant.epoch";
@@ -18,8 +18,8 @@ export const GRANT_MESSAGES_METRIC = "headroom.grant.messages";
 export const GRANT_VERDICT_ATTRIBUTE = "headroom.grant.verdict";
 /** The attribute of the source of a message in a span and in a log record. It is not a metric attribute. */
 export const GRANT_SOURCE_ATTRIBUTE = "headroom.grant.source";
-/** The attribute of the number of a message or of a lease, as text, for example `3.17`. */
-export const GRANT_NUMBER_ATTRIBUTE = "headroom.grant.number";
+/** The attribute of the number of a message or of a lease. `spans.ts` keeps it, because the span of a lease decision uses it. */
+export { GRANT_NUMBER_ATTRIBUTE } from "./spans.ts";
 /** The attribute of the last applied number of the source before a message, as text. */
 export const GRANT_BEFORE_ATTRIBUTE = "headroom.grant.before";
 /** The event name of the log record of a refused message. */
