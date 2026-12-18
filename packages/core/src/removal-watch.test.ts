@@ -202,7 +202,8 @@ describe.skipIf(!hasGit)("the watch of the worktree removals", () => {
     const record = records[0];
     expect(record).toMatchObject({ outcome: "outside", links: 1 });
     expect(pathKey(record?.tree ?? "")).toBe(pathKey(tree));
-    expect(record?.chain.map((each) => each.pid)).toContain(child.pid);
-    expect(removalText(record as RemovalRecord)).toContain("removal-marker");
+    // The text of the notice cuts a long command line, so the record gives the whole one.
+    expect(record?.chain.find((each) => each.pid === child.pid)?.command).toContain("removal-marker");
+    expect(removalText(record as RemovalRecord)).toContain(`(pid ${child.pid})`);
   }, 30_000);
 });
