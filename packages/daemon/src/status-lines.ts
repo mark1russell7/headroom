@@ -3,7 +3,7 @@
  * file because `cli.ts` starts its command at each import, so a test cannot import it.
  */
 
-import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure } from "@headroom/core";
+import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseDraw, type Leaseless, type LeaseUse, type MemoryPressure } from "@headroom/core";
 import { loanText } from "./loan.ts";
 
 /** The command that sets the registry of the roles, as an instruction. */
@@ -37,6 +37,24 @@ export function drawText(draw: LeaseDraw | null): string | null {
   if (draw === null) return null;
   const total = draw.chainMb + draw.freeMb + draw.lentMb;
   return `draws ${diskSize(total)}: ${diskSize(draw.chainMb)} from its outer leases, ${diskSize(draw.freeMb)} free, ${diskSize(draw.lentMb)} lent`;
+}
+
+/** The most jobs that the line of the processes with no lease names. */
+const LEASELESS_JOBS_SHOWN = 3;
+
+/**
+ * This function gives the line of the job processes that run after the end of their lease, for example "No lease: 4 job
+ * processes use 540 MB after the end of the lease: vitest related of worker-24 (4a4fb407, 4 processes, 540 MB)". It
+ * gives `null` with no such process, and for a daemon of an older version.
+ */
+export function leaselessLine(leaseless: Leaseless | undefined): string | null {
+  if (leaseless === undefined || leaseless.processes === 0) return null;
+  const count = (processes: number): string => (processes === 1 ? "1 process" : `${processes} processes`);
+  const jobs = leaseless.jobs.slice(0, LEASELESS_JOBS_SHOWN).map((job) => `${job.job.slice(0, 40)} of ${job.holder} (${job.lease.slice(0, 8)}, ${count(job.processes)}, ${diskSize(job.mb)})`);
+  const more = leaseless.jobs.length - jobs.length;
+  const rest = more <= 0 ? "" : `, and ${more} more`;
+  const verb = leaseless.processes === 1 ? "1 job process uses" : `${leaseless.processes} job processes use`;
+  return `No lease: ${verb} ${diskSize(leaseless.mb)} after the end of ${leaseless.jobs.length === 1 ? "the lease" : "their leases"}: ${jobs.join(", ")}${rest}.`;
 }
 
 /** This function puts the row of a lease at its depth in the tree of leases (h321). The row of an inner lease starts with "└". */
