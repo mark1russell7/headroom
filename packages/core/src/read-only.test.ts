@@ -1,0 +1,135 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { seedOf } from "@mark1russell7/rigor-generators";
+import fc from "fast-check";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Engine, ReadOnlyError } from "./engine.ts";
+import type { Sampler } from "./sampler.ts";
+import { Store } from "./store.ts";
+import type { ProcessInfo } from "./types.ts";
+
+const SESSION = { id: "s", name: "s", cwd: "/", pid: 1 } as never;
+
+/** Each method of the engine that changes a lease, a setting, a process or a file, with one call of it. */
+const CHANGES: Readonly<Record<string, (engine: Engine) => unknown>> = {
+  request: (engine) => engine.request({ holder: "h", job: "j", amounts: { memory: 1 } }),
+  release: (engine) => engine.release("lease-of-test"),
+  cancel: (engine) => engine.cancel({ job: "held", by: "h", holder: "h" }),
+  adopt: (engine) => engine.adopt("lease-of-test", 1),
+  renew: (engine) => engine.renew("lease-of-test"),
+  setPool: (engine) => engine.setPool("browser", 1),
+  reap: (engine) => engine.reap(500, SESSION),
+  setConfig: (engine) => engine.setConfig({ safeStopImages: ["bad.exe"] }),
+  sweepJobTemp: (engine) => engine.sweepJobTemp(),
+  sweepLeaseEnds: (engine) => engine.sweepLeaseEnds(),
+  setMcpServer: (engine) => engine.setMcpServer("s", null),
+  setDrain: (engine) => engine.setDrain(Date.now() + 1000),
+  cancelDrain: (engine) => engine.cancelDrain(),
+  admitGrant: (engine) => engine.admitGrant("other", { epoch: 1, sequence: 1 } as never),
+  recordNativeRefusal: (engine) => engine.recordNativeRefusal({} as never),
+};
+
+/** Each other method. It reads, or it changes only the alerts and the state of the engine in memory. */
+const READS = [
+  "alertRules", "alerts", "capacity", "close", "config", "drain", "drawOf", "ecoOf", "endNote", "fits", "floorOf", "get", "grantNumber", "grantPool", "grantSources", "headView",
+  "history", "holdView", "innerWaits", "jobs", "leaseTree", "mcpServers", "nativeRefusalCounts", "note", "onCapHold", "onChange", "onSafeStop", "peaks", "peer", "poolTags", "ports", "powerEvent",
+  "powerStatus", "predictMemory", "reapList", "reapLog", "reapShadow", "runEstimate", "runLeftEstimate", "safeStops", "services", "spawnClass", "startBudgetOf", "startCapNotice",
+  "startCapStatus", "startPaceOf", "startSlowOf", "status", "suggest", "thermalStatus", "tick", "treeMb", "waitFor",
+];
+
+const dirs: string[] = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A process that the safe stop of the full engine stops: its image is in the list, and it has too many handles. */
+const bad: ProcessInfo = { pid: 500, ppid: 1, name: "bad.exe", privateMb: 10, workingMb: 10, startedAt: 1000, handles: 3_000_000 };
+
+/** This function gives an engine on a computer with a bad process, with a lease of an earlier full engine in its store. */
+function engineOn(readOnly: boolean): { engine: Engine; stopProcess: ReturnType<typeof vi.fn<(pid: number) => void>>; keepAwake: ReturnType<typeof vi.fn<(reason: string | null) => void>>; step: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "headroom-read-only-"));
+  dirs.push(dir);
+  const database = join(dir, "headroom.db");
+  let now = 10_000_000;
+  const keepAwake = vi.fn<(reason: string | null) => void>();
+  const sampler: Sampler = {
+    memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 79_900, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+    processes: () => [bad],
+    processStart: () => 1000,
+    keepAwake,
+    startTrace: () => {
+      throw new Error("the engine started a trace");
+    },
+    close: () => undefined,
+  };
+  const earlier = new Engine({ sampler: { ...sampler, processes: () => [] }, store: new Store(database), now: () => now, sessionsDir: "/nowhere", stopProcess: () => undefined });
+  earlier.setConfig({ safeStopImages: ["bad.exe"] });
+  earlier.request({ holder: "h", job: "held", amounts: { memory: 100 }, ttlMs: 86_400_000 });
+  earlier.close();
+  const stopProcess = vi.fn<(pid: number) => void>();
+  const engine = new Engine({ sampler, store: new Store(database), now: () => now, sessionsDir: "/nowhere", stopProcess, readOnly, leaseEndsDir: join(dir, "ends"), largeFiles: () => [] });
+  mkdirSync(join(dir, "ends"));
+  writeFileSync(join(dir, "ends", "lease-of-test.json"), "{}");
+  return { engine, stopProcess, keepAwake, step: () => {
+    now += 11_000;
+    engine.tick();
+  } };
+}
+
+describe("the engine that only reads", () => {
+  it("has each method of the engine in one of the two lists, so a new method needs a decision", () => {
+    const methods = Object.getOwnPropertyNames(Engine.prototype).filter((name) => name !== "constructor");
+    expect(methods.sort()).toEqual([...Object.keys(CHANGES), ...READS].sort());
+  });
+
+  it.each(Object.keys(CHANGES))("refuses %s", (name) => {
+    const { engine } = engineOn(true);
+    expect(() => CHANGES[name]?.(engine)).toThrow(ReadOnlyError);
+    engine.close();
+  });
+
+  it("does not stop a process that the full engine stops on the same computer", () => {
+    const full = engineOn(false);
+    full.engine.setConfig({ startTrace: [] });
+    full.step();
+    // The control: without it, this test also passes on a computer with nothing to stop.
+    expect(full.stopProcess).toHaveBeenCalledWith(500);
+    full.engine.close();
+    const only = engineOn(true);
+    only.step();
+    expect(only.stopProcess).not.toHaveBeenCalled();
+    expect(only.engine.safeStops()).toEqual([]);
+    only.engine.close();
+  });
+
+  it("gives the memory and the starts, and has no lease of an earlier engine", () => {
+    const { engine, step } = engineOn(true);
+    step();
+    const status = engine.status();
+    expect(status.memory).toMatchObject({ totalMb: 28_000, availableMb: 9000 });
+    expect(status.starts.perMinute).toBeGreaterThanOrEqual(0);
+    expect(status.leases).toEqual([]);
+    engine.close();
+  });
+
+  it("calls no stop, no kill and no wake request in any order of calls (seeded property)", () => {
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    fc.assert(
+      fc.property(fc.array(fc.constantFrom("tick", ...Object.keys(CHANGES)), { minLength: 1, maxLength: 25 }), (names) => {
+        const { engine, stopProcess, keepAwake, step } = engineOn(true);
+        kill.mockClear();
+        for (const name of names) {
+          if (name === "tick") step();
+          else expect(() => CHANGES[name]?.(engine)).toThrow(ReadOnlyError);
+        }
+        expect(stopProcess).not.toHaveBeenCalled();
+        expect(kill).not.toHaveBeenCalled();
+        expect(keepAwake).not.toHaveBeenCalled();
+        engine.close();
+      }),
+      { seed: seedOf("headroom read-only engine"), numRuns: 40 },
+    );
+  });
+});

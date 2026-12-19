@@ -308,7 +308,11 @@ export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./
 export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
 export { replayFloor } from "./replay.ts";
 export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
-export { Engine, HISTORY_PARTS } from "./engine.ts";
+export { BOOK_DIFFERENCE_KINDS, bookDifferences, bookEntryOf, MEMORY_TOLERANCE } from "./book.ts";
+export type { Book, BookDifference, BookDifferenceKind, BookGuest, BookPool } from "./book.ts";
+export { parseArcMax, parseGuestConfig, readHypervisor } from "./proxmox.ts";
+export type { Guest, GuestConfig, GuestKind, Hypervisor, HypervisorRead, HypervisorRoots } from "./proxmox.ts";
+export { Engine, HISTORY_PARTS, ReadOnlyError } from "./engine.ts";
 export { isChildOf, stopTree, TREE_STOP_READS, treeOrder } from "./stop-tree.ts";
 export type { TreeStop, TreeStopMiss, TreeStopParts } from "./stop-tree.ts";
 export { gb } from "./units.ts";
