@@ -1,4 +1,4 @@
-import { HOLDS_POLICY, type HoldView, type PoolView } from "@headroom/core";
+import { Broker, HOLDS_POLICY, type HoldView, type PoolView } from "@headroom/core";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { describe, expect, it } from "vitest";
@@ -82,6 +82,21 @@ describe("the metrics of the long holds (h308)", () => {
     });
     view = { ...view, heldMb: 4374, lowered: 0 };
     expect((await collect(reader)).get(GRANT_LOWERED_METRIC)?.value).toBe(0);
+    metrics.stop();
+    await provider.shutdown();
+  });
+
+  it("observes a held memory that is not above the stated memory for a lease with a claim above its amount", async () => {
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    const broker = new Broker({ isAlive: () => true });
+    broker.request({ holder: "worker", job: "suite", amounts: { memory: 1024 }, claim: 3072, pid: 5 });
+    broker.tick({ totalMb: 28_000, availableMb: 12_000, pools: {} });
+    const metrics = holdMetrics(() => broker.holds(), provider.getMeter("test"));
+    const values = await collect(reader);
+    expect(values.get(GRANT_HELD_METRIC)?.value).toBe(3072);
+    expect(values.get(GRANT_STATED_METRIC)?.value).toBe(3072);
+    expect(values.get(GRANT_LOWERED_METRIC)?.value).toBe(0);
     metrics.stop();
     await provider.shutdown();
   });
