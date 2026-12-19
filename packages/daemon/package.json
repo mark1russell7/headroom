@@ -15,6 +15,7 @@
     "@mark1russell7/cue": "^2.1.5",
     "@mark1russell7/rigor-testkit": "^0.2.1",
     "@types/node": "^26.6.4",
+    "fast-check": "^4.11.0",
     "typescript": "^7.0.2",
     "vitest": "^5.0.3"
   },
@@ -25,6 +26,7 @@
     "@mark1russell7/otel-ts": "^0.12.6",
     "@mark1russell7/rigor-generators": "^0.2.0",
     "@mark1russell7/rigor-statistics": "^0.2.9",
+    "@mark1russell7/service": "^0.8.20",
     "@mark1russell7/text": "^0.0.38",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@opentelemetry/api": "^1.10.0",
