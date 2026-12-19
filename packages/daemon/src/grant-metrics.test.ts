@@ -1,5 +1,7 @@
 import { HOLDS_POLICY, type HoldView, type PoolView } from "@headroom/core";
+import type { ErrorRecord } from "@mark1russell7/otel-ts/error";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
+import { SpanStatusCode, type Meter } from "@opentelemetry/api";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { describe, expect, it } from "vitest";
 import {
@@ -15,6 +17,7 @@ import {
   grantMetrics,
   holdMetrics,
 } from "./grant-metrics.ts";
+import { METRIC_READ_SPAN, READ_FAILURES_METRIC, READ_SOURCE_ATTRIBUTE } from "./read-failures.ts";
 
 /** A reader that collects when the test asks. */
 class TestReader extends MetricReader {
@@ -55,14 +58,10 @@ describe("the metrics of the grant policy (h296)", () => {
     await provider.shutdown();
   });
 
-  it("gives no observation after the stop or from a read that throws", async () => {
+  it("gives no observation after the stop", async () => {
     const capture = captureTelemetry();
     grantMetrics(() => VIEW, capture.meterProvider.getMeter("stopped")).stop();
-    const metrics = grantMetrics(() => {
-      throw new Error("no engine");
-    }, capture.meterProvider.getMeter("test"));
     expect(await capture.metricPoints()).toEqual([]);
-    metrics.stop();
     await capture.shutdown();
   });
 });
@@ -85,14 +84,61 @@ describe("the metrics of the long holds (h308)", () => {
     metrics.stop();
     await provider.shutdown();
   });
+});
 
-  it("gives no observation from a read that throws", async () => {
+describe.each([
+  { source: "grant pool", start: (read: () => never, meter: Meter, report?: (record: ErrorRecord) => void) => grantMetrics(read, meter, report) },
+  { source: "long holds", start: (read: () => never, meter: Meter, report?: (record: ErrorRecord) => void) => holdMetrics(read, meter, report) },
+])("a read of the $source that throws", ({ source, start }) => {
+  it("gives one error record with its trace for each kind of error, and counts each failed read", async () => {
     const capture = captureTelemetry();
-    const metrics = holdMetrics(() => {
-      throw new Error("no engine");
-    }, capture.meterProvider.getMeter("test"));
-    expect(await capture.metricPoints()).toEqual([]);
-    metrics.stop();
-    await capture.shutdown();
+    const unregister = capture.register();
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    const reported: ErrorRecord[] = [];
+    let error: Error = new TypeError("bad record 1");
+    const metrics = start(
+      () => {
+        throw error;
+      },
+      provider.getMeter("test"),
+      (record) => reported.push(record),
+    );
+    try {
+      // No gauge has a value. The count of the failed reads is the only metric.
+      expect(Object.fromEntries(await collect(reader))).toEqual({
+        [READ_FAILURES_METRIC]: { value: 1, attributes: { [READ_SOURCE_ATTRIBUTE]: source, "error.type": "TypeError" } },
+      });
+      // The same kind with a different message gives no second record. The count goes on.
+      error = new TypeError("bad record 2");
+      expect((await collect(reader)).get(READ_FAILURES_METRIC)?.value).toBe(2);
+      expect(await capture.logRecords()).toHaveLength(1);
+      // A different kind gives a record of its own.
+      error = new RangeError("out of range");
+      await collect(reader);
+      await collect(reader);
+
+      const records = await capture.logRecords();
+      expect(records.map((record) => record.attributes)).toMatchObject([
+        { "exception.type": "TypeError", "exception.message": "bad record 1", [READ_SOURCE_ATTRIBUTE]: source },
+        { "exception.type": "RangeError", "exception.message": "out of range", [READ_SOURCE_ATTRIBUTE]: source },
+      ]);
+      expect(records.map((record) => record.severityText)).toEqual(["ERROR", "ERROR"]);
+      // Each record links to the failed span of its read, and the caller gets the same record.
+      const spans = await capture.spans();
+      expect(spans.map((span) => [span.name, span.status.code])).toEqual([
+        [METRIC_READ_SPAN, SpanStatusCode.ERROR],
+        [METRIC_READ_SPAN, SpanStatusCode.ERROR],
+      ]);
+      const traces = spans.map((span) => span.spanContext().traceId);
+      expect(new Set(traces).size).toBe(2);
+      expect(records.map((record) => record.spanContext?.traceId)).toEqual(traces);
+      expect(reported.map((record) => record.traceId)).toEqual(traces);
+    } finally {
+      metrics.stop();
+      unregister();
+      await provider.shutdown();
+      await capture.shutdown();
+    }
   });
 });
