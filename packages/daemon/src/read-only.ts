@@ -113,19 +113,32 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
   }
 
   let checkedAt = 0;
+  let checking = false;
+  /** The read of the guests has a deadline, and the tick does not wait for it. At most one check is open. */
+  const check = async (): Promise<void> => {
+    if (checking) return;
+    checking = true;
+    try {
+      const now = Date.now();
+      checkedAt = now;
+      await watch.check(engine.status().memory.totalMb, now);
+    } catch (error) {
+      log(`The check of the node failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      checking = false;
+    }
+  };
   const tick = (): void => {
     try {
       engine.tick();
-      const now = Date.now();
-      if (now - checkedAt < NODE_CHECK_MS) return;
-      checkedAt = now;
-      watch.check(engine.status().memory.totalMb, now);
     } catch (error) {
       log(`The tick failed: ${error instanceof Error ? error.message : String(error)}`);
     }
+    if (Date.now() - checkedAt >= NODE_CHECK_MS) void check();
   };
   // The first reads come before the metrics and the discovery file, so the first answer has real values.
-  tick();
+  engine.tick();
+  await check();
   const readingsMetrics = readingMetrics(read);
   const stopNodeMetrics = watch.metrics();
   announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, null);

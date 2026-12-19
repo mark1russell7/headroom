@@ -5,7 +5,7 @@ import { seedOf } from "@mark1russell7/rigor-generators";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { bookDifferences, type Book } from "./book.ts";
-import { parseArcMax, parseGuestConfig, readHypervisor, type Guest, type HypervisorRead } from "./proxmox.ts";
+import { parseArcMax, parseGuestConfig, readHypervisor, type Guest, type HypervisorRead, type PveFiles } from "./proxmox.ts";
 
 const MIB = 1024 * 1024;
 const dirs: string[] = [];
@@ -37,8 +37,8 @@ const NODE = {
 };
 
 describe("the guests of a node", () => {
-  it("gives each guest with its size of this time, its state and its use", () => {
-    expect(readHypervisor(node(NODE))).toEqual({
+  it("gives each guest with its size of this time, its state and its use", async () => {
+    expect(await readHypervisor(node(NODE))).toEqual({
       problem: null,
       hypervisor: {
         cacheMaxMb: 8192,
@@ -51,19 +51,41 @@ describe("the guests of a node", () => {
     } satisfies HypervisorRead);
   });
 
-  it("gives no hypervisor and no problem on a computer with no Proxmox", () => {
-    expect(readHypervisor(node({}))).toEqual({ hypervisor: null, problem: null });
+  it("gives no hypervisor and no problem on a computer with no Proxmox", async () => {
+    expect(await readHypervisor(node({}))).toEqual({ hypervisor: null, problem: null });
   });
 
-  it("gives a problem, not an empty list, when a guest file is bad or refuses the read", () => {
-    const bad = readHypervisor(node({ "pve/qemu-server/100.conf": "memory: much\n" }));
+  it("gives a problem, not an empty list, when a guest file is bad or refuses the read", async () => {
+    const bad = await readHypervisor(node({ "pve/qemu-server/100.conf": "memory: much\n" }));
     expect(bad.hypervisor).toBeNull();
     expect(bad.problem).toContain("much");
     // The user root can read each file, so this part needs a different user.
     if (process.getuid?.() === 0) return;
     const roots = node(NODE);
     chmodSync(join(roots.pve, "qemu-server", "100.conf"), 0);
-    expect(readHypervisor(roots).problem).toContain("EACCES");
+    expect((await readHypervisor(roots)).problem).toContain("EACCES");
+  });
+
+  it("reads the files of /etc/pve with the asynchronous reads that it gets, and a read that never ends leaves a promise that never ends", async () => {
+    const roots = node(NODE);
+    const paths: string[] = [];
+    const files: PveFiles = {
+      readdir: async (path) => {
+        paths.push(path);
+        return path.endsWith("qemu-server") ? ["100.conf"] : [];
+      },
+      readFile: async (path) => {
+        paths.push(path);
+        return "name: only\nmemory: 1024\n";
+      },
+    };
+    const read = await readHypervisor(roots, files);
+    expect(read.hypervisor?.guests.map((guest) => guest.name)).toEqual(["only"]);
+    expect(paths.every((path) => path.startsWith(roots.pve ?? ""))).toBe(true);
+    // A FUSE read that hangs: the promise stays open, and the event loop stays free.
+    const hung = readHypervisor(roots, { readdir: () => new Promise<string[]>(() => undefined), readFile: () => new Promise<string>(() => undefined) });
+    const outcome = await Promise.race([hung.then(() => "ended"), new Promise<string>((resolve) => setTimeout(() => resolve("open"), 30))]);
+    expect(outcome).toBe("open");
   });
 
   it("uses the default size of Proxmox for a file with no size, and no cache limit for a text with none", () => {

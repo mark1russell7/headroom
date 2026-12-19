@@ -54,6 +54,10 @@ describe("headroom serve --read-only", () => {
     daemon = await startTestDaemon({ cli, home, env: { ...process.env, HEADROOM_HOME: home, HEADROOM_SETTINGS: settings }, args: ["--read-only"] });
     const client = connectTo(daemon.discovery);
     const readings = await client.call<Readings>(["readings", "status"], {});
+    expect(readings.format).toBe("headroom-readings/1");
+    // This computer has no Proxmox, so the read has no guests and no time of a read of guests.
+    expect(readings.guests).toBeNull();
+    expect(readings.guestsAt).toBeNull();
     expect(readings.memory.totalMb).toBeGreaterThan(1);
     expect(readings.leases).toEqual({ granted: 0, waiting: 0, waitingForCondition: 0 });
     expect(readings.book?.differences).toContainEqual(expect.objectContaining({ kind: "memory", book: 1, actual: readings.memory.totalMb }));

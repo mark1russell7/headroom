@@ -31,6 +31,7 @@ const TAILNET_TOKEN = "tailnet-token-of-the-test-0123456789abcdef";
 const GATE_KEY = "headroomgate";
 
 const READINGS: Readings = {
+  format: "headroom-readings/1",
   host: "host-a",
   at: 0,
   memory: { totalMb: 32_000, availableMb: 12_000, commitMb: 20_000, commitLimitMb: 40_000 },
@@ -40,6 +41,7 @@ const READINGS: Readings = {
   leases: { granted: 0, waiting: 0, waitingForCondition: 0 },
   waits: { oldestMs: 0 },
   guests: null,
+  guestsAt: null,
   book: null,
 };
 

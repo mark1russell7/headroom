@@ -4,12 +4,14 @@
  * The functions only read files. They start no process, and they need no API token:
  *
  * - `/etc/pve/qemu-server/<id>.conf` and `/etc/pve/lxc/<id>.conf` give the name and the size of each guest. The group
- *   `www-data` can read them.
+ *   `www-data` can read them. `/etc/pve` is a FUSE file system, and a read of it can hang. So the daemon reads it with
+ *   asynchronous calls, and the caller sets a deadline.
  * - The cgroup of a guest tells if it runs, and how much memory it uses.
  * - `/proc/spl/kstat/zfs/arcstats` gives the largest size of the disk cache of ZFS.
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { MB } from "./sampler.ts";
 
 /** The kind of a guest: a virtual machine (QEMU) or a container (LXC). */
@@ -51,6 +53,15 @@ export interface HypervisorRoots {
   /** The folder of `/proc`. */
   readonly proc?: string | undefined;
 }
+
+/** The reads of the folder of the configuration of Proxmox. The tests give reads that end late, and reads that do not end. */
+export interface PveFiles {
+  readonly readdir: (path: string) => Promise<string[]>;
+  readonly readFile: (path: string) => Promise<string>;
+}
+
+/** The reads of the real file system, with no block of the event loop. */
+export const NODE_PVE_FILES: PveFiles = { readdir: (path) => readdir(path), readFile: (path) => readFile(path, "utf8") };
 
 /** The memory of a guest whose file has no line `memory`: the default of Proxmox, in MB. */
 const DEFAULT_GUEST_MB = 512;
@@ -98,6 +109,16 @@ function codeOf(error: unknown): unknown {
 }
 
 /** This function gives `null` when the file or the folder does not exist. A different failure throws. */
+async function ifExistsAsync<T>(read: () => Promise<T>): Promise<T | null> {
+  try {
+    return await read();
+  } catch (error) {
+    if (codeOf(error) === "ENOENT" || codeOf(error) === "ENODEV") return null;
+    throw error;
+  }
+}
+
+/** This function gives `null` when the file or the folder does not exist. A different failure throws. */
 function ifExists<T>(read: () => T): T | null {
   try {
     return read();
@@ -119,21 +140,24 @@ function useOf(folder: string): { readonly running: boolean; readonly usedMb: nu
 /**
  * This function reads the guests and the disk cache of this node. A computer with no folder of Proxmox has no hypervisor. A
  * folder that the daemon cannot read gives a problem, not an empty list: an empty list looks like a node with no guests.
+ *
+ * The files of `/etc/pve` come from `files`, with asynchronous calls. A read that hangs leaves a promise that does not end,
+ * so the caller must race it with a deadline. The cgroup files and `/proc` are not FUSE files, and they stay synchronous.
  */
-export function readHypervisor(roots: HypervisorRoots = {}): HypervisorRead {
+export async function readHypervisor(roots: HypervisorRoots = {}, files: PveFiles = NODE_PVE_FILES): Promise<HypervisorRead> {
   const { pve = "/etc/pve", cgroup = "/sys/fs/cgroup", proc = "/proc" } = roots;
   try {
     const guests: Guest[] = [];
     let found = false;
     for (const each of KINDS) {
-      const names = ifExists(() => readdirSync(`${pve}/${each.folder}`));
+      const names = await ifExistsAsync(() => files.readdir(`${pve}/${each.folder}`));
       if (names === null) continue;
       found = true;
       for (const name of names) {
         const id = Number(/^(\d+)\.conf$/.exec(name)?.[1]);
         if (!Number.isInteger(id)) continue;
         // A guest that the hypervisor removed during the read is not in the list.
-        const text = ifExists(() => readFileSync(`${pve}/${each.folder}/${name}`, "utf8"));
+        const text = await ifExistsAsync(() => files.readFile(`${pve}/${each.folder}/${name}`));
         if (text === null) continue;
         const config = parseGuestConfig(text, each.kind);
         if (config.template) continue;

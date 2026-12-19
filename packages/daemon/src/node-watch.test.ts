@@ -55,7 +55,11 @@ describe("the book file", () => {
     writeFileSync(path, TEXT);
     expect(loadBook(path)).toEqual(parseBook(TEXT));
     writeFileSync(path, "{");
-    expect(loadBook(path)).toBeInstanceOf(Error);
+    const bad = loadBook(path);
+    expect(bad).toBeInstanceOf(Error);
+    // The text of the error goes to the readings. It names the file, not the folder of the user.
+    expect((bad as Error).message).toContain("book.json");
+    expect((bad as Error).message).not.toContain(dir);
   });
 
   it.each([
@@ -80,14 +84,14 @@ describe("the watch of a node", () => {
     const lines: string[] = [];
     let read = readOf(guest(100, 24_576, 1));
     const watch = new NodeWatch({ book: parseBook(TEXT), log: (line) => lines.push(line), read: () => read });
-    watch.check(61_403, 1000);
+    await watch.check(61_403, 1000);
     expect(watch.readings().book).toEqual({ checkedAt: 1000, differences: [] });
     read = readOf(guest(100, 30_000, 1));
-    watch.check(61_403, 2000);
-    watch.check(61_403, 3000);
+    await watch.check(61_403, 2000);
+    await watch.check(61_403, 3000);
     expect(watch.readings().book?.differences).toMatchObject([{ kind: "guest-size", subject: "vm 100", book: 24_576, actual: 30_000, since: 2000 }]);
     read = readOf(guest(100, 24_576, 1));
-    watch.check(61_403, 4000);
+    await watch.check(61_403, 4000);
     expect(watch.readings().book?.differences).toEqual([]);
     expect(lines).toEqual(["The book and the node differ: The vm 100 (g100) has 30000 MB, and the book gives 24576 MB.", "The book and the node agree again on vm 100."]);
 
@@ -106,22 +110,75 @@ describe("the watch of a node", () => {
     await telemetry.shutdown();
   });
 
-  it("gives a difference, not agreement, when the book or the guests are not readable", () => {
+  it("gives a difference, not agreement, when the book or the guests are not readable", async () => {
     const badBook = new NodeWatch({ book: new Error("the book is bad"), log: () => undefined, read: () => readOf() });
-    badBook.check(61_403, 1);
+    await badBook.check(61_403, 1);
     expect(badBook.readings().book?.differences.map((each) => each.kind)).toEqual(["book"]);
     const lines: string[] = [];
     const noGuests = new NodeWatch({ book: parseBook(TEXT), log: (line) => lines.push(line), read: () => ({ hypervisor: null, problem: "EACCES" }) });
-    noGuests.check(61_403, 1);
-    noGuests.check(61_403, 2);
+    await noGuests.check(61_403, 1);
+    await noGuests.check(61_403, 2);
     expect(noGuests.readings()).toMatchObject({ guests: null, book: { differences: [{ kind: "hypervisor" }] } });
     expect(lines.filter((line) => line.startsWith("The guests"))).toHaveLength(1);
   });
 
-  it("gives the guests with no comparison when the node has no book", () => {
+  it("gives the guests with no comparison when the node has no book, with the time of the read", async () => {
     const watch = new NodeWatch({ book: null, log: () => undefined, read: () => readOf(guest(100, 1, 1)) });
-    watch.check(61_403, 1);
-    expect(watch.readings()).toEqual({ guests: [guest(100, 1, 1)], book: null });
+    await watch.check(61_403, 1);
+    expect(watch.readings()).toEqual({ guests: [guest(100, 1, 1)], guestsAt: 1, book: null });
+  });
+
+  it("stops a read that never ends at the deadline, keeps the last good guests with their time, and opens no second read", async () => {
+    const lines: string[] = [];
+    let mode: "good" | "hung" = "good";
+    let starts = 0;
+    const read = (): Promise<HypervisorRead> | HypervisorRead => {
+      if (mode === "good") return readOf(guest(100, 24_576, 1));
+      starts++;
+      return new Promise<HypervisorRead>(() => undefined);
+    };
+    const watch = new NodeWatch({ book: parseBook(TEXT), log: (line) => lines.push(line), read, deadlineMs: 30 });
+    await watch.check(61_403, 1000);
+    expect(watch.readings()).toMatchObject({ guestsAt: 1000, guests: [guest(100, 24_576, 1)] });
+    mode = "hung";
+    const began = Date.now();
+    await watch.check(61_403, 2000);
+    await watch.check(61_403, 3000);
+    // Each check ends at its deadline, not with the read.
+    expect(Date.now() - began).toBeLessThan(2000);
+    expect(starts).toBe(1);
+    // The guests and their time are the last good read. The problem is a difference of the book, and one line of the log.
+    const readings = watch.readings();
+    expect(readings.guests).toEqual([guest(100, 24_576, 1)]);
+    expect(readings.guestsAt).toBe(1000);
+    expect(readings.book?.differences.map((each) => each.kind)).toContain("hypervisor");
+    expect(lines.filter((line) => line.startsWith("The guests of the node are not readable: the read of the guests did not end in 30 ms"))).toHaveLength(1);
+  });
+
+  it("reads again after a read that ended late, and a read that throws is a problem", async () => {
+    let release: (read: HypervisorRead) => void = () => undefined;
+    let calls = 0;
+    const watch = new NodeWatch({
+      book: null,
+      log: () => undefined,
+      read: () => {
+        calls++;
+        if (calls === 1) return new Promise<HypervisorRead>((resolve) => (release = resolve));
+        if (calls === 2) throw new Error("EIO");
+        return readOf(guest(100, 1, 1));
+      },
+      deadlineMs: 20,
+    });
+    await watch.check(1, 10);
+    expect(watch.readings().guests).toBeNull();
+    release(readOf(guest(100, 1, 1)));
+    // The late read ends. A later check does not use its result: that result is from a check that had its answer already.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await watch.check(1, 20);
+    expect(calls).toBe(2);
+    expect(watch.readings().guests).toBeNull();
+    await watch.check(1, 30);
+    expect(watch.readings()).toMatchObject({ guests: [guest(100, 1, 1)], guestsAt: 30 });
   });
 
   it("observes a count for each kind, and the memory by the group of the book, with no guest number", async () => {
@@ -135,7 +192,7 @@ describe("the watch of a node", () => {
     const watch = new NodeWatch({ book: parseBook(TEXT), log: () => undefined, read: () => read });
     const stop = watch.metrics(provider.getMeter("test"));
     expect(await collect()).toEqual([]);
-    watch.check(61_403, 1);
+    await watch.check(61_403, 1);
     const points = await collect();
     const of = (name: string, attribute: string): Record<string, unknown> =>
       Object.fromEntries(points.filter((point) => point.name === name).map((point) => [String(point.attributes[attribute]), point.value]));
