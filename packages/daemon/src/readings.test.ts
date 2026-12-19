@@ -1,13 +1,18 @@
 import type { DiskStatus, Lease, LeaseState, ProcessStarts, Status, SystemMemory } from "@headroom/core";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { seedOf } from "@mark1russell7/rigor-generators";
+import { MB } from "@headroom/core";
+import { invokeProcedure } from "@procedures/client";
+import { homedir } from "node:os";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   DISK_DROP_METRIC,
-  DISK_FREE_METRIC,
   DISK_TOTAL_METRIC,
+  DISK_USAGE_METRIC,
+  FILESYSTEM_STATE_ATTRIBUTE,
+  HOME_LABEL,
   LEASES_METRIC,
   MEMORY_AVAILABLE_METRIC,
   MEMORY_COMMIT_LIMIT_METRIC,
@@ -18,6 +23,8 @@ import {
   OLDEST_WAIT_METRIC,
   readingMetrics,
   readingsOf,
+  readingsProcedure,
+  readingsSchema,
   STARTS_METRIC,
   type Readings,
 } from "./readings.ts";
@@ -92,6 +99,24 @@ describe("the readings of the computer", () => {
     } satisfies Readings);
   });
 
+  it("gives the label home to the drive of the home folder, in the readings and in the mount point of the metrics", async () => {
+    const homeStatus: StatusPart = { ...status, disks: [{ mount: "/", freeMb: 1, totalMb: 2, dropMbPerHour: 0 }, { mount: "/home/someone", freeMb: 3, totalMb: 4, dropMbPerHour: 0 }] };
+    const readings = readingsOf(homeStatus, "host-a", { home: "/home/someone" });
+    expect(readings.disks.map((disk) => disk.mount)).toEqual(["/", HOME_LABEL]);
+    expect(JSON.stringify(readings)).not.toContain("someone");
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    const metrics = readingMetrics(() => readings, provider.getMeter("test"));
+    const points = await collect(reader);
+    expect(JSON.stringify(points)).not.toContain("someone");
+    expect(points.some((point) => point.attributes[MOUNTPOINT_ATTRIBUTE] === "home")).toBe(true);
+    metrics.stop();
+    await provider.shutdown();
+    // A trailing slash and the default home folder of the process give the same label.
+    expect(readingsOf(homeStatus, "host-a", { home: "/home/someone/" }).disks[1]?.mount).toBe("home");
+    expect(readingsOf({ ...status, disks: [{ mount: homedir(), freeMb: 1, totalMb: 2, dropMbPerHour: 0 }] }, "host-a").disks[0]?.mount).toBe("home");
+  });
+
   it("gives no stalls on a computer with no PSI, and a wait of 0 with no lease that waits for room", () => {
     const { pressure: _pressure, ...windows } = memory;
     const readings = readingsOf({ ...status, memory: windows, leases: [lease("a", "granted", 1000)] }, "host-b");
@@ -119,6 +144,31 @@ describe("the readings of the computer", () => {
   });
 });
 
+describe("the output schema of readings.status", () => {
+  const readings = readingsOf(status, "host-a", { home: "/home/none" });
+  it("accepts the readings of a status, with or without stalls", () => {
+    expect(readingsSchema.safeParse(readings).success).toBe(true);
+    expect(readingsSchema.safeParse({ ...readings, pressure: null }).success).toBe(true);
+  });
+
+  it("refuses an unknown field, a missing field and a wrong type, at each level", () => {
+    expect(readingsSchema.safeParse({ ...readings, extra: 1 }).success).toBe(false);
+    expect(readingsSchema.safeParse({ ...readings, memory: { ...readings.memory, extra: 1 } }).success).toBe(false);
+    expect(readingsSchema.safeParse({ ...readings, disks: [{ ...readings.disks[0], path: "/home/x" }] }).success).toBe(false);
+    const { leases: _leases, ...noLeases } = readings;
+    expect(readingsSchema.safeParse(noLeases).success).toBe(false);
+    expect(readingsSchema.safeParse({ ...readings, at: "now" }).success).toBe(false);
+    expect(readingsSchema.safeParse({ ...readings, starts: { perMinute: 1, exact: "yes" } }).success).toBe(false);
+  });
+
+  it("is the output of the procedure readings.status: a handler that gives a wrong shape fails the call", async () => {
+    const good = await invokeProcedure(readingsProcedure(() => readings), {});
+    expect(good).toEqual({ kind: "value", value: readings });
+    const bad = readingsProcedure(() => ({ ...readings, disks: [{ ...readings.disks[0], path: "/home/x" }] }) as unknown as Readings);
+    await expect(invokeProcedure(bad, {})).rejects.toThrow(/Output validation failed for readings/);
+  });
+});
+
 /** A reader that collects when the test asks. */
 class TestReader extends MetricReader {
   protected override async onShutdown(): Promise<void> {}
@@ -130,13 +180,14 @@ interface Point {
   readonly name: string;
   readonly attributes: Readonly<Record<string, unknown>>;
   readonly value: unknown;
+  readonly unit: string;
 }
 
 /** This function gives each data point of one collection of `reader`. */
 async function collect(reader: TestReader): Promise<Point[]> {
   const { resourceMetrics } = await reader.collect();
   return resourceMetrics.scopeMetrics.flatMap((scope) =>
-    scope.metrics.flatMap((metric) => metric.dataPoints.map((point) => ({ name: metric.descriptor.name, attributes: point.attributes, value: point.value }))),
+    scope.metrics.flatMap((metric) => metric.dataPoints.map((point) => ({ name: metric.descriptor.name, attributes: point.attributes, value: point.value, unit: metric.descriptor.unit }))),
   );
 }
 
@@ -148,15 +199,22 @@ describe("the metrics of the readings", () => {
     const points = await collect(reader);
     const value = (name: string, attributes: Record<string, unknown> = {}): unknown =>
       points.find((point) => point.name === name && Object.entries(attributes).every(([key, wanted]) => point.attributes[key] === wanted))?.value;
-    expect(value(MEMORY_TOTAL_METRIC)).toBe(32_000);
-    expect(value(MEMORY_AVAILABLE_METRIC)).toBe(12_000);
+    // The names are from the semantic conventions, and the values are in bytes.
+    expect([MEMORY_TOTAL_METRIC, MEMORY_AVAILABLE_METRIC, DISK_USAGE_METRIC, DISK_TOTAL_METRIC]).toEqual([
+      "system.memory.limit",
+      "system.memory.linux.available",
+      "system.filesystem.usage",
+      "system.filesystem.limit",
+    ]);
+    expect(value(MEMORY_TOTAL_METRIC)).toBe(32_000 * MB);
+    expect(value(MEMORY_AVAILABLE_METRIC)).toBe(12_000 * MB);
     expect(value(MEMORY_COMMIT_METRIC)).toBe(20_000);
     expect(value(MEMORY_COMMIT_LIMIT_METRIC)).toBe(40_000);
     expect(value(MEMORY_PRESSURE_METRIC, { "headroom.pressure.kind": "some", "headroom.pressure.window": "10s" })).toBe(1.5);
     expect(value(MEMORY_PRESSURE_METRIC, { "headroom.pressure.kind": "full", "headroom.pressure.window": "60s" })).toBe(0.125);
     expect(value(STARTS_METRIC, { "headroom.starts.exact": false })).toBe(42);
-    expect(value(DISK_FREE_METRIC, { [MOUNTPOINT_ATTRIBUTE]: "/data" })).toBe(900_000);
-    expect(value(DISK_TOTAL_METRIC, { [MOUNTPOINT_ATTRIBUTE]: "/" })).toBe(200_000);
+    expect(value(DISK_USAGE_METRIC, { [MOUNTPOINT_ATTRIBUTE]: "/data", [FILESYSTEM_STATE_ATTRIBUTE]: "free" })).toBe(900_000 * MB);
+    expect(value(DISK_TOTAL_METRIC, { [MOUNTPOINT_ATTRIBUTE]: "/" })).toBe(200_000 * MB);
     expect(value(DISK_DROP_METRIC, { [MOUNTPOINT_ATTRIBUTE]: "/" })).toBe(12);
     expect(value(LEASES_METRIC, { "headroom.lease.state": "granted" })).toBe(1);
     expect(value(LEASES_METRIC, { "headroom.lease.state": "waiting" })).toBe(2);
@@ -164,6 +222,19 @@ describe("the metrics of the readings", () => {
     expect(value(OLDEST_WAIT_METRIC)).toBe(90);
     // A lease id is high cardinality: no point has it as an attribute.
     expect(points.some((point) => Object.keys(point.attributes).some((key) => key.includes("lease.id")))).toBe(false);
+    metrics.stop();
+    await provider.shutdown();
+  });
+
+  it("gives each metric the unit of its value: bytes for the names of the semantic conventions, MiBy for the other amounts", async () => {
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    const metrics = readingMetrics(() => readingsOf(status, "host-a"), provider.getMeter("test"));
+    const points = await collect(reader);
+    const unit = (name: string): unknown => points.find((point) => point.name === name)?.unit;
+    for (const name of [MEMORY_TOTAL_METRIC, MEMORY_AVAILABLE_METRIC, DISK_USAGE_METRIC, DISK_TOTAL_METRIC]) expect(unit(name)).toBe("By");
+    for (const name of [MEMORY_COMMIT_METRIC, MEMORY_COMMIT_LIMIT_METRIC]) expect(unit(name)).toBe("MiBy");
+    expect(unit(DISK_DROP_METRIC)).toBe("MiBy/h");
     metrics.stop();
     await provider.shutdown();
   });
@@ -180,7 +251,7 @@ describe("the metrics of the readings", () => {
         MEMORY_COMMIT_LIMIT_METRIC,
         MEMORY_PRESSURE_METRIC,
         STARTS_METRIC,
-        DISK_FREE_METRIC,
+        DISK_USAGE_METRIC,
         DISK_TOTAL_METRIC,
         DISK_DROP_METRIC,
         LEASES_METRIC,
