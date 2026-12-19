@@ -174,14 +174,14 @@ describe("Store", () => {
     store.close();
   });
 
-  it("adopts a file of a version before the migrations once: user_version 18, and a second open changes nothing", () => {
+  it("adopts a file of a version before the migrations once: user_version 19, and a second open changes nothing", () => {
     const path = join(mkdtempSync(join(tmpdir(), "headroom-adopt-")), "old.db");
     const old = new DatabaseSync(path);
     old.exec(`CREATE TABLE owners (at INTEGER NOT NULL, owner TEXT NOT NULL, kind TEXT NOT NULL, private_mb INTEGER, working_mb INTEGER, processes INTEGER, PRIMARY KEY (at, owner))`);
     old.close();
     new Store(path).close();
     const read = new DatabaseSync(path);
-    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
+    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 19 });
     const owners = read.prepare("PRAGMA table_info(owners)").all().map((row) => String(row["name"]));
     expect(owners).toEqual(expect.arrayContaining(["write_mb", "read_mb"]));
     const leases = read.prepare("PRAGMA table_info(leases)").all().map((row) => String(row["name"]));
@@ -210,11 +210,14 @@ describe("Store", () => {
     const peaks = read.prepare("PRAGMA table_info(lease_peaks)").all().map((row) => String(row["name"]));
     expect(peaks).toEqual(expect.arrayContaining(["growth"]));
     expect(read.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'hold_growths%' ORDER BY name").all()).toEqual([{ name: "hold_growths" }, { name: "hold_growths_ended" }]);
+    // Step 19 adds the number of the last decision on each lease, and makes the tables of the epoch and of the gate of the box.
+    expect(leases).toEqual(expect.arrayContaining(["number_epoch", "number_seq"]));
+    expect(read.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'grant_%' ORDER BY name").all()).toEqual([{ name: "grant_epoch" }, { name: "grant_gate" }]);
     expect(read.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
     read.close();
     new Store(path).close();
     const again = new DatabaseSync(path);
-    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
+    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 19 });
     again.close();
   });
 

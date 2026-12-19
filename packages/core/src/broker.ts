@@ -17,6 +17,7 @@ import { addGrowth, EMPTY_POOL, growthOf, HOLDS_POLICY, POOLED_LEVEL, poolMargin
 import { growthRatio, HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, type LongHoldRule } from "./long-hold.ts";
 import { deadlockStep, drawnOf, drawOf as treeDraw, heldNodes, unusedOf, type Draw, type DrawSource, type TreeFacts, type Waiter, type WaitNode } from "./lease-tree.ts";
 import { MEMORY, type Amounts } from "./types.ts";
+import { newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
 
 /** The state of a lease. Only `waiting` and `granted` are active. */
 export type LeaseState = "waiting" | "granted" | "released" | "expired" | "cancelled";
@@ -258,6 +259,11 @@ export interface Lease {
   readonly claim?: number | undefined;
   /** The job is detached (H64): its client runs outside the job of its outer lease (h321). Other leases have none. */
   readonly detached?: boolean | undefined;
+  /**
+   * The number of the last decision on the lease: its request, a change of its state or a change of its loan. A box
+   * refuses a message about the lease with an older number. A lease of a version before the numbers has none.
+   */
+  readonly number?: GrantNumber | undefined;
 }
 
 /** The fields of a lease that the engine measures while its job runs (H47, H23, H36), and the record of a condition that stops (H31). */
@@ -411,6 +417,19 @@ export interface BrokerOptions {
    * lease. The default is 10 minutes (`DEADLOCK_GRACE_DEFAULT_MS`).
    */
   readonly deadlockMs?: number | undefined;
+  /**
+   * The epoch of the decisions: the store makes it go up at each start of the daemon. Each decision gets a number with this
+   * epoch and the next sequence. The default is 0.
+   */
+  readonly epoch?: number | undefined;
+}
+
+/** The numbers of the decisions of a broker. */
+export interface GrantNumberView {
+  /** The epoch of this start of the broker. */
+  readonly epoch: number;
+  /** The number of the last decision, or `null` before the first decision and with no restored number. */
+  readonly last: GrantNumber | null;
 }
 
 /** The pooled count of the memory at one time (h296). The metrics and the procedure `resources.grant` read it. */
@@ -673,6 +692,10 @@ export class Broker {
   #deadlocks = 0;
   #stuck = 0;
   #parentEnds = 0;
+  /** The epoch of the decisions of this start. */
+  readonly #epoch: number;
+  /** The number of the last decision, or the newest restored number. The next decision gets a newer number. */
+  #lastNumber: GrantNumber | null = null;
 
   constructor(options: BrokerOptions = {}) {
     this.#options = options;
@@ -704,6 +727,14 @@ export class Broker {
     this.#grant = options.grant ?? HOLDS_POLICY;
     this.#ratios = options.ratios ?? (() => null);
     this.#deadlockMs = options.deadlockMs ?? DEADLOCK_GRACE_DEFAULT_MS;
+    const epoch = options.epoch ?? 0;
+    if (!(Number.isSafeInteger(epoch) && epoch >= 0)) throw new RangeError("The epoch must be a whole number of 0 or more");
+    this.#epoch = epoch;
+  }
+
+  /** This function gives the epoch of this start and the number of the last decision. */
+  grantNumber(): GrantNumberView {
+    return { epoch: this.#epoch, last: this.#lastNumber };
   }
 
   /** This function gives the head wait in force, the first request that keeps its place, and the backfill starts (h316). */
@@ -729,6 +760,8 @@ export class Broker {
   restore(leases: readonly Lease[]): void {
     const now = this.#now();
     for (const lease of leases) {
+      // A restored number keeps the order: the next decision gets a newer number, also when the epoch did not go up.
+      if (lease.number !== undefined) this.#lastNumber = newerGrantNumber(this.#lastNumber, lease.number);
       if (!isActive(lease)) {
         this.#leases.set(lease.id, lease);
         continue;
@@ -825,6 +858,7 @@ export class Broker {
     for (const [id, lease] of this.#leases) copy.#leases.set(id, lease);
     for (const id of this.#held) copy.#held.add(id);
     for (const id of this.#rejoin) copy.#rejoin.add(id);
+    copy.#lastNumber = this.#lastNumber;
     for (const [id, peaks] of this.#peaks) copy.#peaks.set(id, new Map(peaks));
     // h243: the borrowed parts. The stuck times stay out of the copy, so a dry tick cancels no lease.
     for (const [borrower, lenders] of this.#borrowed) copy.#borrowed.set(borrower, new Map([...lenders].map(([lender, amounts]) => [lender, { ...amounts }])));
@@ -1863,10 +1897,16 @@ export class Broker {
     return { needs: { ...lease.amounts, [MEMORY]: Math.max(0, Math.ceil(poolMargin(next, level) - poolMargin(pool, level))) }, pool: next };
   }
 
-  #set(lease: Lease): Lease {
-    const before = this.#leases.get(lease.id);
+  #set(change: Lease): Lease {
+    const before = this.#leases.get(change.id);
     // h243: a new state or a new outer lease changes the lease trees.
-    if (before?.state !== lease.state || before.parent !== lease.parent) this.#childIndex = null;
+    if (before?.state !== change.state || before.parent !== change.parent) this.#childIndex = null;
+    // A decision gets the next number: a new lease, a new state or a new loan. A heartbeat or a measure is no decision.
+    let lease = change;
+    if (isDecision(before, change)) {
+      this.#lastNumber = nextGrantNumber(this.#lastNumber, this.#epoch);
+      lease = { ...change, number: this.#lastNumber };
+    }
     this.#leases.set(lease.id, lease);
     if (!isActive(lease)) {
       this.#rejoin.delete(lease.id);
@@ -1876,6 +1916,19 @@ export class Broker {
     }
     return lease;
   }
+}
+
+/**
+ * This function tells if a change of a lease is a decision. A decision is a new lease, a new state, a new loan or the
+ * return of a loan. A box acts on these changes only.
+ */
+function isDecision(before: Lease | undefined, after: Lease): boolean {
+  if (before === undefined || before.state !== after.state) return true;
+  const a = before.loan;
+  const b = after.loan;
+  if (a === b) return false;
+  if (a === undefined || b === undefined) return true;
+  return a.until !== b.until || JSON.stringify(a.amounts) !== JSON.stringify(b.amounts);
 }
 
 /**

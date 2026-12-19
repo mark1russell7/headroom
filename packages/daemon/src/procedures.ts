@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
@@ -11,7 +11,8 @@ import { longPathRefusal, nativeLongPath, refusalRow, type NativeImages } from "
 import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, type PendingRestart } from "./restart.ts";
 import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { drawAttributes } from "./inner-metrics.ts";
-import { inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
+import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
+import { GRANT_ADMISSION_SPAN, inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
 
@@ -133,6 +134,13 @@ const AdoptInput = z.object({
   pid: z.number().int().positive().describe("The client of the lease. The lease ends when it exits."),
 });
 type AdoptInput = z.infer<typeof AdoptInput>;
+
+const AdmitGrantInput = z.object({
+  source: z.string().min(1).max(200).describe("The broker that sent the message, for example the arbiter of the parent lease"),
+  epoch: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).describe("The epoch of the message: the start of the daemon of the broker"),
+  seq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).describe("The sequence of the message: the decision in its epoch"),
+});
+type AdmitGrantInput = z.infer<typeof AdmitGrantInput>;
 
 const IdInput = z.object({ id: z.string().min(1).max(100).describe("The id of the lease") });
 type IdInput = z.infer<typeof IdInput>;
@@ -743,6 +751,40 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<PoolView> => engine.grantPool())
     .build() as AnyProcedure;
 
+  const grantNumber = createProcedure()
+    .path(["resources", "grantNumber"])
+    .input(zodAdapter<Empty>(Empty))
+    .output(anything<GrantNumberView>())
+    .meta({
+      description: "Give the epoch of this start of the broker and the number of its last decision. Each lease also has the number of its last decision.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false, idempotent: true },
+    })
+    .handler(async (): Promise<GrantNumberView> => engine.grantNumber())
+    .build() as AnyProcedure;
+
+  const admitGrant = createProcedure()
+    .path(["resources", "admitGrant"])
+    .input(zodAdapter<AdmitGrantInput>(AdmitGrantInput))
+    .output(anything<GrantAdmission>())
+    .meta({
+      description:
+        "Examine the number of a message of a broker. The box applies only a number above the last applied number of the source. It refuses an older number, and does not apply a copy again.",
+      args: ["source", "epoch", "seq"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
+    })
+    .handler(async (input: AdmitGrantInput): Promise<GrantAdmission> =>
+      inChildSpan(GRANT_ADMISSION_SPAN, {}, (span) => {
+        const admission = engine.admitGrant(input.source, { epoch: input.epoch, seq: input.seq });
+        span?.setAttributes(admissionAttributes(admission));
+        recordAdmission(admission);
+        return admission;
+      }),
+    )
+    .build() as AnyProcedure;
+
   const alerts = createProcedure()
     .path(["resources", "alerts"])
     .input(zodAdapter<Empty>(Empty))
@@ -970,7 +1012,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, grant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
+  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
 }
 
 const RestartWhenIdleInput = z.object({

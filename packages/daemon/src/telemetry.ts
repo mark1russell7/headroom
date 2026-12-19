@@ -41,12 +41,12 @@ export interface TelemetryOptions {
   readonly spanProcessors?: NodeContextOptions["spanProcessors"];
   /** The meter provider of `exportProcessors`. With it, the daemon also records the metrics of the Node runtime. */
   readonly meterProvider?: NodeContextOptions["meterProvider"];
+  /** The logger provider of the log records, for example the capture of a test. None gives loggers that record nothing. */
+  readonly loggerProvider?: NodeContextOptions["loggerProvider"];
   /** The environment of the resource detectors (`OTEL_NODE_RESOURCE_DETECTORS`). The default is `process.env`. */
   readonly env?: NodeJS.ProcessEnv;
   /** The name of the computer: the attribute `host.name` of the resource. The default is the host name of the operating system. */
   readonly hostName?: string;
-  /** The logger provider, for example the provider of the capture of a test. None keeps each log record in the process. */
-  readonly loggerProvider?: NodeContextOptions["loggerProvider"];
 }
 
 /** The attribute of the resource with the name of the computer, from the semantic conventions of OpenTelemetry. */

@@ -28,6 +28,7 @@ import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, 
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
+import { grantNumberMetrics } from "./grant-numbers.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
@@ -327,6 +328,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const longHoldMetrics = holdMetrics(() => engine.holdView());
   // h316: the head wait in force, the first request that keeps its place and the backfill starts ahead of it.
   const queueHeadMetrics = headMetrics(() => engine.headView());
+  // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
+  const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   // h243: the counts of the lease trees go with the waits of the inner leases.
   // The readings of the computer for the sink: the memory, the stalls, the starts, the drives, the leases and the waits.
@@ -435,6 +438,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     poolMetrics.stop();
     longHoldMetrics.stop();
     queueHeadMetrics.stop();
+    numberMetrics.stop();
     offInnerChange();
     leaseInnerMetrics.stop();
     readingsMetrics.stop();
