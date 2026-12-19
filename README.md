@@ -1107,6 +1107,23 @@ The pooled policy counts each granted lease at its measured use and its peak so 
 
 The store keeps the peak of each lease, not its use at each minute. Thus the replay has two models of the use. Ramp 0 is the peak from the grant. Ramp 1 is a straight line to the peak at the end. The gate passes when the p90 of the waits goes down and the risk does not go up beyond its noise floor. The risk is the share of the minutes with a use above the memory less the reserve. The floor is the noise of an A/A run (the holds again, on a second grid of ticks), and at least 0.1 points. The flip replays the pooled policy with each peak ratio at half its value. The risk goes up, so the gate fails.
 
+### The number of each decision
+
+Each decision of the broker gets a number with two parts: an epoch and a sequence. A decision is a new lease, a change of its state, or a change of its loan. A heartbeat or a measure is not a decision.
+
+- The store keeps the epoch. The epoch goes up at each start of the daemon, in a synced write.
+- The sequence goes up at each decision, from 1 in each epoch. Thus the numbers have one order, also across restarts.
+- A restored lease keeps its number. The next decision gets a newer number, also when the epoch did not go up.
+- Each lease has the number of its last decision in the field `number`. The decision span of a lease has it in `headroom.grant.number`, for example `3.17`.
+
+A box is a receiver of the messages of a broker, for example a broker whose room is a grant of its parent. The gate of the box keeps the last applied number of each source in the store.
+
+- The gate applies a number above the last applied number. The verdict is `newer`.
+- The gate does not apply a copy of the last applied number again. The verdict is `same`.
+- The gate refuses an older number. The verdict is `older`. Thus a late message cannot undo a newer decision.
+
+The procedure `resources.grantNumber` gives the epoch and the number of the last decision. The procedure `resources.admitGrant` gives the verdict on the number of a message of a source. Each admission is a span `grant admission` and adds 1 to `headroom.grant.messages`, by verdict. A refusal also gives a log record `headroom.grant.refused` in the trace of its call. The gauges `headroom.grant.epoch` and `headroom.grant.sequence` give the numbers to the telemetry.
+
 ### A deploy beside the release that runs (H234)
 
 Before H234, a deploy was `git pull`, then `pnpm install`, then a restart, all in the checkout that the CLI and the daemon run from. On 2026-11-15 and on 2026-11-28, the pull brought the import of a new package. Each `headroom` command failed until the install ended.
