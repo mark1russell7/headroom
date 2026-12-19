@@ -1,5 +1,5 @@
 /**
- * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
+ * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*`, `disk.*` and `starts.*`. Each procedure uses one engine.
  */
 
 import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
@@ -13,6 +13,7 @@ import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
 import { GRANT_ADMISSION_SPAN, inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
+import { MATCH_HOURS_DEFAULT, MATCH_HOURS_MAX, MATCH_TEXT_MAX, readStartsMatchInWorker, tracedStartsMatch, type StartsMatchAnswer, type StartsMatchInput } from "./starts-match.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
 
@@ -1098,6 +1099,38 @@ export function diskProcedures(summary: () => ReportSummary | null): AnyProcedur
     .build() as AnyProcedure;
 
   return [report];
+}
+
+const StartsMatchProcedureInput = z.object({
+  text: z.string().min(1).max(MATCH_TEXT_MAX).describe("The text that each counted command line holds. The match is case-sensitive."),
+  hours: z.number().positive().max(MATCH_HOURS_MAX).default(MATCH_HOURS_DEFAULT).describe(`The span: the last hours before now (default: ${MATCH_HOURS_DEFAULT})`),
+});
+type StartsMatchProcedureInput = z.infer<typeof StartsMatchProcedureInput>;
+
+/**
+ * This function gives the procedures of the start log: `starts.match`. `path` is the file of the log. The read runs in a
+ * worker thread by default, so the scan of the log does not stop the event loop of the daemon.
+ */
+export function startsProcedures(
+  path: string,
+  read: (input: StartsMatchInput) => Promise<StartsMatchAnswer | null> | StartsMatchAnswer | null = readStartsMatchInWorker,
+  now: () => number = Date.now,
+): AnyProcedure[] {
+  const match = createProcedure()
+    .path(["starts", "match"])
+    .input(zodAdapter<StartsMatchProcedureInput>(StartsMatchProcedureInput))
+    .output(anything<StartsMatchAnswer | null>())
+    .meta({
+      description:
+        "Count the process starts of the last hours whose command line holds a text, and the node starts among them. null: the start log is not there.",
+      args: ["text"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: StartsMatchProcedureInput): Promise<StartsMatchAnswer | null> => tracedStartsMatch({ path, text: input.text, hours: input.hours, now: now() }, read))
+    .build() as AnyProcedure;
+
+  return [match];
 }
 
 const NativeInput = z.object({

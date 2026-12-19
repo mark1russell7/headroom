@@ -32,7 +32,7 @@ import { innerMetrics } from "./inner-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
-import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
+import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures, startsProcedures } from "./procedures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
@@ -228,6 +228,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       return deferred.size;
     }),
     ...diskProcedures(() => readSummary(diskReportPath())),
+    // The count of the starts of a command line reads the start log in a worker thread.
+    ...startsProcedures(startLogPath()),
   ]);
 
   const token = randomBytes(32).toString("hex");
