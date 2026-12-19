@@ -12,20 +12,26 @@
  * - After the check, the face gives the request the token of the daemon, and the host makes a span for the call
  *   (`tracingInterceptor`). The span continues the trace of the caller.
  * - The face serves only `readings.status`. Another path gets `NOT_FOUND`.
- * - The listener of the tailnet also answers the probes of the host with no token: `/_probes/startup`, `/_probes/readiness`
- *   and `/_probes/liveness`. A probe gives only 200 or 503. The report of the probes, with the names of the checks, is not
- *   on a listener of the host. The option `probes` of the host is for all listeners, so the daemon cannot turn them off here.
- * - The listener of the tailnet is not a necessary part of the daemon. When no network interface of this computer has the
- *   address, the daemon logs the cause and starts with no listener on the network. For example, Tailscale starts after
- *   headroom at boot. Start `headroom service restart` after the tailnet is up.
+ * - The listener of the tailnet has only this face. It answers no probe of the host: another path gets 404.
+ * - The listener has limits of its own (`TAILNET_LIMITS`), because other computers reach it. They limit the connections, the
+ *   time for the headers, the time for a request and the size of a body.
+ * - The listener is not a necessary part of the daemon. The service starts it as a part of the app (`declare` of
+ *   `runProcedureHost`), and its start does not fail. When it cannot bind, the daemon records the failure and continues on
+ *   `127.0.0.1`. The record is a span with the status `error`, a log record and a line in the log, all in one trace. The
+ *   failure also adds 1 to the count `headroom.tailnet.listen.failures`.
+ * - When no network interface of this computer has the address, the daemon logs the cause and makes no listener. For example,
+ *   Tailscale starts after headroom at boot. Start `headroom service restart` after the tailnet is up.
  */
 import { readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { BlockList, isIP } from "node:net";
-import type { IncomingMessage } from "node:http";
-import { metrics, SpanKind, SpanStatusCode, trace, type Counter, type Meter } from "@opentelemetry/api";
+import { BlockList, isIP, type AddressInfo } from "node:net";
+import { createServer, type IncomingMessage } from "node:http";
+import type { ServiceBuilder } from "@mark1russell7/service";
+import { httpTransport } from "@mark1russell7/service/http";
+import { errorMessage } from "@mark1russell7/text";
+import { context, logs, metrics, SeverityNumber, SpanKind, SpanStatusCode, trace, type Counter, type Meter } from "@opentelemetry/api";
 import { bearerOf, tokenMatches } from "@procedures/client";
-import { httpFace, LOCAL_LISTENER_KNOBS, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
+import { httpFace, LOCAL_LISTENER_KNOBS, type HostFaceFactory, type ProcedureHost, type ProcedureHostOptions } from "@procedures/peer";
 import { READINGS_PATH } from "./readings.ts";
 import { SERVICE_NAME } from "./spans.ts";
 
@@ -37,8 +43,37 @@ export const TAILNET_BASE_PATH = "/tailnet";
 export const TAILNET_REFUSED_SPAN = "headroom.tailnet.refused";
 /** The requests that the auth check of the face of the tailnet refused, since the start of the daemon. */
 export const TAILNET_REFUSALS_METRIC = "headroom.tailnet.refusals";
+/** The name of the span of the start of the listener of the tailnet. */
+export const TAILNET_LISTEN_SPAN = "headroom.tailnet.listen";
+/** The failures of the listener of the tailnet, since the start of the daemon, with the attribute `error.type`. */
+export const TAILNET_LISTEN_FAILURES_METRIC = "headroom.tailnet.listen.failures";
+/** The connections that the listener closed above its count of connections, since the start of the daemon. */
+export const TAILNET_DROPPED_METRIC = "headroom.tailnet.connections.dropped";
+/** The event name of the log record of a failure of the listener. */
+export const TAILNET_LISTEN_FAILED_EVENT = "headroom.tailnet.listen_failed";
 /** The shortest token of the tailnet, in characters. */
 export const TAILNET_TOKEN_MIN = 32;
+
+/** The limits of the listener of the tailnet. */
+export interface TailnetLimits {
+  /** The most open connections. The listener closes each connection above this count. */
+  readonly maxConnections: number;
+  /** The time for all the headers of a request, in milliseconds. It also applies to a connection that sends nothing. */
+  readonly headersTimeoutMs: number;
+  /** The time for a full request, with its body, in milliseconds. */
+  readonly requestTimeoutMs: number;
+  /** The time between two checks of the two times, in milliseconds. */
+  readonly checkEveryMs: number;
+  /** The largest body of a request, in bytes. */
+  readonly bodyBytes: number;
+}
+
+/**
+ * The limits of the listener in the daemon. A caller sends one small request with no input, so the limits are far below the
+ * defaults. Node has no limit of the connections, and gives 60 s for the headers and 300 s for a request. The default body
+ * of the face is 1 MiB.
+ */
+export const TAILNET_LIMITS: TailnetLimits = Object.freeze({ maxConnections: 32, headersTimeoutMs: 5_000, requestTimeoutMs: 10_000, checkEveryMs: 1_000, bodyBytes: 16 * 1024 });
 
 /** The settings of the face of the tailnet. */
 export interface TailnetSettings {
@@ -72,7 +107,7 @@ export function parseTailnetSettings(text: string, readText: (path: string) => s
   try {
     value = JSON.parse(text);
   } catch (error) {
-    return new Error(`the file is not JSON: ${error instanceof Error ? error.message : String(error)}`);
+    return new Error(`the file is not JSON: ${errorMessage(error)}`);
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) return new Error("the file is not a JSON object");
   const { address, port, tokenFile } = value as Record<string, unknown>;
@@ -85,7 +120,7 @@ export function parseTailnetSettings(text: string, readText: (path: string) => s
   try {
     token = readText(tokenFile).trim();
   } catch (error) {
-    return new Error(`the token file cannot be read: ${error instanceof Error ? error.message : String(error)}`);
+    return new Error(`the token file cannot be read: ${errorMessage(error)}`);
   }
   if (token.length < TAILNET_TOKEN_MIN) return new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`);
   return { address, port, token };
@@ -134,7 +169,7 @@ export function loadTailnetSettings(path: string, readers: TailnetReaders = {}):
     text = readText(path);
   } catch (error) {
     if (isMissing(error)) return null;
-    return new Error(`the settings file ${path} cannot be read: ${error instanceof Error ? error.message : String(error)}`);
+    return new Error(`the settings file ${path} cannot be read: ${errorMessage(error)}`);
   }
   const parsed = parseTailnetSettings(text, readText);
   if (parsed instanceof Error) return new Error(`the settings file ${path} is bad: ${parsed.message}`);
@@ -142,7 +177,7 @@ export function loadTailnetSettings(path: string, readers: TailnetReaders = {}):
   try {
     interfaces = (readers.interfaces ?? networkInterfaces)();
   } catch (error) {
-    return new Error(`the network interfaces of this computer cannot be read: ${error instanceof Error ? error.message : String(error)}`);
+    return new Error(`the network interfaces of this computer cannot be read: ${errorMessage(error)}`);
   }
   if (!isLocalAddress(parsed.address, interfaces)) {
     return new Error(`no network interface of this computer has the address ${parsed.address} of ${path}. Start \`headroom service restart\` after the tailnet is up`);
@@ -164,20 +199,25 @@ export function readTailnetSettings(path: string, log: (line: string) => void, r
   return settings;
 }
 
-/** The count of the refusals of each meter. */
-const refusalCounters = new WeakMap<Meter, Counter>();
+/** The counters of each meter, by the name of the metric. The global meter changes at the start of the telemetry. */
+const counters = new WeakMap<Meter, Map<string, Counter>>();
 
 /**
- * This function adds 1 to the count of the refusals. It gets the meter at the time of the refusal. Thus the count uses the
- * meter provider of the telemetry, also when the face starts before the telemetry.
+ * This function gives the counter `name` of the meter of the telemetry at this time. Thus a count uses the meter provider of
+ * the telemetry, also when the face starts before the telemetry.
  */
-export function recordTailnetRefusal(meter: Meter = metrics.getMeter(SERVICE_NAME)): void {
-  let counter = refusalCounters.get(meter);
-  if (counter === undefined) {
-    counter = meter.createCounter(TAILNET_REFUSALS_METRIC, { description: "The requests that the auth check of the face of the tailnet refused", unit: "{request}" });
-    refusalCounters.set(meter, counter);
-  }
-  counter.add(1);
+function counterOf(name: string, description: string, unit: string): Counter {
+  const meter = metrics.getMeter(SERVICE_NAME);
+  const ofMeter = counters.get(meter) ?? new Map<string, Counter>();
+  counters.set(meter, ofMeter);
+  const counter = ofMeter.get(name) ?? meter.createCounter(name, { description, unit });
+  ofMeter.set(name, counter);
+  return counter;
+}
+
+/** This function adds 1 to the count of the refusals. */
+export function recordTailnetRefusal(): void {
+  counterOf(TAILNET_REFUSALS_METRIC, "The requests that the auth check of the face of the tailnet refused", "{request}").add(1);
 }
 
 /** The options of `tailnetFace`. */
@@ -186,6 +226,8 @@ export interface TailnetFaceOptions {
   readonly token: string;
   /** The token of the daemon. The face gives it to a request after the auth check. */
   readonly localToken: string;
+  /** The largest body of a request, in bytes. The default is the size of `TAILNET_LIMITS`. */
+  readonly bodyBytes?: number | undefined;
 }
 
 /** This function tells if a request is for the face of the tailnet. */
@@ -197,8 +239,8 @@ function underBase(request: IncomingMessage): boolean {
 /** This function gives the face of the tailnet: the auth check, then the HTTP face of `readings.status`. */
 export function tailnetFace(options: TailnetFaceOptions): HostFaceFactory {
   if (options.token.length === 0 || options.token === options.localToken) throw new Error("the token of the tailnet is empty or the same as the token of the daemon");
-  return (context) => {
-    const inner = httpFace({ basePath: TAILNET_BASE_PATH, expose: [READINGS_PATH.join(".")] })(context);
+  return (faceContext) => {
+    const inner = httpFace({ basePath: TAILNET_BASE_PATH, expose: [READINGS_PATH.join(".")], bodyLimit: options.bodyBytes ?? TAILNET_LIMITS.bodyBytes })(faceContext);
     const handle = inner.handler;
     if (handle === undefined) throw new Error("the HTTP face gave no request handler");
     const handler = (request: IncomingMessage, response: Parameters<typeof handle>[1]): boolean => {
@@ -225,17 +267,94 @@ export function tailnetFace(options: TailnetFaceOptions): HostFaceFactory {
 }
 
 /**
- * This function adds the face and the listener of the tailnet to the options of the host. Only the face of the tailnet mounts
- * on the listener of the tailnet, and the face of the tailnet mounts on no other listener.
+ * This function adds the face of the tailnet to the options of the host. The face mounts on no listener of the host: each
+ * listener keeps the faces that it had. The listener of `tailnetListener` serves it.
  */
 export function withTailnet(base: ProcedureHostOptions, settings: TailnetSettings, localToken: string): ProcedureHostOptions {
-  const knobs = base.listen?.[0]?.knobs ?? LOCAL_LISTENER_KNOBS;
   return {
     ...base,
-    faces: { ...base.faces, [TAILNET_FACE]: tailnetFace({ token: settings.token, localToken }) },
-    listen: [
-      ...(base.listen ?? []).map((listener) => ({ ...listener, faces: listener.faces ?? Object.keys(base.faces ?? { http: true }) })),
-      { name: TAILNET_FACE, port: settings.port, host: settings.address, faces: [TAILNET_FACE], knobs },
-    ],
+    faces: { ...(base.faces ?? { http: true }), [TAILNET_FACE]: tailnetFace({ token: settings.token, localToken }) },
+    listen: (base.listen ?? []).map((listener) => ({ ...listener, faces: listener.faces ?? Object.keys(base.faces ?? { http: true }) })),
+  };
+}
+
+/** This function gives the value of `error.type` for a failure of the listener: the code of the system, or `_OTHER`. */
+function errorType(error: unknown): string {
+  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" ? code : "_OTHER";
+}
+
+/** The listener of the tailnet as a part of the service of the daemon. */
+export interface TailnetListener {
+  /** This method adds the listener to the service. It is for the option `declare` of `runProcedureHost`. */
+  declare(svc: ServiceBuilder, host: Pick<ProcedureHost, "handler">): void;
+  /** This method gives the URL of the face, or null when the listener does not listen. */
+  endpoint(): string | null;
+}
+
+/**
+ * This function makes the listener of the tailnet. The service starts and stops it with the other parts, but its start does
+ * not fail. A bind can fail after the check of the network interfaces: another process has the port, or the address leaves.
+ * Then the daemon records the failure and continues with no listener on the network.
+ */
+export function tailnetListener(settings: Pick<TailnetSettings, "address" | "port">, log: (line: string) => void, limits: TailnetLimits = TAILNET_LIMITS): TailnetListener {
+  const server = createServer({ headersTimeout: limits.headersTimeoutMs, requestTimeout: limits.requestTimeoutMs, connectionsCheckingInterval: limits.checkEveryMs });
+  server.maxConnections = limits.maxConnections;
+  const knobs = {
+    ...LOCAL_LISTENER_KNOBS,
+    server_max_connections: { value: limits.maxConnections, unit: "count" },
+    server_headers_timeout: { value: limits.headersTimeoutMs, unit: "ms" },
+    server_request_timeout: { value: limits.requestTimeoutMs, unit: "ms" },
+  } as const;
+  const transport = httpTransport(server, knobs, { listen: { host: settings.address, port: settings.port } });
+  const shown = settings.address.includes(":") ? `[${settings.address}]` : settings.address;
+  const address = { "server.address": settings.address, "server.port": settings.port };
+
+  /** This function records a failure: a count, a log record and a line in the log. */
+  const failed = (what: string, error: unknown): void => {
+    const type = errorType(error);
+    counterOf(TAILNET_LISTEN_FAILURES_METRIC, "The failures of the listener of the tailnet", "{failure}").add(1, { "error.type": type });
+    const body = `${what}: ${errorMessage(error)}`;
+    logs.getLogger(SERVICE_NAME).emit({ eventName: TAILNET_LISTEN_FAILED_EVENT, severityNumber: SeverityNumber.ERROR, severityText: "ERROR", body, attributes: { ...address, "error.type": type } });
+    log(`${body}.`);
+  };
+
+  // An error event with no listener stops the process. Before the bind, the start of the transport gets the error.
+  server.on("error", (error) => {
+    if (server.listening) failed(`The listener of the tailnet at ${shown}:${settings.port} had an error`, error);
+  });
+
+  server.on("drop", () => counterOf(TAILNET_DROPPED_METRIC, "The connections that the listener of the tailnet closed above its count of connections", "{connection}").add(1));
+
+  const endpoint = (): string | null => (server.listening ? `http://${shown}:${(server.address() as AddressInfo).port}${TAILNET_BASE_PATH}` : null);
+
+  return {
+    endpoint,
+    declare(svc, host) {
+      // The host gives each face that is on no listener in `host.handler`. The check of the path keeps the other faces out.
+      transport.mount((request, response) => underBase(request) && host.handler(request, response));
+      svc.server(`headroom.listen.${TAILNET_FACE}`, transport.knobs, {
+        start: async (signal, life) => {
+          const span = trace.getTracer(SERVICE_NAME).startSpan(TAILNET_LISTEN_SPAN, { attributes: address });
+          await context.with(trace.setSpan(context.active(), span), async () => {
+            try {
+              await transport.start(signal, life);
+              log(`headroom serves readings.status at ${endpoint()}`);
+            } catch (error) {
+              span.recordException(error instanceof Error ? error : String(error));
+              span.setAttribute("error.type", errorType(error));
+              span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage(error) });
+              failed(`headroom serves no face on the tailnet, because the listener cannot bind ${shown}:${settings.port}`, error);
+            } finally {
+              span.end();
+            }
+          });
+        },
+        stopIntake: () => transport.stopIntake(),
+        drain: (deadline, signal) => transport.drain(deadline, signal),
+        inFlight: () => transport.inFlight(),
+        close: () => transport.close(),
+      });
+    },
   };
 }

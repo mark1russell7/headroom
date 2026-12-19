@@ -23,7 +23,7 @@ import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
 import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
-import { readTailnetSettings, TAILNET_BASE_PATH, withTailnet } from "./tailnet.ts";
+import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
@@ -253,6 +253,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // computer do not stop the daemon: the daemon logs the cause and opens no listener on the network.
   const tailnet = readTailnetSettings(tailnetSettingsPath(), log);
   const withTailnetFace = (options: ProcedureHostOptions): ProcedureHostOptions => (tailnet === null ? options : withTailnet(options, tailnet, token));
+  // The listener of the face is a part of the service, but its start does not fail. A port that another process has does not
+  // stop the daemon, the hook or the procedures on 127.0.0.1.
+  const tailnetPart = tailnet === null ? null : tailnetListener(tailnet, log);
   // The MCP gateway, the dashboard and the hook (H194) are faces on the same listener as the procedures: /mcp/<name>, / and
   // /hooks/pre-tool-use next to /api.
   const engineAt = process.uptime();
@@ -269,8 +272,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const started = await runProcedureHost({
     name: "headroom",
     mode: options.mode ?? "foreground",
-    declare: (svc) => {
+    declare: (svc, procedureHost) => {
       svc.onPhase(STOP_WORK_PHASE, () => stopWork());
+      tailnetPart?.declare(svc, procedureHost);
     },
     host: withTailnetFace(withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
         status: () => engine.status(),
@@ -348,7 +352,6 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   });
   announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);
-  if (tailnet !== null) log(`headroom serves readings.status at http://${tailnet.address.includes(":") ? `[${tailnet.address}]` : tailnet.address}:${tailnet.port}${TAILNET_BASE_PATH}`);
   const seconds = (value: number): string => `${value.toFixed(1)} s`;
   log(
     `The start took ${seconds(process.uptime())} from the start of the process: the early listener at ${early instanceof Error ? "no bind" : seconds(earlyAt)}, the engine at ${seconds(engineAt)}, the close of the early listener at ${closedAt === null ? "no close" : seconds(closedAt)}.`,

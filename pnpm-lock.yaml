@@ -276,6 +276,9 @@ importers:
       '@mark1russell7/rigor-statistics':
         specifier: ^0.2.9
         version: 0.2.19
+      '@mark1russell7/service':
+        specifier: ^0.8.20
+        version: 0.8.20(@opentelemetry/api@1.10.0)(ws@8.23.0)(zod@4.6.7)
       '@mark1russell7/text':
         specifier: ^0.0.38
         version: 0.0.38
