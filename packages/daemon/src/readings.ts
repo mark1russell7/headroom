@@ -12,9 +12,10 @@
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { MB, waitsForRoom, type MemoryPressure, type Status } from "@headroom/core";
+import { BOOK_DIFFERENCE_KINDS, MB, waitsForRoom, type MemoryPressure, type Status } from "@headroom/core";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
+import { NO_NODE, type NodeReadings } from "./node-watch.ts";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The memory of the computer, in bytes (unit `By`). The name is from the semantic conventions of OpenTelemetry. */
@@ -56,8 +57,13 @@ export interface ReadingsOptions {
   readonly home?: string;
 }
 
+/** The value of `format` in the readings. A change that an old reader cannot read gets a new number. */
+export const READINGS_FORMAT = "headroom-readings/1";
+
 /** The readings of one computer at one time. */
-export interface Readings {
+export interface Readings extends NodeReadings {
+  /** The format of the readings: `headroom-readings/1`. */
+  readonly format: typeof READINGS_FORMAT;
   /** The name of the computer: the attribute `host.name` of the resource of the metrics. */
   readonly host: string;
   /** The time of the status, in milliseconds since the epoch. */
@@ -90,8 +96,13 @@ export interface Readings {
   };
 }
 
-/** This function gives the readings of the status `status` of the computer `host`. A drive that is the home folder has the mount `home`. */
-export function readingsOf(status: Pick<Status, "at" | "memory" | "starts" | "disks" | "leases">, host: string, options: ReadingsOptions = {}): Readings {
+/** This function gives the readings of the status `status` of the computer `host`. `node` has the guests and the book of a hypervisor. A drive that is the home folder has the mount `home`. */
+export function readingsOf(
+  status: Pick<Status, "at" | "memory" | "starts" | "disks" | "leases">,
+  host: string,
+  node: NodeReadings = NO_NODE,
+  options: ReadingsOptions = {},
+): Readings {
   const home = resolve(options.home ?? homedir());
   let granted = 0;
   let waiting = 0;
@@ -106,6 +117,7 @@ export function readingsOf(status: Pick<Status, "at" | "memory" | "starts" | "di
   }
   const { memory } = status;
   return {
+    format: READINGS_FORMAT,
     host,
     at: status.at,
     memory: { totalMb: memory.totalMb, availableMb: memory.availableMb, commitMb: memory.commitMb, commitLimitMb: memory.commitLimitMb },
@@ -114,6 +126,9 @@ export function readingsOf(status: Pick<Status, "at" | "memory" | "starts" | "di
     disks: status.disks.map((disk) => ({ mount: resolve(disk.mount) === home ? HOME_LABEL : disk.mount, freeMb: disk.freeMb, totalMb: disk.totalMb, dropMbPerHour: disk.dropMbPerHour })),
     leases: { granted, waiting, waitingForCondition },
     waits: { oldestMs },
+    guests: node.guests,
+    guestsAt: node.guestsAt,
+    book: node.book,
   };
 }
 
@@ -175,10 +190,31 @@ export function readingMetrics(read: () => Readings, meter: Meter = metrics.getM
 }
 
 const count: z.ZodNumber = z.number().finite().nonnegative();
+const guestSchema = z
+  .object({
+    id: z.number().int(),
+    kind: z.enum(["vm", "container"]),
+    name: z.string(),
+    memoryMb: count,
+    running: z.boolean(),
+    usedMb: count.nullable(),
+  })
+  .strict();
+const differenceSchema = z
+  .object({
+    kind: z.enum(BOOK_DIFFERENCE_KINDS),
+    subject: z.string(),
+    book: z.number().finite().nullable(),
+    actual: z.number().finite().nullable(),
+    text: z.string(),
+    since: z.number().finite(),
+  })
+  .strict();
 
 /** The schema of the output of `readings.status`. It is strict: an unknown field is an error. */
 export const readingsSchema: z.ZodType<Readings> = z
   .object({
+    format: z.literal(READINGS_FORMAT),
     host: z.string().min(1),
     at: z.number().finite(),
     memory: z.object({ totalMb: count, availableMb: count, commitMb: count, commitLimitMb: count }).strict(),
@@ -187,6 +223,9 @@ export const readingsSchema: z.ZodType<Readings> = z
     disks: z.array(z.object({ mount: z.string(), freeMb: count, totalMb: count, dropMbPerHour: z.number().finite() }).strict()),
     leases: z.object({ granted: count, waiting: count, waitingForCondition: count }).strict(),
     waits: z.object({ oldestMs: count }).strict(),
+    guests: z.array(guestSchema).nullable(),
+    guestsAt: z.number().finite().nullable(),
+    book: z.object({ checkedAt: z.number().finite(), differences: z.array(differenceSchema) }).strict().nullable(),
   })
   .strict();
 
@@ -200,7 +239,7 @@ export function readingsProcedure(read: () => Readings | Promise<Readings>): Any
     .input(zodAdapter<Record<string, never>>(z.object({}).strict()))
     .output(zodAdapter<Readings>(readingsSchema))
     .meta({
-      description: "Give the memory, the memory stalls, the process starts, the drives, the leases and the waits of this computer",
+      description: "Give the memory, the memory stalls, the process starts, the drives, the leases, the waits and the guests of this computer",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },

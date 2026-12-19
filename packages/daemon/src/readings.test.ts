@@ -2,6 +2,7 @@ import type { DiskStatus, Lease, LeaseState, ProcessStarts, Status, SystemMemory
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { seedOf } from "@mark1russell7/rigor-generators";
 import { MB } from "@headroom/core";
+import { NO_NODE } from "./node-watch.ts";
 import { invokeProcedure } from "@procedures/client";
 import { homedir } from "node:os";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
@@ -84,6 +85,7 @@ const status: StatusPart = {
 describe("the readings of the computer", () => {
   it("gives the memory, the stalls, the starts, the drives, the leases and the waits of a status", () => {
     expect(readingsOf(status, "host-a")).toEqual({
+      format: "headroom-readings/1",
       host: "host-a",
       at: AT,
       memory: { totalMb: 32_000, availableMb: 12_000, commitMb: 20_000, commitLimitMb: 40_000 },
@@ -96,12 +98,15 @@ describe("the readings of the computer", () => {
       // The lease that waits for a condition is not in the waits for room, so its long wait is not the oldest wait.
       leases: { granted: 1, waiting: 2, waitingForCondition: 1 },
       waits: { oldestMs: 90_000 },
+      guests: null,
+      guestsAt: null,
+      book: null,
     } satisfies Readings);
   });
 
   it("gives the label home to the drive of the home folder, in the readings and in the mount point of the metrics", async () => {
     const homeStatus: StatusPart = { ...status, disks: [{ mount: "/", freeMb: 1, totalMb: 2, dropMbPerHour: 0 }, { mount: "/home/someone", freeMb: 3, totalMb: 4, dropMbPerHour: 0 }] };
-    const readings = readingsOf(homeStatus, "host-a", { home: "/home/someone" });
+    const readings = readingsOf(homeStatus, "host-a", NO_NODE, { home: "/home/someone" });
     expect(readings.disks.map((disk) => disk.mount)).toEqual(["/", HOME_LABEL]);
     expect(JSON.stringify(readings)).not.toContain("someone");
     const reader = new TestReader();
@@ -113,7 +118,7 @@ describe("the readings of the computer", () => {
     metrics.stop();
     await provider.shutdown();
     // A trailing slash and the default home folder of the process give the same label.
-    expect(readingsOf(homeStatus, "host-a", { home: "/home/someone/" }).disks[1]?.mount).toBe("home");
+    expect(readingsOf(homeStatus, "host-a", NO_NODE, { home: "/home/someone/" }).disks[1]?.mount).toBe("home");
     expect(readingsOf({ ...status, disks: [{ mount: homedir(), freeMb: 1, totalMb: 2, dropMbPerHour: 0 }] }, "host-a").disks[0]?.mount).toBe("home");
   });
 
@@ -145,10 +150,25 @@ describe("the readings of the computer", () => {
 });
 
 describe("the output schema of readings.status", () => {
-  const readings = readingsOf(status, "host-a", { home: "/home/none" });
+  const readings = readingsOf(status, "host-a", NO_NODE, { home: "/home/none" });
   it("accepts the readings of a status, with or without stalls", () => {
     expect(readingsSchema.safeParse(readings).success).toBe(true);
     expect(readingsSchema.safeParse({ ...readings, pressure: null }).success).toBe(true);
+  });
+
+  it("has the format and the guests of a node: the format is checked, and a guest has no unknown field", () => {
+    expect(readings.format).toBe("headroom-readings/1");
+    const guest = { id: 100, kind: "vm", name: "build-1", memoryMb: 1024, running: true, usedMb: 512 };
+    const node = {
+      ...readings,
+      guests: [guest],
+      guestsAt: 1234,
+      book: { checkedAt: 1234, differences: [{ kind: "guest-size", subject: "vm 100", book: 1, actual: 2, text: "The vm 100 differs.", since: 1000 }] },
+    };
+    expect(readingsSchema.safeParse(node).success).toBe(true);
+    expect(readingsSchema.safeParse({ ...node, format: "headroom-readings/2" }).success).toBe(false);
+    expect(readingsSchema.safeParse({ ...node, guests: [{ ...guest, config: "/etc/pve/x" }] }).success).toBe(false);
+    expect(readingsSchema.safeParse({ ...node, book: { checkedAt: 1, differences: [{ kind: "other", subject: "", book: null, actual: null, text: "", since: 1 }] } }).success).toBe(false);
   });
 
   it("refuses an unknown field, a missing field and a wrong type, at each level", () => {

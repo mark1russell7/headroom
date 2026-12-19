@@ -45,7 +45,7 @@ import { launchClean, WorktreeSchedule } from "./worktree-schedule.ts";
 export const DEFAULT_PORT = 4730;
 
 /** A time between two ticks that counts as a sleep of the computer, also with no resume event (H30). The daemon ticks every 2 seconds. */
-const SLEEP_GAP_MS = 60_000;
+export const SLEEP_GAP_MS = 60_000;
 
 /** The time between two sweeps of the temp folders of the ended leases (H19). */
 const SWEEP_EVERY_MS = 10 * 60_000;

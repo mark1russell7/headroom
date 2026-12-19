@@ -12,14 +12,27 @@ export function headroomHome(): string {
   return process.env["HEADROOM_HOME"] ?? join(homedir(), ".headroom");
 }
 
-/** The settings file of the export of the spans: `otel.env` in the folder of headroom. A missing file changes nothing. */
-export function otelEnvPath(): string {
-  return join(headroomHome(), "otel.env");
+/**
+ * The folder of the settings files `otel.env`, `tailnet.json` and `book.json`. The default is the folder of headroom.
+ * `HEADROOM_SETTINGS` changes it. Thus a service can get its settings from a folder that the daemon cannot write.
+ */
+export function settingsDir(): string {
+  return process.env["HEADROOM_SETTINGS"] ?? headroomHome();
 }
 
-/** The settings file of the face of the tailnet: `tailnet.json` in the folder of headroom. With no file, the daemon serves only `127.0.0.1`. */
+/** The book of a hypervisor node: `book.json` in the folder of the settings. Only the read-only daemon reads it. */
+export function bookPath(): string {
+  return join(settingsDir(), "book.json");
+}
+
+/** The settings file of the export of the spans: `otel.env` in the folder of the settings. A missing file changes nothing. */
+export function otelEnvPath(): string {
+  return join(settingsDir(), "otel.env");
+}
+
+/** The settings file of the face of the tailnet: `tailnet.json` in the folder of the settings. With no file, the daemon serves only `127.0.0.1`. */
 export function tailnetSettingsPath(): string {
-  return join(headroomHome(), "tailnet.json");
+  return join(settingsDir(), "tailnet.json");
 }
 
 /** The SQLite file. */
