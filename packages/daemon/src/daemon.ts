@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { uptime as systemUptime } from "node:os";
-import { createSampler, DockerReader, Engine, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
+import { createSampler, DockerReader, Engine, platformOf, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -157,6 +157,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const sampler = await createSampler();
   const engine = new Engine({
     sampler,
+    // The platform record tells which kernel pool readings get a forecast. The reclaimable slab of Linux gets none.
+    kernelPools: platformOf()?.kernelPools,
     store,
     reserveMb: options.reserveMb,
     servers: () => gateway.pids(),

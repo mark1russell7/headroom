@@ -76,3 +76,14 @@ After a change to the data, write the output of `platformTable()` between the tw
 | daemon | `relayPipePath` | a named pipe | `daemon/src/detach.ts` | a Unix socket in the temp folder | done | - |
 | daemon | `links` | junctions | `core/src/worktrees.ts` | symlinks | done | - |
 <!-- platform-table:end -->
+
+## The kernel pools
+
+Windows has two kernel pools: the non-paged pool and the paged pool. Linux has no such pools. The Linux sampler reads its kernel memory from `/proc/meminfo` in their place. The field `kernelPools` of the platform record names the source of each reading, and tells which readings get a forecast.
+
+| Pool | Windows | Linux | Forecast on Linux |
+| --- | --- | --- | --- |
+| `pool:nonpaged` | the non-paged pool | `SUnreclaim`, `KernelStack` and `PageTables` | yes: the kernel cannot free this memory, so a leak grows it |
+| `pool:paged` | the paged pool | `SReclaimable`, the reclaimable slab | no: the kernel frees these caches when memory is low |
+
+The daemon gives the record to the engine. The engine then gives no forecast of a reading that gets none, in the status and in the reboot budget. The reading itself stays in the status.

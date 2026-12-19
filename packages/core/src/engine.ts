@@ -100,6 +100,7 @@ import {
 } from "./safe-stop.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
+import { WINDOWS_KERNEL_POOLS, type KernelPools } from "./platform.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
 import {
   DISK_HINT,
@@ -190,6 +191,11 @@ import {
 /** The options of an engine. */
 export interface EngineOptions {
   readonly sampler: Sampler;
+  /**
+   * The reading of each kernel pool on the platform of the sampler, from `platformOf()`. A pool whose reading gets no
+   * forecast has no forecast in the status and in the reboot budget. The default is the record of Windows.
+   */
+  readonly kernelPools?: KernelPools | undefined;
   readonly store: Store;
   readonly now?: (() => number) | undefined;
   /** The memory that the broker keeps free at the start, in MB. The default is the setting `memoryReserveMb` (H60). */
@@ -647,6 +653,7 @@ const point = (value: number | null): number | null => (value === null ? null : 
 /** The engine. */
 export class Engine {
   readonly #sampler: Sampler;
+  readonly #kernelPools: KernelPools;
   readonly #store: Store;
   readonly #broker: Broker;
   /** The gate of this box: the last applied number of each broker that sends grants to it. */
@@ -880,6 +887,7 @@ export class Engine {
 
   constructor(options: EngineOptions) {
     this.#sampler = options.sampler;
+    this.#kernelPools = options.kernelPools ?? WINDOWS_KERNEL_POOLS;
     this.#store = options.store;
     this.#now = options.now ?? Date.now;
     this.#reserveMb = options.reserveMb ?? this.#store.config().memoryReserveMb;
@@ -1033,10 +1041,16 @@ export class Engine {
     this.#poolsTrend = fitTrend(poolsPoints(nonpaged, paged), "used", { since });
   }
 
+  /** This function tells if an instance gets a forecast on this platform. Only a kernel pool can have no forecast. */
+  #forecastsPool(id: ResourceId): boolean {
+    return !(id === "pool:nonpaged" || id === "pool:paged") || this.#kernelPools[id].forecast;
+  }
+
   /** This function gives the forecasts of each instance at a time, the nearest first, from the fits of the last sample (H32). */
   #forecasts(now: number): Map<ResourceId, Forecast[]> {
     const forecasts = new Map<ResourceId, Forecast[]>();
     for (const each of this.#measurements) {
+      if (!this.#forecastsPool(each.id)) continue;
       const list = forecastsOf(each, (part) => this.#trends.get(`${each.id}|${part}`) ?? null, this.#alertRules, now);
       if (list.length > 0) forecasts.set(each.id, list);
     }
