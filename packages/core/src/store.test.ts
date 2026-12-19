@@ -512,7 +512,7 @@ describe("Store history with a step", () => {
 describe("the Linux parsers", () => {
   it("reads /proc/meminfo", () => {
     const text = "MemTotal:       16384000 kB\nMemAvailable:    2048000 kB\nCommitted_AS:   20480000 kB\nCommitLimit:    24576000 kB\nSReclaimable:    102400 kB\nSUnreclaim:      51200 kB\nKernelStack:     10240 kB\nPageTables:      40960 kB\n";
-    expect(parseMeminfo(text)).toEqual({ totalMb: 16000, availableMb: 2000, commitMb: 20000, commitLimitMb: 24000, kernelPagedMb: 100, kernelNonpagedMb: 100 });
+    expect(parseMeminfo(text)).toEqual({ totalMb: 16000, availableMb: 2000, commitMb: 20000, commitLimitMb: 24000, kernelPagedMb: 0, kernelNonpagedMb: 100, kernelCacheMb: 100 });
   });
 
   it("reads a stat line whose name has spaces and parentheses", () => {

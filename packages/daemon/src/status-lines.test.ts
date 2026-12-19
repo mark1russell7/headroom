@@ -1,6 +1,6 @@
 import { Engine, NO_USAGE_FILE_WAIT, Store, type Sampler } from "@headroom/core";
 import { describe, expect, it } from "vitest";
-import { drawText, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
+import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
 
 describe("the tree of the leases in `headroom status` (h321)", () => {
   it("gives the parts of the grant of an inner lease, and no text for a lease with no grant inside a tree", () => {
@@ -25,6 +25,20 @@ describe("the memory stalls of Linux in `headroom status` (H268)", () => {
   it("gives the stalls of some tasks and of all tasks, for 10 s and for a minute", () => {
     expect(memoryStallsText({ someAvg10: 1.5, someAvg60: 0.75, fullAvg10: 0.25, fullAvg60: 0 })).toBe(
       " Stalls: 1.5 % of the last 10 s (all tasks 0.25 %), 0.75 % of the last minute (all tasks 0 %).",
+    );
+  });
+});
+
+describe("the kernel pools in `headroom status`", () => {
+  const mb = (value: number): string => `${value} MB`;
+
+  it("gives the two pools only, as on Windows", () => {
+    expect(kernelPoolsLine({ kernelNonpagedMb: 1000, kernelPagedMb: 900 }, mb)).toBe("Kernel pools: 1000 MB non-paged, 900 MB paged.");
+  });
+
+  it("gives the kernel cache of Linux as information after the pools", () => {
+    expect(kernelPoolsLine({ kernelNonpagedMb: 1188, kernelPagedMb: 0, kernelCacheMb: 8924 }, mb)).toBe(
+      "Kernel pools: 1188 MB non-paged, 0 MB paged. Kernel cache: 8924 MB, which the kernel frees when memory is low (information only).",
     );
   });
 });
