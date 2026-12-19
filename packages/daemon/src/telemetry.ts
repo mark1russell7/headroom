@@ -9,15 +9,13 @@
  *   loop (`nodejs.eventloop.delay.p99`). They feed the capacity model of the daemon.
  * - The host starts the context before its listeners, and its last stop phase, `flush the output`, stops it.
  * - Each procedure call is a span of the host (`tracingInterceptor` of `@procedures/client`, in `daemonPolicy`).
- * - Each call of the hook is a span (`inRequestSpan`), in the trace of the `traceparent` header of its caller.
+ * - Each call of the hook is a span (`runInIncomingSpan` of `@mark1russell7/otel-ts`), in the trace of the `traceparent` header of its caller.
  * - In a span of the host, a lease decision, a job start and a write of a lease row are child spans (`spans.ts`).
  * - Each line of the log of the daemon in a span gets the trace id and the span id of that span (`withTraceIds`).
  * - A test gives a span processor with the exporter of its capture.
  */
 import { readFileSync } from "node:fs";
-import type { IncomingHttpHeaders } from "node:http";
-import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
-import { incomingContext } from "@mark1russell7/otel-ts/context";
+import { isSpanContextValid, trace } from "@opentelemetry/api";
 import { startNodeContext, type NodeContext, type NodeContextOptions } from "@mark1russell7/otel-ts/node/context";
 import { loadOtelEnv, meterProviderFromEnv, spanProcessorsFromEnv, withRuntimeMetrics, type StoppableTelemetry } from "@mark1russell7/otel-ts/node/env";
 import { SERVICE_NAME } from "./spans.ts";
@@ -105,22 +103,4 @@ export function traceWords(): string {
 /** This function gives a log that writes each line with the trace ids of the active span. A line with no span does not change. */
 export function withTraceIds(log: (line: string) => void): (line: string) => void {
   return (line) => log(`${line}${traceWords()}`);
-}
-
-/**
- * This function runs `work` in a span of the host named `name`. The span continues the trace of the `traceparent` header of
- * the caller. It takes no baggage from the caller. A rejection of `work` gives the span the status `error`.
- */
-export async function inRequestSpan<T>(name: string, headers: IncomingHttpHeaders, work: () => Promise<T>): Promise<T> {
-  const parent = incomingContext(headers, { trust: "trace" });
-  const span = trace.getTracer(SERVICE_NAME).startSpan(name, { kind: SpanKind.SERVER }, parent);
-  try {
-    return await context.with(trace.setSpan(parent, span), work);
-  } catch (error) {
-    span.recordException(error instanceof Error ? error : String(error));
-    span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
-    throw error;
-  } finally {
-    span.end();
-  }
 }

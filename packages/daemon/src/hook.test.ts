@@ -298,7 +298,9 @@ describe("the hook of the plugin (H194)", () => {
     expect(entry?.hooks).toHaveLength(1);
     expect(hook["type"]).toBe("http");
     expect(hook["url"]).toBe(`http://127.0.0.1:${DEFAULT_PORT}${HOOK_PATH}`);
-    expect(hook["headers"]).toEqual({ [HOOK_HEADER]: HOOK_CLIENT });
+    expect(hook["headers"]).toEqual({ [HOOK_HEADER]: HOOK_CLIENT, traceparent: "$TRACEPARENT" });
+    // Claude Code puts only a variable of this list into a header.
+    expect(hook["allowedEnvVars"]).toEqual(["TRACEPARENT"]);
   });
 
   it("waits at most 1 second and has no onFailure, so a failed request lets the tool call go on", () => {
