@@ -170,7 +170,7 @@ import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from
 import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
-import { drawText, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, SET_ROLES_FILE, treeRow, usageFileLine } from "./status-lines.ts";
+import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, SET_ROLES_FILE, treeRow, usageFileLine } from "./status-lines.ts";
 import * as service from "./service.ts";
 
 /** The printer of the output for a person. The new output of the CLI goes through it, not through `console`. */
@@ -446,7 +446,7 @@ function printStatus(status: DaemonStatus): void {
   const you = presenceLine(status.presence, status.leases);
   if (you !== null) console.log(you);
   console.log(`Memory: ${mb(memory.availableMb)} available of ${mb(memory.totalMb)}. Committed ${mb(memory.commitMb)} of ${mb(memory.commitLimitMb)}.${memoryStallsText(memory.pressure)}`);
-  console.log(`Kernel pools: ${mb(memory.kernelNonpagedMb)} non-paged, ${mb(memory.kernelPagedMb)} paged.`);
+  console.log(kernelPoolsLine(memory, mb));
   // H233, H278: the start rate that keeps the pools under the level of the automatic drain, and the jobs over their start budget.
   if (status.reboot !== undefined) for (const line of startBudgetLines(status.reboot)) console.log(line);
   const load = status.session;

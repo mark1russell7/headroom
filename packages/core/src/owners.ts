@@ -352,7 +352,8 @@ export function titleOf(commandLine: string): string | null {
  * - `kernel:page tables` is the page tables of the system address space (H49).
  *
  * A platform that does not give an amount gives no owner for it. Without the paged pool in RAM, the memory in RAM of
- * `kernel` is the size of the two pools.
+ * `kernel` is the size of the two pools. The kernel cache of Linux (`kernelCacheMb`) gives no owner, because
+ * `MemAvailable` holds most of it.
  */
 export function kernelOwners(memory: SystemMemory): OwnerUsage[] {
   const poolsMb = memory.kernelNonpagedMb + memory.kernelPagedMb;

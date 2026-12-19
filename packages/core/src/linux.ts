@@ -181,7 +181,15 @@ export function parseKb(text: string): Map<string, number> {
   return fields;
 }
 
-/** This function reads the memory of the computer from the text of `/proc/meminfo`. */
+/**
+ * This function reads the memory of the computer from the text of `/proc/meminfo`.
+ *
+ * - The non-paged pool is `SUnreclaim`, `KernelStack` and `PageTables`. Linux does not write kernel memory to the swap at any time.
+ * - The paged pool is always 0 on Linux.
+ * - `SReclaimable` is the cache of file names and file records. The kernel frees it when memory is low, so it is no pool
+ *   that leaks. It goes to `kernelCacheMb`. The alerts, the drain, the reboot advice and the start budget do not read it.
+ *   On 2026-12-19 a computer had 9.1 GB of it and 18.6 GB available, and a false automatic drain held its heavy jobs.
+ */
 export function parseMeminfo(text: string): SystemMemory {
   const kb = parseKb(text);
   const mb = (...names: string[]): number => Math.round(names.reduce((sum, name) => sum + (kb.get(name) ?? 0), 0) / 1024);
@@ -190,8 +198,9 @@ export function parseMeminfo(text: string): SystemMemory {
     availableMb: mb("MemAvailable"),
     commitMb: mb("Committed_AS"),
     commitLimitMb: mb("CommitLimit"),
-    kernelPagedMb: mb("SReclaimable"),
+    kernelPagedMb: 0,
     kernelNonpagedMb: mb("SUnreclaim", "KernelStack", "PageTables"),
+    kernelCacheMb: mb("SReclaimable"),
   };
 }
 

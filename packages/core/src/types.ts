@@ -31,8 +31,14 @@ export interface SystemMemory {
   readonly commitMb: number;
   /** The limit of the commit charge: the physical memory plus the page file. */
   readonly commitLimitMb: number;
+  /** The paged pool of the kernel. Linux gives 0, because it does not write kernel memory to the swap. */
   readonly kernelPagedMb: number;
   readonly kernelNonpagedMb: number;
+  /**
+   * The kernel caches that the kernel frees when memory is low. Only Linux gives it: `SReclaimable` of `/proc/meminfo`.
+   * It is information only. No alert, drain, reboot advice or start budget reads it.
+   */
+  readonly kernelCacheMb?: number | undefined;
   /** The part of the paged pool in physical memory. Only Windows gives it: `\Memory\Pool Paged Resident Bytes`. */
   readonly kernelPagedResidentMb?: number | undefined;
   /**

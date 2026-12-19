@@ -3,7 +3,7 @@
  * file because `cli.ts` starts its command at each import, so a test cannot import it.
  */
 
-import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure } from "@headroom/core";
+import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
 import { loanText } from "./loan.ts";
 
 /** The command that sets the registry of the roles, as an instruction. */
@@ -77,6 +77,16 @@ export function memoryStallsText(pressure: MemoryPressure | undefined): string {
     ` Stalls: ${pressure.someAvg10} % of the last 10 s (all tasks ${pressure.fullAvg10} %),` +
     ` ${pressure.someAvg60} % of the last minute (all tasks ${pressure.fullAvg60} %).`
   );
+}
+
+/**
+ * This function gives the `Kernel pools:` line of `headroom status`. The kernel cache of Linux (`SReclaimable`) is
+ * information only. The kernel frees it when memory is low, so it is not a pool.
+ */
+export function kernelPoolsLine(memory: Pick<SystemMemory, "kernelNonpagedMb" | "kernelPagedMb" | "kernelCacheMb">, mb: (value: number) => string): string {
+  const pools = `Kernel pools: ${mb(memory.kernelNonpagedMb)} non-paged, ${mb(memory.kernelPagedMb)} paged.`;
+  if (memory.kernelCacheMb === undefined) return pools;
+  return `${pools} Kernel cache: ${mb(memory.kernelCacheMb)}, which the kernel frees when memory is low (information only).`;
 }
 
 /** This function gives the line of the setting `rolesFile` for `headroom config`. */
