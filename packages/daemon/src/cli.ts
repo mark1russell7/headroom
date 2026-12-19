@@ -35,6 +35,7 @@
  * - `headroom config start-cap <steps>|off`: the cap on the process starts at the grant of a lease (H197).
  * - `headroom report leases [--days 7] [--json]`: how well the leases ask for the memory of their jobs, with a walk-forward replay of the rule (H78).
  * - `headroom report pool [--days 7] [--level 0.99] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
+ * - `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--json]`: the replay of the start cap, the parts of each wait and the errors of the forecast.
  * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
  * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <id>`, `headroom resume-plan`.
@@ -168,6 +169,7 @@ import { keyOfRun, memoryAutoLine } from "./job-key.ts";
 import { runRefusal } from "./native-paths.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
 import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
+import { CAP_REPORT_USAGE, capReportCommand } from "./cap-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
 import { drawText, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, SET_ROLES_FILE, treeRow, usageFileLine } from "./status-lines.ts";
@@ -2076,6 +2078,7 @@ async function main(argv: string[]): Promise<number> {
       return showThermal(values.json === true);
     }
     case "report": {
+      if (rest[0] === "cap") return capReportCommand(rest.slice(1), printer, databasePath());
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { days: { type: "string" }, level: { type: "string" }, json: { type: "boolean" } } });
       const days = Number(values.days ?? 7);
       // h296: the walk-forward replay of the grant policy of the memory.
@@ -2086,7 +2089,7 @@ async function main(argv: string[]): Promise<number> {
         console.log(values.json === true ? JSON.stringify(pool, null, 2) : poolReportLines(pool).join("\n"));
         return 0;
       }
-      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined) return (console.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}`), 2);
+      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined) return (console.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${CAP_REPORT_USAGE}`), 2);
       const report = readLeaseReport(databasePath(), days, Date.now());
       console.log(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
       return 0;

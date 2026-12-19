@@ -273,6 +273,7 @@ A lease also waits while the computer starts too many processes. All 5 bugchecks
 - **No wait.** A light job, at most 1 % of the cap, does not wait. After 10 minutes, a lease stops counting its own rate. Then it starts when the computer and the new leases are under the cap.
 - **A bound on the wait (H294).** The oldest lease that waited 5 minutes for the cap gets a pass and starts. The passes come one at a time, 2 minutes apart. With k leases in the line, each one starts at most 5 + 2 (k - 1) minutes after its wait started. No pass comes while the kernel pools are at the level of the automatic drain.
 - **The sources of the starts (H294).** After a lease waited 1 minute, the cap finds the sessions whose own commands start 10 % of the cap or more. Each one gets a notice at its next command, at most once in 5 minutes. The alert `start-cap` names these sessions in its field `sessions`.
+- **The share of the cap in the waits.** `headroom report cap` replays the leases of some days. It splits each wait into the memory, the first request and the cap, and it gives the errors of the forecast.
 - A job that runs is not slowed or stopped. The cap changes no setting of the system.
 
 ```text
