@@ -1124,6 +1124,45 @@ A box is a receiver of the messages of a broker, for example a broker whose room
 
 The procedure `resources.grantNumber` gives the epoch and the number of the last decision. The procedure `resources.admitGrant` gives the verdict on the number of a message of a source. Each admission is a span `grant admission` and adds 1 to `headroom.grant.messages`, by verdict. A refusal also gives a log record `headroom.grant.refused` in the trace of its call. The gauges `headroom.grant.epoch` and `headroom.grant.sequence` give the numbers to the telemetry.
 
+### The read-only daemon of a hypervisor node
+
+`headroom serve --read-only` gives the readings of a computer and changes nothing on it. It is for a computer whose jobs headroom does not control, for example a Proxmox node.
+
+- It grants no lease. The engine refuses each method that changes a lease, a setting, a process or a file.
+- It stops no process. The safe stop does not run, and the daemon starts no child process.
+- It has the procedures `readings.status` and `procedure.manifest` only. It has no hook, no dashboard and no MCP gateway.
+- It listens on `127.0.0.1`. With `tailnet.json`, it also serves `readings.status` on the address of the tailnet.
+
+On a Proxmox node, the readings also have the guests. Each virtual machine and each container has its size, its state and the memory that it uses. The daemon reads them from files, so it needs no API token. The files are `/etc/pve/qemu-server/*.conf`, `/etc/pve/lxc/*.conf` and the cgroup of each guest. The group `www-data` can read the files in `/etc/pve`.
+
+The book of a node tells the memory that each guest can have. With the file `book.json`, the daemon compares the book with the node every 10 seconds:
+
+```json
+{
+  "format": "headroom-book/1",
+  "memoryMb": 64000,
+  "cacheMaxMb": 8192,
+  "guests": [{ "id": 100, "kind": "vm", "name": "build-1", "memoryMb": 24576 }],
+  "pools": [{ "name": "runners", "firstId": 9001, "lastId": 9099, "slots": 2, "memoryMb": 8192 }]
+}
+```
+
+A pool is a group of virtual machines of one size that start and stop. The differences are in `readings.status`, each with its start. An empty list tells that the book and the node agree. A book or a guest file that the daemon cannot read is also a difference.
+
+| Kind | Difference |
+| --- | --- |
+| `memory` | The node has a different quantity of memory, by more than 1 %. |
+| `cache` | The disk cache of ZFS has a different limit. |
+| `guest-missing` | A guest of the book is not on the node. |
+| `guest-unknown` | A guest of the node is not in the book. |
+| `guest-size` | A guest has a different size. |
+| `pool-slots` | More guests of a pool operate than the book permits. |
+| `book`, `hypervisor` | The daemon cannot read the book or the guests. |
+
+The gauge `headroom.book.differences` gives the count of each kind. The gauges `headroom.guest.memory.limit` and `headroom.guest.memory.used` give the memory of the guests, by the names of the book. The start and the end of a difference each give a span, a log record and a line in the log.
+
+The settings files `otel.env`, `tailnet.json` and `book.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
+
 ### A deploy beside the release that runs (H234)
 
 Before H234, a deploy was `git pull`, then `pnpm install`, then a restart, all in the checkout that the CLI and the daemon run from. On 2026-11-15 and on 2026-11-28, the pull brought the import of a new package. Each `headroom` command failed until the install ended.

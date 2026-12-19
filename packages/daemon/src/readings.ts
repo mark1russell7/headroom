@@ -13,6 +13,7 @@ import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/
 import { waitsForRoom, type MemoryPressure, type Status } from "@headroom/core";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
+import { NO_NODE, type NodeReadings } from "./node-watch.ts";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The memory of the computer, in MB. */
@@ -42,7 +43,7 @@ export const OLDEST_WAIT_METRIC = "headroom.lease.oldest_wait";
 export const MOUNTPOINT_ATTRIBUTE = "system.filesystem.mountpoint";
 
 /** The readings of one computer at one time. */
-export interface Readings {
+export interface Readings extends NodeReadings {
   /** The name of the computer: the attribute `host.name` of the resource of the metrics. */
   readonly host: string;
   /** The time of the status, in milliseconds since the epoch. */
@@ -75,8 +76,8 @@ export interface Readings {
   };
 }
 
-/** This function gives the readings of the status `status` of the computer `host`. */
-export function readingsOf(status: Pick<Status, "at" | "memory" | "starts" | "disks" | "leases">, host: string): Readings {
+/** This function gives the readings of the status `status` of the computer `host`. `node` has the guests and the book of a hypervisor. */
+export function readingsOf(status: Pick<Status, "at" | "memory" | "starts" | "disks" | "leases">, host: string, node: NodeReadings = NO_NODE): Readings {
   let granted = 0;
   let waiting = 0;
   let waitingForCondition = 0;
@@ -98,6 +99,8 @@ export function readingsOf(status: Pick<Status, "at" | "memory" | "starts" | "di
     disks: status.disks.map((disk) => ({ mount: disk.mount, freeMb: disk.freeMb, totalMb: disk.totalMb, dropMbPerHour: disk.dropMbPerHour })),
     leases: { granted, waiting, waitingForCondition },
     waits: { oldestMs },
+    guests: node.guests,
+    book: node.book,
   };
 }
 
@@ -168,7 +171,7 @@ export function readingsProcedure(read: () => Readings | Promise<Readings>): Any
     .input(zodAdapter<Record<string, never>>(z.object({}).strict()))
     .output(zodAdapter<Readings>(z.custom<Readings>(() => true)))
     .meta({
-      description: "Give the memory, the memory stalls, the process starts, the drives, the leases and the waits of this computer",
+      description: "Give the memory, the memory stalls, the process starts, the drives, the leases, the waits and the guests of this computer",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },

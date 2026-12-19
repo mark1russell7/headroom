@@ -39,6 +39,8 @@ const READINGS: Readings = {
   disks: [],
   leases: { granted: 0, waiting: 0, waitingForCondition: 0 },
   waits: { oldestMs: 0 },
+  guests: null,
+  book: null,
 };
 
 /** The loopback interface of a computer, as `networkInterfaces()` gives it. */

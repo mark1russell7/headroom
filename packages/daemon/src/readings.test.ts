@@ -89,6 +89,8 @@ describe("the readings of the computer", () => {
       // The lease that waits for a condition is not in the waits for room, so its long wait is not the oldest wait.
       leases: { granted: 1, waiting: 2, waitingForCondition: 1 },
       waits: { oldestMs: 90_000 },
+      guests: null,
+      book: null,
     } satisfies Readings);
   });
 

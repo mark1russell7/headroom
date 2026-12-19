@@ -6,6 +6,7 @@ export { answers, connect, connectTo, isNetworkError, isRestartError } from "./c
 export type { Connection } from "./client.ts";
 export { DEFAULT_PORT, fileLog, serve } from "./daemon.ts";
 export type { ServeOptions } from "./daemon.ts";
+export { serveReadOnly } from "./read-only.ts";
 export { parseMemory, parseTime } from "./parse.ts";
 export { databasePath, discoveryPath, headroomHome, logPath, readDiscovery } from "./paths.ts";
 export type { Discovery } from "./paths.ts";

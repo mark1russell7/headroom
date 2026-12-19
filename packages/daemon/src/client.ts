@@ -8,6 +8,7 @@ import { defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, trace } from "@
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { Client, HttpTransport } from "@procedures/client";
 import { readDiscovery, type Discovery } from "./paths.ts";
+import { READINGS_PATH } from "./readings.ts";
 import { SHELL_WATCH_MS } from "./shell-gone.ts";
 
 /** A connection to the running daemon. */
@@ -89,6 +90,9 @@ export function connect(): Connection | null {
 /**
  * This function tells if the daemon of a discovery file answers. After a restart of the computer, a new
  * process can have the process ID of the old daemon. Thus a live process ID is not sufficient.
+ *
+ * The read-only daemon has no `resources.status`, and an old daemon has no `readings.status`. Thus the second call is for
+ * the read-only daemon.
  */
 export async function answers(discovery: Discovery, timeoutMs: number = 3000): Promise<boolean> {
   if (!processIsAlive(discovery.pid)) return false;
@@ -96,8 +100,10 @@ export async function answers(discovery: Discovery, timeoutMs: number = 3000): P
   const timeout = new Promise<boolean>((resolve) => {
     timer = setTimeout(() => resolve(false), timeoutMs);
   });
-  const call = connectTo(discovery)
+  const connection = connectTo(discovery);
+  const call = connection
     .call(["resources", "status"], {})
+    .catch(() => connection.call([...READINGS_PATH], {}))
     .then(() => true, () => false);
   try {
     return await Promise.race([call, timeout]);
