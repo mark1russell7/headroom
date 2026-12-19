@@ -70,6 +70,15 @@ describe("the guests of a node", () => {
     expect(parseGuestConfig("arch: amd64\n", "container")).toEqual({ name: null, memoryMb: 512, template: false });
     expect(parseArcMax("c 4 12\n")).toBeNull();
   });
+
+  it("drops the spaces around a value and the end of a Windows line", () => {
+    expect(parseGuestConfig("name: \t build 1 \t\r\nmemory:2048\r\n", "vm")).toEqual({ name: "build 1", memoryMb: 2048, template: false });
+  });
+
+  it("reads a line with many spaces in linear time", () => {
+    const text = `name: a${" ".repeat(300_000)}b\nmemory: 1024\n`;
+    expect(parseGuestConfig(text, "vm").memoryMb).toBe(1024);
+  });
 });
 
 const BOOK: Book = {

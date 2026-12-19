@@ -76,8 +76,9 @@ export function parseGuestConfig(text: string, kind: GuestKind): GuestConfig {
   const values = new Map<string, string>();
   for (const line of text.split("\n")) {
     if (line.startsWith("[")) break;
-    const match = /^([a-z0-9_]+):\s*(.*?)\s*$/.exec(line);
-    if (match?.[1] !== undefined && match[2] !== undefined) values.set(match[1], match[2]);
+    // The trim is not in the expression: there, a line with many spaces takes quadratic time.
+    const match = /^([a-z0-9_]+):(.*)$/.exec(line.trimEnd());
+    if (match?.[1] !== undefined && match[2] !== undefined) values.set(match[1], match[2].trim());
   }
   const memory = values.get("memory");
   const size = memory === undefined ? DEFAULT_GUEST_MB : Number(/^(?:current=)?(\d+)(?:,|$)/.exec(memory)?.[1]);
