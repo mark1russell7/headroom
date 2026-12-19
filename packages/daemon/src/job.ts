@@ -34,15 +34,18 @@ export interface LimitOptions {
 /**
  * This function gives the limits of the job object of a run. With --limit, the memory of the lease is a memory limit.
  * The cores of the lease are a hard cap of the CPU rate (H23). The process of headroom is also in the job. Thus the memory
- * limit adds its memory and a margin. Without a cap, the job gets the default weight, so the leased jobs share the
- * processors fairly.
+ * limit adds its memory and a margin, and `holderMb` tells its part. Without a cap, the job gets the default weight, so
+ * the leased jobs share the processors fairly.
+ *
+ * On Windows, the limit holds only the command, with the lease and the margin, and the process of headroom stays outside
+ * it. Thus a command that fills the limit cannot stop the process that tells its end and its peak.
  */
 export function jobLimits(options: LimitOptions, selfMb: number, processors: number): JobLimits {
   // H219: a job on a loan gets the memory limit too, so it cannot take more than it borrowed.
   const memoryMb = (options.limit || options.loan === true) && options.leaseMb !== null ? options.leaseMb + selfMb + 64 : undefined;
   const cores = options.limit ? (options.leaseCores ?? null) : null;
   return {
-    ...(memoryMb === undefined ? {} : { memoryMb }),
+    ...(memoryMb === undefined ? {} : { memoryMb, holderMb: selfMb }),
     ...(cores === null ? { cpuWeight: CPU_WEIGHT_DEFAULT } : { cpuRate: cpuRateOf(cores, processors) }),
   };
 }
