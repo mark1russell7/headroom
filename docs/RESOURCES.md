@@ -872,6 +872,9 @@ On 2026-11-15 and 2026-11-16, 4 bugchecks stopped this computer, each with the c
 - The first known pair is `tzutil.exe` under `gh.exe`. On Windows, `gh` with no `TZ` starts `tzutil.exe` two times.
 - For each known pair, `waste` gives the top callers: the command lines of the processes that started the parent. Thus a new caller shows by name.
 - `headroom starts --daily [--days <n>] [--by program|holder]` gives the starts of each UTC day of the last 7 days or `n` days. The default `--by program` groups them by owner and program. The owner is the program of the parent, from the command line of the parent.
+- `headroom starts --match <text> [--hours <n>]` counts the starts of the last 24 hours or `n` hours whose command line holds the text. It also counts the starts of `node` among them. The match is case-sensitive, and an adoption does not count.
+- The JSON of `--match` has `node`, `all` and `span` (`from` and `to` as ISO times). The span starts at the oldest row when the log is younger than the span.
+- The procedure `starts.match` of the daemon gives the same answer. It reads the log in a worker thread, so the scan does not stop the event loop of the daemon.
 - `--by holder` groups them by the holder: the owner of `headroom status` (`session:<name>`, or the `--holder` of a lease) and its kind. The daemon decides the holder of each start with the rule of its process table (`TraceBook.add`). The reader thread then writes it on the row of the start.
 - The holder of a row matches on the job key, the pid and the time of the message. The writer keeps the row id of each start for 10 minutes. A new daemon starts with no row ids. Thus a job key that it uses again does not give a holder to a row of an older daemon.
 - A start with no holder counts under the holder `(not known)`. This is a row before step 6 of the file, or a start whose daemon stopped before the holder came.
