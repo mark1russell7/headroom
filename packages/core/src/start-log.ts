@@ -43,7 +43,7 @@ import { migrate, openDatabase, transaction, type Migration } from "@mark1russel
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { redactCommand } from "./redact.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
-import { commandProgram, PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
+import { commandProgram, imageName, PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
 import type { OwnerKind } from "./types.ts";
 
 export { START_LOG_SLOW_MS };
@@ -1227,6 +1227,45 @@ export function rankStarters(db: DatabaseSync, spanMs: number, top = 20): StartR
   };
 }
 
+/** The program names of a node start: the file name of its image, in lower case. */
+const NODE_IMAGES: ReadonlySet<string> = new Set(["node", "node.exe"]);
+
+/** The starts whose command line holds a text, over a time (`matchStarts`). */
+export interface StartMatch {
+  /** The starts of `node` or `node.exe` whose command line holds the text. */
+  readonly node: number;
+  /** All the starts whose command line holds the text. */
+  readonly all: number;
+  /** The time that the count covers: from the later of `from` and the oldest start of the log, to `to`. */
+  readonly from: number;
+  readonly to: number;
+}
+
+/**
+ * This function counts the starts from `from` to `to` whose command line holds `text`, and the node starts among them.
+ * The match is case-sensitive. An adoption is no start, so it does not count.
+ *
+ * - The search first finds the texts that hold `text`. Then it counts the starts of those texts by their image, so the
+ *   file name of each image is read one time.
+ */
+export function matchStarts(db: DatabaseSync, text: string, from: number, to: number): StartMatch {
+  const first = firstRowFrom(db, "starts", from);
+  const rows = db
+    .prepare(
+      `SELECT i.text AS image, count(*) AS n FROM starts s LEFT JOIN texts i ON i.id = s.image
+       WHERE s.rowid >= ? AND s.at <= ? AND NOT ${adoptedSql("s.")} AND s.command IN (SELECT id FROM texts WHERE instr(text, ?) > 0)
+       GROUP BY s.image`,
+    )
+    .all(first, to, text) as { image: string | null; n: number }[];
+  let node = 0;
+  let all = 0;
+  for (const row of rows) {
+    all += row.n;
+    if (NODE_IMAGES.has(imageName(row.image) ?? "")) node += row.n;
+  }
+  const oldest = (db.prepare("SELECT min(at) AS at FROM starts").get() as { at: number | null }).at;
+  return { node, all, from: oldest === null ? from : Math.min(to, Math.max(from, oldest)), to };
+}
 
 /**
  * The starts of one UTC day by one owner of `headroom status`, one program of the parent and one program.
