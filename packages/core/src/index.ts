@@ -229,6 +229,8 @@ export {
 export type { CapHistory, CapLeaseRow, CapShareGate, CapWait, LeaseStarts, PoolLevelGate, PoolLevelHour, PoolsSample, RateErrors, ReplayPools, ReplayStartCap, StartSample, WaitPart, WaitSplit } from "./cap-replay.ts";
 export { comparePicks, recordedPicks, replayPicks } from "./pick-replay.ts";
 export type { LeasePick, PickComparison, PickDifference, PickWaits } from "./pick-replay.ts";
+export { LEASE_QUEUE, SchedulerQueue, schedulerState } from "./scheduler-queue.ts";
+export type { SchedulerAmounts, SchedulerCore, SchedulerJob, SchedulerLeases, SchedulerPolicy, SchedulerQueueOptions, SchedulerStateOptions } from "./scheduler-queue.ts";
 export {
   HEAD_BACKTEST_BASE_MS,
   HEAD_BACKTEST_DRAIN_MS,
