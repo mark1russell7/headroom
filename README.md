@@ -122,7 +122,7 @@ The local site serves its procedures as MCP tools to `claude.exe`. Each call nee
 - The registry has the role files and `roles.json`. The file of a role wins over its entry in `roles.json`.
 - The registry has no default. `headroom config roles-file <path>` sets it. With no setting, the state is `roles unknown`: the output has `rolesUnknown: true` and no role.
 
-`headroom peer <localPort> <remotePort>` shows the same answer for a check by hand. `--json` gives the JSON. An error gives the exit code 3.
+`headroom peer <localPort> <remotePort>` shows the same answer for a check by hand. `--json` gives the JSON. An error gives the exit code 3. `headroom peer --help` gives the description of the procedure, with the form and the errors on Windows and on Linux.
 
 ```text
 Peer: node.exe (process 8932)

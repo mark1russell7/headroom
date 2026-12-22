@@ -14,6 +14,7 @@ import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
 import { MemoryLimitInput, recordMemoryLimit } from "./memory-limit.ts";
+import { PEER_META, PeerInput } from "./peer-face.ts";
 import { recordPeer } from "./peer-telemetry.ts";
 import { recordReap } from "./reap-telemetry.ts";
 import { ScopeStepsInput } from "./scope-steps.ts";
@@ -421,14 +422,6 @@ const SuggestInput = z.object({
   key: JobKeyInput.nullable().optional(),
 });
 type SuggestInput = z.infer<typeof SuggestInput>;
-
-const Port = z.number().int().min(1).max(65_535);
-
-const PeerInput = z.object({
-  localPort: Port.describe("The local port that the site sees: the port of its listener"),
-  remotePort: Port.describe("The remote port that the site sees: the port of the client"),
-});
-type PeerInput = z.infer<typeof PeerInput>;
 
 const Time = z.number().int().min(0).max(8_640_000_000_000_000);
 
@@ -842,13 +835,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .path(["resources", "peer"])
     .input(zodAdapter<PeerInput>(PeerInput))
     .output(anything<Peer>())
-    .meta({
-      description:
-        "Give the process at the other end of a loopback TCP connection, the nearest claude.exe (on Linux claude, or a program at .../claude/versions/<version>: H272, H274) above it, its session and its role (H46), and on Windows the services of the process and of its parent, with their program and account (H266). Errors: NO_CONNECTION, PEER_GONE, NOT_SUPPORTED.",
-      args: ["localPort", "remotePort"],
-      output: "json",
-      effects: { reads: ["headroom", "process"], writes: [], destructive: false },
-    })
+    .meta(PEER_META)
     .handler(async (input: PeerInput): Promise<Peer> => recordPeer(() => engine.peer(input)))
     .build() as AnyProcedure;
 

@@ -150,6 +150,7 @@ import { SLOW_SAMPLE_IDS, STARTS_USAGE, startsCommand } from "./starts-cli.ts";
 import { HISTORY_USAGE, historyWindow, MEMORY_USAGE, memoryCommand, WINDOW_OPTIONS } from "./history-cli.ts";
 import { DOCKER_USAGE, dockerCommand } from "./docker-cli.ts";
 import { PEAKS_USAGE, peaksCommand } from "./peaks-cli.ts";
+import { PEER_ERRORS, PEER_HELP, PEER_USAGE } from "./peer-face.ts";
 import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.ts";
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
 import { printSafeStop, printSafeStopConfig, safeStopChange, safeStopUsage } from "./safe-stop-cli.ts";
@@ -337,9 +338,7 @@ const HELP = `headroom: the memory and job broker of this computer
                orphan that holds a worktree.
   headroom worktree remove <path> [--root <folder>]...
                Removes one tree after its merge. It refuses changes and commits that are not on a remote (exit 1).
-  headroom peer <localPort> <remotePort> [--json]
-               The process at the other end of a loopback connection, its claude.exe, session and role.
-               The two ports are the ports that the server sees. No connection or no process: exit 3.
+  ${PEER_HELP}
   ${HISTORY_USAGE}
                The memory samples, the owners, the ended leases and the resources of a window (default: the last 60 minutes).
   ${MEMORY_USAGE}
@@ -1446,18 +1445,17 @@ async function showPorts(json: boolean): Promise<number> {
   return 0;
 }
 
-/** The error codes of `resources.peer`. The command exits with 3 for each of them. */
-const PEER_ERRORS = new Set(["NO_CONNECTION", "PEER_GONE", "NOT_SUPPORTED"]);
-
 /**
  * `headroom peer <localPort> <remotePort>`: the process at the other end of a loopback connection, for a manual check of
  * `resources.peer` (H46). The two ports are the ports that the site sees: its listener and the port of the client.
+ * The help text comes from the procedure (h275). The command exits with 3 for each error of `PEER_ERRORS`.
  */
 async function showPeer(argv: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { json: { type: "boolean" } } });
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { json: { type: "boolean" }, help: { type: "boolean" } } });
+  if (values.help) return (printer.line(PEER_HELP), 0);
   const [localPort, remotePort] = positionals.map(Number);
   const valid = (port: number | undefined): port is number => port !== undefined && Number.isInteger(port) && port >= 1 && port <= 65_535;
-  if (positionals.length !== 2 || !valid(localPort) || !valid(remotePort)) return (console.error("Usage: headroom peer <localPort> <remotePort> [--json]"), 2);
+  if (positionals.length !== 2 || !valid(localPort) || !valid(remotePort)) return (console.error(`Usage: ${PEER_USAGE}`), 2);
   const connection = connect();
   if (!connection) return (console.error("headroom does not run."), 1);
   let peer: Peer;
@@ -1465,7 +1463,7 @@ async function showPeer(argv: string[]): Promise<number> {
     peer = await connection.call<Peer>(["resources", "peer"], { localPort, remotePort });
   } catch (error) {
     const code = String((error as { code?: unknown } | null)?.code ?? "");
-    if (!PEER_ERRORS.has(code)) throw error;
+    if (!Object.hasOwn(PEER_ERRORS, code)) throw error;
     const message = error instanceof Error ? error.message : String(error);
     if (values.json) console.log(JSON.stringify({ error: { code, message } }, null, 2));
     else console.error(`headroom: ${code}: ${message}`);
