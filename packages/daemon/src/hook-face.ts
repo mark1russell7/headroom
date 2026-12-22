@@ -24,7 +24,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { hostNameOf, isLoopbackHost } from "@procedures/client";
 import type { HostFaceFactory } from "@procedures/peer";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
-import { denied, hookOutput, noticed, type Status } from "./hook-rating.ts";
+import { denied, hookOutput, noticed, type RunPart, type RunTime, type Status } from "./hook-rating.ts";
 import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync } from "./spans.ts";
 import { inRequestSpan } from "./telemetry.ts";
 
@@ -56,6 +56,11 @@ export interface HookFaceOptions {
    * failure gives no notice. The function keeps the rate limit of the notices.
    */
   readonly notice?: ((sessionId: string) => string | null) | undefined;
+  /**
+   * The expected run time of a `headroom run` of a command line in its folder (H209), or `null` with no past run. The guard
+   * of foreground runs adds it to the wait of the run. A failure adds nothing.
+   */
+  readonly runTime?: ((run: RunPart, command: string, cwd: string) => RunTime | null) | undefined;
 }
 
 function answer(res: ServerResponse, code: number, body: string, type: string): void {
@@ -83,8 +88,23 @@ function readBody(req: IncomingMessage, limit: number): Promise<string | null> {
   });
 }
 
+/**
+ * This function reads the expected run time of a job for the guard of foreground runs (H209). A failure gives `null`. The
+ * active span, `headroom.hook.rating`, gets the time in ms and the count of the past runs.
+ */
+function safeRunTime(read: () => RunTime | null): RunTime | null {
+  try {
+    const time = read();
+    if (time !== null) trace.getActiveSpan()?.setAttributes({ "headroom.hook.run_time.ms": time.ms, "headroom.hook.run_time.runs": time.runs });
+    return time;
+  } catch (error) {
+    trace.getActiveSpan()?.recordException(error instanceof Error ? error : String(error));
+    return null;
+  }
+}
+
 /** This function gives the verdict for the body of one request: the status code and the JSON text of the answer. */
-export function hookAnswer(body: string, status: () => Status | null): { readonly code: number; readonly json: string } {
+export function hookAnswer(body: string, status: () => Status | null, runTime?: HookFaceOptions["runTime"]): { readonly code: number; readonly json: string } {
   let event: unknown;
   try {
     event = JSON.parse(body === "" ? "{}" : body);
@@ -98,7 +118,10 @@ export function hookAnswer(body: string, status: () => Status | null): { readonl
       return null;
     }
   };
-  return { code: 200, json: JSON.stringify(hookOutput(event, safeStatus)) };
+  const cwd = (event as { cwd?: unknown } | null)?.cwd;
+  // With no folder in the event, the key of the job has no repository, so the guard counts only the wait.
+  const read = runTime === undefined || typeof cwd !== "string" || cwd === "" ? undefined : (run: RunPart, command: string): RunTime | null => safeRunTime(() => runTime(run, command, cwd));
+  return { code: 200, json: JSON.stringify(hookOutput(event, safeStatus, read)) };
 }
 
 /**
@@ -108,9 +131,9 @@ export function hookAnswer(body: string, status: () => Status | null): { readonl
  */
 export async function hookVerdict(
   body: string,
-  options: Pick<HookFaceOptions, "status" | "native" | "links" | "notice">,
+  options: Pick<HookFaceOptions, "status" | "native" | "links" | "notice" | "runTime">,
 ): Promise<{ readonly code: number; readonly json: string }> {
-  const rated = inChildSpan(HOOK_RATING_SPAN, {}, () => hookAnswer(body, options.status));
+  const rated = inChildSpan(HOOK_RATING_SPAN, {}, () => hookAnswer(body, options.status, options.runTime));
   type Gate = NonNullable<HookFaceOptions["native"]>;
   const gates: (readonly [string, Gate])[] = [];
   if (options.native !== undefined) gates.push(["native-paths", options.native]);

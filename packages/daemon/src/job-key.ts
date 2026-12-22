@@ -290,6 +290,12 @@ export function normalizeCommand(text: string): string {
     .slice(0, 500);
 }
 
+/** This function gives the folder of a leading `cd` of a line, or `cwd` for a line with no leading `cd`. */
+export function leadingFolder(line: string, cwd: string): string {
+  const cd = LEADING_CD.exec(scriptOf(line));
+  return cd?.[1] === undefined ? cwd : resolve(cwd, unquote(cd[1]));
+}
+
 /**
  * This function gives the folder of a command. It is the folder of a leading `cd`, then the folder of `-C`, `--dir`
  * or `--prefix` in the first part. Else the current folder.
@@ -297,7 +303,7 @@ export function normalizeCommand(text: string): string {
 export function jobFolder(argv: readonly string[], cwd: string): string {
   const script = scriptOf(argv.join(" "));
   const cd = LEADING_CD.exec(script);
-  const folder = cd?.[1] === undefined ? cwd : resolve(cwd, unquote(cd[1]));
+  const folder = leadingFolder(script, cwd);
   const first = (cd === null ? script : script.slice(cd[0].length)).split(PART_END)[0] ?? "";
   const words = first.trim().split(/\s+/);
   for (let at = 0; at < words.length; at++) {

@@ -17,6 +17,7 @@ import { dashboardFace } from "./dashboard.ts";
 import { openEarlyListener } from "./early-listener.ts";
 import { hookCheck } from "./hook-check.ts";
 import { hookFace } from "./hook-face.ts";
+import { hookRunTime } from "./hook-run-time.ts";
 import { McpGateway } from "./gateway.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
@@ -283,6 +284,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
           if (refusal !== null) log(`The hook refused a command for a link between checkouts (H223): ${refusal.slice(0, 400)}`);
           return refusal;
         },
+        // H209: the guard of foreground runs adds the time that past runs of the job or of its key took.
+        runTime: hookRunTime(engine),
         // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap.
         notice: (sessionId) => {
           const text = engine.startCapNotice(sessionId);

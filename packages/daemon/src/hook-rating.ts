@@ -547,7 +547,20 @@ export interface RunPart {
   readonly job: string | null;
   /** The time limit of a `timeout N` wrapper in front of the run, in ms, or `null` (foreground-guard-gap-1129). */
   readonly limitMs: number | null;
+  /** The words of the command that the run starts. The key of the job comes from them (H209). */
+  readonly words: readonly string[];
 }
+
+/** The run time that past runs give for one `headroom run` (H209). */
+export interface RunTime {
+  /** The 90th percentile of the run times of the past runs, in ms. */
+  readonly ms: number;
+  /** The count of the past runs. */
+  readonly runs: number;
+}
+
+/** A function that gives the expected run time of a run of a command line (H209). It gives `null` with no past run of the job or its key. */
+export type RunTimeRead = (run: RunPart, command: string) => RunTime | null;
 
 /** The programs that run the rest of their words as a command: `timeout 600 headroom run ...` (foreground-guard-gap-1129). */
 const WRAPPERS: ReadonlySet<string> = new Set(["timeout", "env", "nice", "nohup", "command", "exec", "time", "stdbuf"]);
@@ -627,7 +640,7 @@ export function runParts(command: string): RunPart[] {
       const { values, positionals } = parseArgs({ args: words.slice(at + 2), options: RUN_OPTIONS, allowPositionals: true });
       const detach = values.detach === true;
       if (positionals.length === 0 || (detach && values.job === undefined)) continue;
-      runs.push({ detach, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT), job: values.job ?? null, limitMs });
+      runs.push({ detach, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT), job: values.job ?? null, limitMs, words: positionals });
     } catch {
       // The tool refuses this run before it asks for a lease, so the run does not wait.
     }
@@ -640,22 +653,28 @@ export function runParts(command: string): RunPart[] {
  * the call, Claude Code moves the call to the background. There, the stop of idle background shells ends the job with no
  * exit code. Thus while a lease waits for memory, the function refuses a run with no `--detach` whose `--wait` is not shorter
  * than the timeout. A call that starts in the background has no time in the foreground, so each wait counts. The function
- * reads the status only for such a run. It gives the reason to refuse the command, or `null` to let it go on.
+ * reads the status only for a run with no `--detach` that can pass the timeout. It gives the reason to refuse the command, or `null` to let it go on.
+ *
+ * H209: the job also takes time after its grant. Thus the function adds the expected run time of each job (`runTime`) to its
+ * wait. The function reads it only while a lease waits. A job with no past run adds nothing.
  */
-export function foregroundRunReason(command: string, call: ToolCall, status: () => Status | null): string | null {
+export function foregroundRunReason(command: string, call: ToolCall, status: () => Status | null, runTime?: RunTimeRead): string | null {
   const runs = runParts(command).filter((run) => !run.detach);
   const first = runs[0];
   if (first === undefined) return null;
   // foreground-guard-gap-1129: a `timeout N` wrapper that ends before the wait ends a job that waits, as the tool call does.
   const cut = runs.find((run) => run.limitMs !== null && run.limitMs <= run.waitMs);
-  // The runs of one line wait one after the other, so their waits add up. A wrapper limit caps the time of its run.
-  const foregroundMs = runs.reduce((sum, run) => sum + Math.min(run.waitMs, run.limitMs ?? Number.POSITIVE_INFINITY), 0);
-  const long = foregroundMs >= call.timeoutMs;
-  if (!call.background && cut === undefined && !long) return null;
+  // The runs of one line come one after the other, so their times add up. A wrapper limit caps the time of its run.
+  const capped = (run: RunPart, ms: number): number => Math.min(ms, run.limitMs ?? Number.POSITIVE_INFINITY);
+  const foregroundMs = runs.reduce((sum, run) => sum + capped(run, run.waitMs), 0);
+  if (runTime === undefined && !call.background && cut === undefined && foregroundMs < call.timeoutMs) return null;
   const read = status();
   if (!read) return null;
   const waiting = waitingForRoom(read);
   if (waiting === 0) return null;
+  const times = runs.map((run) => runTime?.(run, command) ?? null);
+  const totalMs = runs.reduce((sum, run, at) => sum + capped(run, run.waitMs + (times[at]?.ms ?? 0)), 0);
+  if (!call.background && cut === undefined && totalMs < call.timeoutMs) return null;
   const jobs = waiting === 1 ? "1 job already waits for memory or for the start cap" : `${waiting} jobs already wait for memory or for the start cap`;
   const named = cut ?? first;
   const name = named.job ?? "<name>";
@@ -678,10 +697,20 @@ export function foregroundRunReason(command: string, call: ToolCall, status: () 
     runs.length === 1
       ? `This headroom run waits up to ${elapsedText(first.waitMs)} for its grant`
       : `The ${runs.length} headroom runs of this command wait one after the other, up to ${elapsedText(foregroundMs)} in all, for their grants`;
+  const runMs = times.reduce((sum, time) => sum + (time?.ms ?? 0), 0);
+  const pastRuns = times.reduce((sum, time) => sum + (time?.runs ?? 0), 0);
+  // H209: the wait of the short form leaves the run time of the job inside the longest timeout.
+  const waitMin = Math.min(8, Math.ceil((CALL_TIMEOUT_MAX_MS - runMs) / (60_000 * runs.length)) - 1);
+  const ran = runMs === 0 ? "" : ` and then runs for about ${elapsedText(runMs)} (the 90th percentile of ${pastRuns} past ${pastRuns === 1 ? "run" : "runs"})`;
+  const short =
+    runMs === 0
+      ? " Or give waits that add up to less than the timeout of the call, for example --wait 8m with a timeout of 600000."
+      : waitMin < 1
+        ? ""
+        : ` Or give a wait that leaves the run time inside the timeout of the call, for example --wait ${waitMin}m with a timeout of 600000.`;
   return (
-    `headroom: ${jobs}. ${what}, and the tool call ends at ${elapsedText(call.timeoutMs)}. At that time, Claude Code moves ` +
-    `the call to the background, and the stop of idle background shells ends the job with no exit code. ${detached} Or ` +
-    `give waits that add up to less than the timeout of the call, for example --wait 8m with a timeout of 600000.`
+    `headroom: ${jobs}. ${what}${ran}, and the tool call ends at ${elapsedText(call.timeoutMs)}. At that time, Claude Code moves ` +
+    `the call to the background, and the stop of idle background shells ends the job with no exit code. ${detached}${short}`
   );
 }
 
@@ -694,13 +723,13 @@ export type HookOutput =
 /**
  * This function gives the answer of the hook for one PreToolUse event. A light command goes on at once. The status of the
  * engine costs more than the rating. Thus the function reads it only for a heavy command, or for a `headroom run` that
- * waits in the foreground (H208).
+ * waits in the foreground (H208). `runTime` gives the expected run time of such a run (H209).
  */
-export function hookOutput(event: unknown, status: () => Status | null): HookOutput {
+export function hookOutput(event: unknown, status: () => Status | null, runTime?: RunTimeRead): HookOutput {
   // The same reading of the command as the old process hook: a value that is not a string becomes its text.
   const input = (event as { tool_input?: { command?: unknown; timeout?: unknown; run_in_background?: unknown } } | null)?.tool_input;
   const command = String(input?.command ?? "");
-  const run = foregroundRunReason(command, toolCallOf(input), status);
+  const run = foregroundRunReason(command, toolCallOf(input), status, runTime);
   if (run) return denied(run);
   if (!isHeavy(command) || HEADROOM_RUN.test(command)) return {};
   const reason = decide(command, status());
