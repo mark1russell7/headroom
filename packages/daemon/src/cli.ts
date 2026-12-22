@@ -1448,7 +1448,7 @@ async function showPorts(json: boolean): Promise<number> {
 /**
  * `headroom peer <localPort> <remotePort>`: the process at the other end of a loopback connection, for a manual check of
  * `resources.peer` (H46). The two ports are the ports that the site sees: its listener and the port of the client.
- * The help text comes from the procedure (h275). The command exits with 3 for each error of `PEER_ERRORS`.
+ * The help text comes from the procedure. The command exits with 3 for each error of `PEER_ERRORS`.
  */
 async function showPeer(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { json: { type: "boolean" }, help: { type: "boolean" } } });

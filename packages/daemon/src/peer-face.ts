@@ -1,5 +1,5 @@
 /**
- * The words of `resources.peer`: its input, its description and its errors (h275). The procedure and `headroom peer` read
+ * The words of `resources.peer`: its input, its description and its errors. The procedure and `headroom peer` read
  * them here. Thus the help text of the command is the text of the procedure, and not a second text.
  */
 import type { PeerErrorCode } from "@headroom/core";

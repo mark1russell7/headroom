@@ -13,7 +13,7 @@ const cli = (...args: string[]) => {
   return { status, out: stdout, err: stderr };
 };
 
-describe("the help text of headroom peer (h275)", () => {
+describe("the help text of headroom peer", () => {
   it("is the text of the procedure resources.peer", () => {
     const engine = new Engine({
       sampler: { memory: () => ({ totalMb: 1, availableMb: 1, commitMb: 1, commitLimitMb: 1, kernelPagedMb: 1, kernelNonpagedMb: 1 }), processes: () => [], close: () => undefined },

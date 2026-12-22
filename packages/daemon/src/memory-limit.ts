@@ -51,7 +51,7 @@ export function memoryLimitSource(ask: MemoryLimitAsk): MemoryLimitSource | null
 
 /**
  * This function gives a learned limit in MB: the most of the amount of `--mem auto`, the amount of the granted lease and the
- * claim (h305). A lease of the queue can have an earlier amount than the new answer. The claim holds the inner jobs too.
+ * claim. A lease of the queue can have an earlier amount than the new answer. The claim holds the inner jobs too.
  */
 export function learnedLimitMb(amountMb: number, grantedMb: number | undefined, claimMb: number | null): number {
   return Math.max(amountMb, grantedMb ?? 0, claimMb ?? 0);
