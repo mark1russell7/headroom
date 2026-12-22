@@ -99,6 +99,12 @@ describe("the readings of the computer", () => {
       ],
       // The lease that waits for a condition is not in the waits for room, so its long wait is not the oldest wait.
       leases: { granted: 1, waiting: 2, waitingForCondition: 1 },
+      tree: [
+        { id: "a", parent: null, state: "granted", memoryMb: 512, requestedAt: AT - 60_000, grantedAt: AT - 60_000 },
+        { id: "b", parent: null, state: "waiting", memoryMb: 512, requestedAt: AT - 90_000, grantedAt: null },
+        { id: "c", parent: null, state: "waiting", memoryMb: 512, requestedAt: AT - 30_000, grantedAt: null },
+        { id: "d", parent: null, state: "condition", memoryMb: 512, requestedAt: AT - 600_000, grantedAt: null },
+      ],
       waits: { oldestMs: 90_000 },
       guests: null,
       guestsAt: null,
@@ -151,6 +157,53 @@ describe("the readings of the computer", () => {
   });
 });
 
+describe("the lease tree of the readings", () => {
+  const inner = (id: string, parent: string, state: LeaseState = "granted"): Lease => ({ ...lease(id, state, 1000), parent });
+
+  it("puts an inner lease after its outer lease, and an inner lease of an ended lease is a root", () => {
+    const leases = [inner("c", "b"), inner("b", "a"), lease("a", "granted", 5000), lease("gone", "released", 9000), inner("d", "gone")];
+    const { tree } = readingsOf({ ...status, leases }, "host-a");
+    const order = tree.map((row) => row.id);
+    expect(order.indexOf("a")).toBeLessThan(order.indexOf("b"));
+    expect(order.indexOf("b")).toBeLessThan(order.indexOf("c"));
+    expect(tree.map((row) => [row.id, row.parent]).sort()).toEqual([["a", null], ["b", "a"], ["c", "b"], ["d", null]]);
+  });
+
+  it("gives no job, no holder and no reason, and a lease with no memory gives 0", () => {
+    const secret = "deploy --to private-place";
+    const row: Lease = { ...lease("a", "waiting", 1000, `waits for memory after ${secret}`), job: secret, holder: "someone", amounts: { cpu: 1 } };
+    const readings = readingsOf({ ...status, leases: [row] }, "host-a");
+    expect(readings.tree).toEqual([{ id: "a", parent: null, state: "waiting", memoryMb: 0, requestedAt: AT - 1000, grantedAt: null }]);
+    expect(JSON.stringify(readings.tree)).not.toMatch(/private-place|someone/);
+  });
+
+  it("agrees with the counts, names only parents in the tree, and has each parent first (seeded property)", () => {
+    const row = fc.record({ state: fc.constantFrom<LeaseState>("granted", "waiting", "released", "expired", "cancelled"), condition: fc.boolean(), outer: fc.option(fc.nat({ max: 30 })) });
+    fc.assert(
+      fc.property(fc.array(row, { maxLength: 30 }), (rows) => {
+        // An outer lease has a smaller number, so the tree has no loop. The list has the inner leases first.
+        const leases = rows
+          .map((one, index): Lease => ({
+            ...lease(`l${index}`, one.state, 1000 * index, one.condition ? "waits until ac" : "waits for memory"),
+            ...(one.outer !== null && one.outer < index ? { parent: `l${one.outer}` } : {}),
+          }))
+          .reverse();
+        const readings = readingsOf({ ...status, leases }, "host-a");
+        const seen = new Set<string>();
+        for (const each of readings.tree) {
+          if (each.parent !== null) expect(seen.has(each.parent)).toBe(true);
+          expect(seen.has(each.id)).toBe(false);
+          seen.add(each.id);
+        }
+        const of = (state: string): number => readings.tree.filter((each) => each.state === state).length;
+        expect({ granted: of("granted"), waiting: of("waiting"), waitingForCondition: of("condition") }).toEqual(readings.leases);
+        expect(readingsSchema.safeParse(readings).success).toBe(true);
+      }),
+      { seed: seedOf("headroom readings lease tree"), numRuns: 300 },
+    );
+  });
+});
+
 describe("the output schema of readings.status", () => {
   const readings = readingsOf(status, "host-a", NO_NODE, { home: "/srv/homes/none" });
   it("accepts the readings of a status, with or without stalls", () => {
@@ -177,6 +230,7 @@ describe("the output schema of readings.status", () => {
     expect(readingsSchema.safeParse({ ...readings, extra: 1 }).success).toBe(false);
     expect(readingsSchema.safeParse({ ...readings, memory: { ...readings.memory, extra: 1 } }).success).toBe(false);
     expect(readingsSchema.safeParse({ ...readings, disks: [{ ...readings.disks[0], path: "/home/x" }] }).success).toBe(false);
+    expect(readingsSchema.safeParse({ ...readings, tree: [{ ...readings.tree[0], job: "pnpm test" }] }).success).toBe(false);
     const { leases: _leases, ...noLeases } = readings;
     expect(readingsSchema.safeParse(noLeases).success).toBe(false);
     expect(readingsSchema.safeParse({ ...readings, at: "now" }).success).toBe(false);
