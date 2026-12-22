@@ -137,7 +137,7 @@ type Empty = z.infer<typeof Empty>;
 const name = z.string().trim().min(1).max(200);
 const mb = z.number().min(0).max(1e9);
 const whole = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-const number = z.object({ epoch: whole, seq: whole });
+const number = z.object({ epoch: whole, seq: whole, store: name.optional().describe("The id of the store of the parent. A new or a restored store has a new id") });
 
 const AttachInput = z.object({ parent: name.describe("The name of the broker that gives the room"), box: name.describe("The name of this broker at its parent") });
 type AttachInput = z.infer<typeof AttachInput>;

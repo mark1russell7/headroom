@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { seedOf } from "@mark1russell7/rigor-generators";
@@ -7,7 +7,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { Broker, type Capacity, type Lease } from "./broker.ts";
 import { Engine } from "./engine.ts";
-import { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
+import { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber, PAST_STORES_KEPT, type GrantGateEntry, type GrantNumber } from "./grant-number.ts";
 import type { Sampler } from "./sampler.ts";
 import { Store } from "./store.ts";
 
@@ -16,6 +16,9 @@ import { Store } from "./store.ts";
 
 const cap = (availableMb: number): Capacity => ({ totalMb: 16_000, availableMb, pools: {} });
 const n = (epoch: number, seq: number): GrantNumber => ({ epoch, seq });
+/** A number with the id of the store of its source. */
+const of = (store: string, epoch: number, seq: number): GrantNumber => ({ epoch, seq, store });
+const kept = (source: string, number: GrantNumber): GrantGateEntry => ({ source, number, pastStores: [] });
 
 /** A broker with a test clock, ids l1, l2 and on, and processes that run. */
 function broker(epoch: number, first = 0): { b: Broker; advance: (ms: number) => void } {
@@ -114,18 +117,18 @@ describe("the gate of a box", () => {
 
   it("keeps the order after a restart of the box from its restored numbers", () => {
     const gate = new GrantGate();
-    gate.restore([["parent", n(4, 2)], ["parent", n(3, 9)]]);
+    gate.restore([kept("parent", n(4, 2))]);
     expect(gate.admit("parent", n(4, 1)).verdict).toBe("older");
     expect(gate.admit("parent", n(4, 2)).verdict).toBe("same");
-    expect(gate.admit("parent", n(4, 3))).toEqual({ source: "parent", number: n(4, 3), verdict: "newer", applied: true, before: n(4, 2) });
-    expect(gate.entries()).toEqual([["parent", n(4, 3)]]);
+    expect(gate.admit("parent", n(4, 3))).toEqual({ source: "parent", number: n(4, 3), verdict: "newer", applied: true, before: n(4, 2), newStore: false });
+    expect(gate.entries()).toEqual([kept("parent", n(4, 3))]);
   });
 
   it("gives a verdict with no change, and keeps the number only at the apply of a newer admission", () => {
     const gate = new GrantGate();
-    gate.restore([["parent", n(2, 5)]]);
+    gate.restore([kept("parent", n(2, 5))]);
     const newer = gate.verdict("parent", n(2, 6));
-    expect(newer).toEqual({ source: "parent", number: n(2, 6), verdict: "newer", applied: true, before: n(2, 5) });
+    expect(newer).toEqual({ source: "parent", number: n(2, 6), verdict: "newer", applied: true, before: n(2, 5), newStore: false });
     expect(gate.last("parent")).toEqual(n(2, 5));
     gate.apply(gate.verdict("parent", n(2, 4)));
     expect(gate.last("parent")).toEqual(n(2, 5));
@@ -137,6 +140,37 @@ describe("the gate of a box", () => {
     gate.apply(late);
     expect(gate.last("host")).toEqual(n(1, 3));
     expect(() => gate.verdict("parent", { epoch: -1, seq: 0 })).toThrow(RangeError);
+  });
+});
+
+describe("the id of the store of a source", () => {
+  it("applies the first number of a new store, also with a small epoch, and refuses each late number of the store before it", () => {
+    const gate = new GrantGate();
+    gate.admit("parent", of("a", 9, 40));
+    expect(gate.admit("parent", of("b", 1, 1))).toMatchObject({ verdict: "newer", newStore: true, before: of("a", 9, 40) });
+    expect(gate.admit("parent", of("a", 9, 41))).toMatchObject({ verdict: "older", newStore: false });
+    expect(gate.admit("parent", of("b", 1, 1)).verdict).toBe("same");
+    expect(gate.admit("parent", of("b", 1, 2))).toMatchObject({ verdict: "newer", newStore: false });
+    expect(gate.entries()).toEqual([{ source: "parent", number: of("b", 1, 2), pastStores: ["a"] }]);
+  });
+
+  it("compares the numbers of a source with no id as before, and takes the first id as newer", () => {
+    const gate = new GrantGate();
+    gate.admit("parent", n(5, 2));
+    expect(gate.admit("parent", n(1, 1)).verdict).toBe("older");
+    expect(gate.admit("parent", of("a", 1, 1))).toMatchObject({ verdict: "newer", newStore: false });
+    // A message with no id comes from a version before the ids, so only its number counts.
+    expect(gate.admit("parent", n(1, 1)).verdict).toBe("same");
+    expect(isGrantNumber({ epoch: 1, seq: 1, store: "" })).toBe(false);
+    expect(isGrantNumber({ epoch: 1, seq: 1, store: 4 })).toBe(false);
+  });
+
+  it("keeps the last replaced stores only", () => {
+    const gate = new GrantGate();
+    for (let i = 0; i <= PAST_STORES_KEPT + 1; i++) gate.admit("parent", of(`s${i}`, 1, 1));
+    const past = gate.entries()[0]?.pastStores;
+    expect(past).toHaveLength(PAST_STORES_KEPT);
+    expect(past?.[0]).toBe("s1");
   });
 });
 
@@ -244,14 +278,14 @@ describe("the numbers in the store", () => {
       const lease = b.request({ holder: "a", job: "test", amounts: { memory: 500 }, pid: 10 });
       b.tick(cap(8000));
       store.saveLease(b.get(lease.id) as Lease);
-      store.saveGrantGate("parent", n(7, 4));
-      store.saveGrantGate("parent", n(7, 5));
+      store.saveGrantGate(kept("parent", n(7, 4)));
+      store.saveGrantGate({ ...kept("parent", { ...n(7, 5), store: "b" }), pastStores: ["a"] });
       store.close();
       store = new Store(path);
       expect(store.epoch()).toBe(2);
       expect(store.nextEpoch()).toBe(3);
       expect(store.lease(lease.id)?.number).toEqual(n(2, 2));
-      expect(store.grantGate()).toEqual([["parent", n(7, 5)]]);
+      expect(store.grantGate()).toEqual([{ source: "parent", number: { epoch: 7, seq: 5, store: "b" }, pastStores: ["a"] }]);
       store.close();
     } finally {
       rmSync(folder, { recursive: true, force: true });
@@ -268,17 +302,82 @@ describe("the numbers in the store", () => {
     const engine = new Engine({ sampler, store, now: () => 1_000_000, sessionsDir: "/nowhere" });
     const save = store.saveGrantGate.bind(store);
     let fails = 1;
-    store.saveGrantGate = (source, number) => {
+    store.saveGrantGate = (entry) => {
       if (fails-- > 0) throw new Error("disk full");
-      save(source, number);
+      save(entry);
     };
     expect(() => engine.admitGrant("parent", n(4, 2))).toThrow("disk full");
     expect(engine.grantSources()).toEqual([]);
     const retry = engine.admitGrant("parent", n(4, 2));
     expect(retry).toMatchObject({ verdict: "newer", applied: true, before: null });
-    expect(engine.grantSources()).toEqual([["parent", n(4, 2)]]);
-    expect(store.grantGate()).toEqual([["parent", n(4, 2)]]);
+    expect(engine.grantSources()).toEqual([kept("parent", n(4, 2))]);
+    expect(store.grantGate()).toEqual([kept("parent", n(4, 2))]);
     engine.close();
+  });
+
+  it("keeps the id of the store across starts and writes, and gives a new id to a new file and to a restored copy", () => {
+    const folder = mkdtempSync(join(tmpdir(), "headroom-store-id-"));
+    try {
+      const path = join(folder, "headroom.db");
+      const copy = join(folder, "copy.db");
+      let next = 0;
+      const start = (): { store: Store; id: string; start: string } => {
+        const store = new Store(path);
+        return { store, ...store.identity(() => `id${++next}`) };
+      };
+      const first = start();
+      expect(first).toMatchObject({ id: "id1", start: "new" });
+      first.store.nextEpoch();
+      first.store.saveRoom({ parent: "host", box: "vm", attach: "life-1", number: n(1, 4), targetMb: 500, limitMb: 500 });
+      first.store.close();
+      copyFileSync(path, copy);
+      const second = start();
+      expect(second).toMatchObject({ id: "id1", start: "kept" });
+      second.store.nextEpoch();
+      second.store.close();
+      renameSync(copy, path);
+      const third = start();
+      expect(third).toMatchObject({ id: "id2", start: "restored" });
+      // The room of a restored box has no attach name, so the engine starts a new life.
+      expect(third.store.room()).toMatchObject({ box: "vm", attach: "" });
+      third.store.close();
+      const fourth = start();
+      expect(fourth).toMatchObject({ id: "id2", start: "kept" });
+      fourth.store.close();
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("attaches the room of a restored box again, with a new name and no number", () => {
+    const folder = mkdtempSync(join(tmpdir(), "headroom-restored-box-"));
+    const path = join(folder, "headroom.db");
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+      processes: () => [],
+      close: () => undefined,
+    };
+    const start = (): Engine => new Engine({ sampler, store: new Store(path), now: () => 1_000_000, sessionsDir: "/nowhere" });
+    try {
+      const first = start();
+      const report = first.attachRoom("host", "vm");
+      first.applyRoom({ box: "vm", attach: report.attach, number: of("p", 3, 1), kind: "grow", limitMb: 4000 });
+      first.close();
+      copyFileSync(path, join(folder, "copy.db"));
+      renameSync(join(folder, "copy.db"), path);
+      const second = start();
+      expect(second.grantNumber().storeStart).toBe("restored");
+      const after = second.roomReport();
+      expect(after).toMatchObject({ box: "vm", kind: "attach", number: null, limitMb: 0 });
+      expect(after?.attach).not.toBe(report.attach);
+      expect(after?.attach).not.toBe("");
+      second.close();
+      const third = start();
+      expect(third.roomReport()?.attach).toBe(after?.attach);
+      third.close();
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it("reads a lease of a version before the numbers with no number", () => {

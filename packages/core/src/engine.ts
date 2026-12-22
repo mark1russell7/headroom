@@ -13,7 +13,7 @@ import { heldAmounts, Broker, cycleText, isActive, PERSON_PRIORITY, type Capacit
 import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-share.ts";
 import { KERNEL_JUMP_ID, KernelJumps, kernelJumpMessage, startedInJump, type KernelJumpCount } from "./kernel-jump.ts";
 import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
-import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
+import { GrantGate, type GrantAdmission, type GrantGateEntry, type GrantNumber } from "./grant-number.ts";
 import type { RoomAnswer, RoomOrder, RoomReport, RoomState } from "./room-grant.ts";
 import { RoomShares, type BoxChange, type ReportAnswer, type RoomSharesView, type ShareChange } from "./room-shares.ts";
 import { kindPeak, runKind } from "./young-hold.ts";
@@ -223,7 +223,7 @@ import { checkExpiry, expiries, type CertificateRead, type Expiry, type ExpiryRe
 import { checkHealth, type ServiceHealth } from "./services.ts";
 import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, startsSumConflict, windowRate, type SpawnClass } from "./spawn.ts";
 import { PEAK_RULE, PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
-import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreSyncs, type LeaseFloor } from "./store.ts";
+import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreIdentity, type StoreSyncs, type LeaseFloor } from "./store.ts";
 import { checkJobTemp, sweepJobTemp } from "./temp.ts";
 import { leaseTreeOrder, liveTempIds } from "./lease-tree.ts";
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
@@ -894,6 +894,8 @@ export class Engine {
   readonly #broker: Broker;
   /** The gate of this box: the last applied number of each broker that sends grants to it. */
   readonly #gate = new GrantGate();
+  /** The id of the store (H332). A new or a restored store has a new id. */
+  readonly #storeIdentity: StoreIdentity;
   /** H333: the room of the last write to the store. */
   #savedRoom: RoomState | null = null;
   /** H178: the expected run time of each job and holder, with the time of the read. */
@@ -1226,6 +1228,7 @@ export class Engine {
     this.#readSafeStops();
     this.#usage = new UsageReader(options.readUsage);
     this.#githubQuota = options.githubQuota ?? (() => GITHUB_NONE);
+    this.#storeIdentity = this.#store.identity();
     this.#broker = new Broker({
       now: this.#now,
       reserveMb: this.#reserveMb,
@@ -1274,6 +1277,12 @@ export class Engine {
     // H333: the room from the parent. A restart keeps the last grant, also with no word of the parent.
     this.#savedRoom = this.#store.room();
     this.#broker.restoreRoom(this.#savedRoom);
+    // H332: a restored store does not know the last orders of its parent. The box starts a new life, and its room is only
+    // the memory that its leases hold until the first order.
+    if (this.#savedRoom?.attach === "" && !this.#readOnly) {
+      this.#broker.attachRoom(this.#savedRoom.parent, this.#savedRoom.box, randomUUID());
+      this.#saveRoom();
+    }
     // h289: the measured peaks of the granted leases. A restart does not start the long run of each lease again.
     this.#broker.restorePeaks(this.#store.leasePeaks());
     this.#broker.restoreWaits(this.#store.leaseWaits());
@@ -2003,19 +2012,20 @@ export class Engine {
 
   /** This function gives the epoch of this start and the number of the last decision of the broker. */
   grantNumber(): GrantNumberView {
-    return this.#broker.grantNumber();
+    return { ...this.#broker.grantNumber(), store: this.#storeIdentity.id, storeStart: this.#storeIdentity.start };
   }
 
   /**
    * This function gives the verdict of this box on a message of a broker. `source` names the broker, and `number` is the
    * number of the message. The box applies only a newer number, and it refuses an older number. The store keeps each
-   * applied number, so a restart of the box does not forget it.
+   * applied number, so a restart of the box does not forget it. The number of a new or a restored store of the source
+   * is newer, and a late number of a replaced store is older.
    */
   admitGrant(source: string, number: GrantNumber): GrantAdmission {
     this.#changes("admitGrant");
     // The store keeps the number before the gate in memory does. A write that throws keeps no number, so a retry applies it.
     const admission = this.#gate.verdict(source, number);
-    if (admission.applied) this.#store.saveGrantGate(source, admission.number);
+    if (admission.applied) this.#store.saveGrantGate(this.#gate.after(admission));
     this.#gate.apply(admission);
     return admission;
   }
@@ -2114,7 +2124,7 @@ export class Engine {
 
   /** This function gives the shares from the store. The memory of the boxes is the memory of the computer less the reserve. */
   #roomShares(): RoomShares {
-    return new RoomShares({ memoryMb: Math.max(0, this.#memory.totalMb - this.#reserveMb), epoch: this.#broker.grantNumber().epoch, state: this.#store.roomShares() ?? undefined });
+    return new RoomShares({ memoryMb: Math.max(0, this.#memory.totalMb - this.#reserveMb), epoch: this.#broker.grantNumber().epoch, store: this.#storeIdentity.id, state: this.#store.roomShares() ?? undefined });
   }
 
   /** This function changes the shares. The store has the change before the caller gets the answer, so no order can be lost by a crash. */
@@ -2126,7 +2136,7 @@ export class Engine {
   }
 
   /** This function gives the last applied number of each source of this box. */
-  grantSources(): Array<readonly [string, GrantNumber]> {
+  grantSources(): GrantGateEntry[] {
     return this.#gate.entries();
   }
 

@@ -37,7 +37,7 @@ import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics } from "./grant-metrics.ts";
 import { conditionMetrics } from "./condition-metrics.ts";
 import { trendMetrics } from "./trend-metrics.ts";
-import { grantNumberMetrics } from "./grant-numbers.ts";
+import { grantNumberMetrics, recordStoreStart } from "./grant-numbers.ts";
 import { githubMetrics, githubProcedures, githubReader, ghStartsOf } from "./github-quota.ts";
 import { roomMetrics } from "./rooms.ts";
 import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
@@ -441,6 +441,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const endMetrics = expiryMetrics(() => engine.expiries());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
+  // H332: a new or a restored store has a new id, so its first numbers are newer in each box.
+  recordStoreStart(engine.grantNumber());
   // H333: the room from the parent, and the memory of each box of this host.
   const roomGauges = roomMetrics(engine, undefined, undefined, gaugeReadFailed);
   // H72: the largest places of the last disk report, and what each drive lost since the report before it.
