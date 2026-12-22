@@ -52,7 +52,7 @@ import {
   type StartCapStatus,
 } from "./start-cap.ts";
 import { largeFileDirs, largeFiles, type LargeFile } from "./disks.ts";
-import { findJobs, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
+import { findJobs, leaseSource, matchLeases, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
 import { availableParallelism, homedir } from "node:os";
 import { listeningPorts, tcpSummary, type TcpPorts, type TcpSummary } from "./network.ts";
 import { attribute, isOrphan, liveSessions, processKey, readSessions, sameStart, sessionsDir, treeMb, unattributedMb, type SessionRef } from "./owners.ts";
@@ -491,10 +491,12 @@ export interface Suggestion {
 }
 
 /**
- * A query of `headroom cancel`: the id of a lease or its first 8 characters or more, or the name of a job. `holder` keeps
- * only the leases of that holder. `all` cancels each waiting match, else a query with more than one cancels none.
+ * A query of `headroom cancel`. `query` is a job reference, as `headroom job` takes it: the id of a lease, its first 8
+ * characters or more, or the name of a job. `id` and `job` name one form each. A query has one of the three. `holder`
+ * keeps only the leases of that holder. `all` cancels each waiting match, else a query with more than one cancels none.
  */
 export interface CancelQuery {
+  readonly query?: string | undefined;
   readonly id?: string | undefined;
   readonly job?: string | undefined;
   readonly holder?: string | undefined;
@@ -1577,20 +1579,26 @@ export class Engine {
   /**
    * This function takes waiting leases off the queue (`headroom cancel`). Their jobs do not start, and each client of
    * `headroom run` exits with code 75. A query with more than one waiting match cancels none, unless it has `all`.
-   * It throws a `RangeError` for a query with no id and no job, or for an id shorter than 8 characters.
+   * It throws a `RangeError` for a query with no reference or with two, or for an `id` shorter than 8 characters.
    */
   cancel(query: CancelQuery): CancelResult {
     this.#clock();
     const id = query.id?.trim() ?? "";
     const job = query.job ?? "";
-    if ((id === "") === (job === "")) throw new RangeError("Give the id of a lease or the name of a job, not both");
+    const reference = query.query?.trim() ?? "";
+    if ([id, job, reference].filter((each) => each !== "").length !== 1) throw new RangeError("Give the id of a lease or the name of a job, not both");
     if (id !== "" && id.length < MIN_ID_PREFIX) throw new RangeError(`Give the full id of the lease or its first ${MIN_ID_PREFIX} characters or more`);
     const ofQuery = (lease: Lease): boolean =>
       (id === "" ? lease.job === job : lease.id.startsWith(id)) && (query.holder === undefined || lease.holder === query.holder);
-    const active = this.#broker.leases().filter((lease) => isActive(lease) && ofQuery(lease));
+    const leases = this.#broker.leases().filter(isActive);
+    const active = reference === "" ? leases.filter(ofQuery) : matchLeases(leaseSource(leases), reference, { holder: query.holder }).toSorted((a, b) => a.requestedAt - b.requestedAt);
     const waiting = active.filter((lease) => lease.state === "waiting");
     const matches = [...waiting, ...active.filter((lease) => lease.state !== "waiting")];
+    // An ended lease comes back only for its id. An ended job of the name is no match, because its next run can wait later.
     if (matches.length === 0 && id !== "") return { cancelled: [], matches: this.#store.leasesByPrefix(id, 1).filter(ofQuery) };
+    if (matches.length === 0 && reference !== "") {
+      return { cancelled: [], matches: matchLeases(this.#store, reference, { holder: query.holder, limit: 1 }).filter((lease) => lease.id.startsWith(reference)) };
+    }
     if (waiting.length === 0) return this.#cancelRunning(query, matches);
     if (waiting.length > 1 && query.all !== true) return { cancelled: [], matches };
     const cancelled = waiting.flatMap((lease) => this.#broker.cancel(lease.id, query.by) ?? []);

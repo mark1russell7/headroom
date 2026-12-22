@@ -7,6 +7,7 @@
 
 import type { Lease } from "./broker.ts";
 import type { LeaseConditions, UnmetCondition } from "./conditions.ts";
+import { redactCommand } from "./redact.ts";
 import { averageRate, type SpawnClass } from "./spawn.ts";
 import type { Store } from "./store.ts";
 
@@ -113,18 +114,42 @@ export function jobState(lease: Lease, now: number): JobState {
   };
 }
 
+/** The two reads that find leases: by the start of the id, and by the name of the job, each the newest first. */
+export type LeaseSource = Pick<Store, "leasesByPrefix" | "leasesOfJob">;
+
+/** This function gives a source over a list of leases, for example the active leases of the broker. */
+export function leaseSource(leases: readonly Lease[]): LeaseSource {
+  const newest = [...leases].sort((a, b) => b.requestedAt - a.requestedAt);
+  return {
+    leasesByPrefix: (prefix, limit = 10) => newest.filter((lease) => lease.id.startsWith(prefix)).slice(0, limit),
+    leasesOfJob: (job, { holder, since = 0, limit = 100 } = {}) =>
+      newest
+        .filter((lease) => lease.job === job && (holder === undefined || lease.holder === holder) && (lease.endedAt === null || lease.endedAt >= since || lease.requestedAt >= since))
+        .slice(0, limit),
+  };
+}
+
 /**
- * This function finds the jobs of a query, the newest first. It tries the lease id first: the full id, or a unique
- * prefix of 8 or more characters. Then it tries the name of the job. Without `all`, it gives at most one job.
+ * The one matcher of a job reference: `headroom job`, `headroom cancel` and `headroom release` use it. A reference is the
+ * id of a lease, a unique prefix of 8 or more characters of it, or the name of a job. The function tries the id first,
+ * and then the name. The leases keep the names of jobs with a mark in place of each secret (H186), so the name of the
+ * reference gets the same marks.
  */
-export function findJobs(store: Pick<Store, "leasesByPrefix" | "leasesOfJob">, query: JobQuery, now: number): JobState[] {
-  const ofHolder = (lease: Lease): boolean => query.holder === undefined || lease.holder === query.holder;
-  if (query.query.length >= MIN_ID_PREFIX) {
-    const byId = store.leasesByPrefix(query.query, 10).filter(ofHolder);
-    const [only] = byId;
-    if (only !== undefined && byId.length === 1) return [jobState(only, now)];
+export function matchLeases(source: LeaseSource, reference: string, options: { readonly holder?: string | undefined; readonly since?: number | undefined; readonly limit?: number | undefined } = {}): Lease[] {
+  const text = reference.trim();
+  if (text === "") return [];
+  if (text.length >= MIN_ID_PREFIX) {
+    const byId = source.leasesByPrefix(text, 10).filter((lease) => options.holder === undefined || lease.holder === options.holder);
+    if (byId.length === 1) return byId;
   }
+  return source.leasesOfJob(redactCommand(text), options);
+}
+
+/**
+ * This function finds the jobs of a query, the newest first, with the matcher of each job reference (`matchLeases`).
+ * Without `all`, it gives at most one job.
+ */
+export function findJobs(store: LeaseSource, query: JobQuery, now: number): JobState[] {
   const all = query.all === true;
-  const leases = store.leasesOfJob(query.query, { holder: query.holder, since: all ? now - ALL_JOBS_MS : undefined, limit: all ? 200 : 1 });
-  return leases.map((lease) => jobState(lease, now));
+  return matchLeases(store, query.query, { holder: query.holder, since: all ? now - ALL_JOBS_MS : undefined, limit: all ? 200 : 1 }).map((lease) => jobState(lease, now));
 }

@@ -175,6 +175,7 @@ const RenewInput = IdInput.extend({
 type RenewInput = z.infer<typeof RenewInput>;
 
 const CancelInput = z.object({
+  query: z.string().min(1).max(500).optional().describe("A job reference: the id of a lease, a prefix of 8 or more characters of it, or the name of a job. Give query, id or job"),
   id: z.string().min(1).max(100).optional().describe("The id of a waiting lease, or its first 8 characters or more"),
   job: z.string().min(1).max(500).optional().describe("The name of the job of a waiting lease"),
   holder: z.string().min(1).max(200).optional().describe("Only the leases of this holder"),
@@ -648,13 +649,13 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<CancelResult>())
     .meta({
       description:
-        "Take a waiting lease off the queue by its id or by its job: its job does not start, and its client of headroom run exits with code 75. More than one match cancels none, unless all is true. With no waiting match, a running job of the holder by (or of the filter holder) stops: its client and each process below it, the deepest first, and its lease ends as cancelled (H238). A running job of another holder does not change.",
+        "Take a waiting lease off the queue by its id, a prefix of its id or the name of its job: its job does not start, and its client of headroom run exits with code 75. More than one match cancels none, unless all is true. With no waiting match, a running job of the holder by (or of the filter holder) stops: its client and each process below it, the deepest first, and its lease ends as cancelled (H238). A running job of another holder does not change.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: true },
     })
     .handler(async (input: CancelInput): Promise<CancelResult> =>
-      engine.cancel({ id: input.id, job: input.job, holder: input.holder, all: input.all, by: input.by }),
+      engine.cancel({ query: input.query, id: input.id, job: input.job, holder: input.holder, all: input.all, by: input.by }),
     )
     .build() as AnyProcedure;
 

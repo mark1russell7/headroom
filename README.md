@@ -906,13 +906,14 @@ A session can take its queued job off the queue with `headroom cancel`, for exam
 
 ```sh
 headroom cancel 3f2a9c1e                       # the lease id, or its first 8 characters
+headroom cancel shop-e2e                       # the name of the job, as headroom job takes it
 headroom cancel --job shop-e2e --holder shop # only the jobs of one holder
 headroom cancel --job "pnpm test" --all        # each waiting match
 ```
 
 - The job does not start. Its waiting `headroom run` exits with code 75 and writes `headroom: shop-e2e was cancelled by shop before it started. Nothing ran.`
 - The lease records who cancelled it: the session of the caller (`HEADROOM_HOLDER` or the session of the process tree), else `cli`. Its state is `cancelled`.
-- `--job` with more than one waiting match lists the matches and cancels none. `--all` cancels each match.
+- A name with more than one waiting match lists the matches and cancels none. `--all` cancels each match.
 - With no waiting match, a running job of the holder of the caller stops (H238). Its client and each process below it stop, the deepest first and the client last. A second read of the process tree stops the children that started during the stop. Its lease ends as `cancelled`, and its reason gives the count of stopped processes. `--holder <h>` names the holder when the caller runs its jobs with `--holder`.
 - A running job of another holder does not change. `headroom cancel` tells it and gives exit code 1. A holder is a label, so this rule stops a mistake, not an attack.
 - The exit code is 0 after a cancel, or when the match ended already. It is 3 with no match, 1 for more than one match, and 2 for a wrong use.

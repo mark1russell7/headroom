@@ -288,7 +288,7 @@ export type {
   UnmetCondition,
   UsageFacts,
 } from "./conditions.ts";
-export { ALL_JOBS_MS, findJobs, jobState, MIN_ID_PREFIX } from "./job-state.ts";
+export { ALL_JOBS_MS, findJobs, jobState, leaseSource, matchLeases, MIN_ID_PREFIX, type LeaseSource } from "./job-state.ts";
 export type { JobPhase, JobQuery, JobState } from "./job-state.ts";
 export {
   amountOf,
