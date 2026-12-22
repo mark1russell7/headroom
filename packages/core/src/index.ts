@@ -312,6 +312,7 @@ export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./
 export { checkPersonHolders, FORCE_REFUSED_CODE, ForceRefusedError, isPersonHolder, PERSON_HOLDERS_MAX } from "./person.ts";
 export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
 export { replayFloor } from "./replay.ts";
+export { redactCommand } from "./redact.ts";
 export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
 export { Engine, HISTORY_PARTS } from "./engine.ts";
 export { isChildOf, stopTree, TREE_STOP_READS, treeOrder } from "./stop-tree.ts";
@@ -760,6 +761,7 @@ export {
   NO_START_BUDGET,
   START_BUDGET_FACTOR,
   START_BUDGET_MIN,
+  START_BUDGET_NEW_TESTS,
   START_FORECAST_FLOOR,
   START_HORIZON_MINUTES,
   START_PACE_CHECK_MS,

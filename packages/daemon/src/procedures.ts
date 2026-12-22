@@ -13,7 +13,7 @@ import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { recordLowShare } from "./fit-share-telemetry.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
-import { GRANT_ADMISSION_SPAN, inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
+import { GRANT_ADMISSION_SPAN, inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes, startBudgetAttributes } from "./spans.ts";
 import { trace } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
@@ -33,6 +33,12 @@ const JobKeyInput = z
     warm: z.boolean().nullable().describe("True when node_modules is at the root of the workspace, or null with no root"),
     packages: z.number().int().nonnegative().nullable().describe("The count of the packages of the lockfile, or null with no lockfile"),
     command: z.string().max(500).describe("The command with no absolute paths, temporary names or hex ids"),
+    testSet: z
+      .string()
+      .regex(/^[0-9a-f]{16}$/)
+      .nullable()
+      .optional()
+      .describe("The mark of the set of tests of a test job, 16 hex characters. The start budget of the job comes only from the runs of the same set."),
   })
   .describe("The typed key of the job (H78). The ladder of --mem auto matches it. A client of before H78 sends none.");
 
@@ -754,6 +760,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (input: RenewInput): Promise<RenewAnswer> => {
       const lease = found(engine.renew(input.id, input.processes), input.id);
       const eco = engine.ecoOf(lease);
+      trace.getActiveSpan()?.setAttributes(startBudgetAttributes(engine.leaseStartBudget(lease)));
       return { ...lease, eco: eco.on, ecoReason: eco.reason, slow: engine.startSlowOf(lease), pace: engine.startPaceOf(lease) };
     })
     .build() as AnyProcedure;

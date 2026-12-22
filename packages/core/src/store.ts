@@ -231,6 +231,10 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(SAFE_STOP_CHANGES_SCHEMA);
   },
+  // The mark of the set of tests of a test job. The start budget of a test job comes only from the runs of its own set.
+  (db) => {
+    addMissingColumns(db, "lease_keys", { test_set: "TEXT" });
+  },
 ];
 
 /**
@@ -469,6 +473,7 @@ function toKeyRow(row: Record<string, unknown>): LeaseKeyRow | null {
       warm: warm === null || warm === undefined ? null : Number(warm) === 1,
       packages: number(row["packages"]),
       command: String(row["command"] ?? ""),
+      ...(row["test_set"] === null || row["test_set"] === undefined ? {} : { testSet: String(row["test_set"]) }),
     },
     predictedMb: number(row["predicted_mb"]),
     rung: String(row["rung"]) as Rung,
@@ -1127,17 +1132,21 @@ export class Store {
 
   /**
    * This function reads the process starts of the last runs of a job that ended, the newest first (H233). With a holder,
-   * only the runs of that holder. With a repo, it leaves out the runs with a key of another repo.
+   * only the runs of that holder. With a repo, it leaves out the runs with a key of another repo. With a test set, it reads
+   * only the runs of that set of tests.
    */
-  startTotalsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
-    return this.#ofJob("l.processes", COUNTED_STARTS, job, holder, limit, repo);
+  startTotalsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null, testSet: string | null = null): number[] {
+    return this.#ofJob("l.processes", COUNTED_STARTS, job, holder, limit, repo, testSet);
   }
 
   /** This function reads one column of the last runs of a job, the newest first, for `peaksOf` and `runTimesOf`. */
-  #ofJob(column: string, ran: string, job: string, holder: string | undefined, limit: number, repo: string | null): number[] {
-    const join = repo === null ? "" : "LEFT JOIN lease_keys k ON k.lease_id = l.id";
-    const where = [`l.job = ?`, ran, ...(holder === undefined ? [] : ["l.holder = ?"]), ...(repo === null ? [] : ["(k.repo IS NULL OR k.repo = ?)"])];
-    const values = [job, ...(holder === undefined ? [] : [holder]), ...(repo === null ? [] : [repo]), limit];
+  #ofJob(column: string, ran: string, job: string, holder: string | undefined, limit: number, repo: string | null, testSet: string | null = null): number[] {
+    const join = repo === null && testSet === null ? "" : "LEFT JOIN lease_keys k ON k.lease_id = l.id";
+    const where = [
+      `l.job = ?`, ran, ...(holder === undefined ? [] : ["l.holder = ?"]), ...(repo === null ? [] : ["(k.repo IS NULL OR k.repo = ?)"]),
+      ...(testSet === null ? [] : ["k.test_set = ?"]),
+    ];
+    const values = [job, ...(holder === undefined ? [] : [holder]), ...(repo === null ? [] : [repo]), ...(testSet === null ? [] : [testSet]), limit];
     const rows = this.#db.prepare(`SELECT ${column} AS value FROM leases l ${join} WHERE ${where.join(" AND ")} ORDER BY l.ended_at DESC LIMIT ?`).all(...values);
     return rows.map((row) => Number(row["value"]));
   }
@@ -1155,12 +1164,12 @@ export class Store {
   #writeLeaseKey(id: string, key: JobKey, memory: MemoryPrediction, run: RunEstimate, floor: LeaseFloor): void {
     this.#db
       .prepare(
-        `INSERT OR REPLACE INTO lease_keys (lease_id, kind, repo, lock, filter, warm, packages, command, predicted_mb, rung, runs, predicted_ms, run_from, floor_mb, below_peak)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO lease_keys (lease_id, kind, repo, lock, filter, warm, packages, command, predicted_mb, rung, runs, predicted_ms, run_from, floor_mb, below_peak, test_set)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id, key.kind, key.repo ?? null, key.lock ?? null, key.filter ?? null, key.warm === null || key.warm === undefined ? null : key.warm ? 1 : 0,
-        key.packages ?? null, key.command, memory.mb, memory.rung, memory.runs, run.ms, run.from, floor.floorMb, floor.belowPeak,
+        key.packages ?? null, key.command, memory.mb, memory.rung, memory.runs, run.ms, run.from, floor.floorMb, floor.belowPeak, key.testSet ?? null,
       );
   }
 
@@ -1201,9 +1210,12 @@ export class Store {
     return this.#keyed("l.peak_mb", "l.peak_mb IS NOT NULL", key, scope, limit);
   }
 
-  /** This function reads the process starts of the last runs of a scope of a key that ended, the newest first (H233). */
+  /**
+   * This function reads the process starts of the last runs of a scope of a key that ended, the newest first (H233). A key
+   * with a test set reads only the runs of that set at the scopes `key` and `repo`. The scope `kind` reads each set.
+   */
   keyedStarts(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS): number[] {
-    return this.#keyed("l.processes", COUNTED_STARTS, key, scope, limit);
+    return this.#keyed("l.processes", COUNTED_STARTS, key, scope, limit, scope === "kind" ? null : (key.testSet ?? null));
   }
 
   /** This function reads the run times in ms of the last runs of a scope of a key that ended with an exit code (H78). The newest run comes first. */
@@ -1212,8 +1224,10 @@ export class Store {
   }
 
   /** This function reads one column of the last runs of a scope of a key, the newest first. */
-  #keyed(column: string, ran: string, key: JobKey, scope: KeyScope, limit: number): number[] {
-    const { where, values } = keyWhere(key, scope);
+  #keyed(column: string, ran: string, key: JobKey, scope: KeyScope, limit: number, testSet: string | null = null): number[] {
+    const scoped = keyWhere(key, scope);
+    const where = testSet === null ? scoped.where : `${scoped.where} AND k.test_set = ?`;
+    const values = testSet === null ? scoped.values : [...scoped.values, testSet];
     return this.#db
       .prepare(`SELECT ${column} AS value FROM lease_keys k JOIN leases l ON l.id = k.lease_id WHERE ${where} AND ${ran} ORDER BY l.ended_at DESC LIMIT ?`)
       .all(...values, limit)

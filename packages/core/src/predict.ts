@@ -45,6 +45,12 @@ export interface JobKey {
   readonly packages: number | null;
   /** The command text without absolute paths, temp names and hex ids. */
   readonly command: string;
+  /**
+   * The mark of the set of tests of a test job: the first 16 hex characters of a SHA-256. It comes from the whole command,
+   * the package and the variables that select tests. Only the start budget reads it. A job of another kind has none, and a
+   * job of an older client has none.
+   */
+  readonly testSet?: string | null | undefined;
 }
 
 /** The rungs of the ladder, in their order. */

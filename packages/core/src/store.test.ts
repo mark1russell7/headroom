@@ -211,7 +211,7 @@ describe("Store", () => {
     old.close();
     new Store(path).close();
     const read = new DatabaseSync(path);
-    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 23 });
     const owners = read.prepare("PRAGMA table_info(owners)").all().map((row) => String(row["name"]));
     expect(owners).toEqual(expect.arrayContaining(["write_mb", "read_mb"]));
     const leases = read.prepare("PRAGMA table_info(leases)").all().map((row) => String(row["name"]));
@@ -249,7 +249,7 @@ describe("Store", () => {
     read.close();
     new Store(path).close();
     const again = new DatabaseSync(path);
-    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 23 });
     again.close();
   });
 

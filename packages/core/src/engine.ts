@@ -1417,16 +1417,27 @@ export class Engine {
   /**
    * This function gives the start budget of a job (H233): the most starts of its past runs. The runs come from the first
    * rung of the ladder with enough runs. The rungs are the runs of the holder, of the job, of its key, of its repo and of its kind.
+   * For a test job with a test set, the rungs before the kind read only the runs of that set. Until the set has enough
+   * runs, the budget is at least `START_BUDGET_NEW_TESTS`.
    */
   startBudgetOf(job: string, holder: string | undefined, key: JobKey | null): StartBudget {
     const repo = key?.repo ?? null;
-    return startBudget({
-      own: () => (holder === undefined ? [] : this.#store.startTotalsOf(job, holder, PEAK_RUNS, repo)),
-      job: () => this.#store.startTotalsOf(job, undefined, PEAK_RUNS, repo),
-      key: () => (key === null ? [] : this.#store.keyedStarts(key, "key")),
-      repo: () => (key === null ? [] : this.#store.keyedStarts(key, "repo")),
-      kind: () => (key === null ? [] : this.#store.keyedStarts(key, "kind")),
-    });
+    const testSet = key?.testSet ?? null;
+    return startBudget(
+      {
+        own: () => (holder === undefined ? [] : this.#store.startTotalsOf(job, holder, PEAK_RUNS, repo, testSet)),
+        job: () => this.#store.startTotalsOf(job, undefined, PEAK_RUNS, repo, testSet),
+        key: () => (key === null ? [] : this.#store.keyedStarts(key, "key")),
+        repo: () => (key === null ? [] : this.#store.keyedStarts(key, "repo")),
+        kind: () => (key === null ? [] : this.#store.keyedStarts(key, "kind")),
+      },
+      testSet !== null,
+    );
+  }
+
+  /** This function gives the start budget of a granted lease: the stated budget, else the budget of its past runs. Each other lease has none. */
+  leaseStartBudget(lease: Lease): StartBudget {
+    return lease.state === "granted" ? (this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET) : NO_START_BUDGET;
   }
 
   /** This function gives the memory prediction of a job from the ladder of H78, with the reads of the store. */
@@ -3015,8 +3026,7 @@ export class Engine {
    * start budget runs in efficiency mode, with a hard CPU cap. The function gives `null` for each other job.
    */
   startSlowOf(lease: Lease): StartSlow | null {
-    if (lease.state !== "granted") return null;
-    return startSlowOf(lease.processes, this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET);
+    return startSlowOf(lease.processes, this.leaseStartBudget(lease));
   }
 
   /**
@@ -3025,8 +3035,7 @@ export class Engine {
    * with no past runs, and a lease that is not granted.
    */
   startPaceOf(lease: Lease): StartPaceRule | null {
-    if (lease.state !== "granted") return null;
-    return startPaceOf(this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET);
+    return startPaceOf(this.leaseStartBudget(lease));
   }
 
   /** This function gives the CPU reserve for Mark at this time (H23, H33): larger while Mark is present, 0 while Mark is away. */

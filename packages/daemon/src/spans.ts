@@ -4,7 +4,7 @@
  * Only a new decision of the safe stop starts one (`safe-stop-telemetry.ts`). This module loads
  * only the API of OpenTelemetry, so a client can import it.
  */
-import { grantNumberText, PERSON_PRIORITY, Store, type Lease } from "@headroom/core";
+import { grantNumberText, PERSON_PRIORITY, Store, type Lease, type StartBudget } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
 
@@ -48,6 +48,17 @@ export function leaseAttributes(lease: Lease): Attributes {
   // The number of the last decision on the lease, for example 3.17: a box refuses a message with an older number.
   if (lease.number !== undefined) attributes[GRANT_NUMBER_ATTRIBUTE] = grantNumberText(lease.number);
   return attributes;
+}
+
+/**
+ * This function gives the attributes of the start budget of a lease for the span of its heartbeat. They are the budget, its
+ * rung and the count of the runs of the rung. So a trace tells why headroom paused a job. A lease with no budget has only the rung `none`.
+ */
+export function startBudgetAttributes(budget: StartBudget): Attributes {
+  return {
+    "headroom.start_budget.rung": budget.rung,
+    ...(budget.budget === null ? {} : { "headroom.start_budget.limit": budget.budget, "headroom.start_budget.runs": budget.runs }),
+  };
 }
 
 /**

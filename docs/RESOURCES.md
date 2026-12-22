@@ -1203,6 +1203,16 @@ So a level of one pool is a warning only. The reboot advice and the start budget
 
 The alert `pool` or `pool:paged` comes only for an effect, on each pool that the rule names. The forecast alert reads the forecast of the two pools to the level of the automatic drain, because the drain then holds the heavy jobs. The texts say "warning level", not "alert level".
 
+**The set of tests of a start budget.** `testSetOf()` in `packages/daemon/src/job-key.ts` makes the field `testSet` of the key of a job of the kind `test` or `browser`. It is a hash of these parts:
+
+- The sorted words of the whole redacted command. The stored text ends at 500 characters, and a list of files can be longer.
+- The package filter.
+- The variables of the client whose names end in `SPAWN_HEAVY` or `SHARD`.
+
+The store keeps the mark in the column `lease_keys.test_set`. With a mark, `startBudgetOf()` reads only the runs of the same set at the rungs `own`, `job`, `key` and `repo`. The rung `kind` reads each set. When no rung before the kind has 3 runs, the budget is at least `START_BUDGET_NEW_TESTS`, at the rung `new-tests`. A row of an older client has no mark, so it does not count as a run of the set. The memory ladder does not read the mark. The span of each heartbeat has the budget in `headroom.start_budget.limit`, `.rung` and `.runs`.
+
+The set has one limit. A command with `--changed` does not name its files, so two runs of it have the same mark.
+
 **The start budget (H233, H278).** `machineStartRate()` gives the start rate that keeps the two pools under the level of the automatic drain for 24 hours. The room is the level less the two pools. The rate is the room divided by the bytes of one start and by 1,440 minutes. Before H278 the room was the room of the first pool to its warning level. With the automatic drain off, the start budget gives no rate, and `forecastCap()` keeps the step cap.
 - `windowsReboot()` reads the two keys of `REBOOT_KEYS` through a probe. The probe of the sampler is `registryKey()`: `RegOpenKeyExW` with the right to read values only. A key that refuses the read exists. A failed read is `unknown`.
 - `drainWait()` gives the reason of a held lease, and `drainStatus()` the state of the drain. `drainLine()` and `drainAlerts()` give its status line and its alerts.
