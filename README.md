@@ -308,7 +308,7 @@ A lease also waits while the computer starts too many processes. All 5 bugchecks
 - **A foreground run that cannot start in time.** The client asks the forecast of its wait for the cap. When the forecast is longer than `--wait`, the run ends at once with exit 75. Its line gives the forecast, the place in the line and the same command with `--detach`. A detached run keeps its place.
 - **The sources of the starts (H294).** After a lease waited 1 minute, the cap finds the sessions whose own commands start 10 % of the cap or more. Each one gets a notice at its next command, at most once in 5 minutes. The alert `start-cap` names these sessions in its field `sessions`.
 - **The gate of the head wait.** `headroom report head [--days 7] [--json]` replays each hour of the last days with head waits of 0, 1, 2, 5 and 10 minutes. Each lease has its predicted run and its real run. The gate compares each hour with the old wait of 10 minutes. The sum of the waits, their p95, the longest wait of the largest leases and the longest wait of a lease do not go up. The replay runs on eleven grids of ticks, and ranges that overlap are no result. The gate leaves out one grid at each end, because one grid can be an outlier. On a Linux computer with 24 GB, the wait of 1 minute **fails** in 2 of 85 hours. The sum of the waits goes from 130 to 272 minutes in one hour, and from 35 to 39 minutes in the other. In the fullest hour, the wait of 10 minutes makes a lease wait 16 minutes, against 6. The same report is the procedure `report.head`.
-- **The share of the cap in the waits.** `headroom report cap` replays the leases of some days. It splits each wait into the memory, the first request and the cap, and it gives the errors of the forecast.
+- **The share of the cap in the waits.** `headroom report cap` replays the leases of some days. It splits each wait into the memory, the first request and the cap, and it gives the errors of the forecast. With `--derive`, it also gives the lowest cap at which the light and middle jobs wait less than 2 minutes at p99.
 - A job that runs is not slowed or stopped. The cap changes no setting of the system.
 
 ```text
@@ -372,7 +372,7 @@ headroom reap --log      # the stops and the requests
 ```
 
 - A row has the process ID, the private memory, the age, the session and the command line. `(yours)` marks a process of your session.
-- For a process of another session, headroom does not stop it. It records a request and shows it in `headroom alerts`. headroom has no path that sends a notice to one session.
+- For a process of another session, headroom does not stop it. It records a request and shows it in `headroom alerts`. The hook gives the request to that session with its next command.
 - headroom does not stop a registered service, a program in the Windows folder or a known user app, for example OneDrive. The list gives the reason of each.
 - A process of a session that ended needs the owner of the machine. headroom records it in the same way.
 - The shadow log records each reader with no parent that reads the files of a session: grep, rg, sort, findstr or cat. It records the reader when it holds more than 500 MB for more than 30 minutes.
@@ -1004,6 +1004,8 @@ On Windows, `headroom run` puts the job into a job object:
 - `--limit` makes the memory of the lease a hard limit: the job cannot commit more. An allocation above the limit fails, and the job stops.
 - A job that its limit stopped writes one line, for example `headroom: lease 3f2a9c1e stopped at its memory limit of 1000 MB (peak 995 MB)`. The line goes to stderr and to the file of `--log`. The run exits with code 137. The reason of the lease starts with the same words, so `headroom job` and `resources.job` name the stop. The run then writes `the lease limit of 832 MB stopped the job` with a larger `--mem`. The record of the lease keeps the limit as the peak.
 - With `headroom config learned-limit on`, `--mem auto` with a measured run of the job also gives the memory limit (H177). The default is off. See [The learned limit](#the-learned-limit-h177). `--no-limit` turns it off for one run.
+- `--disk-rate 50m` caps the reads and the writes of the job at 50 MB a second each, on the drive of the current folder (H37). It needs no `--limit`. Only Linux has this cap, and the systemd user manager needs the `io` controller. Without the controller, one line tells the reason, and the job runs with no cap.
+  To give the controller, add `Delegate=cpu cpuset io memory pids` in a drop-in of `user@.service`, then log in again.
 - With `--cpu N`, `--limit` also puts a hard cap of N cores on the job (H23). Without `--limit`, the job object gets the default weight. The run writes the average cores of the job.
 - The run writes the peak memory of the job, for example `the job used at most 248 MB of its lease of 300 MB`. The ended lease keeps the peak.
 - The run also writes the count of processes that the job started (H29). The lease keeps the count.

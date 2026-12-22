@@ -23,13 +23,18 @@ const GRANDCHILD_MS = 30_000;
  *
  * libuv puts each child of Node in a job of its own, and that job stops the child at the exit of Node. A detached child
  * stays, as the children of git stay. Thus the grandchild is detached.
+ *
+ * The command writes the pid and goes on only after the grandchild tells that it runs. Without that wait, the command can
+ * fill the memory while the grandchild still starts. The grandchild then fails at the limit by itself, and no process is left.
  */
 const command = (fill: boolean): string => `
 const { spawn } = require("node:child_process");
 const { writeSync } = require("node:fs");
-const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, ${GRANDCHILD_MS})"], { stdio: "inherit", detached: true });
-writeSync(1, "grandchild " + child.pid + "\\n");
-${fill ? 'const keep = []; try { for (;;) keep.push(Buffer.alloc(1 << 20, 1)); } catch { writeSync(2, "the allocation failed\\n"); process.exit(3); }' : "process.exit(0);"}
+const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, ${GRANDCHILD_MS}); process.send('runs')"], { stdio: ["inherit", "inherit", "inherit", "ipc"], detached: true });
+child.once("message", () => {
+  writeSync(1, "grandchild " + child.pid + "\\n");
+  ${fill ? 'const keep = []; try { for (;;) keep.push(Buffer.alloc(1 << 20, 1)); } catch { writeSync(2, "the allocation failed\\n"); process.exit(3); }' : "process.exit(0);"}
+});
 `;
 
 /** The line of a job that stopped at its memory limit. */

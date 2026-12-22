@@ -18,6 +18,8 @@ export interface FakeOptions {
   readonly controllers?: string;
   readonly killFile?: boolean;
   readonly systemctl?: number;
+  /** False: systemd finds no drive for the path of a disk cap (H37). */
+  readonly drive?: boolean;
   /** The answer of systemd about `Delegate` of the outer scope. */
   readonly delegate?: string;
 }
@@ -58,6 +60,8 @@ export function fakeHost(options: FakeOptions = {}): FakeComputer {
           files.set(`/proc/${PID}/cgroup`, `0::${APP}/${unit}\n`);
           files.set(`${dir}/cgroup.controllers`, options.controllers ?? "cpu io memory pids");
           files.set(`${dir}/cgroup.procs`, `${PID}\n501\n`);
+          const rate = args[args.indexOf("IOReadBandwidthMax") + 4];
+          if (args.includes("IOReadBandwidthMax")) files.set(`${dir}/io.max`, options.drive === false ? "" : `8:0 rbps=${rate} wbps=${rate} riops=max wiops=max\n`);
           files.set(`${dir}/cpu.stat`, "usage_usec 2500000\nuser_usec 2000000\nsystem_usec 500000\n");
           files.set(`${dir}/memory.peak`, String(300 * 1024 * 1024));
           files.set(`${dir}/memory.current`, String(200 * 1024 * 1024));

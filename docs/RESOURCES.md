@@ -972,11 +972,18 @@ The longest lag of the live log of H193 was 2,327 ms, and its longest commit too
 
 - The lag of a commit has three parts. The first is the time before the reader got the message. The second is the wait of the rows in the reader, and the third is the commit.
 - The largest part names the cause: `late-message`, `queued` or `slow-commit`. A copy of the WAL and a prune are their own causes.
-- The command reads the samples of the store in the minute of each step. These are the free memory, the free commit, the cores in use and the traced starts a minute. A sample counts when it is less than 90 s from the step.
-- The store has no sample of the disk I/O. Thus a slow disk shows only as a slow commit with a normal state of the memory and of the processors.
+- The command reads the samples of the store in the minute of each step. These are the free memory, the free commit, the cores in use, the traced starts a minute and the busiest drive. A sample counts when it is less than 90 s from the step.
+- The store has one sample a minute of the busy time of each drive, with the id `drive:<mount>`. A slow commit with a drive that is busy for almost all of the minute has a slow disk as its cause.
 - When the store cannot be read, the command gives the causes and says that the state of the system is not known.
 
 **The gate.** `headroom starts --slow --gate` examines the p99 lag of the last 24 hours against 250 ms (`START_LOG_LAG_P99_MS`). The exit code is 0 only when the p99 is 250 ms or less. The histograms must cover 90 % of the span. Else the gate is `not-measured`, and the exit code is 1.
+
+**The check of the daemon.** `start-lag-check.ts` reads the same gate each 10 minutes, with no command of a person.
+
+- The gauge `headroom.start_log.lag.p99` gives the p99 of the last 24 hours in seconds. Its attribute `headroom.start_log.gate` has the state of the gate.
+- The gauge `headroom.start_log.lag.covered` gives the part of the 24 hours that the histograms cover.
+- The counter `headroom.start_log.slow_steps` counts the slow steps by `headroom.start_log.cause`.
+- The log of the daemon gets a line for each new slow step with its cause. A change of the state of the gate gets a line too.
 
 **Part 2.** After the deploy, the p99 of the lag over 24 hours decides the next step. If it is above 250 ms, a change brings it below that value. The prediction goes in the log before the read.
 
@@ -1641,13 +1648,14 @@ A push can wait for many causes. The table `start_cap_holds` tells that a lease 
 
 The cap is a safety guard, so the default stays `peak`. Change it only after the two gates of the report pass on the store of the computer. The value of the cap does not change with the rule.
 
-**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
+**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--derive] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
 
 - **The split.** Each wait has four parts: the memory, the first request, the cap and other reasons. `--kind` counts only the jobs of one kind. The replay always has all the jobs.
 - **The gate of the cap share.** The share is the part of the waits under a hold of the cap. The share of the replay must be within 10 % of the real share. When each wait is a wait for the cap, the share is 1 for each cap. Thus compare the minutes of the report too.
 - **The gate of the kernel pools.** The report replays the same days with the rule `window`. The gate fails when the pools pass the level of the automatic drain in an hour that stayed under it.
 - **The errors of the rates.** For each rule, the report compares the expected rate with the rate of the run. It gives all the jobs and the jobs with no past run.
 - **The error of the pool forecast.** For each hour, the report compares the cost of the starts with the real growth of the kernel pools.
+- **The derived cap (H200).** With `--derive`, the report replays the window with at most 5 caps, in steps of 500. A replay stops early when its cap cannot pass. The report gives the lowest cap at which the jobs that are not spawn-heavy wait less than 2 minutes for the cap at p99. The value of the first hour is the median start rate at the grants, and at least 500. The report also gives the rate of a job with no past run. With 7 days of samples and a pass of the gate of the cap share, the report prints the command that sets the cap. Without them, it tells you not to set it.
 
 A gate with no data gives `no read`, not a pass. The store keeps its samples for 7 days, so start the report in that time.
 
@@ -1861,7 +1869,8 @@ The daemon finds the running session of the record. When the record and the sess
 - **A process of another session that runs**: the daemon does not stop it. It writes a request to the reap log and adds the alert `reap:<pid>:<start>` for 24 hours. The alert ends when the process ends.
 - The reap log in the store keeps each request. At its first read of the processes, a daemon that starts again reads the requests of the last 24 hours. It shows again the alert of each request whose process runs, with the time of the request. After a failed read, the daemon tries again at the next read of the processes.
 - **A process of a session that ended, or of no session**: the daemon does not stop it. This is also true when the caller has the name of that session. The record and the alert say that the process needs the owner of the machine.
-- headroom has no path that sends a notice to one session. The CLI prints the text of the request, and the alert shows it in `headroom alerts` and on the dashboard.
+- The hook gives the request to the session of the process with its next command, one time (`Engine.reapRequestNotice()`). The counter `headroom.reap.notices` counts these notices.
+- The session decides, because only it knows if the process is in use. The CLI prints the text of the request, and the alert shows it in `headroom alerts` and on the dashboard.
 - The daemon proves the caller from the TCP connection of the request. It finds the process at the other end, then the nearest session above that process (see `resources.peer`).
 - A request that names another session than the proven session gets `wrong-caller`. The daemon stops nothing and records nothing.
 - Without a proof, a process of the named session gets no stop, and the result is `not-proven`. This occurs when a shell between the session and the CLI ended. A request to another session still goes to the reap log, with no name of the caller.
@@ -1876,7 +1885,11 @@ The daemon finds the running session of the record. When the record and the sess
 - It is not a writer. A process whose standard output is a file is a writer. `sort -o <file>` is also a writer.
 - Its program is not a program that headroom keeps.
 
-**The writer test on Windows.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file. On Windows, the kind of the standard output of another process needs its table of handles. The daemon has no such read yet, so the kind is `unknown`, and only `sort -o` shows a writer. On Linux, a failed read of the link also gives `unknown`, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. The automatic rule does not stop a process with the kind `unknown`. Thus on Windows it stops nothing until this read exists.
+**The writer test on each system.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file.
+
+On Windows, `stdoutKind()` of `windows-process-facts.ts` reads the handle from the process parameters and makes a copy of it. It opens the file of the copy again with no access, and reads the type of the new handle. A read of the type of the copy itself waits while the process waits in a write to a pipe. The kinds are `file`, `pipe` and `unknown`.
+
+A failed read gives `unknown` on each system, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. The automatic rule does not stop a process with the kind `unknown`.
 
 **The verdicts.** `headroom reap --right <pid>` says that a stop of the process is correct. `headroom reap --wrong <pid>` says that a stop does harm, for example because a program still reads its output. The procedure is `resources.reapVerdict`.
 

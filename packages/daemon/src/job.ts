@@ -4,7 +4,7 @@
  */
 
 import { mkdirSync, realpathSync } from "node:fs";
-import { CPU_WEIGHT_DEFAULT, cpuRateOf, diskSize, folderSizeMb, jobTempSetup, keepJobTemp, removeJobTemp, type Config, type JobLimits } from "@headroom/core";
+import { CPU_WEIGHT_DEFAULT, cpuRateOf, diskSize, folderSizeMb, jobTempSetup, keepJobTemp, removeJobTemp, type Config, type DiskCap, type Job, type JobLimits } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { mountOf, parseDisk } from "./parse.ts";
 
@@ -31,6 +31,8 @@ export interface LimitOptions {
   readonly loan?: boolean | undefined;
   /** The learned memory limit in MB of `--mem auto` (H177), or `null`. The cores get no cap from it. */
   readonly learnedMb?: number | null | undefined;
+  /** The cap of `--disk-rate` (H37): the folder of the job and the MB in each second, or `null`. It needs no `--limit`. */
+  readonly disk?: DiskCap | null | undefined;
 }
 
 /**
@@ -51,7 +53,15 @@ export function jobLimits(options: LimitOptions, selfMb: number, processors: num
   return {
     ...(memoryMb === undefined ? {} : { memoryMb, holderMb: selfMb }),
     ...(cores === null ? { cpuWeight: CPU_WEIGHT_DEFAULT } : { cpuRate: cpuRateOf(cores, processors) }),
+    ...(options.disk === undefined || options.disk === null ? {} : { disk: options.disk }),
   };
+}
+
+/** This function gives the line of `headroom run` about the cap of the disk rate of its job (H37). */
+export function diskCapLine(cap: DiskCap, job: Pick<Job, "diskError">, system: string): string {
+  return job.diskError === null
+    ? `headroom: the job cannot read or write more than ${cap.mbPerSecond} MB a second on the drive of ${cap.path} (--disk-rate).`
+    : `headroom: ${system} gives no disk cap (${job.diskError}). The job runs without it.`;
 }
 
 /** The options of `diskAmounts()`. The tests set them. */

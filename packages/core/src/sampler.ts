@@ -42,7 +42,7 @@ export interface Sampler {
   /**
    * This function reads the kind of the standard output of one process (H183): a file, a pipe, a terminal, the null device
    * or a socket. The shadow log of the reap rule reads it only for a process that matches the other parts of the rule.
-   * Only Linux has it. On Windows the read needs the handle table of another process, so it is a later step.
+   * Windows gives only a file, a pipe or `unknown`.
    */
   stdoutKind?(pid: number): StdoutKind;
   /**

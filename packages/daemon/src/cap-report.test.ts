@@ -7,7 +7,7 @@ import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-te
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { callerOf, defineModule, tracingInterceptor } from "@procedures/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { CAP_REPLAY_SPAN, capReportCommand, capReportInput, capReportProcedures, readCapReport, type CapReport } from "./cap-report.ts";
+import { CAP_REPLAY_SPAN, capReportCommand, capReportInput, capReportProcedures, derivedLines, readCapReport, type CapReport } from "./cap-report.ts";
 import { startTelemetry } from "./telemetry.ts";
 
 // The store of this file is synthetic: four pushes and two tests in one hour, with one hold of the cap.
@@ -44,7 +44,7 @@ function storeFile(): string {
 describe("headroom report cap", () => {
   it("reads the real waits, their part under a hold, the two rules and the gates from a store", () => {
     const report = readCapReport(storeFile(), START, START + HOUR);
-    expect(report.real).toEqual({ leases: 6, total: 2, capHold: 1.5 });
+    expect(report.real).toEqual({ leases: 6, total: 2, capHold: 1.5, held: 1 });
     expect(report.waits.map((each) => each.rule)).toEqual(["peak", "window"]);
     // The computer of this store is quiet, so the replay has no wait for the cap. The gate sees the difference.
     expect(report.share).toMatchObject({ realShare: 0.75, passed: false });
@@ -52,7 +52,26 @@ describe("headroom report cap", () => {
     const [peak, window] = report.rates.all;
     expect(peak?.mean).toBeGreaterThan(window?.mean ?? Number.POSITIVE_INFINITY);
     // With a kind, the report counts only the jobs of that kind.
-    expect(readCapReport(storeFile(), START, START + HOUR, "test").real).toEqual({ leases: 2, total: 0, capHold: 0 });
+    expect(readCapReport(storeFile(), START, START + HOUR, "test").real).toEqual({ leases: 2, total: 0, capHold: 0, held: 0 });
+  });
+
+  it("derives the cap of the window with --derive, and tells that one hour is not enough (H200)", async () => {
+    const path = storeFile();
+    // The computer starts 400 a minute, and a job adds up to 300. Thus each job waits at 500, and 1,000 passes.
+    const report = readCapReport(path, START, START + HOUR, undefined, true);
+    expect(report.derived).toMatchObject({ enough: false, medianPerMinute: 400, cap: [{ afterMs: 0, perMinute: 500 }, { afterMs: HOUR, perMinute: 1000 }], tries: [{ perMinute: 500, stopped: true }, { perMinute: 1000, leases: 6 }, { perMinute: 2500 }, { perMinute: 5000 }] });
+    expect(readCapReport(path, START, START + HOUR).derived).toBeNull();
+    const out: string[] = [];
+    const printer = createPrinter({ out: { write: (text) => out.push(text) }, err: { write: () => true } });
+    expect(await capReportCommand(["--from", "2026-01-05T08:00Z", "--to", "2026-01-05T09:00Z", "--derive"], printer, path)).toBe(0);
+    expect(out.join("")).toContain("The cap from this window (0.0 days of samples): 500@0,1000@60m.");
+    expect(out.join("")).toContain("  500 a minute: more than 1% of the light and middle jobs wait 2 minutes or more. The replay stopped there.");
+    expect(out.join("")).toContain("Do not set it: a new cap needs 7 days of samples.");
+    if (report.derived === null) throw new Error("no derived cap");
+    expect(derivedLines({ ...report.derived, enough: true }, true).at(-1)).toBe("To set it: headroom config start-cap 500@0,1000@60m");
+    // A replay that does not give the real share is no proof of a cap.
+    for (const passed of [false, null]) expect(derivedLines({ ...report.derived, enough: true }, passed).at(-1)).toContain("Do not set it: the gate of the cap share");
+    expect(derivedLines({ ...report.derived, cap: null, tries: [] }, true)).toEqual([expect.stringContaining("no read")]);
   });
 
   it("gives no read for a window with no lease", () => {
@@ -75,7 +94,8 @@ describe("headroom report cap", () => {
     const printer = createPrinter({ out: { write: (text) => out.push(text) }, err: { write: (text) => err.push(text) } });
     const window = ["--from", "2026-01-05T08:00Z", "--to", "2026-01-05T09:00Z"];
     expect(await capReportCommand(window, printer, path)).toBe(0);
-    expect(out.join("")).toContain("Real waits: 2.0 min, 1.5 min under a hold of the cap.");
+    expect(out.join("")).toContain("Real waits: 2.0 min, 1.5 min under a hold of the cap (16.7% of the leases).");
+    expect(out.join("")).not.toContain("The cap from this window");
     expect(out.join("")).toContain("Gate of the cap share: fail.");
     out.length = 0;
     expect(await capReportCommand([...window, "--json"], printer, path)).toBe(0);

@@ -7,7 +7,7 @@ import { platformOf } from "./platform.ts";
 import type { ScopeStep } from "./cgroup.ts";
 import type { Job, JobLimits, ShellStart, StartedProcess } from "./jobs.ts";
 
-export type { Job, JobLimits, ShellStart, StartedProcess } from "./jobs.ts";
+export type { DiskCap, Job, JobLimits, ShellStart, StartedProcess } from "./jobs.ts";
 export { environmentBlock } from "./environment-block.ts";
 
 /**

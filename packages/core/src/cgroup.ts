@@ -7,6 +7,7 @@
  * - The limits: `MemoryMax` and `MemorySwapMax=0` for the memory. Thus the job does not page. There is no `MemoryHigh`:
  *   with no swap, the kernel cannot take memory back above it, so it slows each allocation. Such a job does not reach its
  *   limit. It stays frozen, the client in the scope too, and no stop at the memory limit names the cause. `CPUQuota` gives a cap, and `CPUWeight` gives a weight.
+ *   `IOReadBandwidthMax` and `IOWriteBandwidthMax` give the cap of the disk rate (H37).
  * - The readings: `cpu.stat`, `memory.peak`, `memory.current` and `cgroup.procs` of the scope.
  * - The changes while the job runs: `systemctl --user set-property --runtime` sets a cap and the efficiency mode. Signals
  *   suspend and resume the processes, and `cgroup.kill` stops the scope.
@@ -24,7 +25,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import type { CpuControl } from "./cpu.ts";
-import type { Job, JobLimits } from "./jobs.ts";
+import type { DiskCap, Job, JobLimits } from "./jobs.ts";
 
 const MB = 1024 * 1024;
 
@@ -83,10 +84,14 @@ export type ScopeRefusal = (typeof SCOPE_REFUSALS)[number];
 export const SCOPE_OPERATIONS = ["StartTransientUnit", "show", "set-property"] as const;
 export type ScopeOperation = (typeof SCOPE_OPERATIONS)[number];
 
+/** The results of the cap of the disk rate of a lease (H37). A lease with no such cap has none. */
+export const DISK_CAP_STATES = ["applied", "refused"] as const;
+export type DiskCapState = (typeof DISK_CAP_STATES)[number];
+
 /** A step of the limits of a lease, for the telemetry (H287). The core records nothing: the holder gives the steps to the daemon. */
 export type ScopeStep =
   /** The start of the scope of a lease, or of the cgroup of an inner lease. It has a refusal when the lease got no limits. */
-  | { readonly step: "start"; readonly kind: "scope" | "inner"; readonly unit: string; readonly at: number; readonly ms: number; readonly refusal?: ScopeRefusal | undefined; readonly error?: string | undefined }
+  | { readonly step: "start"; readonly kind: "scope" | "inner"; readonly unit: string; readonly at: number; readonly ms: number; readonly refusal?: ScopeRefusal | undefined; readonly error?: string | undefined; readonly disk?: DiskCapState | undefined; readonly diskError?: string | undefined }
   /** One run of `busctl` or `systemctl`. */
   | { readonly step: "command"; readonly program: string; readonly operation: ScopeOperation; readonly at: number; readonly ms: number; readonly exitCode: number; readonly pid?: number | undefined; readonly error?: string | undefined };
 
@@ -137,8 +142,10 @@ export interface CgroupHost {
   every(ms: number, step: () => void): () => void;
 }
 
-/** One property of a transient unit: its name, its D-Bus type and its value. */
-export type UnitProperty = readonly [name: string, type: "s" | "t" | "b", value: string | number | boolean];
+/** One property of a transient unit: its name, its D-Bus type and its value. The type `a(st)` is a list of a path and a number. */
+export type UnitProperty =
+  | readonly [name: string, type: "s" | "t" | "b", value: string | number | boolean]
+  | readonly [name: string, type: "a(st)", value: readonly (readonly [path: string, value: number])[]];
 
 /** This function gives the `CPUWeight` of a Windows weight from 1 to 9 (H23). The weight 5 gives 100, the default of systemd. */
 export function cpuWeightOf(weight: number): number {
@@ -158,9 +165,9 @@ export function cpuQuotaPercentOf(rate: number, processors: number): number {
   return Math.max(1, Math.round((rate * processors) / 100));
 }
 
-/** This function gives the memory limit of a lease in bytes. */
-function memoryBytesOf(memoryMb: number): number {
-  return Math.round(memoryMb * MB);
+/** This function gives an amount in MB as bytes. */
+function memoryBytesOf(mb: number): number {
+  return Math.round(mb * MB);
 }
 
 /** This function gives the text of `cpu.max` for a cap: the CPU time in µs for each period of 100 ms. */
@@ -187,6 +194,8 @@ export function innerFiles(limits: JobLimits, processors: number): (readonly [fi
  * default policy of a scope is `stop`, which stops all the processes of the scope, the holder too.
  *
  * `Delegate=yes`: systemd does not change the cgroups below the scope, so an inner lease can have one (H286).
+ *
+ * The cap of the disk rate (H37) names a path. systemd finds the drive of the path, and the cap holds on the full drive.
  */
 export function scopeProperties(limits: JobLimits, processors: number): UnitProperty[] {
   const properties: UnitProperty[] = [
@@ -200,6 +209,10 @@ export function scopeProperties(limits: JobLimits, processors: number): UnitProp
   }
   if (limits.cpuRate !== undefined) properties.push(["CPUQuotaPerSecUSec", "t", cpuQuotaUsecOf(limits.cpuRate, processors)]);
   else if (limits.cpuWeight !== undefined) properties.push(["CPUWeight", "t", cpuWeightOf(limits.cpuWeight)]);
+  if (limits.disk !== undefined) {
+    const each = [[limits.disk.path, memoryBytesOf(limits.disk.mbPerSecond)]] as const;
+    properties.push(["IOReadBandwidthMax", "a(st)", each], ["IOWriteBandwidthMax", "a(st)", each]);
+  }
   return properties;
 }
 
@@ -221,7 +234,11 @@ export function startScopeArgs(unit: string, pid: number, properties: readonly U
     "1",
     String(pid),
   ];
-  for (const [name, type, value] of properties) args.push(name, type, String(value));
+  for (const property of properties) {
+    args.push(property[0], property[1]);
+    if (property[1] === "a(st)") args.push(String(property[2].length), ...property[2].flatMap(([path, value]) => [path, String(value)]));
+    else args.push(String(property[2]));
+  }
   args.push("0");
   return args;
 }
@@ -281,7 +298,8 @@ export async function createLinuxJob(limits: JobLimits, host: CgroupHost, onStep
   const start = { step: "start", kind: inner ? "inner" : "scope", unit: inner ? name : `${name}.scope`, at } as const;
   try {
     const job = await startLease(limits, withSteps(host, onStep), name);
-    onStep({ ...start, ms: host.now() - at });
+    const disk = limits.disk === undefined ? {} : job.disk === null ? { disk: "refused" as const, diskError: job.diskError ?? undefined } : { disk: "applied" as const };
+    onStep({ ...start, ms: host.now() - at, ...disk });
     return job;
   } catch (error) {
     const refusal = error instanceof ScopeError ? error.refusal : inner ? "inner-refused" : "scope-refused";
@@ -330,7 +348,7 @@ async function startLease(limits: JobLimits, host: CgroupHost, name: string): Pr
   }
   for (let read = 0; read < MOVE_READS; read += 1) {
     const path = cgroupPathOf(host.read(ownPath) ?? "");
-    if (path?.endsWith(`/${unit}`)) return linuxJob(limits, host, `${CGROUP_ROOT}${path}`, scopeControl(host, unit));
+    if (path?.endsWith(`/${unit}`)) return linuxJob(limits, host, `${CGROUP_ROOT}${path}`, scopeControl(host, unit), false);
     await host.sleep(MOVE_STEP_MS);
   }
   throw new ScopeError("not-moved", `the process did not move into the scope ${unit}`);
@@ -433,7 +451,15 @@ async function innerJob(limits: JobLimits, host: CgroupHost, scope: string, from
   return linuxJob(limits, host, dir, {
     weight: (weight) => tryWrite(host, `${dir}/cpu.weight`, String(weight)) === null,
     cap: (rate) => tryWrite(host, `${dir}/cpu.max`, cpuMaxOf(rate, host.processors)) === null,
-  });
+  }, true);
+}
+
+/** This function tells why a job has no cap of its disk rate, or gives `null` for a job that has it (H37). */
+function diskCapError(cap: DiskCap, host: CgroupHost, dir: string, controllers: ReadonlySet<string>, inner: boolean): string | null {
+  if (inner) return "a lease in a lease keeps the disk rate of its outer lease";
+  if (!controllers.has("io")) return "the user manager of systemd has no io controller (Delegate= of user@.service)";
+  // systemd skips a path with no block device of its own, for example a folder of a network file system.
+  return (host.read(`${dir}/io.max`) ?? "").trim() === "" ? `systemd found no drive for ${cap.path}` : null;
 }
 
 /** This function gives the process IDs of a cgroup and of each cgroup below it: an inner lease is a cgroup below (H286). */
@@ -441,14 +467,15 @@ function pidsUnder(host: CgroupHost, dir: string): number[] {
   return [...pidsOf(host.read(`${dir}/cgroup.procs`) ?? ""), ...host.folders(dir).flatMap((name) => pidsUnder(host, `${dir}/${name}`))];
 }
 
-/** This function gives the job of a lease with the cgroup folder `dir`. */
-function linuxJob(limits: JobLimits, host: CgroupHost, dir: string, control: CpuLimits): Job {
+/** This function gives the job of a lease with the cgroup folder `dir`. `inner` is true for a lease in a lease. */
+function linuxJob(limits: JobLimits, host: CgroupHost, dir: string, control: CpuLimits, inner: boolean): Job {
   const controllers = (): Set<string> => new Set((host.read(`${dir}/cgroup.controllers`) ?? "").split(/\s+/).filter(Boolean));
   const available = controllers();
   const asked: CpuControl | null =
     limits.cpuRate !== undefined ? { mode: "cap", rate: limits.cpuRate } : limits.cpuWeight !== undefined ? { mode: "weight", weight: limits.cpuWeight } : null;
   const cpu = asked !== null && available.has("cpu") ? asked : null;
   const cpuError = asked !== null && cpu === null ? "the user manager of systemd has no cpu controller (Delegate= of user@.service)" : null;
+  const diskError = limits.disk === undefined ? null : diskCapError(limits.disk, host, dir, available, inner);
   const limitMb = limits.memoryMb !== undefined && available.has("memory") ? limits.memoryMb : null;
   const baseWeight = limits.cpuWeight !== undefined && limits.cpuRate === undefined ? cpuWeightOf(limits.cpuWeight) : DEFAULT_WEIGHT;
   const seen = new Set<number>();
@@ -468,6 +495,8 @@ function linuxJob(limits: JobLimits, host: CgroupHost, dir: string, control: Cpu
     limitMb,
     cpu,
     cpuError,
+    disk: diskError === null ? (limits.disk ?? null) : null,
+    diskError,
     cpuMs: () => usageMsOf(host.read(`${dir}/cpu.stat`) ?? ""),
     peakMb: () => {
       peakBytes = Math.max(peakBytes, cgroupBytesOf(host.read(`${dir}/memory.peak`)) ?? 0, cgroupBytesOf(host.read(`${dir}/memory.current`)) ?? 0);

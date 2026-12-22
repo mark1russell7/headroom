@@ -3,7 +3,7 @@
  * Thus it gives the steps to the daemon with its next heartbeat or with the release of the lease. The daemon records them
  * (`scope-telemetry.ts`).
  */
-import { SCOPE_OPERATIONS, SCOPE_REFUSALS, type ScopeStep } from "@headroom/core";
+import { DISK_CAP_STATES, SCOPE_OPERATIONS, SCOPE_REFUSALS, type ScopeStep } from "@headroom/core";
 import { z } from "zod";
 
 /** The most steps in one call, and the most steps that wait in the client. A job has a small count of them. */
@@ -17,7 +17,7 @@ const ErrorText = z.string().max(300).optional();
 export const ScopeStepsInput: z.ZodType<ScopeStep[]> = z
   .array(
     z.discriminatedUnion("step", [
-      z.object({ step: z.literal("start"), kind: z.enum(["scope", "inner"]), unit: z.string().min(1).max(100), at: At, ms: Ms, refusal: z.enum(SCOPE_REFUSALS).optional(), error: ErrorText }),
+      z.object({ step: z.literal("start"), kind: z.enum(["scope", "inner"]), unit: z.string().min(1).max(100), at: At, ms: Ms, refusal: z.enum(SCOPE_REFUSALS).optional(), error: ErrorText, disk: z.enum(DISK_CAP_STATES).optional(), diskError: ErrorText }),
       z.object({ step: z.literal("command"), program: z.enum(["busctl", "systemctl"]), operation: z.enum(SCOPE_OPERATIONS), at: At, ms: Ms, exitCode: z.number().int(), pid: z.number().int().positive().optional(), error: ErrorText }),
     ]),
   )

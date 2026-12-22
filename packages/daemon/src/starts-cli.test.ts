@@ -248,6 +248,8 @@ describe("the slow steps of the start log (H199)", () => {
   const samples: ResourceRow[] = [
     { at: T0 - 20 * S, id: "memory", capacity: 28_310, used: 26_774, free: 1536 },
     { at: T0 - 20 * S, id: "cpu", capacity: 16, used: 15.4, free: 0.6 },
+    { at: T0 - 20 * S, id: "drive:C:", capacity: 100, used: 96.6, free: 3.4 },
+    { at: T0 - 20 * S, id: "drive:D:", capacity: 100, used: 2, free: 98 },
     // This sample is more than 90 s from each step, so it tells nothing about them.
     { at: T0 - 200 * S, id: "commit", capacity: 56_982, used: 46_372, free: 10_610 },
   ];
@@ -265,7 +267,7 @@ describe("the slow steps of the start log (H199)", () => {
     expect(text).toMatch(/The time of a commit: .+ \(4 commits\)\./);
     expect(text).toContain("2 steps of the writer were slow (above 500 ms, or a commit with a lag above it):");
     expect(text).toContain(
-      "lag 60,030 ms: The rows waited in the reader: 60,000 ms of the lag of 60,030 ms passed before the commit started. In that minute: 1.5 GB of memory free, 15.4 of 16 cores in use.",
+      "lag 60,030 ms: The rows waited in the reader: 60,000 ms of the lag of 60,030 ms passed before the commit started. In that minute: 1.5 GB of memory free, 15.4 of 16 cores in use, the drive C: busy for 97 % of the time.",
     );
     expect(text).toContain("lag 2,030 ms: The rows waited in the reader: 2,000 ms of the lag of 2,030 ms passed before the commit started.");
   });

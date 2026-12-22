@@ -38,7 +38,7 @@ export const REAP_COMMAND_MAX = 200;
 
 /**
  * The kind of the standard output of a process (H183). A process that writes to a `file` is a writer. `unknown` means
- * that the sampler cannot read the kind, for example on Windows.
+ * that the sampler cannot read the kind. Windows gives only `file` and `pipe`, and `unknown` for each other kind.
  */
 export type StdoutKind = "file" | "pipe" | "terminal" | "null" | "socket" | "unknown";
 
@@ -60,8 +60,7 @@ export interface ReapCandidate {
   readonly command: string | null;
 }
 
-/**
- * The verdict of a reader of the shadow log on one case. `right` means with an ended parent that `headroom reap` keeps, because no session can own its program (`reap-kept.ts`). */
+/** One process with an ended parent that `headroom reap` keeps, because no session can own its program (`reap-kept.ts`). */
 export interface ReapRefusal extends ReapCandidate {
   readonly kept: KeptProgram;
 }
@@ -72,7 +71,8 @@ export interface ReapView {
   readonly refusals: readonly ReapRefusal[];
 }
 
-/** One process that a stop of the process is correct. `wrong` means
+/**
+ * The verdict of a reader of the shadow log on one case. `right` means that a stop of the process is correct. `wrong` means
  * that a stop does harm, for example because a program still reads the output of the process.
  */
 export type ShadowVerdict = "right" | "wrong";

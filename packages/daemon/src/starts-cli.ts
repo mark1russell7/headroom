@@ -34,6 +34,7 @@ import {
   dailyByHolder,
   dailyByProgram,
   dailyStarts,
+  DRIVE_SAMPLE_PREFIX,
   lastStartBefore,
   type MissReason,
   openStartLog,
@@ -86,7 +87,7 @@ export interface StartsSources {
 }
 
 /** The samples that tell the state of the system in the minute of a slow step. */
-export const SLOW_SAMPLE_IDS: readonly string[] = ["memory", "commit", "cpu", "procs:traced"];
+export const SLOW_SAMPLE_IDS: readonly string[] = ["memory", "commit", "cpu", "procs:traced", DRIVE_SAMPLE_PREFIX];
 /** The farthest sample from a slow step that tells its state: the samples come each minute. */
 const SAMPLE_NEAR_MS = 90_000;
 
@@ -497,12 +498,18 @@ export function contextAt(samples: readonly ResourceRow[], at: number): SlowStep
   }
   if (nearest.size === 0) return null;
   const cpu = nearest.get("cpu");
+  let busiestDrive: { readonly mount: string; readonly busyPercent: number } | null = null;
+  for (const { id, used } of nearest.values()) {
+    if (!id.startsWith(DRIVE_SAMPLE_PREFIX) || used === null || used <= (busiestDrive?.busyPercent ?? -1)) continue;
+    busiestDrive = { mount: id.slice(DRIVE_SAMPLE_PREFIX.length), busyPercent: used };
+  }
   return {
     memoryFreeMb: nearest.get("memory")?.free ?? null,
     commitFreeMb: nearest.get("commit")?.free ?? null,
     coresUsed: cpu?.used ?? null,
     cores: cpu?.capacity ?? null,
     tracedPerMinute: nearest.get("procs:traced")?.used ?? null,
+    busiestDrive,
   };
 }
 
@@ -527,7 +534,7 @@ function spreadLines(spreads: StartLogSpreads, from: number): string[] {
 }
 
 /** This function writes the line of the lag gate. */
-function gateLine(gate: StartLogLagGate): string {
+export function gateLine(gate: StartLogLagGate): string {
   const cover = `The histograms cover ${Math.round(gate.covered * 100)} % of the span.`;
   if (gate.state === "not-measured") return `The gate of the lag is not measured. ${cover}`;
   const p99 = spreadMs(gate.p99Ms ?? 0);
@@ -537,24 +544,40 @@ function gateLine(gate: StartLogLagGate): string {
 }
 
 /** This function writes the line of a slow step. */
-function slowLine(step: ExplainedSlowStep): string {
+export function slowLine(step: ExplainedSlowStep): string {
   const lag = step.lagMs === null ? "" : `, lag ${step.lagMs.toLocaleString("en-US")} ms`;
   return `  ${timeText(step.at)}  ${step.kind} ${spreadMs(step.ms)}${lag}: ${step.cause.text}`;
+}
+
+/** The writer of the start log over a span: the spreads, the gate of the lag, and each slow step with its cause. */
+export interface SlowReport {
+  readonly from: number;
+  readonly to: number;
+  readonly spreads: StartLogSpreads;
+  readonly gate: StartLogLagGate;
+  readonly steps: readonly ExplainedSlowStep[];
+  /** False when the samples of the store were not read. The causes then have no state of the system. */
+  readonly sampled: boolean;
+}
+
+/** This function reads the slow report of a span (H199). `headroom starts --slow` and the check of the daemon use it. */
+export function slowReport(db: StartLogDb, from: number, to: number, readSamples?: StartsSources["samples"]): SlowReport {
+  const spreads = startLogSpreads(db, from, to);
+  const found = slowStepsBetween(db, from, to);
+  const samples = found.length === 0 ? [] : (readSamples?.(from - SAMPLE_NEAR_MS, to + SAMPLE_NEAR_MS) ?? null);
+  const steps = found.map((step): ExplainedSlowStep => {
+    const context = samples === null ? null : contextAt(samples, step.at);
+    return { ...step, cause: slowStepCause(step, context), context };
+  });
+  return { from, to, spreads, gate: startLogLagGate(spreads, to - from), steps, sampled: samples !== null };
 }
 
 /** This function runs `headroom starts --slow` (H199): the spreads of the span, and each slow step with its cause. */
 function slowCommand(db: StartLogDb, hours: number, json: boolean, gated: boolean, output: StartsOutput, sources: StartsSources): number {
   const to = (sources.now ?? Date.now)();
   const from = to - hours * HOUR_MS;
-  const spreads = startLogSpreads(db, from, to);
-  const gate = startLogLagGate(spreads, to - from);
+  const { spreads, gate, steps: explained, sampled } = slowReport(db, from, to, sources.samples);
   const code = gated && gate.state !== "holds" ? 1 : 0;
-  const steps = slowStepsBetween(db, from, to);
-  const samples = steps.length === 0 ? [] : (sources.samples?.(from - SAMPLE_NEAR_MS, to + SAMPLE_NEAR_MS) ?? null);
-  const explained: ExplainedSlowStep[] = steps.map((step) => {
-    const context = samples === null ? null : contextAt(samples, step.at);
-    return { ...step, cause: slowStepCause(step, context), context };
-  });
   if (json) {
     output.out(JSON.stringify({ from, to, spreads, gate, steps: explained }, null, 2));
     return code;
@@ -566,7 +589,7 @@ function slowCommand(db: StartLogDb, hours: number, json: boolean, gated: boolea
     const what = explained.length === 1 ? "1 step of the writer was slow" : `${explained.length.toLocaleString("en-US")} steps of the writer were slow`;
     lines.push(`${what} (above ${START_LOG_SLOW_MS} ms, or a commit with a lag above it):`, ...explained.slice(-SLOW_SHOWN).map(slowLine));
     if (explained.length > SLOW_SHOWN) lines.push(`  ${explained.length - SLOW_SHOWN} older slow steps are in the span. --json gives all of them.`);
-    if (samples === null) lines.push("The samples of the store were not read, so the state of the system in each minute is not known.");
+    if (!sampled) lines.push("The samples of the store were not read, so the state of the system in each minute is not known.");
   }
   output.out(lines.join("\n"));
   return code;
