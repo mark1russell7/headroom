@@ -583,6 +583,7 @@ Each linked worktree has one state:
   - When the files do not make a fact sure, the scan asks git as before. For example, a file with new data can have the same content, so `git status` decides.
   - An idle tree with changes gets `git status` one time. The answer stays in `~/.headroom/worktree-changes.json`.
   - The scan asks again after a new index, a new commit or a new top entry of the tree, and after 7 days. A removal reads the changes again.
+  - The removal reads the same files just before it removes a tree. For a clean tree, it starts one git command: `git worktree remove`.
 - When git cannot give a fact, the tree is `keep`.
 - The removal keeps the local branch.
 

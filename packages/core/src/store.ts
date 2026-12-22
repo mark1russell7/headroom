@@ -1996,6 +1996,17 @@ export function readPoolHistory(path: string, until: number): { readonly history
   }
 }
 
+/** This function reads the path of the role registry from the settings of a store file, or `null` with none. It opens the file read-only. */
+export function readRolesFile(path: string): string | null {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE name = 'rolesFile'").get();
+    return row === undefined ? null : String(row["value"]);
+  } finally {
+    db.close();
+  }
+}
+
 /** This function reads the slots of a kept record of the measured use (h289). A text that is not a list of slots gives no slots. */
 function slotsOf(text: unknown): PeakRecord["slots"] {
   try {

@@ -305,13 +305,13 @@ export {
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
 export { noteOwnStart, OWN_STARTS_BUDGET, OwnStartCounter, ownStartPath, ownStartsLine, overOwnBudget, type HelperStarts, type OwnPathStarts, type OwnStarts } from "./own-starts.ts";
 export { certificateAddress, checkExpiry, EXPIRY_MAX, expiries, expiryText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
-export { keyedLeases, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
+export { keyedLeases, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples, readRolesFile } from "./store.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
 export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
 export { replayFloor } from "./replay.ts";
-export { FALSE_PAUSE_GATE, holdsPaceGate, PACE_FACTORS, paceMeasures, pauseMinutes, replayPace, startRuns } from "./pace-replay.ts";
+export { FALSE_PAUSE_GATE, holdsPaceGate, PACE_FACTORS, paceMeasures, pauseMinutes, replayPace, readStartRuns, startRuns } from "./pace-replay.ts";
 export type { PaceMeasures, PaceReplayOptions, PaceRow, StartRun } from "./pace-replay.ts";
 export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
 export { Engine, HISTORY_PARTS } from "./engine.ts";

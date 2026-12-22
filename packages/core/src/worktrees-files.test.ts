@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, ut
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { nodeRunner, pathKey, scanWorktrees, type WorktreeRunner, type WorktreeScan } from "./worktrees.ts";
+import { nodeRunner, pathKey, removeWorktree, scanWorktrees, sharedReads, type WorktreeRunner, type WorktreeScan } from "./worktrees.ts";
 
 // The reader of the git files has its home in @procedures/git (entry /repo-files), with its own tests. These tests hold
 // the gain of the scan: a walk with byte reads starts no git process for a sure fact, and it gives the facts of git.
@@ -88,8 +88,11 @@ describe.skipIf(!hasGit)("the scan reads the git files, against git (h245)", () 
     git(tree("three"), "worktree", "lock", tree("three"));
     // Pack the objects and the refs, then make two loose commits on no remote.
     git(app, "gc", "-q");
-    for (const text of ["one\n", "two\n"]) {
+    for (const [index, text] of ["one\n", "two\n"].entries()) {
       writeFileSync(join(tree("ahead"), "a.txt"), text);
+      // A file that is as new as the index is not sure ("racy git"), and a fast commit is in the same tick of the clock.
+      const before = new Date(Date.now() - (index + 1) * 60_000);
+      utimesSync(join(tree("ahead"), "a.txt"), before, before);
       git(tree("ahead"), "commit", "-q", "-am", text.trim());
     }
     const { runner, calls } = counting(nodeRunner({ env }));
@@ -160,5 +163,31 @@ describe.skipIf(!hasGit)("the scan reads the git files, against git (h245)", () 
     // A file that is not valid costs only the saved answers.
     writeFileSync(changes, "{");
     expect(await asked(later + 300_000)).toEqual(["changed", "touched", "untracked"]);
+  });
+
+  it("removes clean trees with one git command for each: the removal itself", async () => {
+    const { root, app, tree } = makeRepo("remove");
+    for (const branch of ["one", "two", "alone"]) addTree(app, tree(branch), branch);
+    const { runner, calls } = counting(nodeRunner({ env }));
+    const safety = { runner, roots: [root], mains: [app], main: app };
+    const reads = sharedReads(runner);
+    for (const branch of ["one", "two"]) expect(await removeWorktree(tree(branch), { ...safety, reads })).toMatchObject({ ok: true, refused: null });
+    // One tree with no shared reads also reads the files.
+    expect(await removeWorktree(tree("alone"), safety)).toMatchObject({ ok: true, refused: null });
+    expect(calls.map((args) => args.slice(2, 4).join(" "))).toEqual(["worktree remove", "worktree remove", "worktree remove"]);
+  });
+
+  it("refuses a tree that got a change or a commit after the shared reads, as git does", async () => {
+    const { root, app, tree } = makeRepo("late");
+    for (const branch of ["first", "edited", "added", "committed"]) addTree(app, tree(branch), branch);
+    const runner = nodeRunner({ env });
+    const options = { runner, roots: [root], mains: [app], main: app, backup: false, reads: sharedReads(runner) };
+    expect(await removeWorktree(tree("first"), options)).toMatchObject({ ok: true });
+    writeFileSync(join(tree("edited"), "src", "deep", "b.ts"), "export const late = 1;\n");
+    writeFileSync(join(tree("added"), "new.txt"), "");
+    git(tree("committed"), "commit", "-q", "--allow-empty", "-m", "late");
+    expect((await removeWorktree(tree("edited"), options)).refused).toMatch(/has changes that are not committed/);
+    expect((await removeWorktree(tree("added"), options)).refused).toMatch(/has changes that are not committed/);
+    expect((await removeWorktree(tree("committed"), options)).refused).toMatch(/has 1 commit that is not on a remote/);
   });
 });

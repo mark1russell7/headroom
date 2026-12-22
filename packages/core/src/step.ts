@@ -58,8 +58,8 @@ export function findStep(values: readonly StepValue[]): Step | null {
   const { at, amount } = step;
   const size = Math.abs(amount);
   if (size <= Math.abs(last.v - first.v) / 2 || size <= NOISE_FACTOR * quantile(changes.map(Math.abs), 0.5)) return null;
-  const median = (part: readonly StepValue[]): number => quantile(part.map((each) => each.v), 0.5);
-  const stays = (median(points.filter((each) => each.t >= at)) - median(points.filter((each) => each.t < at))) * Math.sign(amount);
+  const middle = (part: readonly StepValue[]): number => quantile(part.map((each) => each.v), 0.5);
+  const stays = (middle(points.filter((each) => each.t >= at)) - middle(points.filter((each) => each.t < at))) * Math.sign(amount);
   // The minute of the step also has the usual change of a minute, which belongs to the rate.
   return stays >= size / 2 ? { at, amount: amount - quantile(changes, 0.5) } : null;
 }

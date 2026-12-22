@@ -37,7 +37,7 @@ export const TOOL_KEYS: readonly string[] = [
 const MAX_WAITS = 32;
 
 /** The text that the model of the session gets about the tools. */
-export const TOOLS_INSTRUCTIONS = [
+export const TOOLS_INSTRUCTIONS: string = [
   "headroom shares the memory and the cores of this computer between sessions.",
   "Before a heavy job, call resources_suggest for its size, then resources_lease with a holder (your session name), a job and amounts.",
   "A lease in the state waiting has no slot yet. Call resources_wait with its id, as a task when your client can.",

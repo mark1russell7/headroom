@@ -12,6 +12,7 @@
  */
 
 import type { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "@mark1russell7/sqlite";
 import { quantile, wilson } from "@mark1russell7/rigor-statistics";
 import { KIND_RUNS, PEAK_RUNS, type JobKey, type JobKind } from "./predict.ts";
 import { START_PACE_PER_MINUTE, START_SLOW_FACTOR, startBudget, type StartBudget, type StartRung } from "./start-budget.ts";
@@ -54,6 +55,16 @@ export function startRuns(db: DatabaseSync): StartRun[] {
     const peakPerMinute = peak === null || peak === undefined ? averageRate(starts, (lease.endedAt ?? 0) - (lease.grantedAt ?? 0)) : Number(peak);
     return [{ ...lease, starts, peakPerMinute, stated: row["start_budget"] !== null && row["start_budget"] !== undefined }];
   });
+}
+
+/** This function reads the runs from a store file. It opens the file read-only. */
+export function readStartRuns(path: string): StartRun[] {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    return startRuns(db);
+  } finally {
+    db.close();
+  }
 }
 
 /** One lease of the replay, with the budget at its request. */
