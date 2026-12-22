@@ -21,9 +21,12 @@ import { SERVICE_NAME } from "./spans.ts";
 export const DISK_PLACE_METRIC = "headroom.disk.place.size";
 /** The change of each drive between the last two reports. */
 export const DISK_CHANGE_METRIC = "headroom.disk.report.change";
+/** The size of the new files and of the older files that grew on each drive between the last two reports. */
+export const DISK_WRITTEN_METRIC = "headroom.disk.report.written";
 export const DISK_PLACE_ATTRIBUTE = "headroom.disk.place";
 export const DISK_LINKS_ATTRIBUTE = "headroom.disk.links";
 export const DISK_CHANGE_ATTRIBUTE = "headroom.disk.change";
+export const DISK_FILES_ATTRIBUTE = "headroom.disk.files";
 export const DISK_DRIVE_ATTRIBUTE = "headroom.drive";
 
 /** The growth of one place between two reports. A negative size is space that the place gave back. */
@@ -137,7 +140,8 @@ export function changeLines(change: ReportChange): string[] {
 export function diskReportMetrics(summary: () => ReportSummary | null, meter: Meter = metrics.getMeter(SERVICE_NAME), report?: ReadFailureReport): { stop(): void } {
   const size = meter.createObservableGauge(DISK_PLACE_METRIC, { description: "The size of the largest places of the last disk report", unit: "MBy" });
   const change = meter.createObservableGauge(DISK_CHANGE_METRIC, { description: "The space that each drive lost between the last two disk reports", unit: "MBy" });
-  const observables = [size, change];
+  const written = meter.createObservableGauge(DISK_WRITTEN_METRIC, { description: "The size of the files that programs wrote on each drive between the last two disk reports", unit: "MBy" });
+  const observables = [size, change, written];
   const failed = readFailures("disk-report", meter, report);
   const observe = (result: BatchObservableResult): void => {
     let last: ReportSummary | null;
@@ -156,6 +160,10 @@ export function diskReportMetrics(summary: () => ReportSummary | null, meter: Me
       const attributes = { [DISK_DRIVE_ATTRIBUTE]: drive.mount };
       result.observe(change, drive.lostMb, { ...attributes, [DISK_CHANGE_ATTRIBUTE]: "lost" });
       result.observe(change, drive.unexplainedMb, { ...attributes, [DISK_CHANGE_ATTRIBUTE]: "unexplained" });
+    }
+    for (const drive of last?.writes ?? []) {
+      result.observe(written, drive.newMb, { [DISK_DRIVE_ATTRIBUTE]: drive.mount, [DISK_FILES_ATTRIBUTE]: "new" });
+      result.observe(written, drive.grownMb, { [DISK_DRIVE_ATTRIBUTE]: drive.mount, [DISK_FILES_ATTRIBUTE]: "grown" });
     }
   };
   meter.addBatchObservableCallback(observe, observables);

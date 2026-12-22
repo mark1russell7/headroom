@@ -11,7 +11,7 @@
 
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
-import { driveSize, liveTempIds, type Config, type JobPhase, type JobState } from "@headroom/core";
+import { changeJournals, driveSize, liveTempIds, type Config, type JobPhase, type JobState } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { cleanLines, listProcesses, pnpmStorePrune, runClean, type DaemonView } from "./disk-clean.ts";
 import {
@@ -106,7 +106,7 @@ export async function makeReport(mode: "quick" | "deep", drive: string | null, c
   ];
   const path = diskReportPath();
   // H72: the saved report is the one before this run, so the new report names what grew since then.
-  const report = await runReport({ mode, drive, places, drives, deepRoots, notes, before: readReport(path) });
+  const report = await runReport({ mode, drive, places, drives, deepRoots, notes, before: readReport(path), journals: await changeJournals() });
   try {
     await saveReport(path, report);
     return { report, saved: path };

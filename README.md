@@ -556,7 +556,9 @@ headroom disk speed --rated-tb 600       # how busy each drive is, and the use o
 - The walk does not follow a symbolic link, a junction or another reparse point. A file with two hard links counts one time.
 - The size of a place counts only its files with one link, because a delete gives back only these. A place with more links gets the mark `hard links` with the rest of its size.
 - The report compares itself with the saved report before it. It gives the loss of each drive, the places that grew, and the loss that no place explains.
-- The gauges `headroom.disk.place.size` and `headroom.disk.report.change` give the same numbers from the saved report.
+- On Windows, the report also names the folders with new files since the report before it, to depth 3. It reads the change journal of the drive (USN), so it walks no folder.
+- The journal has no sizes. A new file counts at its full size. An older file that grew counts apart, because its growth is not known.
+- The gauges `headroom.disk.place.size`, `headroom.disk.report.change` and `headroom.disk.report.written` give the same numbers from the saved report.
 - The quick report has 30 seconds, and `--deep` has 3 minutes. A place whose time runs out gets a lower limit, marked `partial`.
 - The report saves itself to `~/.headroom/disk-report.json`. The dashboard shows its time and its largest places. `--json` gives the full report.
 

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { changeLines, changeOf, DISK_CHANGE_METRIC, DISK_PLACE_METRIC, diskReportMetrics, type ComparedReport } from "./disk-change.ts";
+import { changeLines, changeOf, DISK_CHANGE_METRIC, DISK_PLACE_METRIC, DISK_WRITTEN_METRIC, diskReportMetrics, type ComparedReport } from "./disk-change.ts";
 import { driveOf, freeableMb, linkedMb, reportLines, runReport, type DiskReport, type Place, type ReportSummary } from "./disk-report.ts";
 
 const MB = 1024 * 1024;
@@ -142,6 +142,7 @@ describe("the metrics of the last report", () => {
       partial: 0,
       top: [{ label: "Store", drive: "D:", mb: 7, linkedMb: 90, class: "ask", partial: false }],
       change: { since: at0, drives: [{ mount: "D:", lostMb: 400, places: [], unexplainedMb: 380, unread: 0 }] },
+      writes: [{ mount: "D:", newMb: 350, grownMb: 25 }],
     });
     const gauges = diskReportMetrics(() => read(), provider.getMeter("test"), (failure) => failures.push(failure.message));
     const values = async (name: string): Promise<number[]> => {
@@ -150,6 +151,7 @@ describe("the metrics of the last report", () => {
     };
     expect(await values(DISK_PLACE_METRIC)).toEqual([7, 90]);
     expect(await values(DISK_CHANGE_METRIC)).toEqual([400, 380]);
+    expect(await values(DISK_WRITTEN_METRIC)).toEqual([350, 25]);
     read = () => {
       throw new Error("the file is not readable");
     };

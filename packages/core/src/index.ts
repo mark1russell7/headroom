@@ -166,6 +166,7 @@ export type { BranchEnd, FinishedBranches, FinishedOwner, FinishedReport, Finish
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
 export { stuckNodes, waitCycles } from "./wait-graph.ts";
 export { userSeal, type Seal } from "./seal.ts";
+export { changeJournals, folderAt, JournalGapError, journalWrites, parseJournalRecords, WRITES_DEPTH, type ChangeJournal, type FolderWrites, type JournalPosition, type JournalWrites, type OpenJournal } from "./change-journal.ts";
 export { WAIT_CAUSES } from "./wait-causes.ts";
 export type { EndedWait, LeaseWait, WaitCause } from "./wait-causes.ts";
 export type { WaitCycle, WaitGraphNode } from "./wait-graph.ts";
