@@ -2628,12 +2628,15 @@ function toLease(row: Record<string, unknown>): Lease {
 /**
  * This function reads the 1-minute samples of resource instances from `from` to `to` from a store file, the oldest
  * first (H199). It opens the file read-only, so a command reads the samples with no daemon. `ids` limits the instances.
+ * An id that ends with `:` gives each instance of that kind, for example `drive:`.
  */
 export function readResourceSamples(path: string, from: number, to: number, ids: readonly string[] | null = null): ResourceRow[] {
   const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
   try {
-    const only = ids === null ? "" : ` AND id IN (${ids.map(() => "?").join(", ")})`;
-    const rows = db.prepare(`SELECT at, id, capacity, used, free FROM resource_samples WHERE at >= ? AND at <= ?${only} ORDER BY at, id`).all(from, to, ...(ids ?? []));
+    // An id that ends with ":" is the start of the ids of a kind. The other ids are exact.
+    const only = ids === null ? "" : ` AND (${ids.length === 0 ? "0" : ids.map((id) => (id.endsWith(":") ? "substr(id, 1, length(?)) = ?" : "id = ?")).join(" OR ")})`;
+    const names = (ids ?? []).flatMap((id) => (id.endsWith(":") ? [id, id] : [id]));
+    const rows = db.prepare(`SELECT at, id, capacity, used, free FROM resource_samples WHERE at >= ? AND at <= ?${only} ORDER BY at, id`).all(from, to, ...names);
     const nullable = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
     return rows.map((row) => ({ at: Number(row["at"]), id: String(row["id"]), capacity: nullable(row["capacity"]), used: nullable(row["used"]), free: nullable(row["free"]) }));
   } finally {

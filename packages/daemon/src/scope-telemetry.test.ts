@@ -1,4 +1,4 @@
-import { Engine, Store, type ScopeStep } from "@headroom/core";
+import { Engine, Store, type JobLimits, type ScopeStep } from "@headroom/core";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
@@ -9,7 +9,7 @@ import { createLinuxJob } from "../../core/src/cgroup.ts";
 import { fakeHost, type FakeOptions } from "../../core/src/fixtures/cgroup-host.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { ScopeSteps, ScopeStepsInput, SCOPE_STEPS_MAX } from "./scope-steps.ts";
-import { SCOPE_COMMAND_METRIC, SCOPE_FAILED_EVENT, SCOPE_KIND_ATTRIBUTE, SCOPE_OPERATION_ATTRIBUTE, SCOPE_REFUSAL_ATTRIBUTE, SCOPE_START_SPAN, SCOPE_STARTS_METRIC } from "./scope-telemetry.ts";
+import { SCOPE_COMMAND_METRIC, SCOPE_DISK_ATTRIBUTE, SCOPE_FAILED_EVENT, SCOPE_KIND_ATTRIBUTE, SCOPE_OPERATION_ATTRIBUTE, SCOPE_REFUSAL_ATTRIBUTE, SCOPE_START_SPAN, SCOPE_STARTS_METRIC } from "./scope-telemetry.ts";
 import { startTelemetry } from "./telemetry.ts";
 
 const stops: (() => void | Promise<void>)[] = [];
@@ -32,7 +32,7 @@ function capturing() {
 }
 
 /** This function runs a lease on the fake Linux computer, and gives its steps to `resources.renew` and `resources.release`. */
-async function runLease(options: FakeOptions): Promise<string> {
+async function runLease(options: FakeOptions, limits: JobLimits = { memoryMb: 100 }): Promise<string> {
   const engine = new Engine({
     sampler: {
       memory: () => ({ totalMb: 28_000, availableMb: 20_000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
@@ -58,7 +58,7 @@ async function runLease(options: FakeOptions): Promise<string> {
   };
   const { id } = await call<{ id: string }>("lease", { holder: "test", job: "job", amounts: { memory: 100 }, pid: process.pid });
   const scope = new ScopeSteps();
-  const job = await createLinuxJob({ memoryMb: 100 }, fakeHost(options).host, (step) => scope.add(step)).catch(() => null);
+  const job = await createLinuxJob(limits, fakeHost(options).host, (step) => scope.add(step)).catch(() => null);
   await scope.send((steps) => call("renew", { id, processes: 1, ...steps }));
   job?.capCpu(1250);
   await scope.send((steps) => call("release", { id, ...steps }));
@@ -119,6 +119,16 @@ describe("the telemetry of the limits of a lease on Linux (H287)", () => {
         start?.spanContext().traceId,
       ],
     ]);
+  });
+
+  it.each([
+    ["applied", {}, []],
+    ["refused", { controllers: "cpu memory pids" }, ["The lease runs without its disk cap: the user manager of systemd has no io controller (Delegate= of user@.service)"]],
+  ])("counts a disk cap that is %s, and logs only a refused one (H37)", async (state, options, bodies) => {
+    const capture = capturing();
+    await runLease(options, { disk: { path: "/srv/one", mbPerSecond: 50 } });
+    expect((await capture.metricPoints()).filter((point) => point.name === SCOPE_STARTS_METRIC).map((point) => point.attributes)).toEqual([{ [SCOPE_KIND_ATTRIBUTE]: "scope", [SCOPE_DISK_ATTRIBUTE]: state }]);
+    expect((await capture.logRecords()).map((record) => record.body)).toEqual(bodies);
   });
 
   it("gives a log record for a change of the limits that failed after the start", async () => {

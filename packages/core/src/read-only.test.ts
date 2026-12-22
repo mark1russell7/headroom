@@ -50,7 +50,7 @@ const READS = [
   "openFiles", "expectedStartRate", "onPoolForecast", "overNotice", "ownerOf", "reapGate", "reapView", "sessionName", "startCapForecast", "startMisses", "traceCost", "trendReadings", "unownedIo", "unreadProcesses",
   "alertRules", "alerts", "capacity", "close", "config", "drain", "drawOf", "ecoOf", "endNote", "fits", "floorOf", "get", "grantNumber", "grantPool", "grantSources", "headView", "room", "roomReport", "rooms",
   "history", "holdView", "innerWaits", "jobs", "leaseTree", "mcpServers", "nativeRefusalCounts", "note", "onCapHold", "onChange", "onSafeStop", "peaks", "peer", "poolTags", "ports", "powerEvent",
-  "powerStatus", "predictMemory", "reapList", "reapLog", "reapShadow", "runEstimate", "runLeftEstimate", "safeStops", "services", "spawnClass", "startBudgetOf", "startCapNotice",
+  "powerStatus", "predictMemory", "reapList", "reapLog", "reapRequestNotice", "reapShadow", "runEstimate", "runLeftEstimate", "safeStops", "services", "spawnClass", "startBudgetOf", "startCapNotice",
   "startCapStatus", "startPaceOf", "startSlowOf", "status", "suggest", "thermalStatus", "tick", "treeMb", "waitFor",
   "diskTrends", "driveSpeeds", "leaseStartBudget", "onSafeStopList", "personHolders", "safeStopListChanges",
 ];

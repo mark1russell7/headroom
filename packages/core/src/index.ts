@@ -227,6 +227,8 @@ export {
   StartFlow,
   waitPart,
 } from "./cap-replay.ts";
+export { CAP_DERIVE_DAYS, CAP_DERIVE_MAX, CAP_DERIVE_STEP, CAP_DERIVE_WAIT_MS, capDeriveMostLate, deriveStartCap } from "./cap-derive.ts";
+export type { CapDerivation, CapTry, CapTryWaits } from "./cap-derive.ts";
 export type { CapHistory, CapLeaseRow, CapShareGate, CapWait, LeaseStarts, PoolLevelGate, PoolLevelHour, PoolsSample, RateErrors, ReplayPools, ReplayStartCap, StartSample, WaitPart, WaitSplit } from "./cap-replay.ts";
 export { comparePicks, recordedPicks, replayPicks } from "./pick-replay.ts";
 export type { LeasePick, PickComparison, PickDifference, PickWaits } from "./pick-replay.ts";
@@ -434,7 +436,7 @@ export type { TreeStop, TreeStopMiss, TreeStopParts } from "./stop-tree.ts";
 export { driveSize, gb } from "./units.ts";
 export { DISK_TREND_MIN_SPAN_MS, DISK_TREND_WINDOW_MS, diskBursts, diskTrend, driveLoss, driveNotes } from "./disk-trend.ts";
 export type { DiskBursts, DiskTrend, DriveLoss, FreeReading } from "./disk-trend.ts";
-export { DISK_PERFORMANCE_SIZE, DRIVE_WRITE_DAYS, DriveSpeeds, deviceNumbers, parseBlockStat, parseDiskPerformance, parseDriveWrites, writeLife } from "./disk-speed.ts";
+export { DISK_PERFORMANCE_SIZE, DRIVE_SAMPLE_PREFIX, DRIVE_WRITE_DAYS, DriveSpeeds, deviceNumbers, driveSamples, parseBlockStat, parseDiskPerformance, parseDriveWrites, writeLife } from "./disk-speed.ts";
 export type { DriveCounters, DriveSpeed, DriveWrites, WriteLife, WriteRating } from "./disk-speed.ts";
 export { findStep, stepText, withoutStep, type Step, type StepValue } from "./step.ts";
 export type {
@@ -556,9 +558,9 @@ export {
 } from "./network.ts";
 export type { Flow, Flows, ListeningPort, OwnerConnections, ProcTcpEndpoints, TcpPorts, TcpSummary } from "./network.ts";
 export { createJob, environmentBlock, startOutsideJob, startUnderShell } from "./enforce.ts";
-export type { Job, JobLimits, ShellStart, StartedProcess } from "./enforce.ts";
-export { SCOPE_OPERATIONS, SCOPE_REFUSALS } from "./cgroup.ts";
-export type { ScopeOperation, ScopeRefusal, ScopeStep } from "./cgroup.ts";
+export type { DiskCap, Job, JobLimits, ShellStart, StartedProcess } from "./enforce.ts";
+export { DISK_CAP_STATES, SCOPE_OPERATIONS, SCOPE_REFUSALS } from "./cgroup.ts";
+export type { DiskCapState, ScopeOperation, ScopeRefusal, ScopeStep } from "./cgroup.ts";
 export { platformOf } from "./platform.ts";
 export type { Platform, PlatformName } from "./platform.ts";
 export { PLATFORM_PARTS, platformTable } from "./platform-survey.ts";

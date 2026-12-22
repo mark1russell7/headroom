@@ -122,6 +122,27 @@ describe("createLinuxJob", () => {
     expect(job.cpuError).toBe("the user manager of systemd has no cpu controller (Delegate= of user@.service)");
   });
 
+  it("caps the disk rate of the drive of a folder (H37)", async () => {
+    const fake = fakeHost();
+    const steps: ScopeStep[] = [];
+    const disk = { path: "/srv/one/two words", mbPerSecond: 50 };
+    const job = await createLinuxJob({ disk }, fake.host, (step) => steps.push(step));
+    expect(fake.steps[0]).toContain("IOReadBandwidthMax a(st) 1 /srv/one/two words 52428800 IOWriteBandwidthMax a(st) 1 /srv/one/two words 52428800 0");
+    expect([job.disk, job.diskError]).toEqual([disk, null]);
+    expect(steps.at(-1)).toMatchObject({ step: "start", disk: "applied" });
+  });
+
+  it.each([
+    ["no io controller", { controllers: "cpu memory pids" }, "the user manager of systemd has no io controller (Delegate= of user@.service)"],
+    ["no drive for the folder", { drive: false }, "systemd found no drive for /mnt/share"],
+    ["a lease in a lease", { from: `${APP}/headroom-job-1-a.scope` }, "a lease in a lease keeps the disk rate of its outer lease"],
+  ])("tells why a job has no disk cap, and the job goes on: %s", async (_name, options, error) => {
+    const steps: ScopeStep[] = [];
+    const job = await createLinuxJob({ disk: { path: "/mnt/share", mbPerSecond: 50 } }, fakeHost(options).host, (step) => steps.push(step));
+    expect([job.disk, job.diskError]).toEqual([null, error]);
+    expect(steps.at(-1)).toMatchObject({ step: "start", disk: "refused", diskError: error });
+  });
+
   it("counts each process that it saw in the scope, also after its end", async () => {
     const fake = fakeHost();
     const job = await createLinuxJob({}, fake.host);

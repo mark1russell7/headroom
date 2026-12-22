@@ -1138,6 +1138,8 @@ export interface SlowStepContext {
   readonly cores: number | null;
   /** The starts of the trace in one minute. */
   readonly tracedPerMinute: number | null;
+  /** The drive with the most busy time in the minute, with its busy time from 0 to 100. */
+  readonly busiestDrive?: { readonly mount: string; readonly busyPercent: number } | null;
 }
 
 /**
@@ -1170,6 +1172,7 @@ function contextText(context: SlowStepContext | null): string {
   if (context.commitFreeMb !== null) parts.push(`${gb(context.commitFreeMb)} of commit free`);
   if (context.coresUsed !== null) parts.push(`${context.coresUsed.toFixed(1)}${context.cores === null ? "" : ` of ${context.cores}`} cores in use`);
   if (context.tracedPerMinute !== null) parts.push(`${Math.round(context.tracedPerMinute).toLocaleString("en-US")} traced starts a minute`);
+  if (context.busiestDrive) parts.push(`the drive ${context.busiestDrive.mount} busy for ${Math.round(context.busiestDrive.busyPercent)} % of the time`);
   return parts.length === 0 ? "" : ` In that minute: ${parts.join(", ")}.`;
 }
 

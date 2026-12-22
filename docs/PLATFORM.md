@@ -47,7 +47,7 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `memory` | K32GetPerformanceInfo, NtQuerySystemInformation | `core/src/windows.ts` | /proc/meminfo, the lowest memory.max above the process in a container, and the memory stalls of /proc/pressure/memory (PSI), which Windows does not give | done | - |
 | sampler | `processes` | NtQuerySystemInformation (SystemProcessInformation) | `core/src/windows.ts` | /proc/\<pid\>/stat and status | done | - |
 | sampler | `commandLine` | NtQueryInformationProcess | `core/src/windows.ts` | /proc/\<pid\>/cmdline | done | - |
-| sampler | `stdoutKind` | - | - | /proc/\<pid\>/fd/1 | done | - |
+| sampler | `stdoutKind` | NtQueryInformationProcess, ReadProcessMemory, DuplicateHandle, ReOpenFile, GetFileType | `core/src/windows-process-facts.ts` | /proc/\<pid\>/fd/1 | done | - |
 | sampler | `processSequence` | NtQuerySystemInformation (the start sequence of each process) | `core/src/windows.ts` | the count of the start trace. The processes line of /proc/stat counts each new thread too, so it is no count of starts | done | - |
 | sampler | `startTrace` | CreateIoCompletionPort and a job object for each start | `core/src/trace-windows.ts` | the process connector of netlink (trace-linux.ts). Linux before 6.6 needs CAP_NET_ADMIN | done | - |
 | sampler | `poolTags` | NtQuerySystemInformation (the pool tags) | `core/src/windows.ts` | /proc/slabinfo (it needs root) | not needed | - |
@@ -79,6 +79,8 @@ After a change to the data, write the output of `platformTable()` between the tw
 | job | `limitMb` | SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION) | `core/src/jobs.ts` | MemoryMax and MemorySwapMax=0 of a systemd user scope (cgroup.ts) | done | - |
 | job | `cpu` | SetInformationJobObject (JOBOBJECT_CPU_RATE_CONTROL_INFORMATION) | `core/src/jobs.ts` | CPUQuota or CPUWeight of the scope | done | - |
 | job | `cpuError` | the error of the CPU rate control | `core/src/jobs.ts` | a missing cpu controller in the scope (Delegate= of user@.service) | done | - |
+| job | `disk` | no cap (the disk rate control of a job object ended with Windows 10 version 1607) | `core/src/jobs.ts` | IOReadBandwidthMax and IOWriteBandwidthMax of the scope | done | - |
+| job | `diskError` | the reason of no cap | `core/src/jobs.ts` | a missing io controller (Delegate= of user@.service), no drive for the folder, or an inner lease | done | - |
 | job | `cpuMs` | QueryInformationJobObject (the basic accounting) | `core/src/jobs.ts` | usage_usec of cpu.stat | done | - |
 | job | `peakMb` | QueryInformationJobObject (PeakJobMemoryUsed) | `core/src/jobs.ts` | memory.peak, or the highest memory.current | done | - |
 | job | `limitKills` | no count (an allocation over the limit fails, and no process stops) | `core/src/jobs.ts` | oom_kill of memory.events | done | - |

@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KEEP_MARK } from "@headroom/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp } from "./job.ts";
+import { diskAmounts, diskCapLine, finishTemp, jobEnv, jobLimits, prepareTemp } from "./job.ts";
+import { diskRateOption } from "./run-options.ts";
 
 describe("diskAmounts", () => {
   it("names the drive of the current folder, or the named drive, and adds two amounts of one drive", () => {
@@ -11,6 +12,28 @@ describe("diskAmounts", () => {
     expect(diskAmounts(["5g", "C:=1g", "d=500m"], [], { here, platform: "win32" })).toEqual({ "disk:D:": 5620, "disk:C:": 1024 });
     expect(diskAmounts(["2g"], ["/", "/home/mark"], { here: () => "/home/mark/git", platform: "linux" })).toEqual({ "disk:/home/mark": 2048 });
     expect(diskAmounts(["2g"], [], { here: () => "\\\\server\\share", platform: "win32" })).toMatch(/on no fixed drive/);
+  });
+});
+
+describe("the cap of the disk rate of a job (H37)", () => {
+  const disk = { path: "/srv/one", mbPerSecond: 50 };
+
+  it("goes to the job with and without --limit", () => {
+    expect(jobLimits({ limit: false, leaseMb: null, disk }, 40, 16)).toEqual({ cpuWeight: 5, disk });
+    expect(jobLimits({ limit: false, leaseMb: null, disk: null }, 40, 16)).toEqual({ cpuWeight: 5 });
+  });
+
+  it("tells the cap, or the reason of no cap", () => {
+    expect(diskCapLine(disk, { diskError: null }, "systemd")).toBe("headroom: the job cannot read or write more than 50 MB a second on the drive of /srv/one (--disk-rate).");
+    expect(diskCapLine(disk, { diskError: "no io controller" }, "systemd")).toBe("headroom: systemd gives no disk cap (no io controller). The job runs without it.");
+  });
+
+  it("reads MB a second, and refuses a wrong rate and --keep", () => {
+    expect(["50m", "50m/s", "1g", "7"].map((text) => diskRateOption(text, false))).toEqual([50, 50, 1024, 7]);
+    expect(diskRateOption(undefined, true)).toBeNull();
+    expect(diskRateOption("0", false)).toEqual({ error: "Not a disk rate: 0. The lowest rate is 1m, for 1 MB a second." });
+    expect(diskRateOption("fast", false)).toMatchObject({ error: expect.stringContaining("fast") });
+    expect(diskRateOption("50m", true)).toMatchObject({ error: expect.stringContaining("--keep") });
   });
 });
 

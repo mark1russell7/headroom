@@ -144,6 +144,25 @@ describe("the start cap in the replay of the pool", () => {
     expect(none.pools).toEqual([]);
   });
 
+  it("stops early only when more jobs than the limit waited too long for the cap (H200)", () => {
+    const history = recorded(jobsOf("cap-a"), new Map(), "cap-a");
+    const cap = { ...history.cap, cap: [{ afterMs: 0, perMinute: 800 }] };
+    const full = replay(history, cap);
+    const capMs = 2 * MINUTE;
+    const late = full.waits.filter((wait) => wait.split.capMs > capMs).length;
+    expect(late).toBeGreaterThan(3);
+    const stopAt = (most: number, counts: (id: string) => boolean = () => true): PoolReplayRun =>
+      poolReplay(history.leases, history.memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb: 2048, folds: FOLDS, startCap: cap, stopLate: { capMs, most, counts } });
+    const early = stopAt(1);
+    expect(early.stopped).toBe(true);
+    expect(early.waits.length).toBeLessThan(full.waits.length);
+    expect(early.waits.filter((wait) => wait.split.capMs > capMs).length).toBeGreaterThan(1);
+    // At the limit, and for jobs that do not count, the run is the full run.
+    expect(full.stopped).toBe(false);
+    expect(stopAt(late)).toEqual(full);
+    expect(stopAt(0, () => false)).toEqual(full);
+  });
+
   it("counts a job with no past run by the rate of the first runs, with the rule of the replay", () => {
     // The computer starts 700 a minute, and the cap is 1,000. A first run has a peak of 400 a minute, and 100 over the window.
     const job: Job = { id: "new", requestedAt: START + 30 * MINUTE, runMs: MINUTE, processes: 10 };

@@ -129,6 +129,8 @@ export interface PoolReplayOptions {
   readonly makeBroker?: ((options: BrokerOptions) => ReplayBroker) | undefined;
   /** The start cap of the replay. The default is none: no lease waits for it. */
   readonly startCap?: ReplayStartCap | undefined;
+  /** The replay stops early when more leases than `most` waited longer than `capMs` for the cap (H200). The default is no early stop. */
+  readonly stopLate?: { readonly capMs: number; readonly most: number; readonly counts: (id: string) => boolean } | undefined;
 }
 
 /** The wait of one lease in a replay run. */
@@ -178,6 +180,8 @@ export interface PoolReplayRun {
   readonly backfills: number;
   /** The kernel pools at each memory sample. With no start cap, the list is empty. */
   readonly pools: readonly ReplayPools[];
+  /** True: the replay stopped early, because too many leases waited for the cap. Then `waits` has only the leases before the stop. */
+  readonly stopped: boolean;
 }
 
 /** The default time between two ticks of the replay. */
@@ -411,9 +415,16 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
   const minutes: ReplayMinute[] = [];
   const pools: ReplayPools[] = [];
   const unstarted = new Set<Entry>();
+  const stopLate = options.stopLate;
+  let late = 0;
+  let stopped = false;
   /** This function adds the time of the last step to the part of each wait. */
   const splitWaits = (from: number, to: number): void => {
-    for (const entry of unstarted) entry.split[entry.part] += Math.max(0, to - Math.max(from, entry.lease.requestedAt));
+    for (const entry of unstarted) {
+      const before = entry.split.cap;
+      entry.split[entry.part] += Math.max(0, to - Math.max(from, entry.lease.requestedAt));
+      if (stopLate !== undefined && before <= stopLate.capMs && entry.split.cap > stopLate.capMs && stopLate.counts(entry.lease.id)) late += 1;
+    }
   };
   const waitOf = (entry: Entry, until: number, granted: boolean, capHoldMs: number): ReplayWait => {
     const { memory: memoryMs, first: firstMs, cap: capMs, other: otherMs } = entry.split;
@@ -469,6 +480,10 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
     if (at >= drainEnd || (at >= stop && waiting === 0 && granted.size === 0)) break;
     splitWaits(now, at);
     now = at;
+    if (stopLate !== undefined && late > stopLate.most) {
+      stopped = true;
+      break;
+    }
     cap?.moveTo(now);
     while (next < arrivals.length && (arrivals[next]?.requestedAt ?? 0) <= now) {
       const lease = arrivals[next++] as PoolLease;
@@ -546,10 +561,11 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
       if (kernel !== null) pools.push(kernel);
     }
   }
+  const until = stopped ? now : drainEnd;
   for (const entry of entries.values()) {
     if (entry.grantedAt !== null || entry.done) continue;
-    entry.split[entry.part] += Math.max(0, drainEnd - now);
-    waits.push(waitOf(entry, drainEnd, false, cap === null || cap.openHoldMs(entry.lease.id) === 0 ? 0 : cap.openHoldMs(entry.lease.id) + drainEnd - now));
+    entry.split[entry.part] += Math.max(0, until - now);
+    waits.push(waitOf(entry, until, false, cap === null || cap.openHoldMs(entry.lease.id) === 0 ? 0 : cap.openHoldMs(entry.lease.id) + until - now));
   }
   return {
     policy: options.policy,
@@ -563,6 +579,7 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
     leastAvailableMb,
     backfills: broker.head().backfills,
     pools,
+    stopped,
   };
 }
 

@@ -155,7 +155,7 @@ import { stopTree, type TreeStop, type TreeStopMiss } from "./stop-tree.ts";
 import { itemClass, itemHoldWait, ItemRankBook, type ItemRanksState } from "./item-ranks.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { hourLow, robustTrend, swingOf, TREND_WINDOW_MS, type HourLow, type Reading, type RobustTrend, type Swing } from "./robust-trend.ts";
-import { DriveSpeeds, parseDriveWrites } from "./disk-speed.ts";
+import { DriveSpeeds, driveSamples, parseDriveWrites } from "./disk-speed.ts";
 import { DISK_TREND_WINDOW_MS, diskTrend, driveLoss, type DiskTrend, type DriveLoss, type FreeReading } from "./disk-trend.ts";
 import type { Step } from "./step.ts";
 import { driveTrend, fitTrend, forecastFrom, FORECAST_WINDOW_MS, lossRate, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
@@ -1144,6 +1144,8 @@ export class Engine {
   readonly #flaggedTotal: Record<ReaderRule, number> = { orphan: 0, rate: 0 };
   /** The ids of the active alerts of reap requests, with the key of their process (H183). The alert ends when its process ends. */
   readonly #reapNotes = new Map<string, string>();
+  /** The session that decides on each reap request, by the id of its alert, and if the hook told it (H183). */
+  readonly #reapAsks = new Map<string, { readonly sessionId: string; told: boolean }>();
   /** True after the first read of the processes read the requests of the reap log back (H183). */
   #reapNotesRead = false;
   /** True after a failed read of the requests, so only the first failure in a row gives a log record. */
@@ -1644,7 +1646,9 @@ export class Engine {
       this.#recordedAt = now;
       const minute = this.#closeMinute(now);
       this.#readers = this.#counters.closeReaders();
-      this.#store.saveSample(now, this.#memory, this.#owners, this.#load, this.#measurements, minute.written, minute.read, this.#readers);
+      // H199: the busy time of each drive goes to the store, so a slow commit of the start log gets its cause.
+      const levels = [...this.#measurements, ...driveSamples(this.#driveSpeeds.speeds())];
+      this.#store.saveSample(now, this.#memory, this.#owners, this.#load, levels, minute.written, minute.read, this.#readers);
       this.#store.saveLeaseUse(now, this.#leaseUseNow());
       this.#store.saveMemoryPeaks(now, this.#peaks.close());
       this.#recordTrends(now);
@@ -2761,6 +2765,7 @@ export class Engine {
     const id = `reap:${processKey(info)}`;
     this.note({ id, kind: "reap", subject: `${info.name} (${pid})`, pid, mb: target.privateMb, message: notice, severity: "warning" }, REAP_NOTICE_MS);
     this.#reapNotes.set(id, processKey(info));
+    if (step === "ask" && record.sessionId !== null) this.#reapAsks.set(id, { sessionId: record.sessionId, told: false });
     const message =
       step === "ask"
         ? `${info.name} (pid ${pid}) belongs to the session ${record.session ?? ""}. headroom does not stop the process of another session. It recorded the request and shows it in headroom alerts.`
@@ -2842,7 +2847,25 @@ export class Engine {
       this.#events.set(id, { alert, until: entry.at + REAP_NOTICE_MS });
       this.#alerts.set(id, { ...alert, since: entry.at });
       this.#reapNotes.set(id, key);
+      if (entry.action === "asked" && entry.sessionId !== null) this.#reapAsks.set(id, { sessionId: entry.sessionId, told: false });
     }
+  }
+
+  /**
+   * This function gives the reap requests of other sessions to the session with an ID, or `null` (H183). The hook gives the text
+   * to the session with its next command. Each request goes to its session one time, and only while its process runs.
+   */
+  reapRequestNotice(sessionId: string): string | null {
+    const texts: string[] = [];
+    for (const [id, ask] of this.#reapAsks) {
+      if (ask.sessionId !== sessionId || ask.told) continue;
+      const alert = this.#alerts.get(id);
+      if (alert === undefined) continue;
+      ask.told = true;
+      texts.push(alert.message);
+    }
+    if (texts.length === 0) return null;
+    return `headroom: ${texts.join("\n")}\nheadroom does not stop a process that a different session asks for. Stop it only when you do not use it.`;
   }
 
   /** This function ends the alert of each reap request whose process ended (H183). */
@@ -2853,6 +2876,7 @@ export class Engine {
       if (live.has(key)) continue;
       this.endNote(id);
       this.#reapNotes.delete(id);
+      this.#reapAsks.delete(id);
     }
   }
 

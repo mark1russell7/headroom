@@ -74,7 +74,7 @@ export interface HookFaceOptions {
 /** A notice of the daemon for the session of a hook event. */
 export interface HookNotice {
   /** The kind, for the attribute `headroom.hook.notice` of the span. */
-  readonly kind: "start-cap" | "over-lease" | "job-stopped" | "no-run";
+  readonly kind: "start-cap" | "over-lease" | "job-stopped" | "no-run" | "reap-request";
   readonly text: string;
 }
 

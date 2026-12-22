@@ -24,6 +24,8 @@ export const SCOPE_COMMAND_METRIC = "headroom.scope.command.duration";
 export const SCOPE_KIND_ATTRIBUTE = "headroom.scope.kind";
 /** The attribute of the reason of a refusal, for example `no-user-manager`. */
 export const SCOPE_REFUSAL_ATTRIBUTE = "headroom.scope.refusal";
+/** The attribute of the cap of the disk rate (H37): `applied` or `refused`. A lease with no such cap has none. */
+export const SCOPE_DISK_ATTRIBUTE = "headroom.scope.disk_cap";
 /** The attribute of the operation of systemd, for example `set-property`. */
 export const SCOPE_OPERATION_ATTRIBUTE = "headroom.scope.operation";
 /** The event name of the log record of a refusal, or of a run that failed. */
@@ -76,11 +78,12 @@ export function recordScope(leaseId: string, steps: readonly ScopeStep[], meter:
   const spans = new Map<Start, Span | undefined>();
   for (const step of steps) {
     if (step.step !== "start") continue;
-    const words: Attributes = { [SCOPE_KIND_ATTRIBUTE]: step.kind, ...(step.refusal === undefined ? {} : { [SCOPE_REFUSAL_ATTRIBUTE]: step.refusal, "error.type": step.refusal }) };
+    const words: Attributes = { [SCOPE_KIND_ATTRIBUTE]: step.kind, ...(step.refusal === undefined ? {} : { [SCOPE_REFUSAL_ATTRIBUTE]: step.refusal, "error.type": step.refusal }), ...(step.disk === undefined ? {} : { [SCOPE_DISK_ATTRIBUTE]: step.disk }) };
     starts.add(1, words);
     const attributes = { ...words, "headroom.scope.unit": step.unit };
     spans.set(step, spanOf(SCOPE_START_SPAN, SpanKind.INTERNAL, attributes, step, step.refusal === undefined ? null : (step.error ?? step.refusal)));
     if (step.refusal !== undefined) failed(`The lease runs without limits of its own: ${step.error ?? step.refusal}`, attributes);
+    else if (step.disk === "refused") failed(`The lease runs without its disk cap: ${step.diskError ?? "no reason"}`, attributes);
   }
   for (const step of steps) {
     if (step.step !== "command") continue;
