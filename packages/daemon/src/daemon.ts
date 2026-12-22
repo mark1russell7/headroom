@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
-import { autoReapText, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
+import { autoReapText, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, removalText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -44,6 +44,7 @@ import { cycleTelemetry } from "./cycle-telemetry.ts";
 import { restoreLine, restoreMetrics } from "./restore-metrics.ts";
 import { waitCauseMetrics } from "./wait-cause-metrics.ts";
 import { reapTelemetry } from "./reap-telemetry.ts";
+import { removalTelemetry } from "./removal-telemetry.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
@@ -427,6 +428,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     reapMetrics.record(event);
     log(autoReapText(event));
   });
+  // Each git worktree remove of the start trace: a trace, the counts, and a line in the log for a tree that held a link.
+  const recordRemoval = removalTelemetry();
+  const offRemoval = engine.onWorktreeRemoval((record) => {
+    recordRemoval(record);
+    if (record.links > 0) log(removalText(record));
+  });
   const offCapHold = engine.onCapHold((hold) => {
     capMetrics.hold(hold);
     if (hold.outcome === "passed") log(`The start cap gave a pass to the lease ${hold.leaseId} (${hold.job.slice(0, 120)} of ${hold.holder}) after ${Math.round(((hold.until ?? hold.since) - hold.since) / 1000)} s of wait (H294).`);
@@ -526,6 +533,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     offWaitEnd();
     offAutoReap();
     reapMetrics.stop();
+    offRemoval();
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();

@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import { countedRequest } from "./floor-count.ts";
 import { countLimitStop } from "./limit-count.ts";
@@ -1288,7 +1288,21 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops];
+  const worktreeRemovals = createProcedure()
+    .path(["resources", "worktreeRemovals"])
+    .input(zodAdapter<Empty>(Empty))
+    .output(anything<RemovalRecord[]>())
+    .meta({
+      description:
+        "Give the last git worktree remove commands that the start trace saw since the start of the daemon, the newest first: the tree, the links that it still held with their targets, the parents of git and the owner.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (): Promise<RemovalRecord[]> => [...engine.worktreeRemovals()])
+    .build() as AnyProcedure;
+
+  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops, worktreeRemovals];
 }
 
 const RestartWhenIdleInput = z.object({

@@ -420,6 +420,9 @@ export type {
   SafeStopSnapshot,
   SafeStopStatus,
 } from "./safe-stop.ts";
+export type { ChainLink, RemovalStart } from "./removal-command.ts";
+export { removalText } from "./removal-watch.ts";
+export type { RemovalLink, RemovalOutcome, RemovalRecord } from "./removal-watch.ts";
 export type { Attribution, JobTree, KeptOwner, OwnerRule, ParentRecord, SessionRef } from "./owners.ts";
 export { isItemId, ITEM_HOLD_FROM_MB, ITEM_ID, ITEM_ID_MAX, ITEM_NO_PRIORITY_CLASS, itemClass, itemClassText, itemHoldWait, ItemRankBook, NO_ITEM_CLASS, NO_ITEM_RANKS, parseItemRanks } from "./item-ranks.ts";
 export type { ItemHold, ItemRank, ItemRanks, ItemRanksState } from "./item-ranks.ts";

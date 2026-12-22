@@ -653,6 +653,23 @@ The daemon writes a plan before it removes a tree:
 - The cleanup writes its counts to `~/.headroom/worktrees.json`, and one line for each action to `~/.headroom/worktree-clean.log`.
 - When more than 100 trees are `keep`, the alert `worktree:keep` names the 3 repositories with the most.
 
+#### The watch of the other removals
+
+A script can start `git worktree remove` itself, with no headroom command before it. On Windows, git can then follow a junction of the tree and delete the files of its target. Thus the [start trace](#named-process-starts-h188) reads each such command, whatever program started it.
+
+- The daemon looks in the tree for links at the start of git, for at most 250 ms. A tree that holds a link gives the alert `worktree` at once.
+- The alert names the tree, a link, its target and the parents of git with their command lines. The command lines hold no secret.
+- It is critical when a target is outside the tree, and a warning for the other links, for example those of pnpm.
+- The alert stays for 1 hour, and goes to the session that started git, when headroom knows it.
+- The procedure `resources.worktreeRemovals` gives the last 50 removals since the start of the daemon, also those of trees with no link.
+- Each removal is a span `worktree removal seen`. The metrics are `headroom.worktree_removal.seen` and `headroom.worktree_removal.look.duration`.
+
+The watch has limits:
+
+- It stops nothing. `headroom worktree remove` is the safe command, because it unlinks each link before it starts git.
+- It sees only the processes that the start trace follows, and only on Windows. A new process outside a traced tree comes into the trace at the next read of the processes.
+- The look races with git. A tree that is gone before the look gives the result `unknown`, and no alert.
+
 ### Heat and throttling (H35)
 
 When heat or a power limit slows the CPU, timing tests and benchmarks give wrong numbers. Such jobs wait for a cool CPU, and headroom names the owners that make the heat.
