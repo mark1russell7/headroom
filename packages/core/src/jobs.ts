@@ -179,6 +179,8 @@ export interface Job {
   cpuMs(): number;
   /** This function gives the peak of the memory that the processes of the job committed together, in MB. */
   peakMb(): number;
+  /** This function gives the count of processes that the Linux kernel stopped at the memory limit (H266), or `null`. A job of Windows has no such count. */
+  oomKills?(): number | null;
   /**
    * This function puts each process of the job, except the current process, under the memory limit of the job. It gives
    * the count of processes that it moved, and the count that Windows refused. The holder uses it at once after it starts a

@@ -510,7 +510,7 @@ const RUNG_WORDS = {
  * This function gives the line of `--mem auto` (H78). It names the rung and the count of runs. At the rung `none`, the
  * line says "no read", because the amount is the default and no run measured it. A daemon before H78 gives no rung.
  */
-export function memoryAutoLine(suggestion: Pick<Suggestion, "memoryMb" | "runs" | "peakMb" | "rung" | "floor"> | null, key: JobKey | null, defaultMb: number, mb: (value: number) => string): string {
+export function memoryAutoLine(suggestion: Pick<Suggestion, "memoryMb" | "runs" | "peakMb" | "rung" | "floor" | "limitStopMb"> | null, key: JobKey | null, defaultMb: number, mb: (value: number) => string): string {
   const runs = (count: number): string => `${count} ${count === 1 ? "run" : "runs"}`;
   if (suggestion === null || suggestion.memoryMb === null || suggestion.memoryMb === undefined) {
     const what = key === null ? "this job" : `this job, its key or its kind (${key.kind})`;
@@ -521,7 +521,9 @@ export function memoryAutoLine(suggestion: Pick<Suggestion, "memoryMb" | "runs" 
   if (floor !== undefined && suggestion.memoryMb === floor.floorMb) {
     return `headroom: --mem auto gives ${mb(floor.floorMb)}: the floor of this command, the peak of its last run (${mb(floor.run.peakMb)}, job ${floor.run.job}) times 1.1.`;
   }
+  // H266: a run that its limit stopped wanted more than the limit.
+  const stopped = suggestion.limitStopMb === undefined ? "" : ` The lease limit of ${mb(suggestion.limitStopMb)} stopped one of them, so the amount is larger than that limit.`;
   const rung = suggestion.rung ?? "job";
   const words = rung === "none" ? RUNG_WORDS.job : rung === "kind" && key !== null ? `of the kind ${key.kind}` : RUNG_WORDS[rung];
-  return `headroom: --mem auto gives ${mb(suggestion.memoryMb)}, at the rung ${rung}: the peaks of ${runs(suggestion.runs)} ${words} (the highest ${mb(suggestion.peakMb ?? 0)}).`;
+  return `headroom: --mem auto gives ${mb(suggestion.memoryMb)}, at the rung ${rung}: the peaks of ${runs(suggestion.runs)} ${words} (the highest ${mb(suggestion.peakMb ?? 0)}).${stopped}`;
 }

@@ -171,6 +171,12 @@ function cgroupBytesOf(text: string | null): number | null {
   return text.trim() === "" || !Number.isFinite(value) ? null : value;
 }
 
+/** This function gives the count `oom_kill` in the text of `memory.events` (H266), or `null` without it. */
+export function oomKillsOf(text: string | null): number | null {
+  const match = /^oom_kill (\d+)$/m.exec(text ?? "");
+  return match === null ? null : Number(match[1]);
+}
+
 function firstLine(text: string): string {
   return text.trim().split("\n")[0]?.trim() ?? "";
 }
@@ -240,6 +246,7 @@ function linuxJob(limits: JobLimits, host: CgroupHost, unit: string, dir: string
       peakBytes = Math.max(peakBytes, cgroupBytesOf(host.read(`${dir}/memory.peak`)) ?? 0, cgroupBytesOf(host.read(`${dir}/memory.current`)) ?? 0);
       return peakBytes / MB;
     },
+    oomKills: () => oomKillsOf(host.read(`${dir}/memory.events`)),
     processes: () => {
       procs();
       return seen.size;

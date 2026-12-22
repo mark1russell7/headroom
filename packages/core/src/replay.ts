@@ -45,9 +45,10 @@ export interface ReplayRow {
   readonly peakMb: number;
 }
 
-/** A past run in an index of the replay: its peak and the repo of its key. */
+/** A past run in an index of the replay: its peak and the repo of its key. `stopMb` is the lease limit that stopped it (H266), or 0. */
 interface Run {
   readonly peakMb: number;
+  readonly stopMb: number;
   readonly repo: string | null;
 }
 
@@ -83,21 +84,21 @@ export function replayLeases(leases: readonly KeyedLease[], options: ReplayOptio
     .sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
   const byJob = new Map<string, Run[]>();
   const byHolder = new Map<string, Run[]>();
-  const byKey = new Map<string, number[]>();
-  const byRepo = new Map<string, number[]>();
+  const byKey = new Map<string, Run[]>();
+  const byRepo = new Map<string, Run[]>();
   const byKind = new Map<string, number[]>();
   const bySize = new Map<string, SizedPeak[]>();
   const add = (lease: KeyedLease): void => {
     const peakMb = lease.peakMb ?? 0;
     const key = keyOf(lease);
-    const run = { peakMb, repo: key?.repo ?? null };
+    const run = { peakMb, stopMb: lease.limitStopMb ?? 0, repo: key?.repo ?? null };
     push(byJob, lease.job, run);
     push(byHolder, JSON.stringify([lease.job, lease.holder]), run);
     if (key === null) return;
     push(byKind, key.kind, peakMb);
     if (key.repo !== null) {
-      push(byKey, scopeText(key, "key"), peakMb);
-      push(byRepo, scopeText(key, "repo"), peakMb);
+      push(byKey, scopeText(key, "key"), run);
+      push(byRepo, scopeText(key, "repo"), run);
     }
     if (key.packages !== null && key.packages > 0) push(bySize, JSON.stringify([key.kind, key.warm]), { packages: key.packages, peakMb });
   };
@@ -108,14 +109,21 @@ export function replayLeases(leases: readonly KeyedLease[], options: ReplayOptio
     while (next < ended.length && (ended[next]?.endedAt ?? 0) < lease.requestedAt) add(ended[next++] as KeyedLease);
     const key = options.ladder ? keyOf(lease) : null;
     const repo = key?.repo ?? null;
-    const ofRepo = (runs: readonly Run[] | undefined): number[] =>
-      newest((runs ?? []).filter((run) => repo === null || run.repo === null || run.repo === repo), PEAK_RUNS).map((run) => run.peakMb);
+    const ofRepo = (runs: readonly Run[] | undefined): Run[] => newest((runs ?? []).filter((run) => repo === null || run.repo === null || run.repo === repo), PEAK_RUNS);
+    const ofRung = {
+      own: () => ofRepo(byHolder.get(JSON.stringify([lease.job, lease.holder]))),
+      job: () => ofRepo(byJob.get(lease.job)),
+      key: () => (key === null ? [] : newest(byKey.get(scopeText(key, "key")), PEAK_RUNS)),
+      repo: () => (key === null ? [] : newest(byRepo.get(scopeText(key, "repo")), PEAK_RUNS)),
+    };
+    const peaks = (runs: readonly Run[]): number[] => runs.map((run) => run.peakMb);
     const prediction = predictMemory(
       {
-        own: () => ofRepo(byHolder.get(JSON.stringify([lease.job, lease.holder]))),
-        job: () => ofRepo(byJob.get(lease.job)),
-        key: () => (key === null ? [] : newest(byKey.get(scopeText(key, "key")), PEAK_RUNS)),
-        repo: () => (key === null ? [] : newest(byRepo.get(scopeText(key, "repo")), PEAK_RUNS)),
+        own: () => peaks(ofRung.own()),
+        job: () => peaks(ofRung.job()),
+        key: () => peaks(ofRung.key()),
+        repo: () => peaks(ofRung.repo()),
+        stops: (rung) => ofRung[rung]().map((run) => run.stopMb).filter((mb) => mb > 0),
         sized: () => (key === null ? [] : newest(bySize.get(JSON.stringify([key.kind, key.warm])), FIT_RUNS)),
         kind: () => (key === null ? [] : newest(byKind.get(key.kind), KIND_RUNS)),
       },

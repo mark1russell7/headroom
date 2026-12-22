@@ -167,7 +167,7 @@ import { redactCommand, redactKey } from "./redact.ts";
 import { MB, type Sampler } from "./sampler.ts";
 import { checkHealth, type ServiceHealth } from "./services.ts";
 import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, startsSumConflict, windowRate, type SpawnClass } from "./spawn.ts";
-import { PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
+import { PEAK_RULE, PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
 import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreSyncs, type LeaseFloor } from "./store.ts";
 import { checkJobTemp, sweepJobTemp } from "./temp.ts";
 import { leaseTreeOrder, liveTempIds } from "./lease-tree.ts";
@@ -488,6 +488,8 @@ export interface Suggestion {
    * least `floor.floorMb`. A daemon of an older version gives none.
    */
   readonly floor?: PeakFloor | undefined;
+  /** The lease limit in MB that stopped one of those runs (H266), when it raised the amount. */
+  readonly limitStopMb?: number | undefined;
   /** The cores of `--cpu auto` (H23), or `null` when no run of the job has peak cores. */
   readonly cores: number | null;
   /** The number of runs that the cores use. */
@@ -1318,7 +1320,7 @@ export class Engine {
     // H215: the amount of --mem auto is at least the floor of the signature, so the lease of --mem auto passes the floor.
     const floor = key === null ? null : this.floorOf(key);
     const memoryMb = floor === null || (memory.mb !== null && memory.mb >= floor.floorMb) ? memory.mb : floor.floorMb;
-    return { memoryMb, runs: memory.runs, peakMb: memory.peakMb, rung: memory.rung, ...cpu, ...(floor === null ? {} : { floor }) };
+    return { memoryMb, runs: memory.runs, peakMb: memory.peakMb, rung: memory.rung, ...cpu, ...(memory.limitStopMb === undefined || memoryMb !== memory.mb ? {} : { limitStopMb: memory.limitStopMb }), ...(floor === null ? {} : { floor }) };
   }
 
   /**
@@ -1338,7 +1340,7 @@ export class Engine {
 
   /** This function gives the memory prediction of a job from the ladder of H78, with the reads of the store. */
   predictMemory(job: string, holder: string | undefined, key: JobKey | null): MemoryPrediction {
-    return predictMemory(this.#peakReads(job, holder, key), key);
+    return predictMemory(this.#peakReads(job, holder, key), key, PEAK_RULE, this.#leasableMb());
   }
 
   /**
@@ -1354,6 +1356,11 @@ export class Engine {
       repo: () => (key === null ? [] : this.#store.keyedPeaks(key, "repo")),
       sized: () => (key === null ? [] : this.#store.sizedPeaks(key.kind, key.warm)),
       kind: () => (key === null ? [] : this.#store.keyedPeaks(key, "kind")),
+      stops: (rung) => {
+        if (rung === "job") return this.#store.limitStopsOf(job, undefined, PEAK_RUNS, repo);
+        if (rung === "own") return holder === undefined ? [] : this.#store.limitStopsOf(job, holder, PEAK_RUNS, repo);
+        return key === null ? [] : this.#store.keyedLimitStops(key, rung);
+      },
     };
   }
 
@@ -1576,6 +1583,12 @@ export class Engine {
   #commandLine(pid: number): string | null {
     const line = this.#sampler.commandLine?.(pid) ?? null;
     return line === null ? null : redactCommand(line);
+  }
+
+  /** This function gives the memory in MB that one lease can get (H266): the memory of the computer or its pool, less the reserve. */
+  #leasableMb(): number {
+    const total = this.#store.pools()[MEMORY] ?? this.#memory.totalMb;
+    return total > 0 ? Math.max(0, Math.floor(total - this.#reserveMb)) : Number.POSITIVE_INFINITY;
   }
 
   /**

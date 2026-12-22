@@ -21,6 +21,7 @@
  * `headroom report leases`. Thus the backtest and the daemon use the same rule.
  */
 
+import { afterLimitStop } from "./limit-stop.ts";
 import { leastSquares, quantile, sd } from "@mark1russell7/rigor-statistics";
 
 /** The kinds of a job. The client finds the kind from the command. The core only compares it. */
@@ -101,7 +102,12 @@ export interface PeakReads {
   sized(): readonly SizedPeak[];
   /** The runs of the same kind. */
   kind(): readonly number[];
+  /** The lease limits in MB that stopped a run of a rung (H266), from the same runs as the rung. A reader without them gives none. */
+  stops?(rung: StopRung): readonly number[];
 }
+
+/** The rungs that read the limit stops (H266): the runs of the job and of its key, not the runs of each repository. */
+export type StopRung = "own" | "job" | "key" | "repo";
 
 /**
  * The rule that gives an amount from the peaks of a rung:
@@ -148,6 +154,8 @@ export interface MemoryPrediction {
   readonly runs: number;
   /** The highest peak of those runs in MB, or `null` at the rung `none`. */
   readonly peakMb: number | null;
+  /** The highest lease limit that stopped one of those runs in MB (H266), only when it raised the amount. */
+  readonly limitStopMb?: number | undefined;
 }
 
 /** This function rounds an amount up to the step of a rule, and gives at least its floor. */
@@ -198,17 +206,24 @@ export function fitPackages(runs: readonly SizedPeak[], packages: number, rule: 
 /**
  * This function predicts the memory of a job (H78). It takes the first rung with runs. Without a key, only the rung
  * `job` can have runs, as before H78. The rungs `key` and `repo` need a repo, and the fit needs a count of packages.
+ *
+ * A limit stop in the runs of the rung raises the amount (H266). The job wanted more than its limit, and the peaks of
+ * the other runs do not tell it. `capMb` is the most memory that a lease can get. It holds only the raised amount.
  */
-export function predictMemory(reads: PeakReads, key: JobKey | null | undefined, rule: AmountRule = PEAK_RULE): MemoryPrediction {
-  const of = (rung: Rung, peaks: readonly number[]): MemoryPrediction | null => {
+export function predictMemory(reads: PeakReads, key: JobKey | null | undefined, rule: AmountRule = PEAK_RULE, capMb: number = Number.POSITIVE_INFINITY): MemoryPrediction {
+  const of = (rung: Rung, peaks: readonly number[], from?: StopRung): MemoryPrediction | null => {
     const mb = amountOf(peaks, rule);
-    return mb === null ? null : { mb, rung, runs: peaks.length, peakMb: Math.round(Math.max(...peaks)) };
+    if (mb === null) return null;
+    const found = { mb, rung, runs: peaks.length, peakMb: Math.round(Math.max(...peaks)) };
+    const limitStopMb = Math.max(0, ...(from === undefined ? [] : (reads.stops?.(from) ?? [])));
+    const raised = limitStopMb === 0 ? 0 : Math.min(afterLimitStop(limitStopMb), capMb);
+    return raised > mb ? { ...found, mb: raised, limitStopMb } : found;
   };
   const own = reads.own();
-  const found = of("job", own.length > 0 ? own : reads.job());
+  const found = own.length > 0 ? of("job", own, "own") : of("job", reads.job(), "job");
   if (found !== null) return found;
   if (key !== null && key !== undefined) {
-    const keyed = key.repo === null ? null : (of("key", reads.key()) ?? of("repo", reads.repo()));
+    const keyed = key.repo === null ? null : (of("key", reads.key(), "key") ?? of("repo", reads.repo(), "repo"));
     if (keyed !== null) return keyed;
     if (key.packages !== null && key.packages > 0 && !LIGHT_KINDS.has(key.kind)) {
       const sized = reads.sized();

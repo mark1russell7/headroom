@@ -833,7 +833,7 @@ mcp:loom                 idle           -  16:02 (2.7 h)    -        -
 On Windows, `headroom run` puts the job into a job object:
 
 - When the run ends, Windows stops each process that the job started and that still runs. Thus a test server or a search does not stay as an orphan. `--keep` turns this off, for a command that starts a service on purpose.
-- `--limit` makes the memory of the lease a hard limit: the job cannot commit more. An allocation above the limit fails, and the job stops with its own error.
+- `--limit` makes the memory of the lease a hard limit: the job cannot commit more. An allocation above the limit fails, and the job stops with its own error. The run then writes `the lease limit of 832 MB stopped the job` with a larger `--mem`. The record of the lease keeps the limit as the peak.
 - With `--cpu N`, `--limit` also puts a hard cap of N cores on the job (H23). Without `--limit`, the job object gets the default weight. The run writes the average cores of the job.
 - The run writes the peak memory of the job, for example `the job used at most 248 MB of its lease of 300 MB`. The ended lease keeps the peak.
 - The run also writes the count of processes that the job started (H29). The lease keeps the count.
@@ -1006,7 +1006,7 @@ The daemon goes down a ladder, and takes the first rung with runs:
 
 The light kinds are `git` and `read` (H222). `git` is a command of git or gh, and `read` is a text reader, for example `grep` or `cat`. The kind is a part of the rungs `key` and `repo`. Thus the test runs of a repository do not size its `git commit`. A light kind does not use the rung `fit`. A line is light only when each of its programs is light. `git push`, `git clone` and `git gc` are not light, because a hook or a large pack can use much memory.
 
-At each rung but `fit`, the amount is the 90th percentile of the peaks, 10% more and 128 MB more. The amount rounds up to 64 MB, and is at least 256 MB. The rungs `job`, `key` and `repo` read the last 20 runs. The line of the run names the rung and the count of runs:
+At each rung but `fit`, the amount is the 90th percentile of the peaks, 10% more and 128 MB more. The amount rounds up to 64 MB, and is at least 256 MB. The rungs `job`, `key` and `repo` read the last 20 runs. When the lease limit stopped one of these runs, the amount is at least 1.5 times that limit. The line of the run names the rung and the count of runs:
 
 ```text
 headroom: --mem auto gives 832 MB, at the rung key: the peaks of 2 runs of the same key (kind, repository, lockfile and package) (the highest 600 MB).

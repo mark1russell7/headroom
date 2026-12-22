@@ -470,6 +470,8 @@ export interface KeyedLease {
   /** The memory of the request in MB, or `null` for a request with no memory. */
   readonly memoryMb: number | null;
   readonly peakMb: number | null;
+  /** The lease limit in MB that stopped the run (H266), or `null`. */
+  readonly limitStopMb?: number | null | undefined;
   readonly requestedAt: number;
   readonly grantedAt: number | null;
   readonly endedAt: number | null;
@@ -481,6 +483,9 @@ export interface KeyedLease {
   /** The key and the predictions, or `null` for a lease of an older client. */
   readonly keyed: LeaseKeyRow | null;
 }
+
+/** The column of the lease limit that stopped a run (H266), or 0. The release writes it in the usage. */
+const LIMIT_STOP = "COALESCE(json_extract(l.usage, '$.limitStopMb'), 0)";
 
 /** This function reads a row with the columns of a run with a measured peak (H215). */
 function toMeasuredRun(row: Record<string, unknown>): MeasuredRun {
@@ -525,7 +530,7 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
   const join = hasKeys ? "LEFT JOIN lease_keys k ON k.lease_id = l.id" : "";
   const rows = db
     .prepare(
-      `SELECT l.id, l.holder, l.job, l.state, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, l.requested_at, l.granted_at,
+      `SELECT l.id, l.holder, l.job, l.state, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, ${LIMIT_STOP} AS limit_stop_mb, l.requested_at, l.granted_at,
          l.ended_at, l.exit_code, l.reason AS end_reason, l.log IS NOT NULL AS logged, ${keys} FROM leases l ${join} WHERE l.requested_at >= ? ORDER BY l.requested_at, l.id`,
     )
     .all(since);
@@ -537,6 +542,7 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
     state: String(row["state"]),
     memoryMb: number(row["memory_mb"]),
     peakMb: number(row["peak_mb"]),
+    limitStopMb: number(row["limit_stop_mb"]) || null,
     requestedAt: Number(row["requested_at"]),
     grantedAt: number(row["granted_at"]),
     endedAt: number(row["ended_at"]),
@@ -1154,6 +1160,11 @@ export class Store {
     return this.#ofJob("l.peak_mb", "l.peak_mb IS NOT NULL", job, holder, limit, repo);
   }
 
+  /** This function reads the lease limits in MB that stopped the runs of `peaksOf` (H266). A run with no limit stop gives nothing. */
+  limitStopsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
+    return this.#ofJob(LIMIT_STOP, "l.peak_mb IS NOT NULL", job, holder, limit, repo).filter((mb) => mb > 0);
+  }
+
   /**
    * This function reads the process starts of the last runs of a job that ended, the newest first (H233). With a holder,
    * only the runs of that holder. With a repo, it leaves out the runs with a key of another repo.
@@ -1243,6 +1254,11 @@ export class Store {
    */
   keyedPeaks(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS): number[] {
     return this.#keyed("l.peak_mb", "l.peak_mb IS NOT NULL", key, scope, limit);
+  }
+
+  /** This function reads the lease limits in MB that stopped the runs of `keyedPeaks` (H266). A run with no limit stop gives nothing. */
+  keyedLimitStops(key: JobKey, scope: KeyScope, limit: number = PEAK_RUNS): number[] {
+    return this.#keyed(LIMIT_STOP, "l.peak_mb IS NOT NULL", key, scope, limit).filter((mb) => mb > 0);
   }
 
   /** This function reads the process starts of the last runs of a scope of a key that ended, the newest first (H233). */

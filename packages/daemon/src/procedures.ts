@@ -5,6 +5,7 @@
 import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import { countedRequest } from "./floor-count.ts";
+import { countLimitStop } from "./limit-count.ts";
 import { nearRequest } from "./near-request.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
@@ -159,6 +160,7 @@ const Usage = z
     writtenMb: z.number().min(0).optional().describe("The MB that the job wrote"),
     cpuMs: z.number().min(0).optional().describe("The processor time of the job in ms"),
     tempMb: z.number().min(0).optional().describe("The size of the temp folder of the job in MB, before its removal"),
+    limitStopMb: z.number().positive().optional().describe("The memory of the lease in MB, when its limit stopped the job"),
   })
   .strict();
 
@@ -658,7 +660,10 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     })
     .handler(async (input: ReleaseInput): Promise<Lease> => {
       const exit = input.exitCode === undefined && input.signal === undefined ? undefined : { code: input.exitCode ?? null, signal: input.signal ?? null };
-      return found(engine.release(input.id, input.reason, input.peakMb, usageOf(input.usage), exit, input.processes), input.id);
+      const usage = usageOf(input.usage);
+      const lease = found(engine.release(input.id, input.reason, input.peakMb, usage, exit, input.processes), input.id);
+      countLimitStop(usage);
+      return lease;
     })
     .build() as AnyProcedure;
 

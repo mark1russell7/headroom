@@ -63,6 +63,7 @@ import {
   leaseGpuText,
   kindOf,
   leaseTreeOrder,
+  limitStopOf,
   MB,
   powerLine,
   isBrowserLease,
@@ -170,6 +171,7 @@ import { worktreeCommand } from "./worktree-cli.ts";
 import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
 import { autoSlots, BROWSER_SLOT } from "./slots.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
+import { limitStopText, sendRelease } from "./limit-count.ts";
 import { runRefusal } from "./native-paths.ts";
 import { CRASH_REPORT_USAGE, crashReportLines, crashTime, readCrashRanks } from "./crash-report.ts";
 import { detachedForm, leaveLine, pastWait, shortWaitLine } from "./start-forecast.ts";
@@ -671,6 +673,8 @@ interface EnforcedEnd extends CommandEnd {
   readonly peakMb: number | null;
   readonly processes: number | null;
   readonly cpuMs: number | null;
+  /** The lease limit in MB that stopped the job (H266), or `null`. */
+  readonly limitStopMb?: number | null;
 }
 
 /** This function gives the name of the system that holds the limits of a job: Windows, or the Linux user manager of systemd (H7). */
@@ -818,6 +822,12 @@ async function runEnforced(
   }
   const paced = pacer?.endLine() ?? null;
   if (paced !== null) console.error(paced);
+  // H266: a job that its limit stopped wanted more than its limit, so the limit is the lowest true value of its peak.
+  const limitStopMb = stop?.aborted === true ? null : limitStopOf({ limitMb: job.limitMb, leaseMb: enforcement.leaseMb, peakMb: job.peakMb(), code: exit.code, oomKills: job.oomKills?.() ?? null });
+  if (limitStopMb !== null) {
+    console.error(limitStopText(limitStopMb));
+    return { code, exit, peakMb: Math.max(peakMb, limitStopMb), processes, cpuMs, limitStopMb };
+  }
   if (job.limitMb !== null && job.peakMb() >= job.limitMb * 0.97) {
     console.error(`headroom: the job reached its memory limit. Ask for a larger lease, for example --mem ${Math.ceil((enforcement.leaseMb ?? 0) * 1.5 / 1024)}g.`);
   }
@@ -1269,13 +1279,13 @@ async function run(argv: string[]): Promise<number> {
     unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);
   }
-  const { code, exit, peakMb, processes, cpuMs } = result;
+  const { code, exit, peakMb, processes, cpuMs, limitStopMb = null } = result;
   const peak = peakMb === null ? "" : `, peak ${mb(peakMb)}`;
   const ended = exit.code === null && exit.signal !== null ? `the job ended with signal ${exit.signal}` : `the job ended with code ${code}`;
-  const usage: JobUsage = { ...(peakMb === null ? {} : { peakMb }), ...(tempMb === null ? {} : { tempMb }), ...(cpuMs === null ? {} : { cpuMs }) };
+  const usage: JobUsage = { ...(peakMb === null ? {} : { peakMb }), ...(tempMb === null ? {} : { tempMb }), ...(cpuMs === null ? {} : { cpuMs }), ...(limitStopMb === null ? {} : { limitStopMb }) };
   const release = {
     id: lease.id,
-    reason: `${ended}${peak}`,
+    reason: `${ended}${peak}${limitStopMb === null ? "" : `, stopped by its lease limit of ${limitStopMb} MB`}`,
     ...(peakMb === null ? {} : { peakMb }),
     ...(Object.keys(usage).length === 0 ? {} : { usage }),
     // H26: the exit of the job, for `headroom job`. A job that a signal stopped has no exit code.
@@ -1286,7 +1296,7 @@ async function run(argv: string[]): Promise<number> {
   // H202: the end record keeps the exit when no daemon answers the release, for example during a restart of the daemon.
   const recorded = writeLeaseEnd(leaseEndsDir(), { ...release, at: Date.now() });
   try {
-    await (connect() ?? latest).call(["resources", "release"], release);
+    await sendRelease(connect() ?? latest, release);
     if (recorded) removeLeaseEnd(leaseEndsDir(), lease.id);
   } catch {
     // The daemon ends the lease anyway when this process exits. It reads the end record first.

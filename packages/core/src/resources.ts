@@ -483,6 +483,8 @@ export interface JobUsage {
   readonly cpuMs?: number | undefined;
   /** The size of the temp folder of the lease, before the release removes it (H19). */
   readonly tempMb?: number | undefined;
+  /** The memory of the lease in MB, when its limit stopped the job (H266). `peakMb` is then at least this limit. */
+  readonly limitStopMb?: number | undefined;
 }
 
 /** The enforce part of a kind: what the job object of `headroom run` can limit. */
