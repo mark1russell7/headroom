@@ -524,6 +524,16 @@ export interface CancelResult {
   readonly stopped?: readonly StoppedJob[] | undefined;
 }
 
+/** The result of `raise()`. */
+export interface RaiseResult {
+  /** The lease that matches the id, after the raise and its tick, or `null`. */
+  readonly lease: Lease | null;
+  /** The priority of the lease before the raise. It is 0 with no match. */
+  readonly before: number;
+  /** True when the raise changed the priority. */
+  readonly raised: boolean;
+}
+
 /** One running job that `headroom cancel` stopped (H238). */
 export interface StoppedJob {
   /** The lease, which ended as cancelled. */
@@ -1629,6 +1639,23 @@ export class Engine {
     this.#persist(cancelled);
     this.#persist(this.#broker.tick(this.capacity()));
     return { cancelled, matches };
+  }
+
+  /**
+   * This function gives a waiting lease a higher priority, with no change of its wait. `id` is the id of the lease, or its
+   * first `MIN_ID_PREFIX` characters or more. A lease that does not wait, and a priority that is not higher, change nothing.
+   */
+  raise(id: string, priority: number): RaiseResult {
+    this.#clock();
+    if (id.length < MIN_ID_PREFIX) throw new RangeError(`Give the full id of the lease or its first ${MIN_ID_PREFIX} characters or more`);
+    const active = this.#broker.leases().filter((lease) => isActive(lease) && lease.id.startsWith(id));
+    const match = active.find((lease) => lease.state === "waiting") ?? active[0] ?? this.#store.leasesByPrefix(id, 1)[0];
+    if (match === undefined) return { lease: null, before: 0, raised: false };
+    const next = this.#broker.raise(match.id, priority);
+    if (next === undefined || next.priority === match.priority) return { lease: match, before: match.priority, raised: false };
+    this.#persist([next]);
+    this.#persist(this.#broker.tick(this.capacity()));
+    return { lease: this.#broker.get(match.id) ?? next, before: match.priority, raised: true };
   }
 
   /**

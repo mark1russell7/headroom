@@ -328,6 +328,8 @@ The broker then has one rule for each id, with no name of a kind in it:
 **Cancel and dead clients.** A waiting lease leaves the queue with no job start in these ways:
 
 - `Broker.cancel(id, by)` sets the state `cancelled`, the reason `cancelled by <by> (headroom cancel)` and the field `cancelledBy`. The store keeps it in the column `cancelled_by`. A lease that does not wait does not change.
+- `Engine.raise()` gives a waiting lease a higher priority. The time of the request does not change, so the lease keeps its wait. The procedure is `resources.raise`.
+- The priority 100 (`PERSON_PRIORITY`) is for a lease that a person waits on. It goes before each other lease with no parent, and it holds its place from its first tick.
 - `Engine.cancel()` finds the active leases by an id, a prefix of 8 or more characters, or a job, with an optional holder. More than one waiting match cancels none, unless `all` is true. The procedure is `resources.cancel`.
 - The wait of the client ends at the change. The client of `headroom run` then exits with code 75 and names who cancelled.
 - A lease with a process ends at the next tick after its process exits. The client of `headroom run` gives its process ID, so its lease ends within 2 seconds of its stop.

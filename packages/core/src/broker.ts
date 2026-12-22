@@ -30,7 +30,7 @@ export interface LeaseRequest {
   readonly job: string;
   /** The amounts: `memory` in MB, `cpu` in processors, or a slot of a named pool. */
   readonly amounts: Amounts;
-  /** A higher priority goes first. The default is 0. */
+  /** A higher priority goes first. The default is 0. A person waits on a lease with `PERSON_PRIORITY`. */
   readonly priority?: number | undefined;
   /** The process that holds the lease. The lease ends when this process exits. */
   readonly pid?: number | undefined;
@@ -141,6 +141,17 @@ export interface JobExit {
  * 10 minutes (`START_CAP_PROGRESS_MS`). A job with no known run keeps the wait of 10 minutes (`HEAD_WAIT_UNKNOWN_RUN_MS`).
  */
 export const HEAD_WAIT_DEFAULT_MS = 60_000;
+
+/**
+ * The priority of a lease that a person waits on: the highest priority of `headroom run --priority`. No wait of another lease
+ * gives that lease a place before it, and it keeps its place from its first tick.
+ */
+export const PERSON_PRIORITY = 100;
+
+/** This function tells if a person waits on a lease. */
+function forPerson(lease: Lease): boolean {
+  return lease.priority >= PERSON_PRIORITY;
+}
 
 /**
  * The head wait for a later request with no known run (h316). The backfill rule cannot tell when such a job ends, so it
@@ -1346,11 +1357,12 @@ export class Broker {
     changed.push(...this.#endInner(now));
 
     // h243: the inner leases go first. Each outer job waits for its inner job, so the room of an inner lease ends a wait of
-    // two jobs or more. Then the order of the priority, then the order of the requests.
+    // two jobs or more. Then the leases that a person waits on: the wait of another lease does not raise it above them. Then
+    // the order of the priority, then the order of the requests.
     const waiting = [...this.#leases.values()]
       .filter((lease) => lease.state === "waiting")
       .map((lease) => ({ lease, inner: this.#ancestors(lease).length > 0 ? 1 : 0 }))
-      .sort((a, b) => b.inner - a.inner || this.#rank(b.lease, now) - this.#rank(a.lease, now) || a.lease.requestedAt - b.lease.requestedAt)
+      .sort((a, b) => b.inner - a.inner || Number(forPerson(b.lease)) - Number(forPerson(a.lease)) || this.#rank(b.lease, now) - this.#rank(a.lease, now) || a.lease.requestedAt - b.lease.requestedAt)
       .map((each) => each.lease);
     this.#measure(capacity, now);
     const free = this.#free(capacity, waiting.flatMap((lease) => Object.keys(lease.amounts)), now);
@@ -1467,7 +1479,8 @@ export class Broker {
         }
       }
       // The first request keeps its place after a long wait: from now on, a later request goes first only when it cannot delay it.
-      if (index === 0 && now - lease.requestedAt > this.#headWaitMs) hold = this.#holdFor(lease, capacity, open, granted, now);
+      // A lease that a person waits on keeps it from its first tick.
+      if (index === 0 && (forPerson(lease) || now - lease.requestedAt > this.#headWaitMs)) hold = this.#holdFor(lease, capacity, open, granted, now);
     }
     this.#headHeld = hold === null ? null : hold.head.id;
     changed.push(...this.#endCycles(innerShort, capacity, free, now));
@@ -1560,6 +1573,16 @@ export class Broker {
 
   #rank(lease: Lease, now: number): number {
     return lease.priority + Math.floor((now - lease.requestedAt) / this.#agingMs);
+  }
+
+  /**
+   * This function gives a waiting lease a higher priority. The lease keeps the time of its request, so it does not lose its
+   * wait. A priority that is not higher changes nothing. It gives the lease, or `undefined` for an unknown id.
+   */
+  raise(id: string, priority: number): Lease | undefined {
+    const lease = this.#leases.get(id);
+    if (!lease || lease.state !== "waiting" || priority <= lease.priority) return lease;
+    return this.#set({ ...lease, priority });
   }
 
   /** This function tells why a lease cannot fit at any time, or gives `null` when it can fit. */
@@ -1785,12 +1808,13 @@ export class Broker {
    * When that start is not known, the lease can go when its expected run time is at most `backfillMs`. A lease with no
    * known run time has no end. A lease that fits in the extra room of the hold can also go, and it takes that room. When
    * the start is not known, a lease can also go in the cap of the room that the first request waits for (H187). A lease
-   * with no known run can go until the first request waited `headWaitUnknownRunMs` (h316).
+   * with no known run can go until the first request waited `headWaitUnknownRunMs` (h316). It
+   * cannot go before a first request that a person waits on.
    */
   #delays(lease: Lease, hold: Hold, now: number, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity): string | null {
     const run = this.#runOf(lease);
     // h316: the rule cannot tell the end of a job with no known run. So that job keeps the old head wait.
-    if (run === null && now - hold.head.requestedAt <= this.#headWaitUnknownRunMs) return null;
+    if (run === null && !forPerson(hold.head) && now - hold.head.requestedAt <= this.#headWaitUnknownRunMs) return null;
     const end = run === null ? Number.POSITIVE_INFINITY : now + run;
     if (end <= (hold.startAt ?? now + this.#backfillMs)) return null;
     const extra = hold.extra;

@@ -149,7 +149,7 @@ export {
   snapshotTree,
 } from "./worktree-backup.ts";
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
-export { Broker, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
+export { Broker, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, PERSON_PRIORITY, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
 export { FIT_SHARE_LOW, FIT_SHARE_MIN_SAMPLES, FIT_SHARE_WINDOW_MS, fitShare, fitShareText, isLowShare } from "./fit-share.ts";
 export type { FitShare } from "./fit-share.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
@@ -318,6 +318,7 @@ export type {
   Alerts,
   CancelQuery,
   CancelResult,
+  RaiseResult,
   StoppedJob,
   ConfigChange,
   DiskStatus,

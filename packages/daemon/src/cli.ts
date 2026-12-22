@@ -28,6 +28,7 @@
  * - `headroom peer <localPort> <remotePort> [--json]`: the process, the session and the role at the other end of a loopback connection (H46).
  * - `headroom reboot-plan [--json]`: the reboot budget: the kernel pools, a waiting Windows update, the uptime and a recommendation (H34).
  * - `headroom drain --at <HH:MM|now> [--until <HH:MM>]` and `headroom drain --cancel`: a planned drain for a reboot (H34).
+ * - `headroom raise <id> [--priority 100]`: give a waiting lease a higher priority. It keeps its wait.
  * - `headroom cancel <id> | --job <name> [--holder <h>] [--all]`: take a waiting lease off the queue. Its job does not start.
  * - `headroom reap [--all] | <pid> | --shadow | --log`: the processes whose parent is proven gone, and a stop of a process of the own session (H183).
  * - `headroom config reap-auto on|off`: the setting of a later automatic reap. In this version it stops no process (H183).
@@ -150,6 +151,7 @@ import { DOCKER_USAGE, dockerCommand } from "./docker-cli.ts";
 import { unownedText } from "./io-metrics.ts";
 import { PEAKS_USAGE, peaksCommand } from "./peaks-cli.ts";
 import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.ts";
+import { RAISE_USAGE, raiseCommand } from "./raise-cli.ts";
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
 import { printSafeStop, printSafeStopConfig, safeStopChange, safeStopUsage } from "./safe-stop-cli.ts";
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
@@ -353,6 +355,8 @@ const HELP = `headroom: the memory and job broker of this computer
                Take a waiting job off the queue: it does not start, and its headroom run exits with code 75.
                <id>: the lease id or its first 8 characters. --job: more than one match cancels none, unless --all.
                A running job does not change: headroom release <id> ends its lease. No match: exit 3.
+  ${RAISE_USAGE}
+               Give a waiting job a higher priority. It keeps its wait. At 100, a person waits on the job, so it goes first.
   ${REAP_USAGE}
                With no pid: each process whose parent is proven gone, with its memory, age, session and command.
                --all also lists the orphans that no session started.
@@ -2144,6 +2148,8 @@ Usage: ${HISTORY_USAGE}`), 2);
     case "cancel":
       // The caller of the cancel: its session, else "cli".
       return cancelCommand(rest, connect(), (await sessionHolder()) ?? "cli");
+    case "raise":
+      return raiseCommand(rest, connect(), (await sessionHolder()) ?? "cli");
     case "reap":
       // H183: only the session of the caller, with the ID of its session file, can stop a process.
       return reapCommand(rest, connect(), await callerSession());

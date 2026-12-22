@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, JOB_KINDS, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
@@ -14,6 +14,7 @@ import { recordLowShare } from "./fit-share-telemetry.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
 import { GRANT_ADMISSION_SPAN, inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
+import { trace } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
 
@@ -174,6 +175,13 @@ const RenewInput = IdInput.extend({
   processes: z.number().int().min(0).optional().describe("The processes that the job started so far, from its job object"),
 });
 type RenewInput = z.infer<typeof RenewInput>;
+
+const RaiseInput = z.object({
+  id: z.string().min(MIN_ID_PREFIX).max(100).describe(`The id of a waiting lease, or its first ${MIN_ID_PREFIX} characters or more`),
+  priority: z.number().int().min(-100).max(PERSON_PRIORITY).default(PERSON_PRIORITY).describe("The new priority. Only a higher priority changes the lease (default: 100, a person waits)"),
+  by: z.string().min(1).max(200).default("cli").describe("Who raises: the holder of the caller (default: cli)"),
+});
+type RaiseInput = z.infer<typeof RaiseInput>;
 
 const CancelInput = z.object({
   id: z.string().min(1).max(100).optional().describe("The id of a waiting lease, or its first 8 characters or more"),
@@ -671,6 +679,29 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     )
     .build() as AnyProcedure;
 
+  const raise = createProcedure()
+    .path(["resources", "raise"])
+    .input(zodAdapter<RaiseInput>(RaiseInput))
+    .output(anything<RaiseResult>())
+    .meta({
+      description:
+        "Give a waiting lease a higher priority. The lease keeps the time of its request, so it does not lose its wait. At the priority 100, a person waits on the lease: it goes before each other lease, and it keeps its place from the next tick.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
+    })
+    .handler(async (input: RaiseInput): Promise<RaiseResult> => {
+      const result = engine.raise(input.id, input.priority);
+      trace.getActiveSpan()?.setAttributes({
+        ...(result.lease === null ? {} : leaseAttributes(result.lease)),
+        "headroom.lease.priority_before": result.before,
+        "headroom.lease.raised": result.raised,
+        "headroom.lease.raised_by": input.by,
+      });
+      return result;
+    })
+    .build() as AnyProcedure;
+
   const job = createProcedure()
     .path(["resources", "job"])
     .input(zodAdapter<JobInput>(JobInput))
@@ -1038,7 +1069,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
+  return [status, lease, fits, defer, adopt, wait, release, cancel, raise, job, renew, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
 }
 
 const RestartWhenIdleInput = z.object({
