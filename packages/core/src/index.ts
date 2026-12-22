@@ -860,6 +860,8 @@ export type {
   StartRanking,
   StartRow,
 } from "./start-log.ts";
+export { CACHE_SPLIT_TOP, CACHE_SPLIT_WINDOW_MS, parseTypeperf, splitCacheRises } from "./cache-split.ts";
+export type { CacheSplit, CacheSplitCounter, CounterFile } from "./cache-split.ts";
 export { isStatusLineShell, OWNER_START_BUDGET, OWNER_START_WINDOW_MS, OwnerStartCounter } from "./owner-start-budget.ts";
 export type { OwnerStart, OwnerStarter, OwnerStartFinding, OwnerStartReport, OwnerStartRow } from "./owner-start-budget.ts";
 export { commandProgram, imageName, KNOWN_WASTE_PAIRS, PairCounter } from "./start-pairs.ts";
