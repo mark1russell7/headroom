@@ -37,7 +37,7 @@ export interface WaitLimit {
   ended(): string | null;
   /** This function gives the time to the end of the wait in milliseconds, or `null` when the wait has no known end. */
   leftMs(): number | null;
-  /** This function gives the facts that the next process needs to go on with this limit. */
+  /** This function gives the facts with which the next process continues this limit. */
   kept(): KeptLimit;
 }
 

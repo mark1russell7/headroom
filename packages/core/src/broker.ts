@@ -2431,8 +2431,8 @@ export class Broker {
 }
 
 /**
- * This function gives the start of the wait of a lease for the order of the queue: the time of its place, less the time
- * that its job waited before it.
+ * This function gives the start of the wait of a lease, for the order of the queue. The start is the time of its place,
+ * less the time that its job waited before it.
  */
 export function waitsSince(lease: Pick<Lease, "requestedAt" | "placeAt" | "waitedMs">): number {
   return placeOf(lease) - (lease.waitedMs ?? 0);

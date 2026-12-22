@@ -22,7 +22,8 @@
  * It also sends each `git worktree remove` to the daemon, at once, with its working folder and its parents. The daemon then
  * looks for links in the tree (`removal-watch.ts`). That look is not in this thread, because it delays the next rows.
  *
- * It imports no module of the engine: only types, the process reads of Windows, the command line of a removal, the reasons of a miss and the start log.
+ * It imports no module of the engine. It imports only types, the process reads of Windows, the command line of a removal,
+ * the reasons of a miss and the start log.
  */
 
 import { parentPort, receiveMessageOnPort, workerData, type MessagePort } from "node:worker_threads";

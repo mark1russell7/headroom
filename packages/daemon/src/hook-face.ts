@@ -16,9 +16,9 @@
  *   the limit gets a refusal. This applies also under `headroom run` and with a lot of free memory. See `native-paths.ts`.
  * - The gate of links between checkouts (H223) comes next. It refuses an install that writes the links of another
  *   checkout, and a delete that breaks them. The refusal names the link. See `link-gate.ts`.
- * - H294: a call that goes on can get a notice for its session: the start cap, a job that stopped, or a
- *   detached job that did not start. The answer then has
- *   `hookSpecificOutput.additionalContext` and no permission decision.
+ * - H294: a call that goes on can get a notice for its session. The notice tells of the start cap, a job that stopped, or
+ *   a detached job that did not start. The answer then has `hookSpecificOutput.additionalContext` and no permission
+ *   decision.
  * - Each call is a child of the span that the session gives, or it has a link to the first call of its session. See
  *   `hook-trace.ts`.
  */
@@ -57,9 +57,9 @@ export interface HookFaceOptions {
    */
   readonly links?: ((command: string, cwd: string | null, sessionId: string | null) => Promise<string | null>) | undefined;
   /**
-   * The notice for a session, or `null`: a job that stopped before its end, a detached job that did not start, the
-   * start cap (H294), or a job over its lease. A call that goes on gets it as more context. A failure gives no notice. The function keeps the rate limit of
-   * the notices.
+   * The notice for a session, or `null`. It tells of a job that stopped before its end or a detached job that did not
+   * start. It also tells of the start cap (H294) or a job over its lease. A call that goes on gets it as more context.
+   * A failure gives no notice. The function keeps the rate limit of the notices.
    */
   readonly notice?: ((sessionId: string) => HookNotice | null) | undefined;
   /**
