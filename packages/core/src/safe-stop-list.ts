@@ -152,8 +152,11 @@ function saidOf(text: string, image: string): Said {
 
 /** The start of a line that agrees, after the number of a choice: `yes` or `allow`. */
 const AGREES = /^(?:\d+[.)] *)?(yes|allow)\b/i;
-/** One line of an answer with choices: `- <question> = <choice> — <text of the choice>`. */
-const CHOICE = /^- *(\S+) = (\S+)(?: +— +(.*))?$/;
+/**
+ * One line of an answer with choices: `- <question> = <choice> — <text of the choice>`. The text starts with a character that
+ * is not a space, so a line of many spaces has only one match to try.
+ */
+const CHOICE = /^- *(\S+) = (\S+)(?: +— +(\S.*))?$/;
 
 /**
  * This function tells if an answered ask approves one program. The owner approves it in one of two forms:

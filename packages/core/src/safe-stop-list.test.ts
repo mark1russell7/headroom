@@ -154,6 +154,12 @@ describe("the ask of the owner", () => {
     ]) expect(askAllows(ask(document), "Widgets.exe"), JSON.stringify(document)).toBe(false);
   });
 
+  // With `(.*)` after the spaces, this line takes more than the 5 seconds of a test: the time grows with the square of its length.
+  it("reads a choice with many spaces in a time that grows with its length", () => {
+    const answer = `Choices:\n- a = yes — ${" ".repeat(200_000)}\u2028x`;
+    expect(askAllows(ask({ answer, ask: "Allow Widgets.exe?" }), "Widgets.exe")).toBe(false);
+  });
+
   it("is an answered document with its own ID", () => {
     const dir = folder();
     writeAsk(dir, "open", { status: "open", answer: undefined });
