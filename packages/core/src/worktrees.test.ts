@@ -11,11 +11,14 @@ import {
   cleanWorktrees,
   DELETE_RETRY_MS,
   deleteFailureSteps,
+  ENDED_REMOVALS_KEPT,
+  endedRemovals,
   findBuildOutputs,
   findNodeModules,
   hookNaming,
   hooksPathOf,
   installLinkRefusal,
+  jobFolders,
   keepAlert,
   LinkCache,
   linksInto,
@@ -28,6 +31,7 @@ import {
   trimEndSlashes,
   readRemovals,
   refusal,
+  removeEmptyFolder,
   removeLinksFirst,
   removeNodeModules,
   removeWorktree,
@@ -41,9 +45,12 @@ import {
   unpushedByHead,
   worktreeRulesSource,
   WORKTREE_CLEAN_EVERY_MS,
+  type CleanOptions,
+  type CleanResult,
   type EntryKind,
   type GitResult,
   type WorktreeRunner,
+  type WorktreeScan,
 } from "./worktrees.ts";
 
 const NOW = Date.UTC(2026, 10, 8, 12);
@@ -653,6 +660,65 @@ describe("removeWorktree", () => {
     expect(fake.exists(`${ROOT}/app-wt/unknown/src/a.ts`) && fake.exists(`${ROOT}/app-wt/ghost/.git`) && fake.exists(`${ROOT}/app-wt/elsewhere/src/a.ts`)).toBe(true);
   });
 
+  it("refuses a tree that holds the folder of a job that runs or waits, and names the job", async () => {
+    const fake = make();
+    const lease = (state: string, folder?: string) => ({ job: "tests of app", id: "ab12", state, folder });
+    const refused = async (...leases: ReturnType<typeof lease>[]): Promise<string | null> =>
+      (await removeWorktree(tree, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main: `${ROOT}/app`, platform: "linux", dryRun: true, jobs: () => jobFolders(leases) })).refused;
+    expect(await refused(lease("granted", tree))).toMatch(/is the folder of a job: tests of app \(lease ab12, running, in .*Wait for its end, or stop it/);
+    expect(await refused(lease("waiting", `${tree}/packages/one`))).toMatch(/tests of app \(lease ab12, waiting/);
+    expect(await refused(lease("granted", tree), lease("waiting", tree))).toMatch(/the folder of 2 jobs/);
+    // An ended job, a job of an older client, and a folder with the same start of the name hold nothing.
+    expect(await refused(lease("released", tree), lease("granted"), lease("granted", `${tree}-2`), lease("granted", `${ROOT}/app`))).toBeNull();
+  });
+
+  it("removes an empty folder that git does not list, with no entry in the record", async () => {
+    const fake = make();
+    const empty = `${ROOT}/app-wt/left`;
+    fake.add(empty, "dir");
+    const result = await remove(fake, empty);
+    expect(result).toMatchObject({ ok: true, refused: null, rest: { before: 1, after: 0 } });
+    expect(result.steps[0]).toMatch(/git does not list the folder\. The folder is empty/);
+    expect(fake.exists(empty)).toBe(false);
+    expect(fake.waits).toEqual([]);
+  });
+
+  it.each(["linux", "win32"] as const)("tries again when the first delete of an empty folder fails (%s)", async (platform) => {
+    const fake = make();
+    const empty = `${ROOT}/app-wt/left`;
+    fake.add(empty, "dir");
+    lockFor(fake, 1, "EPERM");
+    const result = await removeEmptyFolder(empty, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, platform, sleep: fake.sleep });
+    expect(result).toMatchObject({ ok: true, refused: null });
+    expect(result.steps.at(-1)).toBe("The empty folder was deleted in 2 tries.");
+    expect(fake.waits).toEqual([DELETE_RETRY_MS[0]]);
+    expect(fake.exists(empty)).toBe(false);
+  });
+
+  it("stops after the waits when an empty folder stays locked, and names its holders", async () => {
+    const fake = make();
+    const empty = `${ROOT}/app-wt/left`;
+    fake.add(empty, "dir");
+    lockFor(fake, 99);
+    const holders = async () => [];
+    const result = await removeEmptyFolder(empty, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, platform: "win32", sleep: fake.sleep, holders });
+    expect(result).toMatchObject({ ok: false, refused: null, rest: { before: 1, after: 1 } });
+    expect(fake.waits).toEqual([...DELETE_RETRY_MS]);
+    expect(result.steps.join(" ")).toMatch(/EBUSY.*still there after 4 tries/);
+  });
+
+  it("refuses an empty folder outside the roots, one that git still names and one with an entry", async () => {
+    const fake = make();
+    const options = { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, platform: "linux" as const, sleep: fake.sleep };
+    fake.add("/r/elsewhere", "dir");
+    expect((await removeEmptyFolder("/r/elsewhere", options)).refused).toMatch(/outside the roots/);
+    fake.add(`${ROOT}/app-wt/named`, "dir").add(`${ROOT}/app/.git/worktrees/named/gitdir`, "file", OLD, `${ROOT}/app-wt/named/.git\n`);
+    expect((await removeEmptyFolder(`${ROOT}/app-wt/named`, options)).refused).toMatch(/still names .* as a worktree/);
+    fake.add(`${ROOT}/app-wt/full/a.txt`);
+    expect((await removeEmptyFolder(`${ROOT}/app-wt/full`, options)).refused).toMatch(/is not an empty folder/);
+    expect(changed(fake)).toBe(false);
+  });
+
   it("drops an old entry when git lists a tree at that path again", async () => {
     const fake = make();
     fake.add(record, "file", OLD, JSON.stringify([{ path: tree, main: `${ROOT}/app`, at: new Date(OLD).toISOString() }]));
@@ -1106,6 +1172,48 @@ describe("cleanWorktrees", () => {
     expect(fake.removed).toEqual([]);
     expect(fake.order).toEqual([]);
     expect(result.actions.map((action) => action.action).sort()).toEqual(["node_modules", "prune", "remove", "skip"]);
+  });
+});
+
+describe("the record of the removals of a cleanup", () => {
+  const RECORD = "/home/u/.headroom/worktree-removals.json";
+  const build = (): Fake => new Fake().repo("app", ["a", "b", "c"].map((name) => ({ path: `${ROOT}/app-wt/${name}`, branch: name })));
+  const clean = async (fake: Fake, more: Partial<CleanOptions> = {}): Promise<CleanResult> =>
+    cleanWorktrees(await scanWorktrees(options(fake)), { runner: fake, dryRun: false, platform: "linux", pauseMs: 0, record: RECORD, now: () => NOW, ...more });
+
+  it("adds each removal when it ends, before the next tree, and keeps a removal in flight of another run", async () => {
+    const fake = build();
+    const other = { path: "/r/git/other-wt/x", main: "/r/git/other", at: "2026-12-01T00:00:00.000Z" };
+    fake.writeText(RECORD, JSON.stringify([other]));
+    const counts: number[] = [];
+    const result = await clean(fake, { onAction: () => counts.push(endedRemovals(RECORD, fake).length) });
+    expect(counts).toEqual([1, 2, 3]);
+    expect(result.actions.map((action) => action.detail.includes("record"))).toEqual([false, false, false]);
+    expect(endedRemovals(RECORD, fake).map(({ path, ok, endedAt }) => ({ path, ok, endedAt }))).toEqual(["a", "b", "c"].map((name) => ({ path: `${ROOT}/app-wt/${name}`, ok: true, endedAt: new Date(NOW).toISOString() })));
+    expect(readRemovals(RECORD, fake)).toEqual([other]);
+  });
+
+  it("goes on when a write of the record fails, and the line of each removal names the failure", async () => {
+    const fake = build();
+    fake.writeText = () => {
+      throw new Error("ENOSPC: no space left on device");
+    };
+    const result = await clean(fake);
+    expect(result.actions.map(({ action, ok }) => ({ action, ok }))).toEqual(Array.from({ length: 3 }, () => ({ action: "remove", ok: true })));
+    for (const action of result.actions) expect(action.detail).toContain(`Could not write the record ${RECORD}: ENOSPC: no space left on device`);
+    expect(["a", "b", "c"].some((name) => fake.exists(`${ROOT}/app-wt/${name}`))).toBe(false);
+  });
+
+  it("writes no record in a dry run, and keeps the newest ended removals up to the limit", async () => {
+    const fake = build();
+    await clean(fake, { dryRun: true });
+    expect(fake.writes).toEqual([]);
+    const old = Array.from({ length: ENDED_REMOVALS_KEPT }, (_, index) => ({ path: `/old/${index}`, main: "/old", repo: "old", endedAt: "2026-11-01T00:00:00.000Z", ok: true }));
+    fake.writeText(RECORD, JSON.stringify(old));
+    await clean(fake);
+    const kept = endedRemovals(RECORD, fake);
+    expect(kept).toHaveLength(ENDED_REMOVALS_KEPT);
+    expect([kept[0]?.path, kept.at(-1)?.path]).toEqual(["/old/3", `${ROOT}/app-wt/c`]);
   });
 });
 
@@ -1682,5 +1790,44 @@ describe("the processes that use a tree (H262)", () => {
     ]);
     expect(treeProcessSteps([])[0]).toMatch(/No live process/);
     expect(treeProcessSteps(null)[0]).toMatch(/could not read the list of the processes/);
+  });
+});
+
+describe("the scan with a limit of candidates (H263)", () => {
+  const many = (count: number): Fake => new Fake().repo("app", Array.from({ length: count }, (_, index) => ({ path: `${ROOT}/app-wt/t${index}`, branch: `t${index}` })));
+  const run = async (fake: Fake, max?: number): Promise<{ scan: WorktreeScan; result: CleanResult; starts: number }> => {
+    const scan = await scanWorktrees({ ...options(fake), ...(max === undefined ? {} : { maxCandidates: max }) });
+    const result = await cleanWorktrees(scan, { runner: fake, dryRun: true, platform: "linux", ...(max === undefined ? {} : { max }) });
+    return { scan, result, starts: fake.gitCalls.length };
+  };
+
+  it("starts at most 5 times the git commands of one tree and the list call for 200 trees with a limit of 5", async () => {
+    const one = await run(many(1), 5);
+    const five = await run(many(200), 5);
+    expect(one.starts).toBeGreaterThan(0);
+    expect(five.starts).toBeLessThanOrEqual(5 * one.starts + 1);
+    expect(five.scan).toMatchObject({ unread: true, orphans: [] });
+    expect(five.scan.trees).toHaveLength(5);
+    expect(five.result).toMatchObject({ unread: true, stopped: "max" });
+    expect(five.result.actions.filter((action) => action.action === "remove")).toHaveLength(5);
+  });
+
+  it("reads each tree with no limit, and with a limit that the trees do not reach", async () => {
+    for (const max of [undefined, 9]) {
+      const { scan, result } = await run(many(8), max);
+      expect(scan.trees).toHaveLength(8);
+      expect(scan.unread).toBeUndefined();
+      expect(result).toMatchObject({ stopped: null, remaining: 0 });
+    }
+    // The limit is the count of the trees, so no tree stays unread.
+    expect((await run(many(8), 8)).scan.unread).toBeUndefined();
+  });
+
+  it("goes on past the active trees to the next main checkout, and counts no active tree as a candidate", async () => {
+    const fake = new Fake().repo("app", [{ path: `${ROOT}/app-wt/busy`, branch: "busy" }]).repo("lib", [{ path: `${ROOT}/lib-wt/a`, branch: "a" }, { path: `${ROOT}/lib-wt/b`, branch: "b" }]);
+    fake.add(`${ROOT}/app-wt/busy/notes.md`, "file", FRESH);
+    const { scan } = await run(fake, 1);
+    expect(scan.trees.map((tree) => [tree.repo, tree.state])).toEqual([["app", "active"], ["lib", "removable"]]);
+    expect(scan.unread).toBe(true);
   });
 });

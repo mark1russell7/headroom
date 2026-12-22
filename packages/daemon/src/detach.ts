@@ -106,6 +106,19 @@ function shellName(job: string): string {
   return /\s/.test(job) ? JSON.stringify(job) : job;
 }
 
+/** The longest command text that a lease keeps. A cut command is not safe to run, so a longer one is not kept. */
+export const REQUEUE_MAX = 4000;
+
+/**
+ * This function gives the command that queues a detached job again, for a POSIX shell and Git Bash. It names the holder, so
+ * the new request gets the place of the old one. It gives `undefined` for a command longer than `REQUEUE_MAX`.
+ */
+export function requeueCommand(argv: readonly string[], holder: string, hasHolder: boolean): string | undefined {
+  const words = ["headroom", "run", ...(hasHolder ? [] : ["--holder", holder]), ...argv];
+  const text = words.map((word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)).join(" ");
+  return text.length > REQUEUE_MAX ? undefined : text;
+}
+
 /** This function gives the line of a detached run and the exit code of `headroom run`, which is 0 when the client continues. */
 export function detachedLine(job: string, log: string, start: ClientStart): { readonly line: string; readonly code: number } {
   const state = `State: headroom job ${shellName(job)}`;
@@ -127,7 +140,8 @@ export function detachedLine(job: string, log: string, start: ClientStart): { re
 export const DAEMON_LOOK_MS = 5000;
 
 /**
- * This function waits for a daemon that answers, until the deadline. It gives the connection, or `null` at the deadline.
+ * This function waits for a daemon that answers, until the deadline or until `stop` gives true. It gives the connection,
+ * or `null` at the end of the wait.
  *
  * A job of the daemon queue (`--adopt`) has its lease in the daemon. When the daemon stops cleanly, it gives each waiting
  * job a client (DeferredStarts.handOff). That client must not start the job without its lease. If it does, a stop with ten
@@ -137,7 +151,7 @@ export const DAEMON_LOOK_MS = 5000;
 export async function waitForDaemon<C>(
   deadline: number,
   find: () => Promise<C | null>,
-  options: { readonly now?: () => number; readonly sleep?: (ms: number) => Promise<void>; readonly lookMs?: number } = {},
+  options: { readonly now?: () => number; readonly sleep?: (ms: number) => Promise<void>; readonly lookMs?: number; readonly stop?: () => boolean } = {},
 ): Promise<C | null> {
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -146,7 +160,7 @@ export async function waitForDaemon<C>(
     const found = await find();
     if (found !== null) return found;
     const left = deadline - now();
-    if (left <= 0) return null;
+    if (left <= 0 || options.stop?.() === true) return null;
     await sleep(Math.min(lookMs, left));
   }
 }

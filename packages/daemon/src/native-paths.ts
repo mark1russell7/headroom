@@ -23,7 +23,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { expandHome, findFilesAsync, findUp, isInside, toPosix } from "@mark1russell7/files";
 import { commandWords, SHELLS } from "./hook-rating.ts";
 import { ASSIGNMENT, programName } from "./slots.ts";
-import type { NativeRefusalInput } from "@headroom/core";
+import type { NativeCheckInput, NativeRefusalInput } from "@headroom/core";
+import { countNativeCheck } from "./native-metrics.ts";
 
 /** The longest NT path of a native image that the gate lets go on: a margin of 20 under MAX_PATH (260). */
 export const NATIVE_PATH_LIMIT = 240;
@@ -397,12 +398,17 @@ export class NativeImages {
     return list;
   }
 
+  /** This function tells if the gate examines these folders: a command that runs node, on Windows. */
+  examines(folders: readonly string[]): boolean {
+    return this.platform === "win32" && folders.length > 0;
+  }
+
   /**
    * This function gives the folder with the longest native image over the limit, or `null` when each image passes. A
    * walk that does not end within `budgetMs` counts with the prior.
    */
   async check(folders: readonly string[], budgetMs: number = Number.POSITIVE_INFINITY): Promise<LongPath | null> {
-    if (this.platform !== "win32" || folders.length === 0) return null;
+    if (!this.examines(folders)) return null;
     const candidates = folders.flatMap((folder) => this.candidates(folder));
     const pending = candidates.flatMap((candidate) => (candidate.entry !== null && candidate.entry.result === null ? [candidate.entry.done] : []));
     if (pending.length > 0) {
@@ -478,6 +484,31 @@ export interface RefusedBy {
 /** This function gives the row of the log of refusals (H203) for one refusal. The row keeps no command line. */
 export function refusalRow(long: LongPath, source: "hook" | "run", by: RefusedBy): NativeRefusalInput {
   return { source, session: by.session, sessionId: by.sessionId ?? null, folder: long.root, ntLength: long.ntLength, limit: long.limit, basis: long.basis };
+}
+
+/** The writes of the gate to the store: one count for each check, and one row for each refusal (H203). */
+export interface NativeGateLog {
+  check(entry: NativeCheckInput): unknown;
+  record(entry: NativeRefusalInput): unknown;
+}
+
+/**
+ * This function checks a command for the hook or for `headroom run`. It adds one to the count of the checks and writes a row
+ * for a refusal. A command that runs no node is no check, because the gate reads no folder for it. Thus the rate of the
+ * refusals compares with the commands that the gate examined. A failed write does not change the result.
+ */
+export async function gateCheck(images: NativeImages, input: NativeInput, source: "hook" | "run", by: RefusedBy, log: NativeGateLog): Promise<LongPath | null> {
+  const folders = foldersOfCommand(input.command, input.cwd);
+  if (!images.examines(folders)) return null;
+  const long = await images.check(folders, input.budgetMs);
+  countNativeCheck(source, long !== null);
+  try {
+    log.check({ source, session: by.session, sessionId: by.sessionId ?? null, refused: long !== null });
+    if (long !== null) log.record(refusalRow(long, source, by));
+  } catch {
+    // The store is not writable. The refusal goes on, and the metric still counts the check.
+  }
+  return long;
 }
 
 /**

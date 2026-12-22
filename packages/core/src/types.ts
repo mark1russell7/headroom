@@ -97,6 +97,11 @@ export interface ProcessInfo {
   readonly workingMb: number;
   /** The start of the process, in milliseconds since the epoch. A new process with the ID of an ended process has a different start. */
   readonly startedAt?: number | undefined;
+  /**
+   * True when the process runs, but the sampler cannot read its details: another user owns it (`hidepid`), or the daemon has
+   * too many open files. The row has only the process ID. Its children are not orphans, because their parent did not end.
+   */
+  readonly unread?: true | undefined;
   /** The processor time of the process since its start, in milliseconds: the user time and the kernel time. */
   readonly cpuMs?: number | undefined;
   /**
@@ -167,27 +172,30 @@ export interface SessionInfo {
   readonly status: string | null;
   readonly cwd: string | null;
   /**
-   * The start of the session process, in milliseconds since the epoch, from the field `procStart` of a Windows session
-   * file. It is absent in an older file and on Linux. `resources.peer` uses it to find a process ID that is in use again (H46).
+   * The start of the session process, in milliseconds since the epoch, from the field `procStart` of the session file.
+   * It is absent in an older file. `resources.peer` uses it to find a process ID that is in use again (H46).
    */
   readonly startedAt?: number | undefined;
 }
 
 /** The process ID, the parent, the name and the start of one process: the part of `ProcessInfo` that a walk up the tree uses (H46). */
-export type ProcessLink = Pick<ProcessInfo, "pid" | "ppid" | "name" | "startedAt">;
+export type ProcessLink = Pick<ProcessInfo, "pid" | "ppid" | "name" | "startedAt" | "unread">;
 
 /**
- * A Windows service that runs in a process, from the Service Control Manager (H266). Only an administrator can change
- * the program and the account of a service.
+ * A Windows service that runs in a process, from the Service Control Manager (H266), or the systemd service of the system
+ * manager on Linux (H284). Only an administrator can change the program and the account of a service.
+ *
+ * On Linux, each child of a service is in its unit too, and the program and the account are the ones of the process. Thus
+ * a caller that trusts a service examines the account too.
  */
 export interface WindowsService {
-  /** The name of the service, for example `Tailscale`. */
+  /** The name of the service, for example `Tailscale`, or `tailscaled.service` on Linux. */
   readonly name: string;
   /** The process of the service. */
   readonly pid: number;
   /** The program of the configuration of the service, or `null` when Windows refuses the read. */
   readonly program: string | null;
-  /** The account of the service, for example `LocalSystem`, or `null` when Windows refuses the read. */
+  /** The account of the service, for example `LocalSystem`, or `null` when Windows refuses the read. Linux: `root` or `uid 1001`. */
   readonly account: string | null;
 }
 
@@ -258,9 +266,14 @@ export interface TcpEndpoints {
   readonly pid: number;
   /**
    * The start of the process `pid` while it held the socket, in milliseconds since the epoch (H273). Only Linux gives it.
-   * The value `null` tells that the process ended, or closed the socket, during the read. A row of Windows has no start.
+   * The value `null` tells that the process ended, or closed the socket, during the read. A row of Windows has `boundAt`.
    */
   readonly startedAt?: number | null | undefined;
+  /**
+   * The time when the process `pid` bound the socket, in milliseconds since the epoch. Only Windows gives it, from
+   * `liCreateTimestamp`. The holder started before this time, so a process that started after it is a new process.
+   */
+  readonly boundAt?: number | undefined;
 }
 
 /** The dynamic (ephemeral) TCP ports: the first port and the count of ports. The Windows default is 49152 and 16384. */

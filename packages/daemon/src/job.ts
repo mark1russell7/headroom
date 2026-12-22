@@ -29,6 +29,8 @@ export interface LimitOptions {
   readonly leaseCores?: number | null | undefined;
   /** True (--loan, H219): the job cannot commit more memory than its lease, as with --limit. The cores get no cap. */
   readonly loan?: boolean | undefined;
+  /** The learned memory limit in MB of `--mem auto` (H177), or `null`. The cores get no cap from it. */
+  readonly learnedMb?: number | null | undefined;
 }
 
 /**
@@ -42,7 +44,9 @@ export interface LimitOptions {
  */
 export function jobLimits(options: LimitOptions, selfMb: number, processors: number): JobLimits {
   // H219: a job on a loan gets the memory limit too, so it cannot take more than it borrowed.
-  const memoryMb = (options.limit || options.loan === true) && options.leaseMb !== null ? options.leaseMb + selfMb + 64 : undefined;
+  // H177: --mem auto with a measured peak of the job gives its own limit.
+  const leaseMb = options.limit || options.loan === true ? options.leaseMb : (options.learnedMb ?? null);
+  const memoryMb = leaseMb === null ? undefined : leaseMb + selfMb + 64;
   const cores = options.limit ? (options.leaseCores ?? null) : null;
   return {
     ...(memoryMb === undefined ? {} : { memoryMb, holderMb: selfMb }),

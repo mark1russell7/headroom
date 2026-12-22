@@ -5,10 +5,19 @@
 import { existsSync, readdirSync, readFileSync, readlinkSync, statfsSync, statSync } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { readCgroupMemory, withinCgroup } from "./container-memory.ts";
+import { holdLinuxProcess } from "./linux-pidfd.ts";
+import { linuxReboot, linuxServices } from "./linux-system.ts";
+import { CLOCK_TICKS, parseBootTime, readBootTime, ticksToMs } from "./linux-clock.ts";
 import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
+import { isEnded, parseStat } from "./linux-stat.ts";
 import { MB, type Sampler } from "./sampler.ts";
-import type { DiskSpace, MemoryPressure, NetAdapter, ProcessInfo, ProcessLink, SystemMemory, TcpEndpoints, TcpTable } from "./types.ts";
+import { parseRoutes, type NetworkCost } from "./network-cost.ts";
+import { linuxStartTrace, type LinuxStartTrace } from "./trace-linux.ts";
+import type { StartTrace } from "./trace.ts";
+import type { DiskSpace, MemoryPressure, NetAdapter, ProcessInfo, ProcessLink, SystemMemory, TcpEndpoints, TcpTable, WindowsService } from "./types.ts";
+
+export { parseStat, type StatLine } from "./linux-stat.ts";
 
 /** The reads of `/proc` that the search for the process of a socket uses (H272). A test gives a fake file system. */
 export interface ProcFiles {
@@ -155,7 +164,7 @@ export function linuxTcpEndpoints(localPort: number, remotePort: number, root = 
       // Without the start of the computer, no holder has a start.
     }
   }
-  const startOf = (ticks: number | null): number | null => (ticks === null || bootAt === undefined ? null : bootAt + (ticks * 1000) / CLOCK_TICKS);
+  const startOf = (ticks: number | null): number | null => (ticks === null || bootAt === undefined ? null : ticksToMs(ticks, bootAt));
   return rows.flatMap(({ inode, ...row }): TcpEndpoints[] => {
     const list = inode === 0 ? undefined : holders.get(inode);
     return list === undefined ? [{ ...row, pid: 0 }] : list.map((holder) => ({ ...row, pid: holder.pid, startedAt: startOf(holder.startTicks) }));
@@ -228,53 +237,6 @@ export function parsePressure(text: string): MemoryPressure | undefined {
   return { someAvg10: some.get("avg10") ?? 0, someAvg60: some.get("avg60") ?? 0, fullAvg10: full?.get("avg10") ?? 0, fullAvg60: full?.get("avg60") ?? 0 };
 }
 
-/** The parent, the name, the processor time and the start of a process, from `/proc/<pid>/stat`. */
-export interface StatLine {
-  readonly ppid: number;
-  readonly name: string;
-  /** The processor time of the process in clock ticks: `utime` and `stime`. It is absent in a short line. */
-  readonly cpuTicks?: number;
-  /** The start of the process, in clock ticks after the start of the computer. It is absent in a short line. */
-  readonly startTicks?: number;
-}
-
-/** This function reads the parent, the name, the processor time and the start of a process from the text of `/proc/<pid>/stat`. */
-export function parseStat(text: string): StatLine | null {
-  // The name is in parentheses and can hold spaces, so the fields start after the last ")".
-  const open = text.indexOf("(");
-  const close = text.lastIndexOf(")");
-  if (open < 0 || close < open) return null;
-  const fields = text.slice(close + 2).split(" ");
-  const ppid = Number(fields[1]);
-  if (!Number.isInteger(ppid)) return null;
-  const name = text.slice(open + 1, close);
-  // The fields 14 and 15 of the line are the user time and the kernel time, and the field 22 is the start. The list starts at the field 3.
-  const field = (index: number): number => (fields[index] === undefined ? Number.NaN : Number(fields[index]));
-  const cpuTicks = field(11) + field(12);
-  const startTicks = field(19);
-  return {
-    ppid,
-    name,
-    ...(Number.isFinite(cpuTicks) ? { cpuTicks } : {}),
-    ...(Number.isFinite(startTicks) ? { startTicks } : {}),
-  };
-}
-
-/** This function tells if the text of `/proc/<pid>/stat` is of an ended process: the state `Z` (a zombie) or `X` (dead). */
-function isEnded(text: string): boolean {
-  const state = text.slice(text.lastIndexOf(")") + 2).split(" ")[0];
-  return state === "Z" || state === "X";
-}
-
-/** The clock ticks in one second. Linux uses 100 on almost each computer. */
-const CLOCK_TICKS = 100;
-
-/** This function gives the start of the computer in milliseconds since the epoch, from the text of `/proc/stat`. */
-export function parseBootTime(text: string): number | undefined {
-  const match = /^btime\s+(\d+)/m.exec(text);
-  return match?.[1] === undefined ? undefined : Number(match[1]) * 1000;
-}
-
 /** This function reads `read_bytes` and `write_bytes` of `/proc/<pid>/io`. The file of a process of another user is not readable, so it gives no bytes. */
 function ioOf(path: string): { readonly readBytes?: number | undefined; readonly writeBytes?: number | undefined } {
   try {
@@ -286,13 +248,58 @@ function ioOf(path: string): { readonly readBytes?: number | undefined; readonly
 }
 
 /**
- * This function makes the sampler of Linux. `root` is the folder of `/proc`, and `sys` is the folder of `/sys`.
- *
- * The sampler gives no `processSequence`. The `processes` line of `/proc/stat` is `total_forks` of the kernel, and
- * `copy_process` adds 1 to it for each new thread too. Thus it is no count of process starts. With it, the churn rule
- * counts the threads of a busy program as starts. The count of starts on Linux is H285.
+ * This function reads the fields of `/proc/<pid>/status`. A failed read of a process that runs gives no memory. The parent
+ * and the start of the process are in `/proc/<pid>/stat`, so its row stays. An ended process gives an error.
  */
-export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
+function statusOf(path: string): Map<string, number> {
+  try {
+    return parseKb(readFileSync(path, "utf8"));
+  } catch (error) {
+    if (endedAtRead(error)) throw error;
+    return new Map();
+  }
+}
+
+/** This function tells if a failed read of a file in `/proc/<pid>` proves that the process ended. */
+function endedAtRead(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOENT" || code === "ESRCH";
+}
+
+/** This function gives the row of a process that runs and whose details the sampler cannot read. */
+function unreadRow(pid: number): ProcessLink & { readonly unread: true } {
+  return { pid, ppid: 0, name: "unknown", startedAt: undefined, unread: true };
+}
+
+/**
+ * This function tells if a process runs, by the signal 0. The error `EPERM` shows a process of another user. This test also
+ * finds a process that `hidepid=2` keeps out of the list of `/proc`.
+ */
+function runs(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code === "EPERM";
+  }
+}
+
+/** This function gives a row for each parent that is not in the list and that runs. Without it, its children look like orphans. */
+function hiddenParents(list: readonly ProcessLink[], alive: (pid: number) => boolean): (ProcessLink & { readonly unread: true })[] {
+  const known = new Set(list.map((info) => info.pid));
+  const absent = new Set(list.flatMap((info) => (info.ppid > 0 && !known.has(info.ppid) ? [info.ppid] : [])));
+  return [...absent].filter(alive).map(unreadRow);
+}
+
+/**
+ * This function makes the sampler of Linux. `root` is the folder of `/proc`, and `sys` is the folder of `/sys`. `alive`
+ * tells if a process runs. For a fixture of `/proc`, the default gives no process, because its process IDs are not real.
+ *
+ * `processSequence` is the count of the start trace (H285), so it needs a trace that operates. The `processes` line of
+ * `/proc/stat` is `total_forks` of the kernel, and `copy_process` adds 1 to it for each new thread too. Thus it is no
+ * count of process starts. With it, the churn rule counts the threads of a busy program as starts.
+ */
+export function linuxSampler(root = "/proc", sys = "/sys", alive: (pid: number) => boolean = root === "/proc" ? runs : () => false): Sampler {
   function memory(): SystemMemory {
     const read = (path: string): string | null => {
       try {
@@ -313,22 +320,12 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     return pressure === undefined ? memory : { ...memory, pressure };
   }
 
-  /** This function gives the start of the computer from `/proc/stat`, or `undefined` when the read fails. */
-  function bootTime(): number | undefined {
-    try {
-      return parseBootTime(readFileSync(`${root}/stat`, "utf8"));
-    } catch {
-      // Without the start of the computer, the processes have no start.
-      return undefined;
-    }
-  }
-
   /**
    * This function reads the process tree from `/proc/<pid>/stat` only (H268): the parent, the name and the start of
    * each process. It reads no memory and no I/O. A lease stops its tree on a fresh read of it.
    */
   function processTree(): ProcessLink[] {
-    const bootAt = bootTime();
+    const bootAt = readBootTime(root);
     const list: ProcessLink[] = [];
     for (const dir of readdirSync(root)) {
       if (!/^\d+$/.test(dir)) continue;
@@ -339,39 +336,41 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
           pid: Number(dir),
           ppid: stat.ppid,
           name: stat.name,
-          startedAt: bootAt === undefined || stat.startTicks === undefined ? undefined : bootAt + (stat.startTicks * 1000) / CLOCK_TICKS,
+          startedAt: bootAt === undefined || stat.startTicks === undefined ? undefined : ticksToMs(stat.startTicks, bootAt),
         });
-      } catch {
-        // The process ended while its file was read.
+      } catch (error) {
+        // The process ended while its file was read. Another error does not prove an end, so its row stays.
+        if (!endedAtRead(error)) list.push(unreadRow(Number(dir)));
       }
     }
-    return list;
+    return [...list, ...hiddenParents(list, alive)];
   }
 
   function processes(): ProcessInfo[] {
     const list: ProcessInfo[] = [];
-    const bootAt = bootTime();
+    const bootAt = readBootTime(root);
     for (const dir of readdirSync(root)) {
       if (!/^\d+$/.test(dir)) continue;
       try {
         const stat = parseStat(readFileSync(`${root}/${dir}/stat`, "utf8"));
         if (!stat) continue;
-        const status = parseKb(readFileSync(`${root}/${dir}/status`, "utf8"));
+        const status = statusOf(`${root}/${dir}/status`);
         list.push({
           pid: Number(dir),
           ppid: stat.ppid,
           name: stat.name,
           privateMb: ((status.get("RssAnon") ?? 0) * 1024) / MB,
           workingMb: ((status.get("VmRSS") ?? 0) * 1024) / MB,
-          startedAt: bootAt === undefined || stat.startTicks === undefined ? undefined : bootAt + (stat.startTicks * 1000) / CLOCK_TICKS,
+          startedAt: bootAt === undefined || stat.startTicks === undefined ? undefined : ticksToMs(stat.startTicks, bootAt),
           cpuMs: stat.cpuTicks === undefined ? undefined : (stat.cpuTicks * 1000) / CLOCK_TICKS,
           ...ioOf(`${root}/${dir}/io`),
         });
-      } catch {
-        // The process ended while its files were read.
+      } catch (error) {
+        // The process ended while its files were read. Another error does not prove an end, so its row stays.
+        if (!endedAtRead(error)) list.push({ ...unreadRow(Number(dir)), privateMb: 0, workingMb: 0 });
       }
     }
-    return list;
+    return [...list, ...hiddenParents(list, alive).map((row) => ({ ...row, privateMb: 0, workingMb: 0 }))];
   }
 
   /** This function reads the interfaces with a device: the physical adapters and the Wi-Fi adapters. A loopback, a bridge or a veth has no device. */
@@ -383,6 +382,18 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
       list.push({ ...row, inBitsPerSecond: bits, outBitsPerSecond: bits });
     }
     return list;
+  }
+
+  /** This function tells if the network has a default route (H39). Linux gives no cost of the network. */
+  function networkCost(): NetworkCost | null {
+    const read = (path: string): string | null => {
+      try {
+        return readFileSync(path, "utf8");
+      } catch {
+        return null;
+      }
+    };
+    return parseRoutes(read(`${root}/net/route`), read(`${root}/net/ipv6_route`));
   }
 
   /** This function reads the TCP connections of IPv4 and IPv6, and the dynamic port range. The files give no process. */
@@ -416,11 +427,11 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
    */
   function processStart(pid: number): number | undefined {
     try {
-      const bootAt = parseBootTime(readFileSync(`${root}/stat`, "utf8"));
+      const bootAt = readBootTime(root);
       const text = readFileSync(`${root}/${pid}/stat`, "utf8");
       const stat = parseStat(text);
       if (bootAt === undefined || stat?.startTicks === undefined || isEnded(text)) return undefined;
-      return bootAt + (stat.startTicks * 1000) / CLOCK_TICKS;
+      return ticksToMs(stat.startTicks, bootAt);
     } catch {
       // The process ended.
       return undefined;
@@ -457,7 +468,29 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     return linuxProgramPath(pid, root);
   }
 
-  return { memory, processes, processTree, commandLine, processStart, programPath, stdoutKind, openFiles, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
+  /** This function gives the systemd service of a process, for `resources.peer` (H284). */
+  function servicesOfProcess(pid: number): WindowsService[] {
+    return linuxServices(pid, root, programPath);
+  }
+
+  let trace: LinuxStartTrace | null = null;
+  /** The starts of the traces before this one, so the count does not go back when a setting starts a new trace. */
+  let before = 0;
+
+  /** This function starts the trace of the process starts (H285). It writes no start log yet, so it does not use `logPath`. */
+  function startTrace(): StartTrace {
+    before = processSequence() ?? before;
+    trace = linuxStartTrace(root);
+    return trace;
+  }
+
+  /** This function gives the count of the process starts of the computer since the first trace, or `undefined` with no trace. */
+  function processSequence(): number | undefined {
+    const starts = trace?.starts();
+    return starts === undefined ? undefined : before + starts;
+  }
+
+  return { memory, processes, processTree, commandLine, processStart, holdProcess: (pid) => holdLinuxProcess(pid, processStart), programPath, stdoutKind, openFiles, disks: () => linuxDisks(), network, networkCost, tcp, tcpEndpoints, servicesOfProcess, processSequence, startTrace, bootedAt: () => Date.now() - uptime() * 1000, pendingReboot: () => linuxReboot(), close: () => {} };
 }
 
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */

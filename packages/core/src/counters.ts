@@ -29,6 +29,11 @@ export interface OwnerWrites {
   readonly mbPerMin: number;
   /** The MB that the owner wrote in the last hour. */
   readonly mbLastHour: number;
+  /**
+   * The MB of the last hour on each fixed drive, by mount. Only a source that counts by drive gives it. The counters of a
+   * process have no drive, so the engine gives no value at this time.
+   */
+  readonly drives?: Readonly<Record<string, number>> | undefined;
 }
 
 /**

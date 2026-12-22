@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { utcClock } from "./clock-text.ts";
 import type { Lease } from "./broker.ts";
-import { conditionsText, conditionWait, isConditionWait, leaseConditions, localClock, unmetCheck, waitsForRoom, type ConditionFacts } from "./conditions.ts";
+import { conditionsText, conditionWait, isConditionWait, leaseConditions, unmetCheck, waitsForRoom, type ConditionFacts } from "./conditions.ts";
 import { Engine } from "./engine.ts";
 import { POWER_SETTINGS, settingEvent } from "./power.ts";
 import {
@@ -290,7 +291,7 @@ describe("Engine presence (H33)", () => {
     engine.tick();
     expect(engine.status().presence).toMatchObject({ enabled: true, state: "busy", busy: "call", call: "microphone", idleSeconds: 1, eco: true });
     const waiting = engine.request(heavy);
-    expect(waiting).toMatchObject({ state: "waiting", reason: `waits while Mark is on a call (at most until ${localClock(NOW + 20 * MINUTE)}, then in eco mode)` });
+    expect(waiting).toMatchObject({ state: "waiting", reason: `waits while Mark is on a call (at most until ${utcClock(NOW + 20 * MINUTE)}, then in eco mode)` });
     expect(engine.request({ holder: "shop", job: "tsc", amounts: { memory: 512 }, ttlMs: 3_600_000 }).state).toBe("granted");
     expect(engine.request({ ...heavy, ignorePresence: true }).state).toBe("granted");
     advance(20 * MINUTE);

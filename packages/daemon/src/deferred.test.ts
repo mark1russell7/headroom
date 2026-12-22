@@ -1,13 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, NO_REJOIN_REASON, Store, type Lease, type Sampler, type Status } from "@headroom/core";
+import { Engine, HOLDER_ENDED_REASON, NO_REJOIN_REASON, Store, type Lease, type Sampler, type Status } from "@headroom/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { connectTo } from "./client.ts";
 import { DeferredStarts, launchClient, noRejoinLine, type DeferredLeases, type DeferredStart } from "./deferred.ts";
 import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
 import { resourceProcedures, type StopAnswer } from "./procedures.ts";
+import { HOLDER_GONE_WAIT_MS } from "./wait-limit.ts";
 
 const START: DeferredStart = { args: ["--job", "tests", "--", "pnpm", "test"], cwd: ".", env: { TOKEN: "secret-value" }, log: "job.log", waitMs: 1000 };
 
@@ -23,10 +24,13 @@ function fixture(first: Lease) {
   const renewed: number[] = [];
   const released: string[] = [];
   const launched: string[] = [];
+  const starts: DeferredStart[] = [];
   const lines: string[] = [];
   let failure: string | null = null;
+  let runs: boolean | null = null;
   const leases: DeferredLeases = {
     get: () => current,
+    holderRuns: () => runs,
     renew: () => {
       renewed.push(now);
       if (current) current = { ...current, heartbeatAt: now };
@@ -39,8 +43,9 @@ function fixture(first: Lease) {
   };
   const queue = new DeferredStarts({
     leases,
-    launch: (id, _start, failed) => {
+    launch: (id, start, failed) => {
       launched.push(id);
+      starts.push(start);
       if (failure !== null) failed(failure);
     },
     write: (_log, line) => lines.push(line),
@@ -51,7 +56,9 @@ function fixture(first: Lease) {
     renewed,
     released,
     launched,
+    starts,
     lines,
+    holder: (next: boolean | null) => (runs = next),
     set: (next: Lease | undefined) => (current = next),
     at: (time: number) => (now = time),
     failWith: (reason: string) => (failure = reason),
@@ -144,6 +151,50 @@ describe("the queue of detached jobs (H64)", () => {
     expect(f.queue.size).toBe(0);
   });
 
+  it("keeps a job with no --wait in the queue while its holder runs, and 30 minutes after its end", () => {
+    const f = fixture(lease("waiting", { reason: "waits for memory", requeue: "headroom run --detach --job tests -- pnpm test", folder: "/w/shop" }));
+    f.holder(true);
+    f.queue.add("a", { ...START, waitMs: undefined });
+    f.at(5 * 3_600_000);
+    f.queue.tick();
+    expect(f.queue.size).toBe(1);
+    // The session file goes at the end of the session, so the holder has no session then.
+    f.holder(null);
+    f.at(5 * 3_600_000 + HOLDER_GONE_WAIT_MS - 1);
+    f.queue.tick();
+    expect(f.released).toEqual([]);
+    f.at(5 * 3_600_000 + HOLDER_GONE_WAIT_MS);
+    f.queue.tick();
+    expect(f.released).toEqual([HOLDER_ENDED_REASON]);
+    expect(f.lines.at(-1)).toBe(
+      "headroom: tests did not start before the wait after the end of its holder passed (waits for memory). Nothing ran. To queue it again, run this command in /w/shop: headroom run --detach --job tests -- pnpm test",
+    );
+  });
+
+  it("keeps a job with no --wait in the queue when its holder is only a label", () => {
+    const f = fixture(lease("waiting"));
+    f.queue.add("a", { ...START, waitMs: undefined });
+    f.at(48 * 3_600_000);
+    f.queue.tick();
+    expect(f.queue.size).toBe(1);
+  });
+
+  it("gives a client the rest of the wait at a clean stop when the holder ended before it", () => {
+    const f = fixture(lease("waiting"));
+    f.holder(true);
+    f.queue.add("a", { ...START, waitMs: undefined });
+    f.holder(false);
+    f.at(10 * 60_000);
+    f.queue.handOff();
+    expect(f.starts[0]?.args).toEqual(["--wait", "1200000ms", ...START.args]);
+    // A client of a holder that runs sees the holder itself.
+    const other = fixture(lease("waiting"));
+    other.holder(true);
+    other.queue.add("a", { ...START, waitMs: undefined });
+    other.queue.handOff();
+    expect(other.starts[0]?.args).toEqual(START.args);
+  });
+
   it("calls the failure when the folder of the job does not exist", async () => {
     const dir = mkdtempSync(join(tmpdir(), "headroom-deferred-"));
     dirs.push(dir);
@@ -219,18 +270,29 @@ describe("the queue of detached jobs (H64)", () => {
       // The port comes from the system: a port from the process ID gave EADDRINUSE in CI on 2026-12-12.
       daemon = await startTestDaemon({ cli, home, env, args: ["--reserve", "1"], log: daemonLog });
       step = "the two jobs start";
-      headroom("run", "--detach", "--job", "first", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "setTimeout(()=>{},4000)");
+      headroom("run", "--detach", "--job", "first", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "const t=setInterval(()=>{if(require('node:fs').existsSync('go'))clearInterval(t)},100)");
       const second = headroom("run", "--detach", "--job", "second", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "console.log('ran',process.env.H64_MARK)");
       expect(leases().find((each) => each.job === "second")).toMatchObject({ state: "waiting", pid: null });
       const log = /Log: (.+?)\. State/.exec(second)?.[1] ?? "";
-      step = "the two jobs end";
+      step = "a job that ended in the queue gets its place back";
+      const third = (): string => headroom("run", "--detach", "--job", "third", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "0");
+      const row = (): Lease | undefined => leases().find((each) => each.job === "third") as unknown as Lease | undefined;
+      third();
+      const old = row();
+      expect(old?.requeue).toContain("headroom run --detach --job third --slot docker --holder t -- ");
+      headroom("cancel", "--job", "third", "--holder", "t");
+      expect(row()).toBeUndefined();
+      expect(third()).toContain("It has the place of its earlier request");
+      expect(row()?.placeAt).toBe(old?.requestedAt);
+      step = "the jobs end";
+      writeFileSync(join(home, "go"), "");
       const limit = Date.now() + 30_000;
       while (Date.now() < limit && leases().length > 0) await pause(500);
       expect(readFileSync(log, "utf8")).toContain("ran secret-value");
       step = "the status gives the starts of the daemon";
-      // The daemon starts one process for each detached job, and the wait of the second job starts none.
+      // The daemon starts one process for each detached job, three in this test. A wait starts none, and the cancelled request starts none.
       const { ownStarts } = JSON.parse(headroom("status", "--json")) as Pick<Status, "ownStarts">;
-      expect(ownStarts?.paths.find((each) => each.path === "detached job")).toEqual({ path: "detached job", asked: true, total: 2, lastHour: 2 });
+      expect(ownStarts?.paths.find((each) => each.path === "detached job")).toEqual({ path: "detached job", asked: true, total: 3, lastHour: 3 });
       expect(ownStarts?.perMinute).toBeLessThanOrEqual(5);
     } catch (error) {
       const said = existsSync(daemonLog) ? readFileSync(daemonLog, "utf8").slice(-2000) : "no output";
@@ -283,6 +345,56 @@ describe("the queue of detached jobs (H64)", () => {
       throw new Error(`Step: ${step}. Daemon output: ${said}`, { cause: error });
     } finally {
       for (const each of [first, second]) await each?.stop();
+    }
+  }, 150_000);
+
+  // A crash gives no job a client. The next daemon reads the kept start, which only this user can read, and starts the job.
+  it("starts a waiting detached job after a kill of the daemon, with its environment and one time", async () => {
+    const home = mkdtempSync(join(tmpdir(), "headroom-crash-"));
+    dirs.push(home);
+    const cli = join(import.meta.dirname, "cli.ts");
+    const env = { ...ENV, HEADROOM_HOME: home, JOB_MARK: "secret-value" };
+    const headroom = (...args: string[]): string => spawnSync(process.execPath, [cli, ...args], { env, encoding: "utf8", cwd: home, timeout: 30_000 }).stdout;
+    const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    const leases = (): { job: string; state: string; pid: number | null }[] => (JSON.parse(headroom("status", "--json")) as { leases: { job: string; state: string; pid: number | null }[] }).leases;
+    const daemonLog = join(home, "daemon.log");
+    const starts = (): string[] => (existsSync(join(home, "deferred")) ? readdirSync(join(home, "deferred")) : []);
+    const serve = (port?: number): Promise<TestDaemon> => startTestDaemon({ cli, home, env, args: ["--reserve", "1"], log: daemonLog, port });
+    let first: TestDaemon | null = null;
+    let second: TestDaemon | null = null;
+    let step = "the first daemon starts";
+    try {
+      first = await serve();
+      step = "the two jobs start";
+      headroom("run", "--detach", "--job", "holds", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "setTimeout(()=>{},8000)");
+      const waits = headroom("run", "--detach", "--job", "waits", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "console.log('ran',process.env.JOB_MARK)");
+      expect(leases().find((each) => each.job === "waits")).toMatchObject({ state: "waiting", pid: null });
+      expect(starts()).toHaveLength(1);
+      if (process.platform !== "win32") expect(statSync(join(home, "deferred", starts()[0] ?? "")).mode & 0o777).toBe(0o600);
+      const log = /Log: (.+?)\. State/.exec(waits)?.[1] ?? "";
+      step = "a kill stops the first daemon";
+      first.child.kill("SIGKILL");
+      await first.stopped;
+      expect(readFileSync(log, "utf8")).not.toContain("ran");
+      step = "the next daemon starts";
+      second = await serve(first.port);
+      step = "the two jobs end";
+      const limit = Date.now() + 45_000;
+      while (Date.now() < limit && leases().length > 0) await pause(500);
+      const said = readFileSync(log, "utf8");
+      expect(said.match(/^ran secret-value$/gm)).toHaveLength(1);
+      expect(said).not.toContain("no client came back");
+      expect(starts()).toEqual([]);
+      expect(readFileSync(daemonLog, "utf8")).toContain("left 1 starts of detached jobs: 1 wait again");
+      expect(readFileSync(daemonLog, "utf8")).not.toContain("secret-value");
+    } catch (error) {
+      const said = existsSync(daemonLog) ? readFileSync(daemonLog, "utf8").slice(-3000) : "no output";
+      throw new Error(`Step: ${step}. Daemon output: ${said}`, { cause: error });
+    } finally {
+      for (const each of [first, second]) await each?.stop();
+    }
+    for (const name of readdirSync(home)) {
+      if (name.startsWith("headroom.db")) expect(readFileSync(join(home, name)).includes(Buffer.from("secret-value"))).toBe(false);
     }
   }, 150_000);
 

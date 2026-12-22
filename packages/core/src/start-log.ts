@@ -42,12 +42,12 @@ import {
 import { migrate, openDatabase, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { redactCommand } from "./redact.ts";
-import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
+import { START_LOG_LAG_COVER, START_LOG_LAG_P99_MS, START_LOG_SLOW_MS } from "./start-log-limits.ts";
 import type { MissReason } from "./start-misses.ts";
-import { commandProgram, PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
+import { commandProgram, imageName, PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
 import type { OwnerKind } from "./types.ts";
 
-export { START_LOG_SLOW_MS };
+export { START_LOG_LAG_COVER, START_LOG_LAG_P99_MS, START_LOG_SLOW_MS };
 
 /** The time that the log keeps, counted back from its newest row. */
 export const START_LOG_KEEP_MS = 86_400_000;
@@ -961,6 +961,47 @@ export function parentsOf(db: DatabaseSync, start: LoggedStart, depth = 8): Logg
   return parents;
 }
 
+/** The time, in ms, before the start of a process in which `sessionOfStart` looks for each parent. The table has no index on the pid. */
+export const START_LOG_PARENT_SPAN_MS = 3_600_000;
+
+/** The part of a start row that `sessionOfStart` reads. */
+interface HolderRow {
+  readonly id: number;
+  readonly at: number;
+  readonly pid: number;
+  readonly ppid: number | null;
+  readonly kind: string | null;
+  readonly holder: string | null;
+}
+
+/**
+ * This function gives the name of the session that started a process, from the log, or `null`. The process is its pid and
+ * its creation time, in ms since the Unix epoch. Thus a row of another process with the pid does not count.
+ *
+ * The owner of the row of the process comes first. When it names no session, the search goes up the parents. A parent is
+ * the newest start of the parent pid before its child, with no exit before its child.
+ */
+export function sessionOfStart(db: DatabaseSync, pid: number, createdAt: number, depth = 8): string | null {
+  if (createdAt <= 0 || !hasColumn(db, "starts", "holder")) return null;
+  const columns = "s.rowid AS id, s.at, s.pid, s.ppid, s.holder_kind AS kind, h.text AS holder FROM starts s LEFT JOIN texts h ON h.id = s.holder";
+  const low = msFiletime(createdAt - 1);
+  let row = db
+    .prepare(`SELECT ${columns} WHERE s.rowid >= ? AND s.pid = ? AND s.created >= ? AND s.created <= ? ORDER BY s.rowid LIMIT 1`)
+    .get(firstRowFrom(db, "starts", createdAt - 1000), pid, low, low + 20_000n) as HolderRow | undefined;
+  const oldest = firstRowFrom(db, "starts", createdAt - START_LOG_PARENT_SPAN_MS);
+  const parentOf = db.prepare(`SELECT ${columns} WHERE s.rowid >= ? AND s.rowid < ? AND s.pid = ? ORDER BY s.rowid DESC LIMIT 1`);
+  const exitOf = db.prepare("SELECT 1 FROM exits WHERE rowid >= ? AND at < ? AND pid = ? LIMIT 1");
+  for (let step = 0; row !== undefined && step <= depth; step += 1) {
+    if (row.kind === "session" && row.holder?.startsWith("session:") === true) return row.holder.slice("session:".length);
+    if (row.ppid === null || row.ppid === 0) return null;
+    const child: HolderRow = row;
+    row = parentOf.get(oldest, child.id, row.ppid) as HolderRow | undefined;
+    // An exit of the pid before the child shows that another process had the pid at that time.
+    if (row !== undefined && exitOf.get(firstRowFrom(db, "exits", row.at), child.at, row.pid) !== undefined) return null;
+  }
+  return null;
+}
+
 /**
  * This function gives the starts with a time from `from` to `to`, the oldest first, with their exits. The search of the
  * exits reads no row after `until`, when it is given (see `withExits`).
@@ -1017,6 +1058,8 @@ export interface StartLogSpreads {
   /** The start of the first row and the end of the last row that the merge has, or `null` for no row. */
   readonly from: number | null;
   readonly to: number | null;
+  /** The time that the merged rows cover, in ms. A time with no daemon has no row, so it does not count. */
+  readonly coveredMs: number;
   readonly lag: StartLogSpread | null;
   readonly write: StartLogSpread | null;
 }
@@ -1027,7 +1070,7 @@ export interface StartLogSpreads {
  * count. A file of an older version has no table of spreads: it gives no spread.
  */
 export function startLogSpreads(db: DatabaseSync, from: number, to: number): StartLogSpreads {
-  const none: StartLogSpreads = { from: null, to: null, lag: null, write: null };
+  const none: StartLogSpreads = { from: null, to: null, coveredMs: 0, lag: null, write: null };
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'spreads'").get() === undefined) return none;
   const first = firstRowFrom(db, "spreads", from);
   const rows = db.prepare("SELECT at, since, kind, histogram FROM spreads WHERE rowid >= ? AND at <= ? ORDER BY rowid").all(first, to) as {
@@ -1039,6 +1082,8 @@ export function startLogSpreads(db: DatabaseSync, from: number, to: number): Sta
   const merged = new Map<SpreadKind, Histogram>();
   let start: number | null = null;
   let end: number | null = null;
+  // The two kinds have the same periods, so each period counts one time.
+  const periods = new Map<number, number>();
   for (const row of rows) {
     if (row.kind !== "lag" && row.kind !== "write") continue;
     const histogram = storedHistogram(row.histogram);
@@ -1048,12 +1093,37 @@ export function startLogSpreads(db: DatabaseSync, from: number, to: number): Sta
     merged.set(row.kind, mergeHistograms(before, histogram));
     start = Math.min(start ?? row.since, row.since);
     end = Math.max(end ?? row.at, row.at);
+    periods.set(row.at, row.at - Math.max(row.since, from));
   }
   const spread = (kind: SpreadKind): StartLogSpread | null => {
     const histogram = merged.get(kind);
     return histogram === undefined ? null : spreadOf(histogram);
   };
-  return { from: start, to: end, lag: spread("lag"), write: spread("write") };
+  const coveredMs = [...periods.values()].reduce((sum, ms) => sum + ms, 0);
+  return { from: start, to: end, coveredMs, lag: spread("lag"), write: spread("write") };
+}
+
+/** The result of the lag gate. `not-measured` is no pass: the log has too few histograms of the span. */
+export type StartLogLagState = "holds" | "above" | "not-measured";
+
+/** The lag gate of the start log over a span: the p99 lag against its limit. */
+export interface StartLogLagGate {
+  readonly state: StartLogLagState;
+  readonly limitMs: number;
+  readonly p99Ms: number | null;
+  /** The part of the span that the histograms cover, from 0 to 1. */
+  readonly covered: number;
+}
+
+/**
+ * This function examines the p99 lag of a span against `START_LOG_LAG_P99_MS`. The histograms must cover 90 % of the span.
+ * Thus a quiet hour after a restart does not pass as a measure of a day.
+ */
+export function startLogLagGate(spreads: StartLogSpreads, spanMs: number): StartLogLagGate {
+  const covered = spanMs <= 0 ? 0 : Math.min(1, Math.round((spreads.coveredMs / spanMs) * 1000) / 1000);
+  const p99Ms = spreads.lag?.p99 ?? null;
+  const state = p99Ms === null || covered < START_LOG_LAG_COVER ? "not-measured" : p99Ms <= START_LOG_LAG_P99_MS ? "holds" : "above";
+  return { state, limitMs: START_LOG_LAG_P99_MS, p99Ms, covered };
 }
 
 /**
@@ -1244,6 +1314,45 @@ export function rankStarters(db: DatabaseSync, spanMs: number, top = 20): StartR
   };
 }
 
+/** The program names of a node start: the file name of its image, in lower case. */
+const NODE_IMAGES: ReadonlySet<string> = new Set(["node", "node.exe"]);
+
+/** The starts whose command line holds a text, over a time (`matchStarts`). */
+export interface StartMatch {
+  /** The starts of `node` or `node.exe` whose command line holds the text. */
+  readonly node: number;
+  /** All the starts whose command line holds the text. */
+  readonly all: number;
+  /** The time that the count covers: from the later of `from` and the oldest start of the log, to `to`. */
+  readonly from: number;
+  readonly to: number;
+}
+
+/**
+ * This function counts the starts from `from` to `to` whose command line holds `text`, and the node starts among them.
+ * The match is case-sensitive. An adoption is no start, so it does not count.
+ *
+ * - The search first finds the texts that hold `text`. Then it counts the starts of those texts by their image, so the
+ *   file name of each image is read one time.
+ */
+export function matchStarts(db: DatabaseSync, text: string, from: number, to: number): StartMatch {
+  const first = firstRowFrom(db, "starts", from);
+  const rows = db
+    .prepare(
+      `SELECT i.text AS image, count(*) AS n FROM starts s LEFT JOIN texts i ON i.id = s.image
+       WHERE s.rowid >= ? AND s.at <= ? AND NOT ${adoptedSql("s.")} AND s.command IN (SELECT id FROM texts WHERE instr(text, ?) > 0)
+       GROUP BY s.image`,
+    )
+    .all(first, to, text) as { image: string | null; n: number }[];
+  let node = 0;
+  let all = 0;
+  for (const row of rows) {
+    all += row.n;
+    if (NODE_IMAGES.has(imageName(row.image) ?? "")) node += row.n;
+  }
+  const oldest = (db.prepare("SELECT min(at) AS at FROM starts").get() as { at: number | null }).at;
+  return { node, all, from: oldest === null ? from : Math.min(to, Math.max(from, oldest)), to };
+}
 
 /**
  * The starts of one UTC day by one owner of `headroom status`, one program of the parent and one program.

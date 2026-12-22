@@ -8,7 +8,7 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:windows": "vitest run src/enforce.test.ts src/ends.test.ts src/holder-room.test.ts src/io-owners.test.ts src/temp.test.ts src/trace.test.ts src/windows-process-facts.test.ts src/worktrees-links.test.ts",
+    "test:windows": "vitest run src/enforce.test.ts src/ends.test.ts src/holder-room.test.ts src/inner-stop.test.ts src/io-owners.test.ts src/process-stop.test.ts src/seal.test.ts src/temp.test.ts src/trace.test.ts src/windows-process-facts.test.ts src/windows-tcp.test.ts src/worktrees-links.test.ts && vitest run src/removal-watch.test.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"
   },
   "devDependencies": {
@@ -21,6 +21,9 @@
     "vitest": "^5.0.3"
   },
   "dependencies": {
+    "@mark1russell7/algebra": "^0.9.18",
+    "@mark1russell7/collections": "^0.11.3",
+    "@mark1russell7/optional": "^1.6.0",
     "@mark1russell7/rigor-statistics": "^0.2.9",
     "@mark1russell7/sqlite": "^0.9.0",
     "@mark1russell7/text": "^0.0.40",

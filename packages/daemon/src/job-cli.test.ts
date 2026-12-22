@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Connection } from "./client.ts";
 import { jobCommand, jobLine, NO_JOB, span, type JobOutput } from "./job-cli.ts";
 
-const NOW = new Date(2026, 9, 24, 18, 0).getTime();
+const NOW = Date.UTC(2026, 9, 24, 18, 0);
 const MINUTE = 60_000;
 
 const BASE: Lease = {
@@ -55,10 +55,12 @@ describe("headroom job", () => {
     const state = JSON.parse(lines.join("\n")) as Record<string, unknown>;
     expect(Object.keys(state)).toEqual([
       "id", "job", "holder", "state", "exitCode", "signal", "reason", "queuedAt", "startedAt", "endedAt", "waitedMs", "ranMs", "peakMb", "processes",
-      "peakStartsPerMin", "averageStartsPerMin", "spawn", "log", "conditions", "unmet", "peakCores", "peakGpuMb", "cpuCap",
+      "peakStartsPerMin", "averageStartsPerMin", "programs", "spawn", "log", "conditions", "unmet", "peakCores", "peakGpuMb", "cpuCap",
     ]);
     // H29: a lease of a job with no count of processes gives null. H47: so do its rates and a class of an older version.
     expect(state["processes"]).toBeNull();
+    // A job with no count by program gives null.
+    expect(state["programs"]).toBeNull();
     expect(state).toMatchObject({ peakStartsPerMin: null, averageStartsPerMin: null, spawn: null });
     // H31: a job with no conditions gives null.
     expect(state).toMatchObject({ conditions: null, unmet: null });
@@ -92,7 +94,7 @@ describe("headroom job", () => {
 
   it("writes one line for a person, and refuses a wrong use", async () => {
     expect(await jobCommand(["3f2a9c1e"], connection, io())).toBe(0);
-    expect(lines).toEqual(["shop-e2e (3f2a9c1e) of shop: exited with code 1 at 17:48, waited 12 min, ran 6 min, peak 1.8 GB. Log: D:\\logs\\e2e.log"]);
+    expect(lines).toEqual(["shop-e2e (3f2a9c1e) of shop: exited with code 1 at 17:48 UTC, waited 12 min, ran 6 min, peak 1.8 GB. Log: D:\\logs\\e2e.log"]);
     expect(await jobCommand([], connection, io())).toBe(2);
     expect(await jobCommand(["shop-e2e"], null, io())).toBe(1);
   });
@@ -101,7 +103,7 @@ describe("headroom job", () => {
 describe("jobLine", () => {
   const state = {
     id: "3f2a9c1e-0000", job: "e2e", holder: "shop", exitCode: null, signal: null, log: null, peakMb: null, processes: null,
-    queuedAt: new Date(NOW - 20 * MINUTE).toISOString(), startedAt: null, endedAt: null, peakStartsPerMin: null, averageStartsPerMin: null, spawn: null,
+    queuedAt: new Date(NOW - 20 * MINUTE).toISOString(), startedAt: null, endedAt: null, peakStartsPerMin: null, averageStartsPerMin: null, programs: null, spawn: null,
     conditions: null, unmet: null, peakCores: null, peakGpuMb: null, cpuCap: null,
   } as const;
 
@@ -109,21 +111,21 @@ describe("jobLine", () => {
     const startedAt = new Date(NOW - 5 * MINUTE).toISOString();
     const queued = { ...state, state: "queued", reason: "waits until the laptop is plugged in", waitedMs: 20 * MINUTE, ranMs: null } as const;
     expect(jobLine({ ...queued, conditions: { when: ["ac", "usage<80"], batteryOk: true } }, NOW)).toBe(
-      "e2e (3f2a9c1e) of shop: queued since 17:40, waited 20 min (waits until the laptop is plugged in), when ac, usage<80, --battery-ok.",
+      "e2e (3f2a9c1e) of shop: queued since 17:40 UTC, waited 20 min (waits until the laptop is plugged in), when ac, usage<80, --battery-ok.",
     );
     const running = { ...state, state: "running", reason: null, startedAt, waitedMs: 0, ranMs: 5 * MINUTE, conditions: { when: [], timing: true } } as const;
     const open = { condition: "ac", state: "on battery", since: NOW - 3 * MINUTE, until: null };
     expect(jobLine({ ...running, unmet: open }, NOW)).toBe(
-      "e2e (3f2a9c1e) of shop: running since 17:55, waited 0 s, ran 5 min so far, when --timing, runs without its condition: on battery since 17:57.",
+      "e2e (3f2a9c1e) of shop: running since 17:55 UTC, waited 0 s, ran 5 min so far, when --timing, runs without its condition: on battery since 17:57 UTC.",
     );
-    expect(jobLine({ ...running, unmet: { ...open, until: NOW - MINUTE } }, NOW)).toContain("ran without its condition ac: on battery from 17:57 to 17:59.");
+    expect(jobLine({ ...running, unmet: { ...open, until: NOW - MINUTE } }, NOW)).toContain("ran without its condition ac: on battery from 17:57 UTC to 17:59 UTC.");
   });
 
   it("names the peak starts and the spawn class of a job (H47)", () => {
     const startedAt = new Date(NOW - 5 * MINUTE).toISOString();
     const running = { ...state, state: "running", reason: null, startedAt, waitedMs: 0, ranMs: 5 * MINUTE, processes: 9350 } as const;
     expect(jobLine({ ...running, peakStartsPerMin: 1870, averageStartsPerMin: 1870, spawn: { heavy: true, source: "history", perMinute: 1870, runs: 4 } }, NOW)).toBe(
-      "e2e (3f2a9c1e) of shop: running since 17:55, waited 0 s, ran 5 min so far, 9,350 processes started, at most 1,870 starts a minute, spawn-heavy (about 1,870 a minute in past runs).",
+      "e2e (3f2a9c1e) of shop: running since 17:55 UTC, waited 0 s, ran 5 min so far, 9,350 processes started, at most 1,870 starts a minute, spawn-heavy (about 1,870 a minute in past runs).",
     );
     expect(jobLine({ ...running, spawn: { heavy: false, source: "history", perMinute: null, runs: 0 } }, NOW)).toContain("9,350 processes started, normal (no past runs).");
     expect(jobLine({ ...running, spawn: { heavy: true, source: "live", perMinute: 900, runs: 0 } }, NOW)).toContain("spawn-heavy (about 900 a minute in this run).");
@@ -131,28 +133,43 @@ describe("jobLine", () => {
     expect(jobLine({ ...running, spawn: { heavy: false, source: "opted-out", perMinute: 2000, runs: 3 } }, NOW)).toContain("normal (--no-spawn-heavy).");
   });
 
+  it("names the starts of a job by program, five at most", () => {
+    const ended = { ...state, state: "exited", reason: null, waitedMs: 0, ranMs: 5 * MINUTE, processes: 312 } as const;
+    const programs = [
+      { program: "git.exe", starts: 212 },
+      { program: "conhost.exe", starts: 90 },
+      { program: "node.exe", starts: 6 },
+      { program: "bash.exe", starts: 2 },
+      { program: "rg.exe", starts: 1 },
+      { program: "sh.exe", starts: 1 },
+    ];
+    expect(jobLine({ ...ended, programs }, NOW)).toContain("Starts: git.exe 212, conhost.exe 90, node.exe 6, bash.exe 2, rg.exe 1, and 1 more.");
+    expect(jobLine({ ...ended, programs: programs.slice(0, 2) }, NOW)).toContain("312 processes started. Starts: git.exe 212, conhost.exe 90.");
+    expect(jobLine({ ...ended, programs: null }, NOW)).not.toContain("Starts:");
+  });
+
   it("names the peak cores and the CPU cap of a job (H23)", () => {
     const startedAt = new Date(NOW - 5 * MINUTE).toISOString();
     const running = { ...state, state: "running", reason: null, startedAt, waitedMs: 0, ranMs: 5 * MINUTE } as const;
-    expect(jobLine({ ...running, peakCores: 3.46 }, NOW)).toBe("e2e (3f2a9c1e) of shop: running since 17:55, waited 0 s, ran 5 min so far, peak 3.5 cores.");
+    expect(jobLine({ ...running, peakCores: 3.46 }, NOW)).toBe("e2e (3f2a9c1e) of shop: running since 17:55 UTC, waited 0 s, ran 5 min so far, peak 3.5 cores.");
     expect(jobLine({ ...running, peakCores: 1, cpuCap: 4 }, NOW)).toContain("ran 5 min so far, peak 1 core, capped at 4 cores.");
   });
 
   it("names a queued, a running and a stopped job", () => {
     expect(jobLine({ ...state, state: "queued", reason: "waits for browser: needs 1, 0 free", waitedMs: 20 * MINUTE, ranMs: null }, NOW)).toBe(
-      "e2e (3f2a9c1e) of shop: queued since 17:40, waited 20 min (waits for browser: needs 1, 0 free).",
+      "e2e (3f2a9c1e) of shop: queued since 17:40 UTC, waited 20 min (waits for browser: needs 1, 0 free).",
     );
     const startedAt = new Date(NOW - 5 * MINUTE).toISOString();
     expect(jobLine({ ...state, state: "running", reason: null, startedAt, waitedMs: 15 * MINUTE, ranMs: 5 * MINUTE }, NOW)).toBe(
-      "e2e (3f2a9c1e) of shop: running since 17:55, waited 15 min, ran 5 min so far.",
+      "e2e (3f2a9c1e) of shop: running since 17:55 UTC, waited 15 min, ran 5 min so far.",
     );
     // H29: the count of the job object.
     expect(jobLine({ ...state, state: "running", reason: null, startedAt, waitedMs: 15 * MINUTE, ranMs: 5 * MINUTE, processes: 9800 }, NOW)).toBe(
-      "e2e (3f2a9c1e) of shop: running since 17:55, waited 15 min, ran 5 min so far, 9,800 processes started.",
+      "e2e (3f2a9c1e) of shop: running since 17:55 UTC, waited 15 min, ran 5 min so far, 9,800 processes started.",
     );
     const endedAt = new Date(NOW - 26 * 3_600_000).toISOString();
     expect(jobLine({ ...state, state: "exited", reason: "the process exited", startedAt, endedAt, waitedMs: 40_000, ranMs: 125 * MINUTE }, NOW)).toBe(
-      "e2e (3f2a9c1e) of shop: ended at 2026-10-23 16:00 with no exit code (the process exited), waited 40 s, ran 2 h 5 min.",
+      "e2e (3f2a9c1e) of shop: ended at 23 Oct 16:00 UTC with no exit code (the process exited), waited 40 s, ran 2 h 5 min.",
     );
     expect(jobLine({ ...state, state: "exited", reason: null, signal: "SIGTERM", waitedMs: 0, ranMs: null }, NOW)).toBe(
       "e2e (3f2a9c1e) of shop: exited with signal SIGTERM, waited 0 s, did not start.",

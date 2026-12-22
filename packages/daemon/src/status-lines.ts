@@ -3,18 +3,38 @@
  * file because `cli.ts` starts its command at each import, so a test cannot import it.
  */
 
-import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
+import { conditionsText, diskSize, NO_GRID_WAIT, NO_NIGHT_WAIT, NO_USAGE_FILE_WAIT, spreadText, unmetText, type DiskStatus, type Lease, type LeaseDraw, type Leaseless, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
 import { loanText } from "./loan.ts";
 
 /** The command that sets the registry of the roles, as an instruction. */
 export const SET_ROLES_FILE = "Set it with: headroom config roles-file <path>";
 
+/** The reasons of the leases that wait for a setting: the usage file, the quiet hours and the grid file. */
+const SETTING_WAITS: ReadonlySet<string | null> = new Set([NO_USAGE_FILE_WAIT, NO_NIGHT_WAIT, NO_GRID_WAIT]);
+
 /**
- * This function gives one `Problem:` line for each job that waits for the setting `usageFile`. No change of the computer
+ * This function gives one `Problem:` line for each job that waits for a setting with no value. No change of the computer
  * starts such a job. Only the setting starts it.
  */
 export function problemLines(leases: readonly Lease[]): string[] {
-  return leases.flatMap((lease) => (lease.state === "waiting" && lease.reason === NO_USAGE_FILE_WAIT ? [`Problem: ${lease.job} ${lease.reason}`] : []));
+  return leases.flatMap((lease) => (lease.state === "waiting" && SETTING_WAITS.has(lease.reason) ? [`Problem: ${lease.job} ${lease.reason}`] : []));
+}
+
+/** A smaller loss of a drive than this, in MB or in MB an hour, has no text in `headroom status`. */
+const DROP_SHOWN_MB = 1024;
+
+/**
+ * This function gives the loss of a drive for `headroom status`, or "" for a small loss. A rate appears only when each part
+ * of the last hour lost space, and it has its spread. Else the text gives only the amount and its time. Thus a reader does
+ * not calculate a time to full from space that comes back. A daemon of an older version gives no spread and no amount.
+ */
+export function diskDropText(disk: Pick<DiskStatus, "dropMbPerHour"> & Partial<Pick<DiskStatus, "dropSpread" | "droppedMb" | "windowMinutes">>): string {
+  const spread = disk.dropSpread ?? null;
+  if (spread !== null && spread.low > 0 && disk.dropMbPerHour >= DROP_SHOWN_MB) {
+    return ` (${diskSize(disk.dropMbPerHour)} less each hour, ${spreadText(spread.low, spread.high)} over the parts of the last hour)`;
+  }
+  const lost = disk.droppedMb ?? 0;
+  return lost >= DROP_SHOWN_MB ? ` (${diskSize(lost)} less than ${disk.windowMinutes ?? 0} minutes ago)` : "";
 }
 
 /**
@@ -26,7 +46,7 @@ export function leaseRow(lease: Lease, amounts: string, gpu: string | null, use:
   const conditions = conditionsText(lease.conditions);
   const note = (lease.unmet?.until === null ? unmetText(lease.unmet) : null) ?? lease.reason;
   const loan = loanText(lease, now);
-  return `  ${lease.state.padEnd(8)} ${lease.holder.padEnd(14)} ${lease.job.slice(0, 40).padEnd(40)} ${amounts}${use === null ? "" : `  ${use}`}${loan === null ? "" : `  ${loan}`}${conditions === null ? "" : `  [${conditions}]`}${gpu === null ? "" : `  ${gpu}`}${note ? `  (${note})` : ""}`;
+  return `  ${lease.state.padEnd(8)} ${lease.holder.padEnd(14)} ${lease.job.slice(0, 40).padEnd(40)} ${amounts}${use === null ? "" : `  ${use}`}${loan === null ? "" : `  ${loan}`}${conditions === null ? "" : `  [${conditions}]`}${lease.item === undefined ? "" : `  {${lease.item}}`}${gpu === null ? "" : `  ${gpu}`}${note ? `  (${note})` : ""}`;
 }
 
 /**
@@ -37,6 +57,24 @@ export function drawText(draw: LeaseDraw | null): string | null {
   if (draw === null) return null;
   const total = draw.chainMb + draw.freeMb + draw.lentMb;
   return `draws ${diskSize(total)}: ${diskSize(draw.chainMb)} from its outer leases, ${diskSize(draw.freeMb)} free, ${diskSize(draw.lentMb)} lent`;
+}
+
+/** The most jobs that the line of the processes with no lease names. */
+const LEASELESS_JOBS_SHOWN = 3;
+
+/**
+ * This function gives the line of the job processes that run after the end of their lease, for example "No lease: 4 job
+ * processes use 540 MB after the end of the lease: vitest related of worker-24 (4a4fb407, 4 processes, 540 MB)". It
+ * gives `null` with no such process, and for a daemon of an older version.
+ */
+export function leaselessLine(leaseless: Leaseless | undefined): string | null {
+  if (leaseless === undefined || leaseless.processes === 0) return null;
+  const count = (processes: number): string => (processes === 1 ? "1 process" : `${processes} processes`);
+  const jobs = leaseless.jobs.slice(0, LEASELESS_JOBS_SHOWN).map((job) => `${job.job.slice(0, 40)} of ${job.holder} (${job.lease.slice(0, 8)}, ${count(job.processes)}, ${diskSize(job.mb)})`);
+  const more = leaseless.jobs.length - jobs.length;
+  const rest = more <= 0 ? "" : `, and ${more} more`;
+  const verb = leaseless.processes === 1 ? "1 job process uses" : `${leaseless.processes} job processes use`;
+  return `No lease: ${verb} ${diskSize(leaseless.mb)} after the end of ${leaseless.jobs.length === 1 ? "the lease" : "their leases"}: ${jobs.join(", ")}${rest}.`;
 }
 
 /** This function puts the row of a lease at its depth in the tree of leases (h321). The row of an inner lease starts with "└". */
@@ -94,7 +132,25 @@ export function kernelPoolsLine(memory: Pick<SystemMemory, "kernelNonpagedMb" | 
   return `${pools} Kernel cache: ${mb(memory.kernelCacheMb)}, which the kernel frees when memory is low (information only).`;
 }
 
+/** This function gives the line of the setting `itemsFile` for `headroom config`. */
+export function itemsFileLine(file: string | null): string {
+  return file === null
+    ? "items-file: not set. The queue has no order by work items. Set it with: headroom config items-file <path>"
+    : `items-file: ${file}. It orders the waiting leases by their work items.`;
+}
+
 /** This function gives the line of the setting `rolesFile` for `headroom config`. */
 export function rolesFileLine(file: string | null): string {
   return file === null ? `roles-file: not set. The roles are unknown. ${SET_ROLES_FILE}` : `roles-file: ${file}. The owners of Docker projects and of peers come from it.`;
+}
+
+/**
+ * This function gives the change of the free space of a drive for `headroom status`. A clear trend comes first, for example
+ * " (400 MB less each hour over 6 hours)". With no clear trend, the text comes from the last hour (`diskDropText()`). A
+ * difference is no rate, because one build can move it. A daemon of an older version gives no trend and no difference.
+ */
+export function driveChange(disk: Partial<Pick<DiskStatus, "trend" | "dropMbPerHour" | "dropSpread" | "droppedMb" | "windowMinutes">>): string {
+  const trend = disk.trend ?? null;
+  if (trend !== null && trend.clear) return ` (${diskSize(Math.abs(trend.perHour))} ${trend.perHour > 0 ? "less" : "more"} each hour over ${trend.hours} hours)`;
+  return diskDropText({ dropMbPerHour: 0, ...disk });
 }

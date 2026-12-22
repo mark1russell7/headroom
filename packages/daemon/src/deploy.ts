@@ -144,6 +144,21 @@ export function readDeployState(releases: string): DeployState {
   }
 }
 
+/**
+ * This function gives the lines of `headroom deploy --status`: the link, the release before, then each kept release, the
+ * newest first. The release that the link points to has the mark `(current)`, and the release before it has `(previous)`.
+ */
+export function deployStatusLines(state: DeployState, link: string, running: string | null): string[] {
+  const current = running ?? state.current;
+  const isAt = (record: ReleaseRecord, dir: string | null): boolean => dir !== null && samePath(record.dir, dir);
+  const mark = (record: ReleaseRecord): string => (isAt(record, current) ? " (current)" : isAt(record, state.previous) ? " (previous)" : "");
+  return [
+    `link:     ${link} -> ${running ?? "(none)"}`,
+    `previous: ${state.previous ?? "(none)"}`,
+    ...state.releases.toSorted((a, b) => b.at - a.at).map((record) => `release:  ${record.sha.slice(0, 12)} at ${new Date(record.at).toISOString()} ${record.dir}${mark(record)}`),
+  ];
+}
+
 /** This function writes the state of the deploys in one step, so a reader does not read half of it. */
 export function writeDeployState(releases: string, state: DeployState): void {
   mkdirSync(releases, { recursive: true });

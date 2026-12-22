@@ -32,11 +32,31 @@ export const HOLD_GROWTH_LEVEL = 0.95;
 /** The count of the last growths that give the margin (h308). */
 export const HOLD_GROWTHS_KEPT = 500;
 
+/** The part of the longest past run of a job that the window of its peak covers. */
+export const RUN_WINDOW_PART: number = 1 / 4;
+
+/** The count of past runs of a job that gives a window of its peak below the full window. */
+export const RUN_WINDOW_RUNS = 5;
+
+/**
+ * This function gives the window of the peak of a lease, in ms, from the longest past run of its job. The full window keeps
+ * the room of a job that peaks each day. A job that always ends in a few hours has no daily peak, so its window is a
+ * quarter of its longest run. Thus the burst of its start stops to hold room before the job ends.
+ *
+ * - The window is not below `leastMs`, the time that the broker measures before it lowers a hold.
+ * - A job with no known longest run, or with one of a full window or more, has the full window.
+ * - A lease that ran longer than each past run also has the full window, because the past runs do not tell about it.
+ */
+export function peakWindow(longestRunMs: number | null, ranMs: number, fullMs: number, leastMs: number): number {
+  if (longestRunMs === null || !(longestRunMs > 0) || longestRunMs >= fullMs || ranMs > longestRunMs) return fullMs;
+  return Math.min(fullMs, Math.max(leastMs, longestRunMs * RUN_WINDOW_PART));
+}
+
 /** The inputs of the hold of one measured id of a long lease (h308). Each amount is in the unit of the id, for the memory MB. */
 export interface LongHoldInput {
   /** The stated amount of the id, with the claim of the lease (h305). */
   readonly amount: number;
-  /** The peak of the recent window (h232). */
+  /** The peak of the recent window (h232). `peakWindow` gives the window. */
   readonly recentPeak: number;
   /** The use at this time. */
   readonly used: number;

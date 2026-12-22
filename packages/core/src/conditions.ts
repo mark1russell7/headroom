@@ -11,6 +11,10 @@
 
 import { readFileSync, statSync } from "node:fs";
 import type { Lease } from "./broker.ts";
+import { utcClock } from "./clock-text.ts";
+import { gridAt, gridProblem, nextClean, type GridFacts } from "./grid.ts";
+import type { NetworkCost } from "./network-cost.ts";
+import { NO_NIGHT_WAIT, type NightState } from "./night.ts";
 import type { PresenceState } from "./presence.ts";
 import { BROWSER_SLOT, isSpawnHeavy } from "./spawn.ts";
 import { countText } from "./starts.ts";
@@ -58,6 +62,12 @@ export interface ConditionFacts {
    * the condition `cool` holds.
    */
   readonly thermal?: ThermalState | null | undefined;
+  /** The cost and the reach of the network (H39). A computer that does not tell them gives `null` or no field, and then `unmetered` and `online` hold. */
+  readonly network?: NetworkCost | null | undefined;
+  /** The quiet hours (H42). With no setting, the condition `night` fails closed. */
+  readonly night?: NightState | undefined;
+  /** The carbon intensity of the electric grid (H43). The engine reads the file only when a test reads this field. */
+  readonly grid?: GridFacts | undefined;
 }
 
 /** The operator of a condition with a value. */
@@ -108,6 +118,10 @@ export interface LeaseConditions {
   readonly duringDrain?: boolean | undefined;
   /** `--ignore-presence` (H33): a heavy job does not wait while Mark is busy, and gets no efficiency mode for Mark. */
   readonly ignorePresence?: boolean | undefined;
+  /** The big download of the job (H39), for example "an install". Its start waits on a metered or offline network. `--any-network` leaves it out. */
+  readonly download?: string | undefined;
+  /** `--force`: the lease of a person can use the memory reserve. */
+  readonly force?: boolean | undefined;
 }
 
 /** The record of a granted lease that runs without one of its conditions (H31). */
@@ -156,12 +170,6 @@ export const NO_USAGE_FILE = "no usage file is set";
 /** The reason of a lease that waits for `usage<N` with no usage file. It gives the command that sets the file. */
 export const NO_USAGE_FILE_WAIT: string = `waits for the usage data: ${NO_USAGE_FILE}. Set it with: headroom config usage-file <path>`;
 
-/** This function writes a time as the local clock: "02:10". */
-export function localClock(at: number): string {
-  const date = new Date(at);
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-}
-
 const percentText = (ratio: number): string => `${Math.round(ratio * 100)}%`;
 
 /** This function writes the state of Mark for a reason: "at the laptop", "busy at the laptop" or "away". */
@@ -177,7 +185,7 @@ function presenceText(state: PresenceState | null): string {
 function coolReason(thermal: ThermalState | null | undefined): string {
   if (thermal == null) return "waits until the CPU runs at full speed";
   if (thermal.limited) return `waits until the CPU runs at full speed (now ${Math.round(thermal.speed ?? 100)}%, ${thermal.cause ?? "a power or heat limit"})`;
-  const last = thermal.lastThrottledAt === null ? "" : ` (the last throttle was at ${localClock(thermal.lastThrottledAt)})`;
+  const last = thermal.lastThrottledAt === null ? "" : ` (the last throttle was at ${utcClock(thermal.lastThrottledAt)})`;
   return `waits until the CPU runs at full speed for ${Math.round(COOL_MS / 60_000)} minutes${last}`;
 }
 
@@ -185,7 +193,7 @@ function coolReason(thermal: ThermalState | null | undefined): string {
 function coolState(thermal: ThermalState | null | undefined): string {
   if (thermal == null) return "no read of the CPU speed";
   if (thermal.limited) return `the CPU at ${Math.round(thermal.speed ?? 100)}% of its speed: ${thermal.cause ?? "a power or heat limit"}`;
-  return thermal.lastThrottledAt === null ? "a throttle of the CPU" : `a throttle of the CPU at ${localClock(thermal.lastThrottledAt)}`;
+  return thermal.lastThrottledAt === null ? "a throttle of the CPU" : `a throttle of the CPU at ${utcClock(thermal.lastThrottledAt)}`;
 }
 
 /** This function tells why the usage data does not give a ratio, or gives `null` when it is fresh. */
@@ -229,7 +237,7 @@ export const CONDITIONS: readonly Condition[] = [
     reason: (facts, value) => {
       const problem = usageProblem(facts);
       if (problem !== null || facts.usage.state !== "ok") return problem ?? "waits for the usage data";
-      const resets = facts.usage.resetsAt === null ? "" : `, resets at ${localClock(facts.usage.resetsAt)}`;
+      const resets = facts.usage.resetsAt === null ? "" : `, resets at ${utcClock(facts.usage.resetsAt)}`;
       return `waits until the five-hour usage window is under ${value ?? 0}% (now ${percentText(facts.usage.ratio)}${resets})`;
     },
     state: (facts) => {
@@ -264,13 +272,58 @@ export const CONDITIONS: readonly Condition[] = [
     reason: (facts) => coolReason(facts.thermal),
     state: (facts) => coolState(facts.thermal),
   },
+  {
+    name: "unmetered",
+    about: "the network is not metered",
+    test: (facts) => facts.network?.metered !== true,
+    reason: () => "waits until the network is not metered",
+    state: () => "on a metered network",
+  },
+  {
+    name: "online",
+    about: "the network reaches the internet",
+    test: (facts) => facts.network?.online !== false,
+    reason: () => "waits until the network is online",
+    state: () => "with no network",
+  },
+  {
+    name: "night",
+    about: "the quiet hours of the setting night",
+    test: (facts) => facts.night?.active === true,
+    reason: (facts) => {
+      const night = facts.night;
+      if (night === undefined || night.hours === null) return NO_NIGHT_WAIT;
+      return `waits until the quiet hours start${night.nextAt === null ? "" : ` at ${utcClock(night.nextAt)}`} (${night.hours} local time)`;
+    },
+    state: () => "outside the quiet hours",
+  },
+  {
+    name: "grid",
+    about: "the electric grid is in the cleanest N% of the hours of its file",
+    value: { op: "<", min: 1, max: 100, example: 30 },
+    test: (facts, value) => {
+      const now = facts.grid?.state === "ok" ? gridAt(facts.grid.points, facts.now) : null;
+      return now !== null && now.rank * 100 < (value ?? 0);
+    },
+    reason: (facts, value) => {
+      const problem = gridProblem(facts.grid, facts.now);
+      const now = facts.grid?.state === "ok" ? gridAt(facts.grid.points, facts.now) : null;
+      if (problem !== null || facts.grid?.state !== "ok" || now === null) return problem ?? "waits until the grid data comes";
+      const next = nextClean(facts.grid.points, facts.now, (value ?? 0) / 100);
+      return `waits until the electric grid is in its cleanest ${value ?? 0}% (now ${Math.round(now.gramsPerKwh)} g/kWh, ${percentText(now.rank)} of the hours are cleaner${next === null ? "" : `, next at ${utcClock(next)}`})`;
+    },
+    state: (facts) => {
+      const now = facts.grid?.state === "ok" ? gridAt(facts.grid.points, facts.now) : null;
+      return now === null ? "no data of the electric grid" : `the electric grid at ${Math.round(now.gramsPerKwh)} g/kWh`;
+    },
+  },
 ];
 
+/** The conditions of the start of a job with a big download (H39). */
+export const DOWNLOAD_CONDITIONS: readonly string[] = ["online", "unmetered"];
+
 /** The planned conditions, with the item that adds each one. */
-export const PLANNED_CONDITIONS: Readonly<Record<string, { readonly item: string; readonly about: string }>> = {
-  unmetered: { item: "H39", about: "the network is not metered" },
-  night: { item: "H42", about: "the quiet hours" },
-};
+export const PLANNED_CONDITIONS: Readonly<Record<string, { readonly item: string; readonly about: string }>> = {};
 
 /** This function gives the condition of a name, or `undefined` for a name that is not in the registry. */
 export function conditionOf(name: string): Condition | undefined {
@@ -286,7 +339,7 @@ function formOf(condition: Condition): string {
 export function knownConditionsText(): string {
   const known = CONDITIONS.map((each) => `${formOf(each)} (${each.about})`).join(", ");
   const planned = Object.entries(PLANNED_CONDITIONS).map(([name, each]) => `${name} (${each.item})`).join(", ");
-  return `The known conditions: ${known}. Planned: ${planned}.`;
+  return `The known conditions: ${known}.${planned === "" ? "" : ` Planned: ${planned}.`}`;
 }
 
 const SPEC = /^([a-z][a-z-]*)(?:(>=|<=|>|<|=)(\S*))?$/;
@@ -341,15 +394,19 @@ export function leaseConditions(
   batteryOk: boolean | undefined,
   duringDrain?: boolean | undefined,
   ignorePresence?: boolean | undefined,
+  download?: string | undefined,
+  force?: boolean | undefined,
 ): LeaseConditions | undefined {
   const specs = parseWhen(when ?? []);
-  if (specs.length === 0 && timing !== true && batteryOk !== true && duringDrain !== true && ignorePresence !== true) return undefined;
+  if (specs.length === 0 && timing !== true && batteryOk !== true && duringDrain !== true && ignorePresence !== true && download === undefined && force !== true) return undefined;
   return {
     when: specs.map((spec) => spec.text),
     ...(timing === true ? { timing: true } : {}),
     ...(batteryOk === true ? { batteryOk: true } : {}),
     ...(duringDrain === true ? { duringDrain: true } : {}),
     ...(ignorePresence === true ? { ignorePresence: true } : {}),
+    ...(download === undefined ? {} : { download }),
+    ...(force === true ? { force: true } : {}),
   };
 }
 
@@ -362,8 +419,8 @@ export function heavyWhy(lease: Pick<Lease, "amounts" | "spawn">): string | null
   return null;
 }
 
-/** Where a check of a lease comes from: `--when`, `--timing` or the battery floor. */
-export type CheckSource = "when" | "timing" | "floor";
+/** Where a check of a lease comes from: `--when`, `--timing`, the battery floor, or the big download of the job (H39). */
+export type CheckSource = "when" | "timing" | "floor" | "download";
 
 /** One condition that a lease waits for, with its source. */
 export interface ConditionCheck {
@@ -373,7 +430,8 @@ export interface ConditionCheck {
 
 /**
  * This function gives the conditions that a lease waits for. They are its `--when` conditions and the conditions of
- * `--timing`. A heavy lease without `--battery-ok` also gets the battery floor. `floor` is the floor in percent, or `null` for none.
+ * `--timing`. A heavy lease without `--battery-ok` also gets the battery floor. A lease with a big download also gets
+ * the conditions of the network (H39). `floor` is the floor in percent, or `null` for none.
  */
 export function checksOf(lease: Lease, floor: number | null): ConditionCheck[] {
   const conditions = lease.conditions;
@@ -396,6 +454,11 @@ export function checksOf(lease: Lease, floor: number | null): ConditionCheck[] {
   if (floor !== null && floor > 0 && conditions?.batteryOk !== true && heavyWhy(lease) !== null) {
     checks.push({ spec: { name: "battery", value: floor, text: `battery>=${floor}` }, source: "floor" });
   }
+  if (conditions?.download !== undefined) {
+    for (const name of DOWNLOAD_CONDITIONS) {
+      if (!checks.some((check) => check.spec.text === name)) checks.push({ spec: parseCondition(name), source: "download" });
+    }
+  }
   return checks;
 }
 
@@ -404,7 +467,26 @@ function checkReason(check: ConditionCheck, condition: Condition, facts: Conditi
   const reason = condition.reason(facts, check.spec.value);
   if (check.source === "timing") return `${reason} (--timing): ${TIMING_REASON}`;
   if (check.source === "floor") return `${reason}: this job is heavy (${heavyWhy(lease) ?? "a heavy job"}). --battery-ok starts it on a low battery`;
+  if (check.source === "download") return `${reason}: this job makes a big download (${lease.conditions?.download ?? "a download"}). --any-network starts it`;
   return reason;
+}
+
+/** This function gives the first check of a lease that does not hold, or `null`. */
+export function firstUnmet(lease: Lease, facts: ConditionFacts, floor: number | null): ConditionCheck | null {
+  return checksOf(lease, floor).find((check) => conditionOf(check.spec.name)?.test(facts, check.spec.value) === false) ?? null;
+}
+
+/**
+ * This function counts the waiting leases of each condition: each lease counts for its first condition that does not
+ * hold. The name is `battery` or `unmetered`, with no value, so the count of the names stays small.
+ */
+export function conditionWaits(leases: readonly Lease[], facts: ConditionFacts, floor: number | null): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>(CONDITIONS.map((each) => [each.name, 0]));
+  for (const lease of leases) {
+    const name = lease.state === "waiting" ? firstUnmet(lease, facts, floor)?.spec.name : undefined;
+    if (name !== undefined) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return counts;
 }
 
 /**
@@ -412,21 +494,18 @@ function checkReason(check: ConditionCheck, condition: Condition, facts: Conditi
  * starts with "waits until" or "waits for", and not with "waits for memory". The hook of the plugin counts only memory waits.
  */
 export function conditionWait(lease: Lease, facts: ConditionFacts, floor: number | null): string | null {
-  for (const check of checksOf(lease, floor)) {
-    const condition = conditionOf(check.spec.name);
-    if (condition === undefined || condition.test(facts, check.spec.value)) continue;
-    return checkReason(check, condition, facts, lease);
-  }
-  return null;
+  const check = firstUnmet(lease, facts, floor);
+  const condition = check === null ? undefined : conditionOf(check.spec.name);
+  return check === null || condition === undefined ? null : checkReason(check, condition, facts, lease);
 }
 
 /**
  * This function gives the first condition of a granted lease that does not hold, with its facts, or `null`. Only the
- * conditions of `--when` and `--timing` count: the battery floor is a rule for the start of a job.
+ * conditions of `--when` and `--timing` count: the battery floor and the network of a download are rules for the start of a job.
  */
 export function unmetCheck(lease: Lease, facts: ConditionFacts): { readonly condition: string; readonly state: string } | null {
   for (const check of checksOf(lease, null)) {
-    const condition = conditionOf(check.spec.name);
+    const condition = check.source === "download" ? undefined : conditionOf(check.spec.name);
     if (condition === undefined || condition.test(facts, check.spec.value)) continue;
     return { condition: check.spec.text, state: condition.state(facts, check.spec.value) };
   }
@@ -472,15 +551,16 @@ export function conditionsText(conditions: LeaseConditions | undefined | null): 
     ...(conditions.batteryOk === true ? ["--battery-ok"] : []),
     ...(conditions.duringDrain === true ? ["--during-drain"] : []),
     ...(conditions.ignorePresence === true ? ["--ignore-presence"] : []),
+    ...(conditions.force === true ? ["--force"] : []),
   ];
   return parts.length === 0 ? null : `when ${parts.join(", ")}`;
 }
 
 /**
  * This function writes the record of a lease that runs without a condition: "runs without its condition: on battery since
- * 01:20". A closed record gives "ran without its condition ac: on battery from 01:20 to 01:35". `clock` writes a time.
+ * 01:20 UTC". A closed record gives "ran without its condition ac: on battery from 01:20 UTC to 01:35 UTC". `clock` writes a time.
  */
-export function unmetText(unmet: UnmetCondition | undefined | null, clock: (at: number) => string = localClock): string | null {
+export function unmetText(unmet: UnmetCondition | undefined | null, clock: (at: number) => string = utcClock): string | null {
   if (unmet === undefined || unmet === null) return null;
   if (unmet.until === null) return `runs without its condition: ${unmet.state} since ${clock(unmet.since)}`;
   return `ran without its condition ${unmet.condition}: ${unmet.state} from ${clock(unmet.since)} to ${clock(unmet.until)}`;
@@ -518,23 +598,30 @@ export function readUsage(path: string): UsageFacts {
   }
 }
 
-/** The reader of the usage file: it keeps each read for 30 seconds, and it has no file watcher. */
-export class UsageReader {
-  readonly #read: (path: string) => UsageFacts;
+/** The reader of a file with facts for a condition. It keeps each read for a time, and it has no file watcher. */
+export class FactsReader<T> {
+  readonly #read: (path: string) => T;
   readonly #cacheMs: number;
-  #last: { readonly at: number; readonly path: string; readonly facts: UsageFacts } | null = null;
+  #last: { readonly at: number; readonly path: string; readonly facts: T } | null = null;
 
-  constructor(read: (path: string) => UsageFacts = readUsage, cacheMs: number = USAGE_CACHE_MS) {
+  constructor(read: (path: string) => T, cacheMs: number) {
     this.#read = read;
     this.#cacheMs = cacheMs;
   }
 
-  /** This function gives the usage from the file at `path`. A read of the same path in the last 30 seconds gives the kept facts. */
-  read(path: string, now: number): UsageFacts {
+  /** This function gives the facts from the file at `path`. A second read of the same path in the time of the reader gives the kept facts. */
+  read(path: string, now: number): T {
     const last = this.#last;
     if (last !== null && last.path === path && now - last.at < this.#cacheMs && now >= last.at) return last.facts;
     const facts = this.#read(path);
     this.#last = { at: now, path, facts };
     return facts;
+  }
+}
+
+/** The reader of the usage file: it keeps each read for 30 seconds. */
+export class UsageReader extends FactsReader<UsageFacts> {
+  constructor(read: (path: string) => UsageFacts = readUsage, cacheMs: number = USAGE_CACHE_MS) {
+    super(read, cacheMs);
   }
 }

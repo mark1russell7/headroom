@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { endChild, processesEnded, removeFolder, withCleanup } from "./fixtures/test-cleanup.ts";
 import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
 import { commandFile, processExists, shellWatch, writeCommandFile } from "./shell-gone.ts";
 
@@ -63,8 +64,13 @@ describe("the watch of the shell of a waiting client (H64)", () => {
   it("holds through the real commands: the place goes, and the job does not start, when the shell ends", async () => {
     const home = mkdtempSync(join(tmpdir(), "headroom-shell-"));
     const cli = join(import.meta.dirname, "cli.ts");
-    const env = { ...ENV, HEADROOM_HOME: home, HEADROOM_SHELL: "" };
-    const headroom = (...args: string[]): string => spawnSync(process.execPath, [cli, ...args], { env, encoding: "utf8", cwd: home, timeout: 30_000 }).stdout;
+    const env = { ...ENV, HEADROOM_HOME: home, HEADROOM_SHELL: "", HEADROOM_HOLDER: "t" };
+    // A command with no output gives its own message. An empty text went to JSON.parse before, and it hid that no daemon ran.
+    const headroom = (...args: string[]): string => {
+      const run = spawnSync(process.execPath, [cli, ...args], { env, encoding: "utf8", cwd: home, timeout: 30_000 });
+      if (run.stdout === "") throw new Error(`headroom ${args[0]} gave no output (exit ${run.status}, signal ${run.signal}): ${run.stderr}`);
+      return run.stdout;
+    };
     const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
     const leases = (): { job: string; state: string }[] => (JSON.parse(headroom("status", "--json")) as { leases: { job: string; state: string }[] }).leases;
     const mark = join(home, "the-job-ran");
@@ -75,26 +81,39 @@ describe("the watch of the shell of a waiting client (H64)", () => {
       children.push(child);
       return child;
     };
-    try {
-      daemon = await startTestDaemon({ cli, home, env, args: ["--reserve", "1"] });
-      headroom("run", "--detach", "--job", "first", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "setTimeout(()=>{},40000)");
-      const shell = start(["-e", "setTimeout(()=>{},60000)"]);
-      const write = `require("node:fs").writeFileSync(${JSON.stringify(mark)},"")`;
-      const client = start([cli, "run", "--job", "second", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", write], { HEADROOM_SHELL: String(shell.pid) });
-      const ended = new Promise<number | null>((resolve) => client.once("exit", resolve));
-      for (let tries = 0; tries < 40 && !leases().some((each) => each.job === "second"); tries++) await pause(250);
-      expect(leases().find((each) => each.job === "second")?.state).toBe("waiting");
-      shell.kill();
-      expect(await ended).not.toBe(0);
-      expect(leases().some((each) => each.job === "second")).toBe(false);
-      expect(readdirSync(home)).not.toContain("the-job-ran");
-      expect(headroom("job", "second")).toMatch(/shell/);
-    } finally {
-      for (const child of children) child.kill();
-      // The daemon holds files in the folder until it exits.
-      await daemon?.stop();
-      await pause(500);
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
-    }
+    // The job `first` runs until this test stops it. Its working folder is `home`, and its log is open in it. Windows
+    // refuses to remove a folder that a process uses, so the cleanup stops the job and waits for its processes.
+    let first: readonly number[] = [];
+    let started = false;
+    const cancelFirst = (): void => {
+      const output = headroom("cancel", "--job", "first", "--holder", "t", "--json");
+      first = ((JSON.parse(output) as { stopped?: { pids: number[] }[] }).stopped ?? []).flatMap((each) => each.pids);
+      if (first.length === 0) throw new Error(`The cancel stopped no process of the job first: ${output}`);
+    };
+    await withCleanup(
+      async () => {
+        daemon = await startTestDaemon({ cli, home, env, args: ["--reserve", "1"] });
+        headroom("run", "--detach", "--job", "first", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", "setTimeout(()=>{},40000)");
+        started = true;
+        const shell = start(["-e", "setTimeout(()=>{},60000)"]);
+        const write = `require("node:fs").writeFileSync(${JSON.stringify(mark)},"")`;
+        const client = start([cli, "run", "--job", "second", "--slot", "docker", "--holder", "t", "--", process.execPath, "-e", write], { HEADROOM_SHELL: String(shell.pid) });
+        const ended = new Promise<number | null>((resolve) => client.once("exit", resolve));
+        for (let tries = 0; tries < 40 && !leases().some((each) => each.job === "second"); tries++) await pause(250);
+        expect(leases().find((each) => each.job === "second")?.state).toBe("waiting");
+        shell.kill();
+        expect(await ended).not.toBe(0);
+        expect(leases().some((each) => each.job === "second")).toBe(false);
+        expect(readdirSync(home)).not.toContain("the-job-ran");
+        expect(headroom("job", "second")).toMatch(/shell/);
+      },
+      [
+        () => Promise.all(children.map((child) => endChild(child))),
+        () => (started ? cancelFirst() : undefined),
+        () => daemon?.stop(),
+        () => processesEnded(first),
+        () => removeFolder(home),
+      ],
+    );
   }, 90_000);
 });

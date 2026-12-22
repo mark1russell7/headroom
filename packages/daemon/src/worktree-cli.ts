@@ -12,6 +12,7 @@
  *   in 7 days. It keeps each source file. It skips an orphan that the command line of a running process names.
  * - `headroom worktree remove <path>` removes one tree. A session starts it after its merge. Changes and commits on no remote
  *   go to a backup ref at the remote first (`refs/backup/wt-removal/<job>/<stamp>`). When the backup fails, the tree stays.
+ *   It acts on the trees under the default root, and on those of the registered repositories (`worktree-roots.ts`).
  * - `list`, `clean` and `clean --orphans` walk many folders, so each one takes the guard of `walk-guard.ts` itself (h245).
  *   The guard waits while a memory hold is on. It holds the slot `files` of the daemon during the walk.
  *
@@ -24,22 +25,29 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { canonicalHash } from "@mark1russell7/rigor-generators";
+import { errorMessage } from "@mark1russell7/text";
+import { trace } from "@opentelemetry/api";
 import {
   attribute,
   cleanOrphans,
   cleanWorktrees,
   createSampler,
+  DEFAULT_ALERT_RULES,
   diskSize,
   findMains,
   freedLine,
   freeSpace,
+  isEmptyFolder,
   isInside,
+  jobFolders,
   nodeRunner,
   ORPHAN_IDLE_MS,
   pathKey,
+  poolLevels,
   readHooks,
   readSessions,
   recordedMain,
+  removeEmptyFolder,
   removeWorktree,
   samePath,
   scanWorktrees,
@@ -55,9 +63,12 @@ import {
   type CleanResult,
   type CleanStop,
   type HookFile,
+  type JobFolder,
+  type Lease,
   type Orphan,
   type OrphanCleanResult,
   OwnStartCounter,
+  type PoolLevel,
   type TreeProcess,
   type WorktreeRunner,
   type WorktreeScan,
@@ -69,6 +80,7 @@ import { gitRootOf } from "./disk-report.ts";
 import { walk } from "./disk-walk.ts";
 import { parseMemory, parseTime } from "./parse.ts";
 import { headroomHome, worktreeLogPath, worktreePlanPath, worktreeRemovalsPath, worktreeSummaryPath } from "./paths.ts";
+import { registeredRepositories, repositoryRoots } from "./worktree-roots.ts";
 import { takeWalkGuard, WALK_WAIT_MS, WalkHeldError } from "./walk-guard.ts";
 
 export const WORKTREE_USAGE =
@@ -95,6 +107,8 @@ export interface WorktreeRecord extends WorktreeSummary {
     readonly failed: number;
     /** The trees that the run did not examine because it stopped. The daemon starts the next batch while it is more than 0. */
     readonly remaining?: number | undefined;
+    /** True when the scan of the run stopped at `--max` (H263). `remaining` then does not count the trees that it did not read. */
+    readonly unread?: boolean | undefined;
     readonly stopped?: CleanStop | null | undefined;
     /** The processes that the run started, for example `git`. A record of an older version has none. */
     readonly starts?: number | undefined;
@@ -189,9 +203,9 @@ function realOrAbsolute(path: string): string {
 /** This function gives the runner of this computer. It sizes a folder with the walk of the disk report. */
 export function systemRunner(): WorktreeRunner {
   return nodeRunner({
-    measure: async (path) => {
-      const result = await walk(path, { deadline: Date.now() + MEASURE_MS });
-      return { bytes: result.bytes, newestMs: result.newestMs };
+    measure: async (path, limit) => {
+      const result = await walk(path, { deadline: Date.now() + Math.min(MEASURE_MS, limit?.ms ?? MEASURE_MS), maxFiles: limit?.files });
+      return { bytes: result.bytes, newestMs: result.newestMs, partial: result.partial };
     },
   });
 }
@@ -238,8 +252,9 @@ export function listLines(scan: WorktreeScan, summary: WorktreeSummary = summari
   if (scan.orphans.length > 0) {
     lines.push("Orphans: folders that git does not know. headroom does not delete them. Their owners decide.");
     for (const orphan of scan.orphans) {
-      const size = orphan.bytes === null ? "" : ` ${diskSize(orphan.bytes / (1024 * 1024))},`;
-      lines.push(`  ${orphan.path}:${size} last change ${timeText(orphan.newestMs)}. ${orphan.reason}.`);
+      const size = orphan.bytes === null ? "" : ` ${orphan.partial ? "at least " : ""}${diskSize(orphan.bytes / (1024 * 1024))},`;
+      const limit = orphan.partial ? " The walk of its files stopped at its limit, so the size and the time are lower limits." : "";
+      lines.push(`  ${orphan.path}:${size} last change ${timeText(orphan.newestMs)}. ${orphan.reason}.${limit}`);
     }
   }
   for (const error of scan.errors) lines.push(`git worktree list failed: ${error}`);
@@ -259,17 +274,19 @@ export function cleanLines(result: CleanResult, scan: WorktreeScan): string[] {
       : `Removed ${removed} worktrees, deleted node_modules in ${modules} idle trees that it kept, and pruned ${pruned} main checkouts.`,
   ];
   const active = scan.trees.filter((tree) => tree.state === "active").length;
-  lines.push(`No action on ${active} active trees and ${scan.orphans.length} orphans.`);
+  lines.push(result.unread === true ? `No action on ${active} active trees. The run read no orphans.` : `No action on ${active} active trees and ${scan.orphans.length} orphans.`);
   for (const action of result.actions) {
     if (action.action === "skip" || !action.ok) lines.push(`  ${action.ok ? "skipped" : "failed"}: ${action.path}: ${action.detail}`);
     if (action.backup !== undefined) lines.push(`  backed up: ${action.path}: ${action.backup.remote} ${action.backup.ref} (${action.backup.commit.slice(0, 12)})`);
   }
   for (const orphan of scan.orphans) lines.push(`  orphan, kept: ${orphan.path} (last change ${timeText(orphan.newestMs)})`);
-  if (result.stopped === "max") lines.push(`The run stopped at its limit of trees. ${result.remaining} trees are for the next run.`);
+  const left = result.unread === true ? "The scan stopped at --max: more trees not read." : `${result.remaining} trees are for the next run.`;
+  if (result.stopped === "max") lines.push(`The run stopped at its limit of trees. ${left}`);
+  if (result.unread === true && !result.dryRun && !result.actions.some((each) => each.ok && each.action !== "skip")) lines.push("The run changed no tree. Start it with no --max to read each tree.");
   if (result.stopped === "memory") {
-    lines.push(`The run stopped: ${result.availableMb === null ? "too little" : diskSize(result.availableMb)} memory is available. ${result.remaining} trees are for the next run.`);
+    lines.push(`The run stopped: ${result.availableMb === null ? "too little" : diskSize(result.availableMb)} memory is available. ${left}`);
   }
-  if (result.stopped === "held") lines.push(`The run stopped: the memory hold did not end in the wait. ${result.remaining} trees are for the next run.`);
+  if (result.stopped === "held") lines.push(`The run stopped: the hold did not end in the wait, or the daemon did not give its jobs. ${left}`);
   lines.push(`Free space: ${freedLine(result)}`);
   return lines;
 }
@@ -288,7 +305,7 @@ export function orphanLines(result: OrphanCleanResult, scan: WorktreeScan): stri
     else lines.push(`  ${action.ok ? "skipped" : "failed"}: ${action.path}: ${action.detail}`);
   }
   if (result.stopped === "max") lines.push(`The run stopped at its limit of orphans. ${result.remaining} orphans are for the next run.`);
-  if (result.stopped === "held") lines.push(`The run stopped: the memory hold did not end in the wait. ${result.remaining} orphans are for the next run.`);
+  if (result.stopped === "held") lines.push(`The run stopped: the hold did not end in the wait, or the daemon did not give its jobs. ${result.remaining} orphans are for the next run.`);
   lines.push(`Free space: ${freedLine(result)}`);
   return lines;
 }
@@ -343,9 +360,20 @@ function writePlan(plan: WorktreePlan): string | null {
   }
 }
 
-/** This function writes the record and one log line for each action. A file that cannot be written does not stop the cleanup. */
+/**
+ * This function writes the log lines of one action when the action ends, so a cancel of the cleanup keeps each line before
+ * it. A link that a removal unlinked before git ran gets its own line, before the line of its tree (H260).
+ */
+function logAction(action: CleanAction): void {
+  for (const link of action.unlinked ?? []) logLine("unlink", true, link, `in ${action.path}`);
+  logLine(action.action, action.ok, action.path, action.detail);
+}
+
+/** This function writes the record of a cleanup at its end. A file that cannot be written does not stop the cleanup. */
 function record(scan: WorktreeScan, result: CleanResult, starts: number): void {
-  const summary = summarize(scan);
+  // H263: a scan that stopped at --max has a part of the trees. Its counts do not replace the counts of the last whole scan.
+  const last = scan.unread === true ? readWorktreeRecord() : null;
+  const summary: WorktreeSummary = last ?? summarize(scan);
   const entry: WorktreeRecord = {
     ...summary,
     clean: {
@@ -355,6 +383,7 @@ function record(scan: WorktreeScan, result: CleanResult, starts: number): void {
       pruned: okCount(result, "prune"),
       failed: result.actions.filter((each) => !each.ok).length,
       remaining: result.remaining,
+      ...(result.unread === true ? { unread: true } : {}),
       stopped: result.stopped,
       starts,
       freeBefore: result.freeBefore,
@@ -364,10 +393,6 @@ function record(scan: WorktreeScan, result: CleanResult, starts: number): void {
   try {
     mkdirSync(headroomHome(), { recursive: true });
     writeFileSync(worktreeSummaryPath(), `${JSON.stringify(entry, null, 2)}\n`);
-    const at = entry.clean.at;
-    // H260: each link that a removal unlinked before git ran gets its own line, before the line of its tree.
-    const lines = result.actions.flatMap((action) => [...(action.unlinked ?? []).map((link) => `${at} unlink ok ${link} in ${action.path}\n`), `${at} ${action.action} ${action.ok ? "ok" : "failed"} ${action.path} ${action.detail}\n`]);
-    appendFileSync(worktreeLogPath(), lines.join(""));
   } catch {
     // The record is for the daemon and the reader. The cleanup is done.
   }
@@ -438,13 +463,16 @@ async function guarded(command: string, job: string, values: GuardValues, deps: 
   }
   const given = values.holder;
   const memory = await deps.memory();
+  const connection = deps.connect();
+  const pool = await deps.pool?.(connection);
   try {
     const guard = await takeWalkGuard({
       command,
       job,
-      connection: deps.connect(),
+      connection,
       holder: given === undefined ? deps.holder : async () => given,
       memory,
+      pool,
       minFreeMb,
       waitMs,
       outerLease: deps.outerLease,
@@ -494,6 +522,27 @@ export async function systemMemory(): Promise<() => number | null> {
   }
 }
 
+/**
+ * This function gives the reader of the non-paged pool against its warning level (H264). The level is `poolMb` of the alert
+ * limits of the daemon. With no daemon, it is the default. A failed read gives `null`.
+ */
+export async function systemPool(connection: Connection | null): Promise<() => PoolLevel | null> {
+  const config = await connection?.call<{ alerts?: { poolMb?: number | undefined; pagedMb?: number | undefined } | null }>(["config", "get"], {}).catch(() => null);
+  const limits = { poolMb: config?.alerts?.poolMb ?? DEFAULT_ALERT_RULES.poolMb, pagedMb: config?.alerts?.pagedMb ?? DEFAULT_ALERT_RULES.pagedMb };
+  try {
+    const sampler = await createSampler();
+    return () => {
+      try {
+        return poolLevels(sampler.memory(), limits).find((level) => level.id === "pool:nonpaged") ?? null;
+      } catch {
+        return null;
+      }
+    };
+  } catch {
+    return () => null;
+  }
+}
+
 /** The limits of a run of `headroom worktree clean`. */
 interface BatchArgs {
   readonly max: number;
@@ -512,6 +561,41 @@ function batchArgs(values: { max?: string | undefined; "min-free-mem"?: string |
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
+}
+
+/** The folders of the jobs that run or wait. {@link JobReads.read} asks the daemon again. */
+interface JobReads {
+  readonly jobs: () => readonly JobFolder[];
+  readonly read: () => Promise<void>;
+}
+
+/**
+ * This function gives the reader of the folders of the jobs. With no daemon, there are no leases, so it gives no job. When
+ * the daemon does not answer, `read` throws: a removal cannot know that no job uses the tree.
+ */
+function jobReads(deps: WorktreeDeps): JobReads {
+  let jobs: readonly JobFolder[] = [];
+  return {
+    jobs: () => jobs,
+    read: async () => {
+      const status = await deps.connect()?.call<{ readonly leases?: readonly Lease[] }>(["resources", "status"], {});
+      jobs = jobFolders(status?.leases ?? []);
+    },
+  };
+}
+
+/**
+ * This function gives a gate that also reads the folders of the jobs before each tree, because a job can start during the
+ * run. When the daemon does not give them, the run stops, and one line tells why.
+ */
+function withJobs(gate: () => Promise<void>, reads: JobReads, output: WorktreeOutput): () => Promise<void> {
+  return async () => {
+    await gate();
+    await reads.read().catch((error: unknown) => {
+      output.err(`headroom worktree clean: the daemon did not give the folders of its jobs (${errorMessage(error)}).`);
+      throw error;
+    });
+  };
 }
 
 /** This function gives the output of `headroom worktree clean --orphans`, and its exit code. */
@@ -544,7 +628,8 @@ async function orphansCommand(
   return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
     const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
     const hooks = hooksFor(args.roots, runner, scan.mains);
-    const result = await cleanOrphans(scan, { runner, dryRun, commandLines: await commandLines(), max: limits.max, idleMs, gate, hooks });
+    const reads = jobReads(deps);
+    const result = await cleanOrphans(scan, { runner, dryRun, commandLines: await commandLines(), max: limits.max, idleMs, gate: withJobs(gate, reads, output), hooks, jobs: reads.jobs });
     if (!dryRun) {
       try {
         const at = new Date().toISOString();
@@ -576,13 +661,16 @@ async function cleanCommand(argv: readonly string[], deps: WorktreeDeps): Promis
   return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
     const starts = new OwnStartCounter();
     const availableMb = dryRun ? undefined : await memory();
-    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, gate });
+    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, gate, ...(values.max === undefined ? {} : { maxCandidates: limits.max }) });
+    // H263: the span of the run tells how many trees the scan read, and if it stopped at --max.
+    trace.getActiveSpan()?.setAttributes({ "headroom.worktree.trees": scan.trees.length, "headroom.worktree.unread": scan.unread === true });
     const hooks = hooksFor(args.roots, runner, scan.mains);
-    const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate, hooks });
+    const reads = jobReads(deps);
+    const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate: withJobs(gate, reads, output), hooks, jobs: reads.jobs, record: worktreeRemovalsPath(), onAction: dryRun ? undefined : logAction });
     starts.stop();
     if (!dryRun) record(scan, result, starts.total);
-    // The plan of a run that the gate stopped is not whole, so the dry run writes no plan then.
-    const planPath = dryRun && result.stopped !== "held" ? writePlan({ ...planOf(scan, result, worktreeVersion(), worktreeRulesKey(args)), starts: starts.total }) : null;
+    // The plan of a run that the gate or --max stopped is not whole, so the dry run writes no plan then.
+    const planPath = dryRun && result.stopped !== "held" && result.unread !== true ? writePlan({ ...planOf(scan, result, worktreeVersion(), worktreeRulesKey(args)), starts: starts.total }) : null;
     if (values.json === true) output.out(JSON.stringify({ summary: summarize(scan), ...result, orphans: scan.orphans }, null, 2));
     else {
       for (const line of cleanLines(result, scan)) output.out(line);
@@ -607,13 +695,26 @@ async function mainOf(path: string, runner: WorktreeRunner, record: string): Pro
   return recordedMain(path, record, runner);
 }
 
+/** This function names the condition that a path with no main checkout failed, so that the reader knows what is in the way. */
+function notWorktreeReason(path: string, runner: WorktreeRunner): string {
+  const kind = runner.stat(path)?.kind;
+  if (kind === undefined) return "The path does not exist.";
+  if (kind !== "dir") return `The path is a ${kind}, not a folder.`;
+  const entries = runner.entries(path);
+  if (entries === null) return "headroom cannot read the folder.";
+  const git = entries.some((entry) => entry.name === ".git") ? "git cannot read its .git entry" : "It has no .git file";
+  return `${git}, headroom has no record of a removal that it started there, and the folder is not empty (${entries.length} ${entries.length === 1 ? "entry" : "entries"}).`;
+}
+
 /** This function gives the output of `headroom worktree remove <path>`, and its exit code: 0 when the tree is gone, else 1. */
 async function removeCommand(argv: readonly string[], deps: WorktreeDeps): Promise<number> {
   const { runner, output, cwd } = deps;
   const { values, positionals } = parseArgs({ args: [...argv], options: { root: SCAN_OPTIONS.root }, allowPositionals: true });
   const [given] = positionals;
   if (given === undefined || positionals.length > 1) return (output.err(`Usage: ${WORKTREE_USAGE}`), 2);
-  const args = scanArgs(values);
+  // With no --root, the registered repositories add their roots to the default root.
+  const own = values.root === undefined ? repositoryRoots((deps.repositories ?? registeredRepositories)()) : { mains: [], roots: [] };
+  const args = scanArgs({ root: own.roots.length === 0 ? values.root : [...defaultRoots(), ...own.roots] });
   if (typeof args === "string") return (output.err(`headroom worktree remove: ${args}`), 2);
   const path = realOrAbsolute(given);
   const here = realOrAbsolute(cwd);
@@ -623,14 +724,24 @@ async function removeCommand(argv: readonly string[], deps: WorktreeDeps): Promi
   }
   const record = worktreeRemovalsPath();
   const main = existsSync(path) ? await mainOf(path, runner, record) : null;
-  if (main === null) {
-    output.err(`headroom worktree remove: ${path} is not a git worktree. Nothing changed.`);
+  // A folder that a removal left empty has no .git file, and its entry in the record can be gone. It is safe to delete.
+  const empty = main === null && isEmptyFolder(path, runner);
+  if (main === null && !empty) {
+    output.err(`headroom worktree remove: ${path} is not a git worktree. ${notWorktreeReason(path, runner)} Nothing changed.`);
+    return 1;
+  }
+  const reads = jobReads(deps);
+  try {
+    await reads.read();
+  } catch (error) {
+    output.err(`headroom worktree remove: the daemon did not give the folders of its jobs (${errorMessage(error)}). Try again. Nothing changed.`);
     return 1;
   }
   const before = freeSpace(args.roots, runner);
-  const mains = [...findMains(args.roots, runner), main];
+  const mains = [...findMains(args.roots, runner), ...own.mains, ...(main === null ? [] : [main])];
   const hooks = hooksFor(args.roots, runner, mains);
-  const result = await removeWorktree(path, { roots: args.roots, mains, runner, main, record, hooks, holders: deps.treeProcesses ?? systemTreeProcesses });
+  const context = { roots: args.roots, mains, runner, record, hooks, jobs: reads.jobs, holders: deps.treeProcesses ?? systemTreeProcesses, sleep: deps.sleep };
+  const result = main === null ? await removeEmptyFolder(path, context) : await removeWorktree(path, { ...context, main });
   // H257: each outcome of a removal has a line in the worktree log, also with --root outside the default roots. The
   // record of removals in flight (H235) is empty again after a removal by design.
   // H260: each link that the removal unlinked before git ran gets its own line.
@@ -659,6 +770,8 @@ export interface WorktreeDeps {
   readonly cwd: string;
   /** This function gives the reader of the available memory. A read of `null` is no hold. */
   readonly memory: () => Promise<() => number | null>;
+  /** This function gives the reader of the non-paged pool and its warning level (H264). With no reader, the pool is no hold. */
+  readonly pool?: ((connection: Connection | null) => Promise<() => PoolLevel | null>) | undefined;
   readonly commandLines: () => Promise<readonly string[] | null>;
   /** This function gives the connection to the daemon for the slot of a walk (h245), or `null` when no daemon runs. */
   readonly connect: () => Connection | null;
@@ -670,6 +783,8 @@ export interface WorktreeDeps {
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
   /** This function gives the live processes that use a tree (H262). The default is {@link systemTreeProcesses}. */
   readonly treeProcesses?: ((path: string) => Promise<readonly TreeProcess[] | null>) | undefined;
+  /** This function gives the main checkouts of the registered repositories. The default reads the role registry. */
+  readonly repositories?: (() => readonly string[]) | undefined;
 }
 
 /** This function gives the parts of this computer. */
@@ -679,6 +794,7 @@ function systemDeps(): WorktreeDeps {
     runner: systemRunner(),
     cwd: process.cwd(),
     memory: systemMemory,
+    pool: systemPool,
     commandLines: systemCommandLines,
     connect,
     holder: async () => process.env["HEADROOM_HOLDER"] ?? userInfo().username,
@@ -688,7 +804,8 @@ function systemDeps(): WorktreeDeps {
 
 /** This function gives the output of `headroom worktree list|clean|remove`, and its exit code. */
 export async function worktreeCommand(argv: readonly string[], given: Partial<WorktreeDeps> = {}): Promise<number> {
-  const deps: WorktreeDeps = { ...systemDeps(), ...given };
+  // The memory and the pool are one reading of the computer. A caller with its own memory reader has no pool of this computer.
+  const deps: WorktreeDeps = { ...systemDeps(), ...(given.memory === undefined ? {} : { pool: undefined }), ...given };
   const { output } = deps;
   const [action, ...rest] = argv;
   if (action === "list") return listCommand(rest, deps);

@@ -3,7 +3,8 @@
  * foreground runs in the hook (H208) read a run with this one table. Thus the two readings of a run agree.
  */
 
-import { parseMemory } from "./parse.ts";
+import { isItemId, turnId, WAITED_MAX_MS } from "@headroom/core";
+import { parseMemory, parseTime } from "./parse.ts";
 
 /** The options of `headroom run`. */
 export const RUN_OPTIONS = {
@@ -16,6 +17,8 @@ export const RUN_OPTIONS = {
   wait: { type: "string" },
   disk: { type: "string", multiple: true },
   limit: { type: "boolean" },
+  // H177: no learned memory limit from --mem auto.
+  "no-limit": { type: "boolean" },
   keep: { type: "boolean" },
   "keep-temp": { type: "boolean" },
   "no-auto-slot": { type: "boolean" },
@@ -29,6 +32,9 @@ export const RUN_OPTIONS = {
   "battery-ok": { type: "boolean" },
   "during-drain": { type: "boolean" },
   "ignore-presence": { type: "boolean" },
+  "any-network": { type: "boolean" },
+  // The lease of a person can use the memory reserve.
+  force: { type: "boolean" },
   detach: { type: "boolean" },
   "detached-client": { type: "boolean" },
   adopt: { type: "string" },
@@ -39,6 +45,16 @@ export const RUN_OPTIONS = {
   starts: { type: "string" },
   // h305: the claim of the lease: the most memory of the job and its inner jobs at one time.
   claim: { type: "string" },
+  // The ordered slot of one queue, for example the merge queue of one repository.
+  turn: { type: "string", multiple: true },
+  // The time that the job waited for an outside result before this run.
+  waited: { type: "string" },
+  // The work item of the job, as <group>/<id>. The rank file of the items orders the waiting leases by it.
+  item: { type: "string" },
+  // The typed call of the job as JSON: its procedure, its kind, its filter and its inputs.
+  key: { type: "string" },
+  // The kind of the job. The young holds of a kind come from the own peaks of its past runs.
+  kind: { type: "string" },
 } as const;
 
 /** A `--mem` below this many MB is probably a wrong unit, for example `--mem 2` for 2 GB. */
@@ -56,6 +72,33 @@ export function memOption(value: string): number {
     throw new Error(`--mem ${value} is ${mb} MB, and that is too small for a job. A number with no unit is in MB. For GB, write --mem ${number}g.`);
   }
   return mb;
+}
+
+/** The environment variable with the item of a job. A sweep or a role sets it one time, and `--item` wins over it. */
+export const ITEM_ENV = "HEADROOM_ITEM";
+
+/**
+ * This function gives the work item of a run: `--item`, or else the value of `HEADROOM_ITEM`. It gives `null` with none of
+ * them. A wrong `--item` gives an error text. A wrong variable gives `null`, because the job did not state it.
+ */
+export function itemOption(value: string | undefined, fromEnv: string | undefined): string | null | { readonly error: string } {
+  if (value === undefined) return fromEnv !== undefined && isItemId(fromEnv) ? fromEnv : null;
+  if (!isItemId(value)) return { error: `--item needs a work item as <group>/<id>, for example --item docs/12, not "${value}".` };
+  return value;
+}
+
+/** The longest kind of `--kind` in characters. The daemon refuses a longer kind. */
+export const KIND_OPTION_MAX = 500;
+
+/**
+ * This function reads `--kind name`: a text of 1 to `KIND_OPTION_MAX` characters, with no space at its ends. It
+ * gives `null` without the option, and an error text for a wrong value.
+ */
+export function kindOption(value: string | undefined): string | null | { readonly error: string } {
+  if (value === undefined) return null;
+  const kind = value.trim();
+  if (kind.length === 0 || kind.length > KIND_OPTION_MAX) return { error: `--kind needs a name of 1 to ${KIND_OPTION_MAX} characters, for example --kind headless-worker.` };
+  return kind;
 }
 
 /**
@@ -85,5 +128,39 @@ export function startsOption(value: string | undefined): number | null | { reado
   return starts;
 }
 
-/** The longest wait of `headroom run` for its grant when the run gives no `--wait`. */
+/**
+ * This function reads `--turn <name>`: the ids of the ordered slots of the run. A name has 1 to 120 characters with no
+ * space, for example `owner/repo`. It gives an error text for a wrong name.
+ */
+export function turnOption(values: readonly string[] | undefined): { readonly ids: readonly string[] } | { readonly error: string } {
+  const wrong = (values ?? []).find((value) => !/^\S{1,120}$/.test(value.trim()));
+  if (wrong !== undefined) return { error: `--turn needs a name with no space, for example --turn owner/repo, not "${wrong}".` };
+  return { ids: [...new Set((values ?? []).map(turnId))] };
+}
+
+/**
+ * This function reads `--waited 12m`: the time that the job waited before this run, in ms. The longest age is 24 hours. It
+ * gives `null` without the option, and an error text for a wrong value.
+ */
+export function waitedOption(value: string | undefined): number | null | { readonly error: string } {
+  if (value === undefined) return null;
+  let ms: number;
+  try {
+    ms = parseTime(value);
+  } catch {
+    ms = Number.NaN;
+  }
+  if (!(Number.isFinite(ms) && ms >= 0)) return { error: `--waited needs a time, for example --waited 12m, not "${value}".` };
+  return Math.min(Math.round(ms), WAITED_MAX_MS);
+}
+
+/** The longest wait of a `headroom run` with no `--detach` for its grant when the run gives no `--wait`. */
 export const RUN_WAIT_DEFAULT = "30m";
+
+/**
+ * This function gives the longest wait of a detached job in milliseconds. A detached job with no `--wait` has no fixed
+ * limit: it waits while its holder runs. See `wait-limit.ts`.
+ */
+export function detachedWaitMs(wait: string | undefined): number | undefined {
+  return wait === undefined ? undefined : parseTime(wait);
+}

@@ -2,6 +2,7 @@
  * The trace of the process starts (H188): a name and a parent for each start. The sequence numbers of Windows give the
  * exact count of all the starts (H29), but no names. A read of the processes every 10 seconds misses most short processes.
  *
+ * - On Linux, the kernel tells each fork, exec and exit (`trace-linux.ts`, H285).
  * - On Windows, the daemon puts each process of the traced owners in a job object of its own, with a completion port. The
  *   children of a process go into its job, so Windows sends a message for each start and each exit in the tree.
  * - A reader thread takes the messages, reads the name and the parent of each new process, and keeps a handle until its
@@ -21,9 +22,10 @@
  * 1,500 starts, and the pool tag "Icp " of the packets did not grow.
  */
 
-import type { Lease } from "./broker.ts";
+import type { Lease, ProgramStarts } from "./broker.ts";
 import type { LeaseRoot } from "./lease-roots.ts";
 import { sameStart } from "./owners.ts";
+import type { RemovalStart } from "./removal-command.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
 import type { MissReason, StartMisses } from "./start-misses.ts";
 import type { StartLogStats, StartOwner } from "./start-log.ts";
@@ -63,6 +65,8 @@ export interface TraceBatch {
   /** The facts of the start log (H193), when the reader writes one. */
   readonly log?: StartLogStats | undefined;
   readonly events: readonly TraceEvent[];
+  /** Each `git worktree remove` that started. The reader sends a batch with one at once, before git deletes the tree. */
+  readonly removals?: readonly RemovalStart[] | undefined;
   /** The processor time of the reader thread since its start, in ms. */
   readonly cpuMs: number;
   readonly stopped?: boolean | undefined;
@@ -80,7 +84,10 @@ export interface TraceCoverOptions {
   readonly hold?: boolean | undefined;
 }
 
-/** The platform part of the trace. On Windows it is a set of job objects with one completion port. A test gives a fake. */
+/**
+ * The platform part of the trace. On Windows it is a set of job objects with one completion port, and on Linux the process
+ * events of the kernel. A test gives a fake.
+ */
 export interface StartTrace {
   /**
    * This function puts a live process in a new job of the trace. Its next children go into the same job. It gives the
@@ -103,6 +110,8 @@ export interface StartTrace {
   failure(): string | null;
   /** This function stops the reader and closes the handles. The processes go on, and they stay in their jobs. */
   close(): void;
+  /** This function gives the times that the system dropped messages of the trace. Only Linux has it (H285). */
+  losses?(): number;
   /** This function gives the facts of the start log (H193), or `null` when the trace writes no log. */
   log?(): StartLogStats | null;
   /**
@@ -130,6 +139,8 @@ export interface StartTrace {
 export interface StartTraceOptions {
   /** The file of the start log (H193). `null` or no value writes no log. */
   readonly logPath?: string | null | undefined;
+  /** The trace calls this function for each `git worktree remove` that starts, at once and not at the next `drain`. */
+  readonly onRemoval?: ((start: RemovalStart) => void) | undefined;
 }
 
 /** One source of starts: an owner, a parent program and the program that it starts. */
@@ -173,6 +184,8 @@ export interface TracedStarts {
   readonly cpuMsPerMinute: number;
   /** The reason when the reader stopped with an error, or `null` while it runs. */
   readonly failure: string | null;
+  /** The times that the system dropped messages of the trace since its start (H285). It is absent for a system that keeps each message. */
+  readonly losses?: number | undefined;
   /** The facts of the start log (H193), or `null` when the trace writes no log. */
   readonly log?: StartLogStats | null | undefined;
   /** The starts that the trace missed since its start, or `null` when the trace does not count them. */
@@ -228,6 +241,11 @@ const MINUTE_MS = 60_000;
 const BUCKET_MS = 10_000;
 /** The separator of the parts of the key of a source. No name of a program or an owner has it. */
 const SEPARATOR = "\u0000";
+
+/** The most programs that the book counts for one lease. A new program past this count goes into the row `(other)`. */
+export const PROGRAMS_KEPT = 200;
+/** The row of the programs that come after `PROGRAMS_KEPT` names. */
+export const OTHER_PROGRAMS = "(other)";
 
 /** This function rounds to one decimal. */
 const round = (value: number): number => Math.round(value * 10) / 10;
@@ -348,6 +366,8 @@ export class TraceBook {
   #refused = new Map<number, number | undefined>();
   readonly #buckets = new Map<number, Map<string, Counts>>();
   readonly #kinds = new Map<string, OwnerKind>();
+  /** The starts of each leased job by program, until the lease ends. */
+  readonly #programs = new Map<string, Map<string, number>>();
   #since: number | null = null;
   #cpu: (readonly [at: number, ms: number])[] = [];
 
@@ -442,9 +462,37 @@ export class TraceBook {
       this.#kinds.set(owner, kind);
       this.#live.set(event.pid, { owner, kind, lease, name, source, at: event.at, created });
       this.#count(source, event.at, "starts");
+      if (lease !== null) this.#countProgram(lease, name);
       owners.push({ key: event.key, pid: event.pid, at: event.at, owner, kind });
     }
     return owners;
+  }
+
+  /** This function counts one start of a program in a leased job. Each name has its own row. */
+  #countProgram(lease: string, name: string): void {
+    let counts = this.#programs.get(lease);
+    if (counts === undefined) {
+      counts = new Map();
+      this.#programs.set(lease, counts);
+    }
+    const key = counts.has(name) || counts.size < PROGRAMS_KEPT ? name : OTHER_PROGRAMS;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  /**
+   * This function gives the starts of a leased job by program and forgets them. The program with the most starts
+   * comes first, and equal counts come in the order of the names. A lease with no traced start gives an empty list.
+   */
+  takePrograms(lease: string): ProgramStarts[] {
+    const counts = this.#programs.get(lease);
+    this.#programs.delete(lease);
+    if (counts === undefined) return [];
+    return [...counts].map(([program, starts]) => ({ program, starts })).sort((a, b) => b.starts - a.starts || (a.program < b.program ? -1 : 1));
+  }
+
+  /** This function forgets the program counts of the leases that this test does not keep. It bounds the memory of the book. */
+  keepPrograms(keep: (lease: string) => boolean): void {
+    for (const lease of this.#programs.keys()) if (!keep(lease)) this.#programs.delete(lease);
   }
 
   /** This function adds a read of the processor time of the reader, in ms since its start. */
@@ -480,10 +528,11 @@ export class TraceBook {
    * This function gives the traced starts over the window. `allPerMinute` is the rate of all the starts of the computer
    * over the same span, or `null` when it is not exact. It gives `null` before the first root, unless the trace failed.
    */
-  summary(now: number, trace: { readonly jobs: number; readonly failure: string | null; readonly log?: StartLogStats | null | undefined; readonly misses?: StartMisses | null | undefined }, allPerMinute: (spanMs: number) => number | null): TracedStarts | null {
+  summary(now: number, trace: { readonly jobs: number; readonly failure: string | null; readonly losses?: number | undefined; readonly log?: StartLogStats | null | undefined; readonly misses?: StartMisses | null | undefined }, allPerMinute: (spanMs: number) => number | null): TracedStarts | null {
+    const lost = trace.losses === undefined ? {} : { losses: trace.losses };
     if (this.#since === null) {
       if (trace.failure === null) return null;
-      return { perMinute: 0, coverage: null, failedPerMinute: 0, sources: [], named: 1, spanMs: 0, processes: 0, jobs: trace.jobs, refused: this.#refused.size, cpuMsPerMinute: 0, failure: trace.failure, log: trace.log ?? null, misses: trace.misses ?? null };
+      return { perMinute: 0, coverage: null, failedPerMinute: 0, sources: [], named: 1, spanMs: 0, processes: 0, jobs: trace.jobs, refused: this.#refused.size, cpuMsPerMinute: 0, failure: trace.failure, ...lost, log: trace.log ?? null, misses: trace.misses ?? null };
     }
     const spanMs = Math.min(this.#windowMs, now - this.#since);
     const rate = (count: number): number => (spanMs > 0 ? (count * MINUTE_MS) / spanMs : 0);
@@ -534,6 +583,7 @@ export class TraceBook {
       refused: this.#refused.size,
       cpuMsPerMinute: round(cpuMsPerMinute),
       failure: trace.failure,
+      ...lost,
       log: trace.log ?? null,
       misses: trace.misses ?? null,
     };
@@ -596,8 +646,9 @@ export function traceLines(traced: TracedStarts | null | undefined, limit = 5): 
   const coverage = traced.coverage === null ? "" : `, ${percentText(traced.coverage)} of all the starts`;
   const failed = traced.failedPerMinute > 0 ? ` ${Math.round(traced.failedPerMinute).toLocaleString("en-US")} a minute failed with 0xC0000142.` : "";
   const cost = `The trace used ${traced.cpuMsPerMinute.toLocaleString("en-US")} ms of processor time a minute, with ${traced.jobs} jobs and ${traced.processes} live processes.`;
+  const lost = (traced.losses ?? 0) > 0 ? ` The kernel dropped events ${(traced.losses ?? 0).toLocaleString("en-US")} times, so the count is too low.` : "";
   const stopped = traced.failure === null ? "" : ` The trace stopped: ${traced.failure}.`;
-  const lines = [`Traced starts: ${Math.round(traced.perMinute).toLocaleString("en-US")} a minute${coverage}.${failed} ${cost}${stopped}`];
+  const lines = [`Traced starts: ${Math.round(traced.perMinute).toLocaleString("en-US")} a minute${coverage}.${failed} ${cost}${lost}${stopped}`];
   const shown = traced.sources.slice(0, limit);
   if (shown.length > 0) lines.push(`  Most: ${shown.map(sourceText).join(", ")}.`);
   const missed = missesText(traced.misses);

@@ -3,11 +3,25 @@
 headroom operates on Windows and on Linux. The parts that differ by operating system go through one platform record: `platformOf()` of `packages/core/src/platform.ts` (H283). The record has four parts:
 
 1. `createSampler()`: the readings of the computer and the process table.
-2. `createJob(limits)`: the limits of a lease. Windows uses a job object. Linux gives `null` until H7 adds a cgroup v2 scope for each lease.
+2. `createJob(limits)`: the limits of a lease. Windows uses a job object. Linux uses a cgroup v2 scope of the systemd user manager for each lease (H7). A lease in a lease is a child cgroup of that scope (H286).
 3. `startOutsideJob()`: a start outside the limits of the caller. Only Windows needs it.
 4. `startUnderShell()`: a start with the shell of the desktop as the parent (H190). Only Windows needs it.
 
 Each record loads the code of its platform only at the first use. Thus a Linux computer does not load a Windows library.
+
+## The telemetry of a scope on Linux (H287)
+
+`headroom run` exports no telemetry. It gives the steps of its scope to the daemon, in the field `scope` of `resources.renew` and `resources.release`. The daemon records each step in the trace of that call.
+
+| Signal | Name | Attributes |
+| --- | --- | --- |
+| Span | `lease scope start` | `headroom.lease.id`, `headroom.scope.kind` (`scope` or `inner`), `headroom.scope.unit`, `headroom.scope.refusal`, `error.type` |
+| Span | `busctl` or `systemctl` | `process.executable.name`, `process.pid`, `process.exit.code`, `headroom.scope.operation`, `error.type` |
+| Counter | `headroom.scope.starts` | `headroom.scope.kind`, `headroom.scope.refusal`, `error.type` |
+| Histogram, in seconds | `headroom.scope.command.duration` | `process.executable.name`, `headroom.scope.operation`, `error.type` |
+| Log record | `headroom.scope.failed` | the attributes of the span of the step |
+
+The reasons of a refusal are `no-cgroup-v2`, `no-user-manager`, `scope-refused`, `not-moved`, `no-delegate`, `no-controllers` and `inner-refused`. A run with no daemon records nothing.
 
 ## The survey
 
@@ -34,19 +48,22 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `processes` | NtQuerySystemInformation (SystemProcessInformation) | `core/src/windows.ts` | /proc/\<pid\>/stat and status | done | - |
 | sampler | `commandLine` | NtQueryInformationProcess | `core/src/windows.ts` | /proc/\<pid\>/cmdline | done | - |
 | sampler | `stdoutKind` | - | - | /proc/\<pid\>/fd/1 | done | - |
-| sampler | `processSequence` | NtQuerySystemInformation (the start sequence of each process) | `core/src/windows.ts` | the start trace. The processes line of /proc/stat counts each new thread too, so it is no count of starts | gap | H285 |
-| sampler | `startTrace` | CreateIoCompletionPort and a job object for each start | `core/src/trace-windows.ts` | the process connector of netlink, or cgroup.procs | gap | H285 |
+| sampler | `processSequence` | NtQuerySystemInformation (the start sequence of each process) | `core/src/windows.ts` | the count of the start trace. The processes line of /proc/stat counts each new thread too, so it is no count of starts | done | - |
+| sampler | `startTrace` | CreateIoCompletionPort and a job object for each start | `core/src/trace-windows.ts` | the process connector of netlink (trace-linux.ts). Linux before 6.6 needs CAP_NET_ADMIN | done | - |
 | sampler | `poolTags` | NtQuerySystemInformation (the pool tags) | `core/src/windows.ts` | /proc/slabinfo (it needs root) | not needed | - |
 | sampler | `gui` | GetGuiResources | `core/src/windows.ts` | no desktop objects | not needed | - |
 | sampler | `openFiles` | - | - | the count of /proc/\<pid\>/fd. On Windows, processes gives the handles | done | - |
 | sampler | `disks` | GetLogicalDrives, GetDriveTypeW, statfs | `core/src/windows.ts` | statfs of each mount | done | - |
 | sampler | `network` | GetIfTable2 | `core/src/windows.ts` | /proc/net/dev and /sys/class/net | done | - |
+| sampler | `networkCost` | GetNetworkConnectivityHint | `core/src/windows.ts` | the default route in /proc/net/route and ipv6_route. Linux gives no cost | done | - |
 | sampler | `tcp` | GetExtendedTcpTable | `core/src/windows.ts` | /proc/net/tcp and tcp6 | done | - |
 | sampler | `tcpEndpoints` | GetExtendedTcpTable (the owner of each row) | `core/src/windows.ts` | the socket inodes of /proc/\<pid\>/fd (H272) | done | - |
 | sampler | `processTree` | CreateToolhelp32Snapshot, Process32FirstW and Process32NextW | `core/src/windows.ts` | the parent, the name and the start time in /proc/\<pid\>/stat | done | - |
 | sampler | `processStart` | GetProcessTimes | `core/src/windows.ts` | field 22 of /proc/\<pid\>/stat | done | - |
-| sampler | `programPath` | - | - | /proc/\<pid\>/exe (H274) | done | - |
-| sampler | `servicesOfProcess` | OpenSCManagerW, EnumServicesStatusExW and QueryServiceConfigW | `core/src/windows-services.ts` | the systemd unit in /proc/\<pid\>/cgroup | gap | H284 |
+| sampler | `holdProcess` | OpenProcess, GetProcessTimes and TerminateProcess on one handle | `core/src/windows.ts` | pidfd_open and pidfd_send_signal (linux-pidfd.ts) | done | - |
+| sampler | `programPath` | QueryFullProcessImageNameW | `core/src/windows-process-facts.ts` | /proc/\<pid\>/exe (H274) | done | - |
+| sampler | `servicesOfProcess` | OpenSCManagerW, EnumServicesStatusExW and QueryServiceConfigW | `core/src/windows-services.ts` | the systemd service of the system manager in /proc/\<pid\>/cgroup | done | - |
+| sampler | `servicePrograms` | EnumServicesStatusExW and QueryServiceConfigW | `core/src/windows-services.ts` | the parent of a service is systemd, which lives, so a service is no orphan | not needed | - |
 | sampler | `bootedAt` | GetTickCount64 | `core/src/windows.ts` | os.uptime() | done | - |
 | sampler | `battery` | CallNtPowerInformation | `core/src/windows-power.ts` | /sys/class/power_supply | not needed | - |
 | sampler | `power` | PDH energy meters | `core/src/windows-power.ts` | /sys/class/powercap (RAPL) | not needed | - |
@@ -54,19 +71,20 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `gpu` | CreateDXGIFactory1 and PDH GPU counters | `core/src/windows-gpu.ts` | no GPU on the VM | not needed | - |
 | sampler | `watchPower` | PowerRegisterSuspendResumeNotification and PowerSettingRegisterNotification | `core/src/windows-power.ts` | PrepareForSleep of logind | not needed | - |
 | sampler | `keepAwake` | PowerCreateRequest, PowerSetRequest and PowerClearRequest | `core/src/windows-power.ts` | systemd-inhibit | not needed | - |
-| sampler | `registryKey` | RegOpenKeyExW (the keys of a reboot that waits) | `core/src/windows.ts` | /var/run/reboot-required | gap | H284 |
+| sampler | `pendingReboot` | RegOpenKeyExW (the keys of a reboot that waits) | `core/src/windows.ts` | /var/run/reboot-required of Debian and Ubuntu | done | - |
 | sampler | `presence` | GetLastInputInfo and SHQueryUserNotificationState | `core/src/windows-presence.ts` | IdleHint of logind | not needed | - |
 | sampler | `calls` | RegEnumKeyExW and RegGetValueW (the use of the microphone) | `core/src/windows-presence.ts` | no calls on the VM | not needed | - |
 | sampler | `close` | PowerClearRequest and the end of the power watch | `core/src/windows-power.ts` | nothing to close | done | - |
-| job | `limitMb` | SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION) | `core/src/jobs.ts` | MemoryMax, MemoryHigh and MemorySwapMax=0 of a systemd user scope (cgroup.ts) | done | - |
+| job | `limitMb` | SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION) | `core/src/jobs.ts` | MemoryMax and MemorySwapMax=0 of a systemd user scope (cgroup.ts) | done | - |
 | job | `cpu` | SetInformationJobObject (JOBOBJECT_CPU_RATE_CONTROL_INFORMATION) | `core/src/jobs.ts` | CPUQuota or CPUWeight of the scope | done | - |
 | job | `cpuError` | the error of the CPU rate control | `core/src/jobs.ts` | a missing cpu controller in the scope (Delegate= of user@.service) | done | - |
 | job | `cpuMs` | QueryInformationJobObject (the basic accounting) | `core/src/jobs.ts` | usage_usec of cpu.stat | done | - |
 | job | `peakMb` | QueryInformationJobObject (PeakJobMemoryUsed) | `core/src/jobs.ts` | memory.peak, or the highest memory.current | done | - |
+| job | `limitKills` | no count (an allocation over the limit fails, and no process stops) | `core/src/jobs.ts` | oom_kill of memory.events | done | - |
 | job | `enclose` | AssignProcessToJobObject into an inner job with the memory limit | `core/src/jobs.ts` | not needed: at the limit, the kernel stops the largest process of the scope (OOMPolicy=continue), not the small holder | not needed | - |
 | job | `processes` | QueryInformationJobObject (TotalProcesses) | `core/src/jobs.ts` | a count of the processes seen in cgroup.procs (cgroup v2 keeps no total, H285) | done | - |
-| job | `pids` | QueryInformationJobObject (JobObjectBasicProcessIdList) | `core/src/jobs.ts` | cgroup.procs | done | - |
-| job | `eco` | SetProcessInformation (ProcessPowerThrottling) | `core/src/jobs.ts` | CPUWeight=1 of the scope | done | - |
+| job | `pids` | QueryInformationJobObject (JobObjectBasicProcessIdList) | `core/src/jobs.ts` | cgroup.procs of the scope and of each cgroup below it | done | - |
+| job | `eco` | SetProcessInformation (ProcessPowerThrottling) | `core/src/jobs.ts` | CPUWeight=1 of the scope, or cpu.weight of an inner lease | done | - |
 | job | `capCpu` | SetInformationJobObject (the CPU rate) | `core/src/jobs.ts` | CPUQuota of systemctl set-property | done | - |
 | job | `suspend` | NtSuspendProcess and NtResumeProcess | `core/src/jobs.ts` | SIGSTOP and SIGCONT to each other process | done | - |
 | job | `close` | CloseHandle of the job (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) | `core/src/jobs.ts` | cgroup.kill | done | - |

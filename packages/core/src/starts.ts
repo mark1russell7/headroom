@@ -68,6 +68,40 @@ export interface ProcessStarts {
   readonly traced?: TracedStarts | null | undefined;
 }
 
+/** The largest source of the starts of the computer, with no name of a session and no text of a command. */
+export interface StartSourceName {
+  /** `jobs` for the starts in the leased jobs. Else the kind of the owner whose own commands start the most processes. */
+  readonly kind: OwnerKind | "jobs";
+  /** The parent program and the program that it starts, for example `bash.exe > git.exe`. Without a trace, there is none. */
+  readonly programs?: string | undefined;
+}
+
+/**
+ * This function gives the largest source of the starts over the last 10 minutes, or `null` with no starts. The leased jobs
+ * of all the owners are one source, and the own commands of each kind of owner are one source. The programs are the
+ * pair of the trace with the most starts of that kind. The trace gives no pair for the jobs, because a job can have each kind.
+ */
+export function largestStartSource(starts: ProcessStarts): StartSourceName | null {
+  const rates = new Map<OwnerKind | "jobs", number>();
+  const add = (kind: OwnerKind | "jobs", rate: number): void => void rates.set(kind, (rates.get(kind) ?? 0) + rate);
+  for (const owner of starts.owners) {
+    add("jobs", owner.jobsPerMinute);
+    add(owner.kind, owner.ownPerMinute);
+  }
+  let largest: OwnerKind | "jobs" | null = null;
+  for (const [kind, rate] of rates) if (rate > (largest === null ? 0 : (rates.get(largest) ?? 0))) largest = kind;
+  if (largest === null) return null;
+  const pairs = new Map<string, number>();
+  for (const source of starts.traced?.sources ?? []) {
+    if (source.kind !== largest) continue;
+    const pair = `${source.parent} > ${source.name}`;
+    pairs.set(pair, (pairs.get(pair) ?? 0) + source.perMinute);
+  }
+  let programs: string | undefined;
+  for (const [pair, rate] of pairs) if (rate > (programs === undefined ? 0 : (pairs.get(programs) ?? 0))) programs = pair;
+  return { kind: largest, ...(programs === undefined ? {} : { programs }) };
+}
+
 /** The process starts before the first two reads: no rate and no owner. */
 export const NO_STARTS: ProcessStarts = { perMinute: 0, exact: false, spanMs: 0, owners: [], jobs: [] };
 
@@ -437,6 +471,26 @@ export interface StartCost {
 export function startCost(minutes: number, growthMb: number, starts: number): StartCost {
   const bytesPerStart = starts >= 1 && growthMb > 0 ? Math.round((growthMb * 1_048_576) / starts) : null;
   return { minutes: Math.round(minutes), growthMb: Math.round(growthMb), starts: Math.round(starts), bytesPerStart };
+}
+
+/** The growth of the kernel pools that the cost of one window forecast for the next window, against the real growth. */
+export interface PoolForecastError {
+  /** The cost of one start in the window before, times the starts of this window, in MB. */
+  readonly forecastMb: number;
+  /** The change of the kernel pools in this window, in MB. It is negative when the pools fell. */
+  readonly realMb: number;
+  /** The forecast less the real growth, in MB. Above 0, the forecast was too high. */
+  readonly errorMb: number;
+}
+
+/**
+ * This function compares the cost of a process start in one window with the kernel pools of the next window. It gives
+ * `null` when the window before gave no cost: then the cap had no forecast.
+ */
+export function poolForecastError(before: StartCost, after: StartCost): PoolForecastError | null {
+  if (before.bytesPerStart === null) return null;
+  const forecastMb = (before.bytesPerStart * after.starts) / 1_048_576;
+  return { forecastMb, realMb: after.growthMb, errorMb: forecastMb - after.growthMb };
 }
 
 /** This function writes a size in bytes for a person: "870 B", "3.6 KB". */

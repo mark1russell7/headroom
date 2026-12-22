@@ -11,6 +11,13 @@
  * - Fewer than 10 points, or less than 30 minutes of points after the last gap.
  * - A slope of 0, or a confidence below 0.5 (a noisy line).
  * - A newer half of the window that is flat or moves against the trend (a single step, or a trend that stopped).
+ * - With the option `steady`, a third of the window that is flat or moves against the trend.
+ *
+ * Each trend has a spread. The window has 3 equal parts, and each part gives a sample of the rate. The low and the high of
+ * the spread are the smallest and the largest sample. With a low above 0, each part of the window moved with the trend.
+ *
+ * A drive swings with the temporary files of the builds, so it does not use this fit. Its trend comes from the lowest use of
+ * each hour, over 3 to 6 hours (`robust-trend.ts`).
  *
  * A forecast to a target also gives nothing in these cases:
  *
@@ -20,6 +27,7 @@
  */
 
 import { minutesText } from "./power.ts";
+import type { RobustTrend } from "./robust-trend.ts";
 import type { ResourceKind, ResourceStatus, Unit } from "./resources.ts";
 import { diskSize, gb } from "./units.ts";
 
@@ -50,6 +58,9 @@ export interface Forecast {
   readonly rate: number;
   /** The confidence, from 0 to 1. A fit gives Kendall's tau of its points. The estimate of Windows gives 1. */
   readonly confidence: number;
+  /** The smallest and the largest rate in the direction of the trend: of the parts of the window, or of the interval of a drive. Only a fit has them. */
+  readonly low?: number | undefined;
+  readonly high?: number | undefined;
   /** `fit`: a fit of the history. `windows`: the time left of the battery that Windows estimates, with no fit. */
   readonly source: "fit" | "windows";
 }
@@ -61,12 +72,17 @@ export interface Trend {
   readonly rate: number;
   /** Kendall's tau of the points in the direction of the slope, from 0.5 to 1. */
   readonly confidence: number;
+  /** The smallest and the largest rate of the parts of the window, in one hour. A part that moves against the trend is negative. */
+  readonly low: number;
+  readonly high: number;
   /** The time and the value of the last point of the fit. */
   readonly at: number;
   readonly value: number;
   /** The count of points and the time between the first point and the last point. */
   readonly points: number;
   readonly spanMs: number;
+  /** `true` when the points are the hourly lowest values of a series that swings. The forecast then starts at `at` and `value`. */
+  readonly fromLow?: boolean | undefined;
 }
 
 /** The options of a fit. Each field has a default. */
@@ -83,6 +99,19 @@ export interface FitOptions {
   readonly minSpanMs?: number | undefined;
   /** With a lower confidence, the fit gives no trend. The default is 0.5. */
   readonly minConfidence?: number | undefined;
+  /** With `true`, a part of the window that is flat or moves against the trend gives no trend. The default is `false`. */
+  readonly steady?: boolean | undefined;
+}
+
+/** The speed at which an amount goes down, with its spread. Each rate is the loss in one hour, in the unit of the kind. */
+export interface LossRate {
+  /** The Theil–Sen loss over the window. It is negative when the amount grows. */
+  readonly rate: number;
+  /** The smallest loss of the parts of the window. With a low above 0, each part lost something. */
+  readonly low: number;
+  readonly high: number;
+  /** The count of samples: one for each part of the window. */
+  readonly samples: number;
 }
 
 const HOUR_MS = 3_600_000;
@@ -93,6 +122,10 @@ export const FORECAST_GAP_MS: number = 5 * 60_000;
 export const FORECAST_MIN_POINTS = 10;
 export const FORECAST_MIN_SPAN_MS: number = 30 * 60_000;
 export const FORECAST_MIN_CONFIDENCE = 0.5;
+/** The count of the parts of a window: each part gives one sample of the rate. */
+export const SPREAD_PARTS = 3;
+/** With a shorter span of points, a loss has no rate. */
+const LOSS_MIN_SPAN_MS: number = 10 * 60_000;
 /** A target further away than this gives no forecast. One hour of history tells little about next month. */
 export const FORECAST_MAX_MS: number = 30 * 24 * HOUR_MS;
 
@@ -153,6 +186,42 @@ function theilSen(values: readonly Value[]): { readonly slope: number; readonly 
 }
 
 /**
+ * This function gives the slope of each part of the window, per millisecond, or `null` when a part has fewer than 2
+ * points. The parts have the same length. A point on a border is in both parts, so the parts have no gap between them.
+ */
+function partSlopes(values: readonly Value[]): number[] | null {
+  const first = values[0];
+  const last = values.at(-1);
+  if (first === undefined || last === undefined) return null;
+  const length = (last.t - first.t) / SPREAD_PARTS;
+  const slopes: number[] = [];
+  for (let part = 0; part < SPREAD_PARTS; part += 1) {
+    const from = first.t + part * length;
+    const to = part === SPREAD_PARTS - 1 ? last.t : from + length;
+    const inside = values.filter((each) => each.t >= from && each.t <= to);
+    if (inside.length < 2) return null;
+    slopes.push(theilSen(inside).slope);
+  }
+  return slopes;
+}
+
+/**
+ * This function gives the speed at which the free part of an instance goes down, with its spread. It gives `null` with
+ * less than 10 minutes of points after the last gap, or when a part of that window has fewer than 2 points.
+ */
+export function lossRate(points: readonly ResourcePoint[], options: FitOptions = {}): LossRate | null {
+  const values = segment(points, "free", options);
+  const first = values[0];
+  const last = values.at(-1);
+  if (first === undefined || last === undefined || last.t - first.t < (options.minSpanMs ?? LOSS_MIN_SPAN_MS)) return null;
+  const slopes = partSlopes(values);
+  if (slopes === null) return null;
+  // `0 -` gives 0 and not -0 for a flat part.
+  const losses = slopes.map((slope) => round2(0 - slope * HOUR_MS));
+  return { rate: round2(0 - theilSen(values).slope * HOUR_MS), low: Math.min(...losses), high: Math.max(...losses), samples: losses.length };
+}
+
+/**
  * This function fits a trend to one part of the points of an instance, or gives `null` when the points show no trend.
  * The comment of this module gives the rules.
  */
@@ -171,7 +240,10 @@ export function fitTrend(points: readonly ResourcePoint[], on: Part, options: Fi
   const middle = first.t + spanMs / 2;
   const newer = theilSen(values.filter((each) => each.t >= middle)).slope;
   if (Math.sign(newer) !== Math.sign(slope)) return null;
-  return { on, rate: slope * HOUR_MS, confidence: round2(confidence), at: last.t, value: last.v, points: values.length, spanMs };
+  const samples = (partSlopes(values) ?? [0]).map((each) => each * Math.sign(slope) * HOUR_MS);
+  const low = Math.min(...samples);
+  if (options.steady === true && !(low > 0)) return null;
+  return { on, rate: slope * HOUR_MS, confidence: round2(confidence), low, high: Math.max(...samples), at: last.t, value: last.v, points: values.length, spanMs };
 }
 
 /**
@@ -189,7 +261,7 @@ export function forecastFrom(trend: Trend, target: ForecastTarget, now: number, 
   if (!(distance > 0)) return null;
   const at = Math.round(from + (distance / Math.abs(trend.rate)) * HOUR_MS);
   if (at - now > FORECAST_MAX_MS) return null;
-  return { minutes: Math.max(0, Math.round((at - now) / 60_000)), at, target, rate: round2(trend.rate), confidence: trend.confidence, source: "fit" };
+  return { minutes: Math.max(0, Math.round((at - now) / 60_000)), at, target, rate: round2(trend.rate), confidence: trend.confidence, low: round2(trend.low), high: round2(trend.high), source: "fit" };
 }
 
 /**
@@ -214,6 +286,11 @@ export function rateText(rate: number, unit: Unit): string {
   // A charge in Wh that changes in one hour is a power in W.
   if (unit === "Wh") return `${perHour.toFixed(1)} W`;
   return `${round2(perHour)} ${unit} an hour`;
+}
+
+/** This function gives the spread of a rate for a person: "3.9 GB to 4.4 GB an hour". An amount below 0 is 0. */
+export function spreadText(low: number, high: number): string {
+  return `${diskSize(Math.max(0, low))} to ${diskSize(Math.max(0, high))} an hour`;
 }
 
 /** The fields of a resource status that the text of a forecast reads. */
@@ -277,4 +354,18 @@ export function forecastLine(resources: readonly ForecastEntry[], horizonMinutes
     .sort((a, b) => (a.forecast?.minutes ?? 0) - (b.forecast?.minutes ?? 0));
   if (near.length === 0) return null;
   return `Forecast (${spanText(horizonMinutes)}): ${near.map((each) => forecastPhrase(each)).join(", ")}.`;
+}
+
+/**
+ * This function gives the trend of the free space of a drive for a forecast, or `null` when the trend is not clear.
+ * The trend of the module `robust-trend.ts` is the change of the use, so the change of the free space has the other sign.
+ */
+export function driveTrend(trend: RobustTrend | null): Trend | null {
+  if (trend === null || !trend.clear) return null;
+  return {
+    on: "free", rate: -trend.perHour, confidence: round2(Math.abs(trend.tau)),
+    // The ends of the interval in the direction of the trend, as `low` and `high` of a fit.
+    low: trend.perHour > 0 ? trend.low : -trend.high, high: trend.perHour > 0 ? trend.high : -trend.low, at: trend.at, value: -trend.value,
+    points: trend.hours, spanMs: (trend.hours - 1) * HOUR_MS, fromLow: true,
+  };
 }

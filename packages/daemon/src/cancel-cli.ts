@@ -1,5 +1,5 @@
 /**
- * The `headroom cancel <id> | --job <name> [--holder <h>] [--all] [--json]` command: it takes a waiting lease off the queue,
+ * The `headroom cancel <name|id> | --job <name> [--holder <h>] [--all] [--json]` command: it takes a waiting lease off the queue,
  * or it stops a running job of the holder of the caller (H238).
  *
  * A session can leave a queued job of `headroom run` behind, for example after its subagent ended. With this command, the
@@ -9,11 +9,11 @@
  */
 
 import { parseArgs } from "node:util";
-import { MIN_ID_PREFIX, type CancelResult, type Lease, type StoppedJob } from "@headroom/core";
+import type { CancelResult, Lease, StoppedJob } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { NO_JOB } from "./job-cli.ts";
 
-export const CANCEL_USAGE = "headroom cancel <id> | --job <name> [--holder <h>] [--all] [--json]";
+export const CANCEL_USAGE = "headroom cancel <name|id> | --job <name> [--holder <h>] [--all] [--json]";
 
 /** The exit code of `headroom cancel` when more than one waiting job matches, or when the match runs. */
 export const NOT_CANCELLED = 1;
@@ -42,20 +42,17 @@ export async function cancelCommand(argv: readonly string[], connection: Connect
     allowPositionals: true,
     options: { job: { type: "string" }, holder: { type: "string" }, all: { type: "boolean" }, json: { type: "boolean" } },
   });
-  const [id] = positionals;
-  if (positionals.length > 1 || (id === undefined) === (values.job === undefined)) {
+  // The matcher of headroom job reads the reference: a lease id, its prefix or the name of a job.
+  const [reference] = positionals;
+  if (positionals.length > 1 || (reference === undefined) === (values.job === undefined)) {
     io.err(`Usage: ${CANCEL_USAGE}`);
-    return 2;
-  }
-  if (id !== undefined && id.length < MIN_ID_PREFIX) {
-    io.err(`headroom: give the lease id or its first ${MIN_ID_PREFIX} characters or more, not ${id}.`);
     return 2;
   }
   if (!connection) {
     io.err("headroom does not run. Start it with: headroom service install");
     return 1;
   }
-  const query = id === undefined ? { job: values.job } : { id };
+  const query = reference === undefined ? { job: values.job } : { query: reference };
   const holder = values.holder === undefined ? {} : { holder: values.holder };
   const result = await connection.call<CancelResult>(["resources", "cancel"], { ...query, ...holder, all: values.all === true, by });
   const code = exitOf(result);
@@ -63,7 +60,7 @@ export async function cancelCommand(argv: readonly string[], connection: Connect
     io.out(JSON.stringify(result, null, 2));
     return code;
   }
-  const what = `"${id ?? values.job ?? ""}"${values.holder === undefined ? "" : ` of the holder ${values.holder}`}`;
+  const what = `"${reference ?? values.job ?? ""}"${values.holder === undefined ? "" : ` of the holder ${values.holder}`}`;
   for (const line of cancelLines(result, what, by)) (line.error ? io.err : io.out)(line.text);
   return code;
 }

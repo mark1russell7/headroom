@@ -12,14 +12,14 @@
  * - `headroom alerts [--watch]`: a runaway process, an orphan, many handles, low memory, the commit charge, the kernel pool and low free space on a drive.
  * - `headroom forecast [--json]`: the time of each resource to its nearest limit, from the fit of its history (H32).
  * - `headroom thermal [--json]`: the speed limits, the speed and the thermal zones of the CPU, and the throttle (H35).
- * - `headroom config [job-temp <folder>] [health <name> <url>] [spawn-heavy <n>] [battery-floor <pct>] [usage-file <path>] [roles-file <path>] [cpu-reserve <cores>]`: show or change the settings.
+ * - `headroom config [job-temp <folder>] [health <name> <url>] [spawn-heavy <n>] [battery-floor <pct>] [usage-file <path>] [roles-file <path>] [items-file <path>] [cpu-reserve <cores>] [night <hours>] [night-cpu <cores>] [grid-file <path>]`: show or change the settings.
  * - `headroom config [presence on|off] [away-after <time>] [busy-wait <time>] [present-reserve <cores>]`: the presence rules (H33).
  * - `headroom config auto-drain <size>|off`: the level of the kernel pools that starts an automatic drain (H34).
  * - `headroom config worktree-auto-clean on|off`: the removals of the daemon worktree cleanup (H175).
  * - `headroom presence [--json]`: the state of Mark at the laptop, and its history (H33).
  * - `headroom ports [--json]`: the listening TCP ports, with the process and the owner of each port (H24).
  * - `headroom gpu [--json]`: each GPU adapter with its memory, its use and its owners, and the leased jobs (H36).
- * - `headroom starts <pid> [--at <time>] | --top|--slow [--hours <n>] | --daily [--days <n>]`: the start log. It gives the program of a pid, the top starters (H193), the slow steps (H199) and the starts of each day.
+ * - `headroom starts <pid> [--at <time>] | --top|--slow|--match <text> [--hours <n>] | --daily [--days <n>]`: the start log. It gives the program of a pid, the top starters (H193) and the slow steps (H199). It also counts the starts of a command line and of each day.
  * - `headroom docker [--json]`: each container with its owner, its memory and its cores, the VM and the disk use of Docker (H38).
  * - `headroom disk report [--drive C:] [--deep] [--json]`: what uses the space of each drive (H21).
  * - `headroom disk clean [--apply] [--json]`: a dry run of the safe cleanup. With `--apply`, it deletes only disposable data (H21).
@@ -30,16 +30,21 @@
  * - `headroom reboot-plan [--json]`: the reboot budget: the kernel pools, a waiting Windows update, the uptime and a recommendation (H34).
  * - `headroom drain --at <HH:MM|now> [--until <HH:MM>]` and `headroom drain --cancel`: a planned drain for a reboot (H34).
  * - `headroom raise <id> [--priority 100]`: give a waiting lease a higher priority. It keeps its wait.
- * - `headroom cancel <id> | --job <name> [--holder <h>] [--all]`: take a waiting lease off the queue. Its job does not start.
- * - `headroom reap [--all] | <pid> | --shadow | --log`: the processes whose parent is proven gone, and a stop of a process of the own session (H183).
- * - `headroom config reap-auto on|off`: the setting of a later automatic reap. In this version it stops no process (H183).
+ * - `headroom cancel <name|id> | --job <name> [--holder <h>] [--all]`: take a waiting lease off the queue. Its job does not start.
+ * - `headroom reap [--all] | <pid> | --shadow | --right <pid> | --wrong <pid> | --log`: the processes whose parent is proven gone, and a stop of a process of the own session (H183).
+ * - `headroom config reap-auto on|off`: the automatic reap. It stops a process only when its gate is open (H183).
+ * - `headroom config learned-limit on|off`: the hard memory limit of `--mem auto` from the past runs (H177). Off is the default.
  * - `headroom config safe-stop-images <images>|off` and `safe-stop-dry-run on|off`: the programs of the safe stop, and its dry run.
  * - `headroom config start-cap <steps>|off`: the cap on the process starts at the grant of a lease (H197).
+ * - `headroom report crashes --crash <UTC time> [--days 7] [--db <file>] [--json]`: the rank of the start rate at each crash of the computer (H197).
  * - `headroom report leases [--days 7] [--json]`: how well the leases ask for the memory of their jobs, with a walk-forward replay of the rule (H78).
- * - `headroom report pool [--days 7] [--level 0.99] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
+ * - `headroom report pace [--days 7] [--json]`: the false pauses of the budget of the starts, for a job with no `--starts`.
+ * - `headroom report pool [--days 7] [--level 0.99] [--zone Europe/Zurich] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
+ * - `headroom report picks [--days 7] [--json]`: the real picks of the queue beside the picks of a replay of the same leases.
+ * - `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--json]`: the replay of the start cap, the parts of each wait and the errors of the forecast.
  * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
- * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <id>`, `headroom resume-plan`.
+ * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <name|id>`, `headroom resume-plan`.
  */
 
 import { spawn, type StdioOptions } from "node:child_process";
@@ -48,6 +53,8 @@ import { availableParallelism, homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  autoDefaultMb,
+  LIGHT_DEFAULT_MB,
   belowPeakReason,
   cpuRateOf,
   createJob,
@@ -62,7 +69,10 @@ import {
   leaseGpuText,
   kindOf,
   leaseTreeOrder,
+  limitStopOf,
   MB,
+  networkLine,
+  nightLine,
   powerLine,
   isBrowserLease,
   isSpawnWait,
@@ -74,7 +84,6 @@ import {
   coresText,
   drainCancelLines,
   drainLine,
-  localClock,
   nextClock,
   rebootLines,
   readResourceSamples,
@@ -83,6 +92,7 @@ import {
   CPU_RESERVE_DEFAULT,
   MEMORY_RESERVE_DEFAULT_MB,
   cpuLine,
+  parseNight,
   parseWhen,
   AWAY_AFTER_DEFAULT_MS,
   BUSY_WAIT_DEFAULT_MS,
@@ -90,9 +100,11 @@ import {
   elapsedText,
   presenceHistoryLines,
   presenceLine,
-  programName,
   stateText,
+  holderRuns,
+  processIsAlive,
   readSessions,
+  SHELL_ENDED_REASON,
   removeLeaseEnd,
   SPAWN_HEAVY_DEFAULT,
   spawnClassText,
@@ -122,6 +134,7 @@ import {
   type DrainStatus,
   type History,
   type Job,
+  WAIT_ENDED_REASON,
   type JobExit,
   type JobUsage,
   type Lease,
@@ -130,36 +143,50 @@ import {
   type PoolView,
   type ProcessInfo,
   type Sampler,
+  type ScopeStep,
   type SessionRef,
   type Status,
   type Suggestion,
   type TcpPorts,
+  utcClock,
+  utcNear,
 } from "@headroom/core";
-import { createPrinter } from "@mark1russell7/text/print";
+import { localTime } from "@mark1russell7/algebra/clock";
+
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
-import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, jobTraceEnv, waitForGrant, type Connection } from "./client.ts";
+import { answers, callWithKey, connect, connectTo, isNetworkError, isRequestRefusal, isRestartError, jobTraceEnv, waitForGrant, type AdmittedLease, type Connection } from "./client.ts";
+import { nearLine } from "./near-request.ts";
 import { DEFAULT_PORT, fileLog, serve } from "./daemon.ts";
+import { serveReadOnly } from "./read-only.ts";
 import { stableCli } from "./deploy.ts";
 import { DEPLOY_USAGE, deployCommand } from "./deploy-cli.ts";
 import { driversOf } from "./drivers.ts";
 import { mcpCommand } from "./gateway-cli.ts";
 import { diskCommand } from "./disk-cli.ts";
-import { clientArgs, detachedLine, detachedLogPath, noDaemonLine, routeLine, startDetachedClient, tellParent, waitForDaemon, windowsRelayLaunch } from "./detach.ts";
+import { clientArgs, detachedLine, detachedLogPath, noDaemonLine, requeueCommand, routeLine, startDetachedClient, tellParent, waitForDaemon, windowsRelayLaunch } from "./detach.ts";
 import { GPU_USAGE, gpuCommand } from "./gpu-cli.ts";
 import { SLOW_SAMPLE_IDS, STARTS_USAGE, startsCommand } from "./starts-cli.ts";
 import { HISTORY_USAGE, historyWindow, MEMORY_USAGE, memoryCommand, WINDOW_OPTIONS } from "./history-cli.ts";
 import { DOCKER_USAGE, dockerCommand } from "./docker-cli.ts";
 import { unownedText } from "./io-metrics.ts";
+import { peerLines } from "./peer-lines.ts";
 import { PEAKS_USAGE, peaksCommand } from "./peaks-cli.ts";
+import { PEER_ERRORS, PEER_HELP, PEER_USAGE } from "./peer-face.ts";
 import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.ts";
 import { RAISE_USAGE, raiseCommand } from "./raise-cli.ts";
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
-import { printSafeStop, printSafeStopConfig, safeStopChange, safeStopUsage } from "./safe-stop-cli.ts";
+import { personHoldersChange, personHoldersUsage, printPersonHolders } from "./person-cli.ts";
+import { asksFolderChange, asksFolderUsage, printSafeStop, printSafeStopConfig, safeStopInput, safeStopUsage } from "./safe-stop-cli.ts";
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
-import { JOB_USAGE, jobCommand } from "./job-cli.ts";
+import { clockOf, JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
-import { claimOption, memOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
+import { RELEASE_USAGE, releaseCommand } from "./release-cli.ts";
+import { claimOption, detachedWaitMs, ITEM_ENV, itemOption, kindOption, memOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption, turnOption, waitedOption } from "./run-options.ts";
+import { WAIT_USAGE, waitCommand } from "./outside-wait.ts";
+import { waitEndedLine } from "./deferred.ts";
+import { requeueText } from "./no-run-notices.ts";
+import { waitLimit, type WaitLimit } from "./wait-limit.ts";
 import { leftText, LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
@@ -169,25 +196,39 @@ import { windowsCommand } from "./winshell.ts";
 import { worktreeCommand } from "./worktree-cli.ts";
 import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
 import { autoSlots, BROWSER_SLOT } from "./slots.ts";
+import { callText, parseCall } from "./job-call.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
+import { limitStopText, sendRelease } from "./limit-count.ts";
 import { runRefusal } from "./native-paths.ts";
+import { CRASH_REPORT_USAGE, crashReportLines, crashTime, readCrashRanks } from "./crash-report.ts";
+import { detachedForm, leaveLine, pastWait, shortWaitLine } from "./start-forecast.ts";
+import { learnedLimitLine, learnedLimitMb, limitReachedLine, measuredPeak, memoryLimitSource, type MemoryLimitEnd, type MemoryLimitSource } from "./memory-limit.ts";
+import { ScopeSteps } from "./scope-steps.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
-import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
+import { MEMORY_LIMIT_CODE, memoryStopLine, memoryStopReason } from "./memory-stop.ts";
+import { PICK_REPORT_USAGE, pickReportCommand } from "./pick-report.ts";
+import { POOL_REPORT_USAGE, poolReportLines } from "./pool-report.ts";
+import { CAP_REPORT_USAGE, capReportCommand } from "./cap-report.ts";
+import { printer } from "./print.ts";
+import { PACE_REPORT_USAGE, paceReportLines } from "./pace-report.ts";
+import { callPaceReport, callPoolReport } from "./reports.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
-import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryLimitText, memoryStallsText, problemLines, rolesFileLine, SET_ROLES_FILE, treeRow, usageFileLine } from "./status-lines.ts";
+import { SELF_MEMORY_USAGE, selfMemoryCommand } from "./self-memory.ts";
+import { drawText, driveChange, kernelPoolsLine, itemsFileLine, leaselessLine, leaseRow, leaseUseText, memoryLimitText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
 import * as service from "./service.ts";
 
 /** The printer of the output for a person. The new output of the CLI goes through it, not through `console`. */
-const printer = createPrinter({ out: process.stdout, err: process.stderr });
 
 const HELP = `headroom: the memory and job broker of this computer
 
   headroom serve [--port ${DEFAULT_PORT}] [--reserve 1024] [--background] [--log file]
+  headroom serve --read-only [--port ${DEFAULT_PORT}] [--background] [--log file]
   headroom service install [--port ${DEFAULT_PORT}] [--reserve 1024]
   headroom service restart [--now] [--wait 60m] | stop | start | uninstall | status
   headroom service command [<file>]
+  ${SELF_MEMORY_USAGE}   (the memory of the daemon itself: its parts, and its samples)
   headroom deploy [<ref>] [--checkout <dir>] [--releases <dir>] [--no-fetch] [--no-restart | --bound 10m]
                Installs a commit (default origin/main) in a new folder beside the release that runs, checks that its CLI
                loads and that it opens copies of the stores, then points the link <checkout>-releases/current to it.
@@ -197,15 +238,21 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom mcp warm [name...] [--timeout 120s]   (start the MCP servers before the sessions)
   headroom status [--json]
   headroom run [--mem 2g|auto] [--cpu 2|auto] [--disk 5g|D:=5g]... [--slot docker]... [--holder name] [--job name]
-               [--priority 0] [--wait 30m] [--limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
+               [--priority 0] [--force] [--wait 30m] [--limit | --no-limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
-               [--battery-ok] [--during-drain] [--ignore-presence] [--below-peak reason] [--loan 60s]
-               [--starts N] [--claim 3g] [--detach] -- <command> [args...]
+               [--battery-ok] [--during-drain] [--ignore-presence] [--any-network] [--below-peak reason]
+               [--loan 60s] [--starts N] [--claim 3g] [--turn name]... [--waited 12m]
+               [--item <group>/<id>] [--key <json>] [--kind name] [--detach] -- <command> [args...]
+               The queue: a job of a person (headroom config person-holders) goes before each job of a session.
+               --priority 0 keeps the usual place. --force: the job of a person can also use the memory reserve.
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
+               With headroom config learned-limit on, --mem auto with a measured run of the job also gives the memory
+               limit. --no-limit: not.
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
                (kind, repository, lockfile and package), its repository, a fit on the count of packages, its kind.
-               With no run: ${AUTO_DEFAULT_MB} MB, and the line says "no read". headroom report leases gives the measures.
+               A git push takes the larger amount of its key and its repository, and at least their p95 times 1.3.
+               With no run: ${AUTO_DEFAULT_MB} MB (${LIGHT_DEFAULT_MB} MB for git, gh and the text readers), and the line says "no read". headroom report leases gives the measures.
                The floor of a command is the peak of its last run times 1.1. A lower --mem gets a refusal (exit 75),
                and --mem auto gives at least the floor. --below-peak "<reason>": start below the floor, and keep the reason.
                --loan 60s: a short job that does not fit can borrow the unused hold of a long lease, for 60s at most.
@@ -213,6 +260,18 @@ const HELP = `headroom: the memory and job broker of this computer
                At the end of the loan, the loan returns when the job fits. Else the client stops the job (exit 75).
                --claim 3g: the most memory of the job and its inner headroom runs at one time. The lease starts
                when the claim fits, and holds it to its end. An inner run that fits in the claim never waits for memory.
+               --turn owner/repo: one ordered slot, for example the merge queue of one repository. The jobs of one turn
+               start one at a time, in the order of the queue. The turn and the memory start together, so a job that
+               waits for its turn holds no memory.
+               --waited 12m: the job waited 12m for an outside result before this run. The age counts in the queue.
+               --item <group>/<id>: the work item of the job. The default: the variable HEADROOM_ITEM. With a rank file
+               (headroom config items-file), the leases wait in the order of their items, and a lease with no item is last.
+               --key '{"procedure":"pnpm.install","kind":"install","filter":["core"],"input":{"frozen":true}}':
+               the typed call of the job. A layer of typed procedures sends it, so headroom reads no command line.
+               The commands pnpm install, vitest run, tsc, playwright test and docker build map to the same calls.
+               --kind name: the kind of the job. Without it, the command with no numbers and no arguments after --
+               gives the kind. In its first 30 minutes, a job of a kind with 5 or more past runs holds the 95th
+               percentile of the peaks of the kind times the margin, not its --mem. A use above it gives back the --mem.
                --cpu auto: the peak cores of the last runs of the job, as --mem auto does for memory.
                --starts 200: the start budget of the job. Without it, the budget is 1.25 times the most starts of the
                past runs of the job, its key, its repository or its kind. A job over its budget gets a warning.
@@ -222,6 +281,8 @@ const HELP = `headroom: the memory and job broker of this computer
                On battery, the job runs in efficiency mode (EcoQoS). --no-eco: not.
                --log file: the output of the job also goes to the end of the file.
                --detach: the job runs as a detached process, and the run returns at once. It needs --job.
+               Without --wait, a detached job waits in the queue while its session runs, and 30m after its end.
+               A job that ended in the queue keeps its place: queue the same --job again within 10m.
                The output goes to the --log file, or to a file under the folder of headroom. headroom job <name> gives the state.
                The run prints the lease id first: headroom job <id> gives the state of the job.
                --disk 5g: space on the drive of the current folder. --disk D:=5g: on the drive D:.
@@ -239,6 +300,10 @@ const HELP = `headroom: the memory and job broker of this computer
                --timing: a timing-sensitive job waits for AC power. Timing tests belong in CI.
                On battery below the floor (${BATTERY_FLOOR_DEFAULT}%), a heavy job waits: 2 GB or more, the slot
                browser, or spawn-heavy. --battery-ok: start it anyway.
+               --when unmetered: wait until the network is not metered. --when online: wait for the network.
+               An install, a Docker pull and a git clone wait for both. --any-network: start it anyway.
+               --when night: wait until the quiet hours start (headroom config night 22:00-07:00).
+               --when grid<30: wait for the cleanest 30% of the hours of the electric grid.
                In a planned drain for a reboot, a new job waits. --during-drain: start it anyway.
                In an automatic drain, only a heavy job waits: 2 GB or more, 4 cores or more, the slot
                browser, or spawn-heavy. A light job starts.
@@ -257,12 +322,18 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom config spawn-heavy [<n> | --clear]
                The limit of a spawn-heavy job, in process starts a minute. The default: ${SPAWN_HEAVY_DEFAULT}.
   headroom config battery-floor [<pct> | --clear]
+  headroom config night [<HH:MM-HH:MM> | --clear]   (the quiet hours: --when night waits for them)
+  headroom config grid-file [<path> | --clear]   (the carbon intensity of the electric grid for --when grid<30)
+  headroom config night-cpu [<cores> | --clear]   (the cores that the jobs share in the quiet hours)
                On battery below this charge, a heavy job waits. 0: no floor. The default: ${BATTERY_FLOOR_DEFAULT}.
   headroom config usage-file [<path> | --clear]
                The usage file for --when usage<N. It has no default. With no file, a job with usage<N waits.
   headroom config roles-file [<path> | --clear]
                The registry of the roles: the owners of Docker projects and of peers. The folder roles next to it holds the role files.
                It has no default. With no file, the roles are unknown, and headroom reports each container by its Docker project.
+  headroom config items-file [<path> | --clear]
+               The rank file of the work items. The waiting leases start in the order of their items, and a memory hold
+               in the file keeps the large leases back. With no file, the queue has the order of priority and wait.
   headroom config memory-reserve [<MB> | --clear]
                The memory that the leases do not take. A grant waits when it would leave less. The default: ${MEMORY_RESERVE_DEFAULT_MB}.
   headroom config cpu-reserve [<cores> | --clear]
@@ -282,13 +353,22 @@ const HELP = `headroom: the memory and job broker of this computer
                on: the daemon removes the worktrees of its plan, in batches. off (the default): it writes
                only the plan to ~/.headroom/worktree-plan.json.
   headroom config reap-auto [on | off | --clear]
-               The setting of a later automatic reap. off is the default. In this version, on stops
-               no process: the daemon only writes the shadow log of headroom reap --shadow.
-  headroom config safe-stop-images [<image>[,<image>] | off | --clear]
+               The automatic reap. off is the default. With on, the daemon stops a process of the
+               shadow log only when the gate of headroom reap --shadow is open.
+  headroom config learned-limit [on | off | --clear]
+               The hard memory limit from the past runs of a job. off is the default, because the limit can
+               stop a job. With on, --mem auto gives the limit when a past run measured the job.
+  headroom config safe-stop-images [<image>[,<image>] | off | --clear] [--ask <id>]
                The programs that headroom stops when they hold more than 2,000,000 handles and the commit
-               is almost full. The default: SystemSettings.exe. off: headroom stops no program.
+               is almost full. The default: SystemSettings.exe. off: headroom stops no program. A new program
+               needs --ask: the ID of an answered ask in which the owner of the computer approves it.
+  headroom config asks-folder [<path> | --clear]
+               The folder with one file <id>.json for each ask of the owner. Without it, the safe stop gets
+               no new program.
   headroom config safe-stop-dry-run [on | off | --clear]
                on: the safe stop writes a record and stops no process. off is the default.
+  headroom config person-holders [<name>[,<name>] | off | --clear]
+               The holders that are persons. Their jobs go to the front of the queue. The default: the user of the daemon.
   headroom config start-cap [<steps> | off | --clear]
                The cap on the process starts of the computer at the grant of a lease. A step is
                <perMinute>@<time after the boot>, for example 1822@0,3500@60m (the default). off: no cap.
@@ -303,6 +383,7 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom drain --at <HH:MM|now> [--until <HH:MM>] | --cancel
                A planned drain for a reboot: from the time, new jobs wait and the running jobs finish.
                An alert tells when no job runs. --until: the drain ends at that time if no reboot came.
+               --at and --until read the local clock. Each time that headroom writes is in UTC and names its zone.
                headroom does not reboot the computer. Only Mark does.
                The kernel pools at the level of headroom config auto-drain start a drain with no end.
                An automatic drain holds only the heavy jobs. The light jobs start.
@@ -313,6 +394,9 @@ const HELP = `headroom: the memory and job broker of this computer
                The start log: each start of the trace with its command line and its exit, kept 24 hours.
                A pid of a crash dump gives its program and its parents. --top ranks the starters.
                --slow gives the spread of the lag and each slow step of the log with its cause.
+               With --gate, the exit code is 0 only when the p99 lag of the span (24 hours) is at most 250 ms.
+               --match <text> counts the starts whose command line holds the text (case-sensitive), and the
+               node starts among them, over the last 24 hours (or --hours N). It needs no daemon.
                --daily gives the starts of each UTC day (7 days, or --days N), by the program of the parent
                and the program. --by holder groups them by the owner of headroom status (session:<name>).
                The counts of a day stay for 400 days.
@@ -342,9 +426,7 @@ const HELP = `headroom: the memory and job broker of this computer
                orphan that holds a worktree.
   headroom worktree remove <path> [--root <folder>]...
                Removes one tree after its merge. It refuses changes and commits that are not on a remote (exit 1).
-  headroom peer <localPort> <remotePort> [--json]
-               The process at the other end of a loopback connection, its claude.exe, session and role.
-               The two ports are the ports that the server sees. No connection or no process: exit 3.
+  ${PEER_HELP}
   ${HISTORY_USAGE}
                The memory samples, the owners, the ended leases and the resources of a window (default: the last 60 minutes).
   ${MEMORY_USAGE}
@@ -354,20 +436,26 @@ const HELP = `headroom: the memory and job broker of this computer
                the request sum over the peak sum, the share over the request, and the wait of the installs.
                A walk-forward replay compares the rule of before H78 with the ladder. It reads the store only.
   headroom pool <name> <capacity>
-  headroom release <id>
+  ${RELEASE_USAGE}
+               Ends a lease whose client does not run. A running job keeps its lease: headroom cancel stops the job.
   ${FITS_USAGE}
+  ${WAIT_USAGE}
+               In a job of headroom run: the lease gives back its memory while the command waits for an outside result, for
+               example a CI run. At the end of the command, the lease takes its memory back when it fits.
                Tell if a lease of these amounts starts at the next tick: a dry tick of the broker (H220), so no lease is made.
                It counts the free room, the waiting leases of a higher rank, the conflicts and the hold of a long first request.
                Exit 0: it starts. Exit 1: it waits. Exit 3: no read (the daemon does not answer), so a gate does not pass.
   ${CANCEL_USAGE}
                Take a waiting job off the queue: it does not start, and its headroom run exits with code 75.
-               <id>: the lease id or its first 8 characters. --job: more than one match cancels none, unless --all.
-               A running job does not change: headroom release <id> ends its lease. No match: exit 3.
+               <name|id>: the name of the job, the lease id or its first 8 characters, as headroom job takes it.
+               More than one match cancels none, unless --all. With no waiting match, a running job of yours stops.
+               No match: exit 3.
   ${RAISE_USAGE}
                Give a waiting job a higher priority. It keeps its wait. At 100, a person waits on the job, so it goes first.
   ${REAP_USAGE}
                With no pid: each process whose parent is proven gone, with its memory, age, session and command.
-               --all also lists the orphans that no session started.
+               --all also lists the orphans that no session started. --kept: the services, the programs of
+               the system and the known user apps that headroom keeps, with the reason of each.
                <pid>: a process of your session gets a stop. For a process of another session, headroom records
                a request and shows it in headroom alerts. It does not stop it. No process: exit 3.
                --shadow: the processes that a later automatic rule stops. No rule stops a process now.
@@ -432,10 +520,6 @@ function rate(value: number): string {
   return `${value >= 10 ? value.toFixed(0) : value >= 0.1 ? value.toFixed(1) : value.toFixed(2)} MB/s`;
 }
 
-function clock(at: number): string {
-  return new Date(at).toISOString().slice(11, 16);
-}
-
 /** This function writes an amount in the unit of its kind: MB or GB for the memory and the drives, else a count. */
 function amountText(name: string, amount: number): string {
   const kind = kindOf(name);
@@ -444,7 +528,7 @@ function amountText(name: string, amount: number): string {
 
 function printStatus(status: DaemonStatus): void {
   const { memory } = status;
-  for (const alert of status.alerts ?? []) console.log(`ALERT since ${clock(alert.since)} UTC: ${alert.message}`);
+  for (const alert of status.alerts ?? []) printer.line(`ALERT since ${utcClock(alert.since)}: ${alert.message}`);
   // H57: a job that only a setting can start.
   const problems = problemLines(status.leases);
   for (const line of problems) console.log(line);
@@ -470,8 +554,7 @@ function printStatus(status: DaemonStatus): void {
   const disks = status.disks ?? [];
   if (disks.length > 0) {
     const each = disks.map((disk) => {
-      const drop = disk.dropMbPerHour >= 1024 ? ` (${diskSize(disk.dropMbPerHour)} less each hour)` : "";
-      return `${disk.mount} ${diskSize(disk.freeMb)} free of ${diskSize(disk.totalMb)}${drop}`;
+      return `${disk.mount} ${diskSize(disk.freeMb)} free of ${diskSize(disk.totalMb)}${driveChange(disk)}`;
     });
     console.log(`Disks: ${each.join(", ")}.`);
   }
@@ -491,6 +574,12 @@ function printStatus(status: DaemonStatus): void {
   // H30: the battery and the power. A computer with no battery and no Energy Meter has no line.
   const power = powerLine(status.resources ?? [], status.power);
   if (power !== null) console.log(power);
+  // H39: a line only while the network is metered or offline. A daemon of an older version gives no state.
+  const network = networkLine(status.network);
+  if (network !== null) printer.line(network);
+  // H42: a line only in the quiet hours.
+  const night = nightLine(status.night, utcClock);
+  if (night !== null) printer.line(night);
   // H35: a line only while the CPU is throttled or hot. A daemon of an older version gives no state.
   const heat = thermalLine(status.thermal);
   if (heat !== null) console.log(heat);
@@ -517,7 +606,7 @@ function printStatus(status: DaemonStatus): void {
   if (cap !== null) console.log(cap);
   // H294: the pass of the start cap and the sources of the starts. A daemon of an older version gives none.
   const pass = status.startCap?.pass === undefined ? null : startCapPassLine(status.startCap.pass);
-  if (pass !== null) console.log(pass);
+  if (pass !== null) printer.line(pass);
   // H24: the network needs two reads of the adapters, so its first status after a start has no rate.
   const usedOf = (id: string): number | null => (status.resources ?? []).find((each) => each.id === id)?.used ?? null;
   const received = usedOf("net:in");
@@ -546,6 +635,8 @@ function printStatus(status: DaemonStatus): void {
     const use = parts.filter((part) => part !== null).join("  ");
     console.log(treeRow(leaseRow(lease, amounts, leaseGpuText(lease, status.gpu), use === "" ? null : use), depth));
   }
+  const leaseless = leaselessLine(status.leaseless);
+  if (leaseless !== null) printer.line(`\n${leaseless}`);
   console.log("\nMemory by owner (private, then in RAM now):");
   for (const owner of status.owners.slice(0, 14)) {
     console.log(`  ${owner.owner.slice(0, 32).padEnd(32)} ${mb(owner.privateMb).padStart(9)} ${mb(owner.workingMb).padStart(9)}  ${owner.processes} processes`);
@@ -641,6 +732,8 @@ function runCommand(
 
 /** How `headroom run` holds its job: a job object, and a memory limit and a CPU cap with --limit (H23). */
 interface Enforcement extends LimitOptions {
+  /** The source of the memory limit (H177), or `null` for a job with no limit. */
+  readonly limitSource?: MemoryLimitSource | null | undefined;
   /** True (--keep): no job object, so the processes of the job can stay after the run. */
   readonly keep: boolean;
   /** True (--no-eco): the job keeps its full speed on battery (H30). */
@@ -681,6 +774,12 @@ interface EnforcedEnd extends CommandEnd {
   readonly peakMb: number | null;
   readonly processes: number | null;
   readonly cpuMs: number | null;
+  /** The lease limit in MB that stopped the job (H266), or `null`. */
+  readonly limitStopMb?: number | null;
+  /** The reason of the lease when the memory limit stopped the job, or `null`. */
+  readonly memoryStop: string | null;
+  /** The memory limit of the job and its result (H177), or `null` for a job with no limit. */
+  readonly limit: MemoryLimitEnd | null;
 }
 
 /** This function gives the name of the system that holds the limits of a job: Windows, or the Linux user manager of systemd (H7). */
@@ -697,6 +796,8 @@ function systemName(): string {
  * includes this process, so the count of the job starts after it. The answer of `report` tells if the job runs in efficiency
  * mode (H30), and why. On battery, or for a heavy job while Mark is at the laptop (H33), the processes of the job go into
  * EcoQoS, unless --no-eco. The first report comes after 3 seconds.
+ *
+ * On Linux, `onScope` gets each step of the cgroup of the job (H287).
  *
  * When `stop` aborts, the function stops each process of the job, but not this process (H219). The end of a loan does so.
  *
@@ -715,13 +816,14 @@ async function runEnforced(
   log: string | null = null,
   report?: (processes: number) => Promise<EcoAnswer | undefined>,
   stop?: AbortSignal,
+  onScope?: (step: ScopeStep) => void,
 ): Promise<EnforcedEnd> {
   let held: Job | null = null;
   const processors = availableParallelism();
   if (!enforcement.keep) {
     const limits = jobLimits(enforcement, process.memoryUsage().rss / MB, processors);
     try {
-      held = await createJob(limits);
+      held = await createJob(limits, process.platform, onScope);
     } catch (error) {
       console.error(`headroom: no job object (${error instanceof Error ? error.message : String(error)}). The job runs without one.`);
     }
@@ -810,7 +912,7 @@ async function runEnforced(
     if (first !== null) clearTimeout(first);
   }
   const { code, exit } = end;
-  if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null };
+  if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null, memoryStop: null, limit: null };
   // H262: a process that the command left, for example a child of a git hook, can hold files of the job. The job object
   // stops it only at the exit of this process. Thus the client stops each such process after the drain, as the stop of H219 does.
   const left = stopJobProcesses(job.pids(), process.pid, (pid) => process.kill(pid));
@@ -828,10 +930,31 @@ async function runEnforced(
   }
   const paced = pacer?.endLine() ?? null;
   if (paced !== null) console.error(paced);
-  if (job.limitMb !== null && job.peakMb() >= job.limitMb * 0.97) {
-    console.error(`headroom: the job reached its memory limit. Ask for a larger lease, for example --mem ${Math.ceil((enforcement.leaseMb ?? 0) * 1.5 / 1024)}g.`);
+  // H177: the source of the limit and its result go to the daemon. A refused limit gives no `limitMb` of the job.
+  const source = enforcement.limitSource ?? null;
+  const leaseMb = source === "learned" ? (enforcement.learnedMb ?? null) : enforcement.leaseMb;
+  // H266: a job that its limit stopped wanted more than its limit, so the limit is the lowest true value of its peak.
+  const limitStopMb = stop?.aborted === true ? null : limitStopOf({ limitMb: job.limitMb, leaseMb, peakMb: job.peakMb(), code: exit.code, oomKills: job.limitKills() });
+  const reached = limitStopMb !== null || (job.limitMb !== null && job.peakMb() >= job.limitMb * 0.97);
+  const limit = source === null || job.limitMb === null ? null : { source, limitMb: leaseMb ?? 0, reached };
+  if (limitStopMb !== null) {
+    const used = { exit, peakMb: Math.max(peakMb, limitStopMb), processes, cpuMs, limitStopMb, limit };
+    // The kernel can stop one process of a job that then ends with code 0. The record gets the limit, and the job did not fail.
+    if (exit.code === 0) {
+      printer.error(limitStopText(limitStopMb));
+      if (limit?.source === "learned") printer.error(limitReachedLine("learned", limit.limitMb));
+      return { code, ...used, memoryStop: null };
+    }
+    const memoryStop = memoryStopReason(limitStopMb, peakMb);
+    const line = memoryStopLine(env["HEADROOM_LEASE"] ?? "", memoryStop, limitStopMb);
+    printer.error(line);
+    if (log !== null) appendFileSync(log, `${line}\n`);
+    printer.error(limitStopText(limitStopMb));
+    if (limit?.source === "learned") printer.error(limitReachedLine("learned", limit.limitMb));
+    return { code: MEMORY_LIMIT_CODE, ...used, memoryStop };
   }
-  return { code, exit, peakMb, processes, cpuMs };
+  if (limit?.reached === true) printer.error(limitReachedLine(limit.source, limit.limitMb));
+  return { code, exit, peakMb, processes, cpuMs, memoryStop: null, limit };
 }
 
 /** This function opens a log file of `headroom run --log` to append, with its folder. It gives the absolute path, or an error text. */
@@ -883,13 +1006,26 @@ async function afterPlannedRestart(): Promise<Connection | null> {
   return null;
 }
 
-/** The wait of an adopted job for a daemon: the wait of the job (`--wait`, 30 minutes by default). */
-async function adoptedDaemon(wait: string | undefined): Promise<Connection | null> {
+/** This function tells if the holder of a detached client runs, from the session files. With no such session, it gives `null`. */
+function holderOfClientRuns(holder: string | undefined): boolean | null {
+  if (holder === undefined) return null;
+  try {
+    return holderRuns(holder, readSessions(), processIsAlive);
+  } catch {
+    // The session files are not readable at this time. The next look reads them again.
+    return null;
+  }
+}
+
+/** The wait of an adopted job for a daemon: the time of `--wait`. Without it, the job waits while its holder runs. */
+async function adoptedDaemon(wait: string | undefined, limit: WaitLimit | null): Promise<Connection | null> {
   console.error("headroom: the daemon does not answer. The job of the queue waits for a daemon, and it does not run without its lease.");
-  return waitForDaemon(Date.now() + parseTime(wait ?? RUN_WAIT_DEFAULT), async () => {
+  const deadline = limit === null ? Date.now() + parseTime(wait ?? RUN_WAIT_DEFAULT) : Number.POSITIVE_INFINITY;
+  const find = async (): Promise<Connection | null> => {
     const discovery = readDiscovery();
     return discovery && (await answers(discovery)) ? connectTo(discovery) : null;
-  });
+  };
+  return waitForDaemon(deadline, find, { stop: () => limit !== null && limit.ended() !== null });
 }
 
 /**
@@ -943,6 +1079,7 @@ async function run(argv: string[]): Promise<number> {
   const batteryOk = values["battery-ok"] === true;
   const duringDrain = values["during-drain"] === true;
   const ignorePresence = values["ignore-presence"] === true;
+  const anyNetwork = values["any-network"] === true;
   if (values["spawn-heavy"] === true && values["no-spawn-heavy"] === true) {
     console.error("headroom run takes --spawn-heavy or --no-spawn-heavy, not both.");
     return 2;
@@ -965,7 +1102,8 @@ async function run(argv: string[]): Promise<number> {
   }
   // H215: a refusal of the floor names the peak of the last run of the command. The job does not start.
   const floorRefused = (error: Error): number => {
-    const line = `headroom: ${error.message}`;
+    // H261: the line starts with the refusal, so a caller that reads the output does not take it for a lease.
+    const line = `headroom: refused: ${error.message}`;
     console.error(line);
     if (sink !== null) appendFileSync(sink, `${line}
 `);
@@ -996,9 +1134,19 @@ async function run(argv: string[]): Promise<number> {
     amounts[slot] = 1;
     if (slot === BROWSER_SLOT && !detach) console.error(`headroom: this job runs browser tests, so it takes the slot "${BROWSER_SLOT}": one browser test job at a time.`);
   }
-  const job = values.job ?? positionals.join(" ").slice(0, 500);
+  // A layer of typed procedures sends the call of the job. Then the name and the key come from the call, not from the command.
+  const call = parseCall(values.key);
+  if (call !== null && "error" in call) {
+    printer.error(`headroom: ${call.error}`);
+    return 2;
+  }
+  const job = values.job ?? (call === null ? positionals.join(" ") : callText(call)).slice(0, 500);
   if (values.limit && !values.mem && !values.cpu) {
     console.error("headroom run --limit needs --mem or --cpu: the limit is the memory or the cores of the lease.");
+    return 2;
+  }
+  if (values.limit && values["no-limit"]) {
+    printer.error("headroom run takes --limit or --no-limit, not the two.");
     return 2;
   }
   const keep = values.keep === true;
@@ -1017,7 +1165,31 @@ async function run(argv: string[]): Promise<number> {
   // h305: the claim of the lease. A wrong value stops the run here.
   const claim = claimOption(values.claim);
   if (claim !== null && typeof claim === "object") {
-    console.error(`headroom: ${claim.error}`);
+    printer.error(`headroom: ${claim.error}`);
+    return 2;
+  }
+  // The ordered slots of the run, and the age of its wait before this run. A wrong value stops the run here.
+  const turns = turnOption(values.turn);
+  if ("error" in turns) {
+    printer.error(`headroom: ${turns.error}`);
+    return 2;
+  }
+  for (const turn of turns.ids) amounts[turn] = 1;
+  const waited = waitedOption(values.waited);
+  if (waited !== null && typeof waited === "object") {
+    printer.error(`headroom: ${waited.error}`);
+    return 2;
+  }
+  // The work item of the job. A wrong value stops the run here.
+  const item = itemOption(values.item, process.env[ITEM_ENV]);
+  if (item !== null && typeof item === "object") {
+    printer.error(`headroom: ${item.error}`);
+    return 2;
+  }
+  // The stated kind of the job. A wrong value stops the run here.
+  const kind = kindOption(values.kind);
+  if (kind !== null && typeof kind === "object") {
+    printer.error(`headroom: ${kind.error}`);
     return 2;
   }
   const loanMs = loan;
@@ -1056,7 +1228,9 @@ async function run(argv: string[]): Promise<number> {
   // H64: the daemon starts this path at the grant. Then this process exits. The relay keeps the client out of the jobs of the daemon (H202).
   if (detach && log !== null && adopt !== undefined) return startDetached(log);
 
-  let connection = connect() ?? (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait));
+  // A detached client with no --wait waits while its holder runs, as its row in the daemon does (wait-limit.ts).
+  const holderLimit = detachedClient && detachedWaitMs(values.wait) === undefined ? waitLimit({ waitMs: undefined, holderRuns: () => holderOfClientRuns(values.holder) }) : null;
+  let connection = connect() ?? (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait, holderLimit));
   // H203: a command that runs node in a folder with a native image path over the limit does not start, with no lease.
   // The daemon keeps the cache of the walks. With no daemon, or a daemon of an older version, this process walks the folders.
   // The holder goes with the check, so a refusal goes in the log of refusals under its name. The lease uses it too.
@@ -1097,15 +1271,17 @@ async function run(argv: string[]): Promise<number> {
   const holder = await holderNow();
   // H78: the typed key of the job, from the command and the files of its folder. The daemon matches its fields. Each
   // lease with a key writes it to the store, so a later job with a new name finds the runs of the same key.
-  const key = keyOfRun(positionals, process.cwd());
+  const key = keyOfRun(positionals, process.cwd(), call);
   // --mem auto and --cpu auto: the peaks of the last runs of this job, or of its key, give the amounts.
   const suggestion =
     values.mem === "auto" || values.cpu === "auto"
-      ? await connection.call<Suggestion>(["resources", "suggest"], { job, holder, ...(key === null ? {} : { key }) }).catch(() => null)
+      ? await callWithKey<Suggestion>(connection, ["resources", "suggest"], { job, holder, ...(key === null ? {} : { key }) }).catch(() => null)
       : null;
   if (values.mem === "auto") {
-    amounts["memory"] = suggestion?.memoryMb ?? AUTO_DEFAULT_MB;
-    console.error(memoryAutoLine(suggestion, key, AUTO_DEFAULT_MB, mb));
+    // H222: a git command or a text reader with no run gets a small default.
+    const defaultMb = autoDefaultMb(key?.kind, AUTO_DEFAULT_MB);
+    amounts["memory"] = suggestion?.memoryMb ?? defaultMb;
+    printer.error(memoryAutoLine(suggestion, key, defaultMb, mb));
   }
   // H23: a daemon of an older version gives no cores.
   if (values.cpu === "auto") {
@@ -1119,9 +1295,14 @@ async function run(argv: string[]): Promise<number> {
   }
   const limit = values.limit === true;
   const leaseCores = amounts["cpu"] ?? null;
+  // H177: with the setting learnedLimit, --mem auto with a measured peak of the job gives the memory limit too. --limit and
+  // --loan come first. The setting is off by default, and a daemon of an older version has none.
+  const learned = values.mem === "auto" && measuredPeak(suggestion) && (await connection.call<Config>(["config", "get"], {}).catch(() => null))?.learnedLimit === true;
+  const limitSource = memoryLimitSource({ learned, limit, noLimit: values["no-limit"] === true, loan: loanMs !== null, keep, suggestion: values.mem === "auto" ? suggestion : null });
   const enforcement: Enforcement = {
     keep,
     limit,
+    limitSource,
     leaseMb: amounts["memory"] ?? null,
     leaseCores,
     startBudget: starts,
@@ -1145,6 +1326,8 @@ async function run(argv: string[]): Promise<number> {
     ...(batteryOk ? { batteryOk } : {}),
     ...(duringDrain ? { duringDrain } : {}),
     ...(ignorePresence ? { ignorePresence } : {}),
+    ...(anyNetwork ? { anyNetwork } : {}),
+    ...(values.force === true ? { force: true } : {}),
     // H23: the status names the capped jobs. The job object of this process holds the cap.
     ...(limit && leaseCores !== null && !keep ? { cpuCap: leaseCores } : {}),
     ...(key === null ? {} : { key }),
@@ -1155,6 +1338,11 @@ async function run(argv: string[]): Promise<number> {
     ...(outerLease === undefined ? {} : { parent: outerLease }),
     // h305: the lease holds its claim, so an inner job in the claim never waits for memory.
     ...(claim === null ? {} : { claim }),
+    ...(waited === null ? {} : { waitedMs: waited }),
+    // The rank file of the items orders the waiting leases by this item.
+    ...(item === null ? {} : { item }),
+    // The young holds of the kind of the job come from the own peaks of its past runs.
+    ...(kind === null ? {} : { kind }),
     // H62: a container of a compose project in this folder can count for the lease.
     folder: process.cwd(),
   };
@@ -1164,11 +1352,13 @@ async function run(argv: string[]): Promise<number> {
     const { pid: _pid, ...withoutProcess } = request;
     const args = ["--holder", holder, "--log", log, ...argv.filter((_, index) => !detachAt.has(index))];
     const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-    const deferred = await connection
-      .call<Lease>(["resources", "defer"], { ...withoutProcess, log, start: { args, cwd: process.cwd(), env, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT) } })
+    const waitMs = detachedWaitMs(values.wait);
+    const requeue = requeueCommand(argv, holder, values.holder !== undefined);
+    const start = { args, cwd: process.cwd(), env, ...(waitMs === undefined ? {} : { waitMs }) };
+    const deferred = await callWithKey<Lease>(connection, ["resources", "defer"], { ...withoutProcess, log, ...(requeue === undefined ? {} : { requeue }), start })
       .catch((error: unknown) => {
         // H215: a refusal of the floor ends the run here. A detached client gets the same refusal, so it does not start.
-        if (isPeakFloorRefusal(error)) return error;
+        if (isRequestRefusal(error)) return error;
         appendFileSync(log, `headroom: the daemon did not take the queue of this job, so its client waits: ${error instanceof Error ? error.message : String(error)}\n`);
         return null;
       });
@@ -1176,18 +1366,19 @@ async function run(argv: string[]): Promise<number> {
     if (deferred === null) return startDetached(log);
     const { line, code } = detachedLine(job, log, { kind: "lease", lease: deferred.id });
     console.log(line);
+    if (deferred.placeAt !== undefined) printer.line(`headroom: job ${job} ended in the queue before. It has the place of its earlier request of ${clockOf(new Date(deferred.placeAt).toISOString(), Date.now())}.`);
     return code;
   }
   const askLease = (to: Connection): Promise<Lease> =>
-    adopt === undefined ? to.call<Lease>(["resources", "lease"], request) : to.call<Lease>(["resources", "adopt"], { id: adopt, pid: process.pid });
+    adopt === undefined ? callWithKey<Lease>(to, ["resources", "lease"], request) : to.call<Lease>(["resources", "adopt"], { id: adopt, pid: process.pid });
   let first: Lease;
   try {
     first = await askLease(connection);
   } catch (error) {
-    if (isPeakFloorRefusal(error)) return floorRefused(error);
+    if (isRequestRefusal(error)) return floorRefused(error);
     if (!isRestartError(error)) throw error;
     // The daemon can stop for a planned restart between the discovery and the request.
-    const next = (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait));
+    const next = (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait, holderLimit));
     if (next === null && adopt !== undefined) {
       console.error(noDaemonLine(job));
       return NOT_STARTED;
@@ -1202,6 +1393,9 @@ async function run(argv: string[]): Promise<number> {
     first = await askLease(next);
   }
   // H26: a session can wait on this id with `headroom job <id>`, also after its shell stops.
+  // H217: a run with no --mem takes the memory of its nearest key. A daemon of an older version gives no such field.
+  const near = (first as AdmittedLease).near;
+  if (near !== undefined) printer.error(nearLine(near, Date.now(), mb));
   console.error(leaseLine(first));
   started(first.id);
   // H31: a daemon of an older version does not know the conditions, and it grants the lease without them.
@@ -1219,34 +1413,48 @@ async function run(argv: string[]): Promise<number> {
     const opt = first.spawn.source === "declared" ? "" : " --no-spawn-heavy: not.";
     console.error(`headroom: this job is ${spawnClassText(first.spawn)}, so it does not run beside a browser test.${opt}`);
   }
+  // A foreground run that cannot start within its --wait ends at once, with the forecast and the detached form.
+  const waitMs = parseTime(values.wait ?? RUN_WAIT_DEFAULT);
+  const past = detachedClient || adopt !== undefined ? null : await pastWait(connection, first, waitMs);
+  if (past !== null) {
+    await leaveLine(connection, first);
+    printer.error(shortWaitLine(job, waitMs, past, detachedForm(argv, tokens, past.waitMs, values.job !== undefined)));
+    return 75;
+  }
   // H64: the client of a shell gives up its place when that shell ends. A detached job has no shell on purpose.
   const shellGone = detachedClient || adopt !== undefined ? (): boolean => false : shellWatch(process.env);
-  const { lease, connection: latest } = await waitForGrant(connection, first, Date.now() + parseTime(values.wait ?? RUN_WAIT_DEFAULT), shellGone);
+  const deadline = holderLimit === null ? Date.now() + waitMs : Number.POSITIVE_INFINITY;
+  const { lease, connection: latest } = await waitForGrant(connection, first, deadline, () => shellGone() || (holderLimit !== null && holderLimit.ended() !== null));
   if ((lease.state === "waiting" || lease.state === "granted") && shellGone()) {
-    await latest.call(["resources", "release"], { id: lease.id, reason: "the shell of the job ended" });
+    await latest.call(["resources", "release"], { id: lease.id, reason: SHELL_ENDED_REASON });
     console.error(`headroom: the shell of ${job} ended. Nothing ran.`);
     return NOT_STARTED;
   }
   if (lease.state === "waiting") {
-    await latest.call(["resources", "release"], { id: lease.id, reason: "the wait ended" });
-    console.error(`headroom: ${job} waited too long (${lease.reason ?? "no room"}). Nothing ran.`);
+    const ended = holderLimit?.ended() ?? WAIT_ENDED_REASON;
+    await latest.call(["resources", "release"], { id: lease.id, reason: ended });
+    printer.error(`${waitEndedLine(lease, ended)}${requeueText(lease)}`);
     return 75;
   }
   // The lease ended, or headroom cancel took it off the queue.
   if (lease.state !== "granted") {
-    console.error(notStartedLine(job, lease));
+    printer.error(`${notStartedLine(job, lease)}${requeueText(lease)}`);
     return NOT_STARTED;
   }
   // H19: with a temp root, the job writes its temp files under its lease. With --keep, the job keeps the TEMP of its
   // parent, because a service that it starts on purpose can use its temp folder after the job ends.
   const temp = keep ? null : await prepareTemp(latest, lease.id);
-  let result: EnforcedEnd = { code: 1, exit: { code: null, signal: null }, peakMb: null, processes: null, cpuMs: null };
+  const learnedMb = limitSource === "learned" ? learnedLimitMb(amounts["memory"] ?? 0, lease.amounts["memory"], claim) : null;
+  if (learnedMb !== null) printer.error(learnedLimitLine(learnedMb, mb));
+  let result: EnforcedEnd = { code: 1, exit: { code: null, signal: null }, peakMb: null, processes: null, cpuMs: null, memoryStop: null, limit: null };
   let tempMb: number | null = null;
   // H29: the heartbeat gives the daemon the count of processes of the job. A daemon that does not answer misses one count.
   // H30: its answer tells if the job runs in efficiency mode. A daemon of an older version gives no answer for it.
   // H33: the answer also tells why, for example "Mark works at the laptop".
+  // H287: this process exports no telemetry, so the daemon records the steps of the cgroup of the job.
+  const scope = new ScopeSteps();
   const report = (processes: number): Promise<EcoAnswer | undefined> =>
-    (connect() ?? latest).call<RenewAnswer>(["resources", "renew"], { id: lease.id, processes }).then(
+    scope.send((steps) => (connect() ?? latest).call<RenewAnswer>(["resources", "renew"], { id: lease.id, processes, ...steps })).then(
       (answer) =>
         typeof answer.eco === "boolean"
           ? { on: answer.eco, reason: typeof answer.ecoReason === "string" ? answer.ecoReason : null, slow: answer.slow ?? null, pace: answer.pace ?? null }
@@ -1268,29 +1476,31 @@ async function run(argv: string[]): Promise<number> {
   try {
     // H62: a compose file can give its containers the label `headroom.lease` from this variable.
     // The job gets the span of its job start as TRACEPARENT, so its work joins the trace of its lease.
-    result = await runEnforced(positionals, enforcement, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, ...jobTraceEnv(lease) }, sink, report, loanStop.signal);
+    result = await runEnforced(positionals, { ...enforcement, learnedMb }, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, ...(item === null ? {} : { [ITEM_ENV]: item }), ...jobTraceEnv(lease) }, sink, report, loanStop.signal, (step) => scope.add(step));
   } finally {
     unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);
   }
-  const { code, exit, peakMb, processes, cpuMs } = result;
+  const { code, exit, peakMb, processes, cpuMs, limitStopMb = null, memoryStop } = result;
   const peak = peakMb === null ? "" : `, peak ${mb(peakMb)}`;
   const ended = exit.code === null && exit.signal !== null ? `the job ended with signal ${exit.signal}` : `the job ended with code ${code}`;
-  const usage: JobUsage = { ...(peakMb === null ? {} : { peakMb }), ...(tempMb === null ? {} : { tempMb }), ...(cpuMs === null ? {} : { cpuMs }) };
+  const usage: JobUsage = { ...(peakMb === null ? {} : { peakMb }), ...(tempMb === null ? {} : { tempMb }), ...(cpuMs === null ? {} : { cpuMs }), ...(limitStopMb === null ? {} : { limitStopMb }) };
   const release = {
     id: lease.id,
-    reason: `${ended}${peak}`,
+    // The stop at the memory limit comes first, so status, headroom job and each reader of the lease can name it.
+    reason: memoryStop === null ? `${ended}${peak}${limitStopMb === null ? "" : `, stopped by its lease limit of ${limitStopMb} MB`}` : `${memoryStop}, ${ended}`,
     ...(peakMb === null ? {} : { peakMb }),
     ...(Object.keys(usage).length === 0 ? {} : { usage }),
     // H26: the exit of the job, for `headroom job`. A job that a signal stopped has no exit code.
-    ...(exit.code === null ? {} : { exitCode: exit.code }),
+    // A stop at the memory limit has the fixed code of the client, and the reason keeps the exit of the job.
+    ...(memoryStop !== null ? { exitCode: code } : exit.code === null ? {} : { exitCode: exit.code }),
     ...(exit.signal === null ? {} : { signal: exit.signal }),
     ...(processes === null ? {} : { processes }),
   };
   // H202: the end record keeps the exit when no daemon answers the release, for example during a restart of the daemon.
   const recorded = writeLeaseEnd(leaseEndsDir(), { ...release, at: Date.now() });
   try {
-    await (connect() ?? latest).call(["resources", "release"], release);
+    await scope.send((steps) => sendRelease(connect() ?? latest, { ...release, ...(result.limit === null ? {} : { memoryLimit: result.limit }), ...steps }));
     if (recorded) removeLeaseEnd(leaseEndsDir(), lease.id);
   } catch {
     // The daemon ends the lease anyway when this process exits. It reads the end record first.
@@ -1306,8 +1516,8 @@ async function showAlerts(json: boolean): Promise<number> {
   if (json) console.log(JSON.stringify(alerts, null, 2));
   else {
     if (alerts.active.length === 0) console.log("No active alerts.");
-    for (const alert of alerts.active) console.log(`ALERT since ${clock(alert.since)} UTC: ${alert.message}`);
-    for (const alert of alerts.ended.slice(0, 10)) console.log(`ended ${clock(alert.endedAt)} UTC (since ${clock(alert.since)}): ${alert.message}`);
+    for (const alert of alerts.active) printer.line(`ALERT since ${utcClock(alert.since)}: ${alert.message}`);
+    for (const alert of alerts.ended.slice(0, 10)) printer.line(`ended ${utcClock(alert.endedAt)} (since ${utcClock(alert.since)}): ${alert.message}`);
   }
   return 0;
 }
@@ -1324,8 +1534,8 @@ async function watchAlerts(): Promise<number> {
       if (!connection) throw Object.assign(new Error("headroom does not run"), { code: "NETWORK_ERROR" });
       const { active } = await connection.call<Alerts>(["resources", "alerts"], {});
       const ids = new Set(active.map((alert) => alert.id));
-      for (const alert of active) if (!seen.has(alert.id)) console.log(`${clock(Date.now())} ALERT ${alert.message}`);
-      for (const [id, alert] of seen) if (!ids.has(id)) console.log(`${clock(Date.now())} ENDED ${alert.message}`);
+      for (const alert of active) if (!seen.has(alert.id)) printer.line(`${utcClock(Date.now())} ALERT ${alert.message}`);
+      for (const [id, alert] of seen) if (!ids.has(id)) printer.line(`${utcClock(Date.now())} ENDED ${alert.message}`);
       seen.clear();
       for (const alert of active) seen.set(alert.id, alert);
     } catch (error) {
@@ -1447,18 +1657,17 @@ async function showPorts(json: boolean): Promise<number> {
   return 0;
 }
 
-/** The error codes of `resources.peer`. The command exits with 3 for each of them. */
-const PEER_ERRORS = new Set(["NO_CONNECTION", "PEER_GONE", "NOT_SUPPORTED"]);
-
 /**
  * `headroom peer <localPort> <remotePort>`: the process at the other end of a loopback connection, for a manual check of
  * `resources.peer` (H46). The two ports are the ports that the site sees: its listener and the port of the client.
+ * The help text comes from the procedure. The command exits with 3 for each error of `PEER_ERRORS`.
  */
 async function showPeer(argv: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { json: { type: "boolean" } } });
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { json: { type: "boolean" }, help: { type: "boolean" } } });
+  if (values.help) return (printer.line(PEER_HELP), 0);
   const [localPort, remotePort] = positionals.map(Number);
   const valid = (port: number | undefined): port is number => port !== undefined && Number.isInteger(port) && port >= 1 && port <= 65_535;
-  if (positionals.length !== 2 || !valid(localPort) || !valid(remotePort)) return (console.error("Usage: headroom peer <localPort> <remotePort> [--json]"), 2);
+  if (positionals.length !== 2 || !valid(localPort) || !valid(remotePort)) return (printer.error(`Usage: ${PEER_USAGE}`), 2);
   const connection = connect();
   if (!connection) return (console.error("headroom does not run."), 1);
   let peer: Peer;
@@ -1466,7 +1675,7 @@ async function showPeer(argv: string[]): Promise<number> {
     peer = await connection.call<Peer>(["resources", "peer"], { localPort, remotePort });
   } catch (error) {
     const code = String((error as { code?: unknown } | null)?.code ?? "");
-    if (!PEER_ERRORS.has(code)) throw error;
+    if (!Object.hasOwn(PEER_ERRORS, code)) throw error;
     const message = error instanceof Error ? error.message : String(error);
     if (values.json) console.log(JSON.stringify({ error: { code, message } }, null, 2));
     else console.error(`headroom: ${code}: ${message}`);
@@ -1476,14 +1685,7 @@ async function showPeer(argv: string[]): Promise<number> {
     console.log(JSON.stringify(peer, null, 2));
     return 0;
   }
-  console.log(`Peer: ${peer.exe} (process ${peer.pid})`);
-  if (peer.via.length > 1) console.log(`Via: ${peer.via.join(" > ")} (the last is Claude Code)`);
-  if (peer.session === undefined) {
-    console.log(peer.via.length > 1 || programName(peer.exe) === "claude" ? "Session: none (this Claude Code process has no session file)" : "Session: none (no Claude Code process above the peer: anonymous)");
-    return 0;
-  }
-  console.log(`Session: ${peer.session}${peer.sessionId === undefined ? "" : ` (${peer.sessionId})`}`);
-  console.log(`Role: ${peer.role ?? (peer.rolesUnknown === true ? `unknown (no roles file is set. ${SET_ROLES_FILE})` : "none (no role of the registry matches the session)")}`);
+  for (const line of peerLines(peer)) printer.line(line);
   return 0;
 }
 
@@ -1507,9 +1709,17 @@ function printConfig(config: Config): void {
         : `battery-floor: ${config.batteryFloor}%${named}. On battery below it, a heavy job waits. --battery-ok starts it.`,
     );
   }
+  // H42: the quiet hours have no default. A daemon of an older version has no such setting.
+  if (config.night !== undefined) {
+    printer.line(`night: ${config.night ?? "(none: headroom config night <HH:MM-HH:MM> sets the quiet hours, and --when night waits until then)"}`);
+    printer.line(`night-cpu: ${config.nightCores == null ? "(no limit)" : `${coresText(config.nightCores)}. In the quiet hours, the jobs share them and run in efficiency mode.`}`);
+  }
+  if (config.gridFile !== undefined) printer.line(`grid-file: ${config.gridFile === null ? "not set. A job with the condition grid<N waits." : `${config.gridFile}. The condition grid<N reads it.`}`);
   // H57: these settings have no default. A daemon of an older version has no roles file, so it gives no line.
   if (config.usageFile !== undefined) console.log(usageFileLine(config.usageFile));
   if (config.rolesFile !== undefined) console.log(rolesFileLine(config.rolesFile));
+  // A daemon of an older version has no items file, so it gives no line.
+  if (config.itemsFile !== undefined) printer.line(itemsFileLine(config.itemsFile));
   // H60: a daemon of an older version has no setting of the memory reserve.
   if (typeof config.memoryReserveMb === "number") {
     const named = config.memoryReserveMb === MEMORY_RESERVE_DEFAULT_MB ? " (the default)" : "";
@@ -1564,18 +1774,27 @@ function printConfig(config: Config): void {
   if (typeof config.reapAuto === "boolean") {
     console.log(
       config.reapAuto
-        ? "reap-auto: on. In this version it stops no process. The daemon writes the shadow log (headroom reap --shadow)."
+        ? "reap-auto: on. The daemon stops a process of the shadow log only when the gate is open (headroom reap --shadow)."
         : "reap-auto: off (the default). The daemon writes the shadow log (headroom reap --shadow) and stops no process.",
     );
   }
+  // H177: a daemon of an older version has no setting learnedLimit.
+  if (typeof config.learnedLimit === "boolean") {
+    console.log(
+      config.learnedLimit
+        ? "learned-limit: on. --mem auto with a measured run of the job also gives a hard memory limit. --no-limit: not."
+        : "learned-limit: off (the default). --mem auto gives the amount of the lease and no hard memory limit.",
+    );
+  }
   printSafeStopConfig(printer, config);
+  printPersonHolders(printer, config);
   // H188: a daemon of an older version has no setting startTrace.
   if (Array.isArray(config.startTrace)) {
     const byDefault = config.startTrace.length === TRACED_KINDS.length && TRACED_KINDS.every((kind) => config.startTrace.includes(kind)) ? " (the default)" : "";
     console.log(
       config.startTrace.length === 0
         ? "start-trace: off. The daemon names no process start."
-        : `start-trace: ${config.startTrace.join(",")}${byDefault}. The daemon puts the processes of these owner kinds and of the leases in job objects, and names each start in their trees.`,
+        : `start-trace: ${config.startTrace.join(",")}${byDefault}. The daemon puts the processes of these owner kinds and of the leases in job objects, and names each start in their trees. On Linux, it reads the process events of the kernel and uses no job.`,
     );
   }
   // H191: a daemon of an older version has no setting startTraceHold.
@@ -1600,7 +1819,7 @@ function printConfig(config: Config): void {
   }
   // h296: a daemon of an older version has no setting grantPolicy.
   if (config.grantPolicy !== undefined) {
-    console.log(
+    printer.line(
       config.grantPolicy.mode === "holds"
         ? "grant-policy: holds (the default). The broker keeps the unused part of the hold of each granted lease."
         : `grant-policy: ${policyText(config.grantPolicy)}. The broker counts the use of each granted lease and one pooled margin for the growth of all.`,
@@ -1619,18 +1838,18 @@ const GRANT_POLICY_USAGE =
  * default: the rule of the holds. With no value, the command shows the policy and the pooled margin of the granted leases.
  */
 async function grantPolicyConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
-  if (extra || (clear && value !== undefined)) return (console.error(GRANT_POLICY_USAGE), 2);
+  if (extra || (clear && value !== undefined)) return (printer.error(GRANT_POLICY_USAGE), 2);
   if (value === undefined && !clear) {
     const view = await connection.call<PoolView>(["resources", "grant"], {});
     const shadow = view.policy.mode === "holds" ? ` (a shadow at ${policyText({ mode: "pooled", level: POOLED_LEVEL })})` : "";
-    console.log(`grant-policy: ${policyText(view.policy)}.`);
-    console.log(
+    printer.line(`grant-policy: ${policyText(view.policy)}.`);
+    printer.line(
       `pooled margin${shadow}: ${Math.round(view.marginMb)} MB for ${view.members} granted leases (mean growth ${Math.round(view.meanMb)} MB, SD ${Math.round(view.sdMb)} MB), and ${Math.round(view.dipsMb)} MB of dips below the peaks so far. The holds keep ${Math.round(view.holdsMb)} MB for the same leases.`,
     );
     return 0;
   }
   const policy = value === undefined ? null : parseGrantPolicy(value);
-  if (value !== undefined && policy === null) return (console.error(GRANT_POLICY_USAGE), 2);
+  if (value !== undefined && policy === null) return (printer.error(GRANT_POLICY_USAGE), 2);
   printConfig(await connection.call<Config>(["config", "set"], { grantPolicy: policy }));
   return 0;
 }
@@ -1674,7 +1893,17 @@ async function startTraceHoldConfig(connection: Connection, value: string | unde
   return 0;
 }
 
-/** `headroom config reap-auto on|off` sets the automatic reap (H183). `--clear` gives the default: off. In this version it stops no process. */
+/** `headroom config learned-limit on|off` sets the learned memory limit (H177). `--clear` gives the default: off. */
+async function learnedLimitConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  if ((value === undefined) === !clear || extra || (value !== undefined && value !== "on" && value !== "off")) {
+    printer.error("Usage: headroom config learned-limit on, headroom config learned-limit off, or headroom config learned-limit --clear (the default: off)");
+    return 2;
+  }
+  printConfig(await connection.call<Config>(["config", "set"], { learnedLimit: value === undefined ? null : value === "on" }));
+  return 0;
+}
+
+/** `headroom config reap-auto on|off` sets the automatic reap (H183). `--clear` gives the default: off. */
 async function reapAutoConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra || (value !== undefined && value !== "on" && value !== "off")) {
     console.error("Usage: headroom config reap-auto on, headroom config reap-auto off, or headroom config reap-auto --clear (the default: off)");
@@ -1772,7 +2001,7 @@ async function showPresence(argv: string[]): Promise<number> {
     return 0;
   }
   console.log(presenceLine(presence, status.leases) ?? "");
-  console.log(`State: ${stateText(presence.state, presence.busy)} since ${localClock(presence.since)} (${presence.reason ?? "no reason"}).`);
+  printer.line(`State: ${stateText(presence.state, presence.busy)} since ${utcClock(presence.since)} (${presence.reason ?? "no reason"}).`);
   if (presence.idleSeconds !== null) console.log(`Last input: ${elapsedText(presence.idleSeconds * 1000)} ago. Away after ${elapsedText(presence.awayAfterMs)} with no input.`);
   console.log(`A call: ${presence.call === null ? "no" : `yes (${presence.call})`}.`);
   console.log(`Rules: ${presence.enabled ? `on. Heavy jobs wait at most ${elapsedText(presence.busyWaitMs)} while Mark is busy.` : "off (headroom config presence on)."}`);
@@ -1815,6 +2044,27 @@ async function batteryFloorConfig(connection: Connection, value: string | undefi
   return 0;
 }
 
+/** `headroom config night <HH:MM-HH:MM>` sets the quiet hours (H42), and `--clear` removes them. */
+async function nightConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  if ((value === undefined) === !clear || extra || (value !== undefined && parseNight(value) === null)) {
+    printer.error("Usage: headroom config night <HH:MM-HH:MM>, for example 22:00-07:00, or headroom config night --clear (no quiet hours)");
+    return 2;
+  }
+  printConfig(await connection.call<Config>(["config", "set"], { night: value ?? null }));
+  return 0;
+}
+
+/** `headroom config night-cpu <cores>` sets the cores that the jobs share in the quiet hours (H42), and `--clear` removes the limit. */
+async function nightCoresConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  const cores = value === undefined ? null : Number(value);
+  if ((value === undefined) === !clear || extra || (cores !== null && !(Number.isFinite(cores) && cores > 0))) {
+    printer.error("Usage: headroom config night-cpu <cores>, with a number above 0, or headroom config night-cpu --clear (no limit)");
+    return 2;
+  }
+  printConfig(await connection.call<Config>(["config", "set"], { nightCores: cores }));
+  return 0;
+}
+
 /** `headroom config usage-file <path>` sets the usage file for `usage<N` (H31), and `--clear` removes the setting. */
 async function usageFileConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra) {
@@ -1826,6 +2076,16 @@ async function usageFileConfig(connection: Connection, value: string | undefined
   return 0;
 }
 
+/** `headroom config grid-file <path>` sets the file of the electric grid for `grid<N` (H43), and `--clear` removes the setting. */
+async function gridFileConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  if ((value === undefined) === !clear || extra) {
+    printer.error("Usage: headroom config grid-file <path>, or headroom config grid-file --clear (no grid file, so grid<N waits)");
+    return 2;
+  }
+  printConfig(await connection.call<Config>(["config", "set"], { gridFile: value === undefined ? null : resolve(value) }));
+  return 0;
+}
+
 /** `headroom config roles-file <path>` sets the registry of the roles (H57), and `--clear` removes the setting. */
 async function rolesFileConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra) {
@@ -1834,6 +2094,17 @@ async function rolesFileConfig(connection: Connection, value: string | undefined
   }
   // The daemon has its own current folder, so a relative path resolves here.
   printConfig(await connection.call<Config>(["config", "set"], { rolesFile: value === undefined ? null : resolve(value) }));
+  return 0;
+}
+
+/** `headroom config items-file <path>` sets the rank file of the work items, and `--clear` removes the setting. */
+async function itemsFileConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  if ((value === undefined) === !clear || extra) {
+    printer.error("Usage: headroom config items-file <path>, or headroom config items-file --clear (no rank file, so the queue has no order by items)");
+    return 2;
+  }
+  // The daemon has its own current folder, so a relative path resolves here.
+  printConfig(await connection.call<Config>(["config", "set"], { itemsFile: value === undefined ? null : resolve(value) }));
   return 0;
 }
 
@@ -1850,7 +2121,7 @@ async function spawnHeavyConfig(connection: Connection, value: string | undefine
 
 /** `headroom config`: show the settings. `headroom config job-temp <folder>` sets the temp root, and `--clear` removes it. */
 async function configCommand(argv: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { clear: { type: "boolean" }, json: { type: "boolean" } } });
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { clear: { type: "boolean" }, json: { type: "boolean" }, ask: { type: "string" } } });
   const connection = connect();
   if (!connection) return (console.error("headroom does not run. Start it with: headroom service install"), 1);
   const [name, value] = positionals;
@@ -1892,8 +2163,12 @@ async function configCommand(argv: string[]): Promise<number> {
   }
   if (name === "spawn-heavy") return spawnHeavyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "battery-floor") return batteryFloorConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "night") return nightConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "night-cpu") return nightCoresConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "grid-file") return gridFileConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "usage-file") return usageFileConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "roles-file") return rolesFileConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "items-file") return itemsFileConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "memory-reserve") return memoryReserveConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "cpu-reserve") return cpuReserveConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "presence") return presenceConfig(connection, value, values.clear === true, positionals.length > 2);
@@ -1901,10 +2176,23 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "present-reserve") return presentReserveConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "auto-drain") return autoDrainConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "worktree-auto-clean" || name === "worktrees.autoClean") return worktreeAutoCleanConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "learned-limit" || name === "learnedLimit") return learnedLimitConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "reap-auto" || name === "reapAuto") return reapAutoConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "safe-stop-images" || name === "safe-stop-dry-run") {
-    const change = safeStopChange(name, value, values.clear === true, positionals.length > 2);
-    if (change === undefined) return safeStopUsage(printer);
+    const input = safeStopInput(name, value, { clear: values.clear === true, extra: positionals.length > 2, ask: values.ask });
+    if (input === undefined) return safeStopUsage(printer);
+    printConfig(await connection.call<Config>(["config", "set"], { ...input, by: await holderOf() }));
+    return 0;
+  }
+  if (name === "asks-folder") {
+    const change = asksFolderChange(value, values.clear === true, positionals.length > 2);
+    if (change === undefined) return asksFolderUsage(printer);
+    printConfig(await connection.call<Config>(["config", "set"], change));
+    return 0;
+  }
+  if (name === "person-holders") {
+    const change = personHoldersChange(value, values.clear === true, positionals.length > 2);
+    if (change === undefined) return personHoldersUsage(printer);
     printConfig(await connection.call<Config>(["config", "set"], change));
     return 0;
   }
@@ -1914,7 +2202,7 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "grant-policy" || name === "grantPolicy") return grantPolicyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     console.error(
-      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
+      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
     );
     return 2;
   }
@@ -1945,10 +2233,10 @@ async function rebootPlan(json: boolean): Promise<number> {
   return 0;
 }
 
-/** This function writes a time for a person: the local clock, and the day when it is not today. */
+/** This function writes the time of a drain in UTC, and in the local clock, because `--at` reads the local clock. */
 function whenText(at: number, now: number = Date.now()): string {
-  const day = new Date(at).toDateString() === new Date(now).toDateString() ? "" : ` on ${new Date(at).toDateString().slice(0, 10)}`;
-  return `${localClock(at)}${day}`;
+  const local = new Date(at);
+  return `${utcNear(at, now)} (${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")} local)`;
 }
 
 /**
@@ -2019,8 +2307,16 @@ async function main(argv: string[]): Promise<number> {
     case "serve": {
       const { values } = parseArgs({
         args: rest,
-        options: { port: { type: "string" }, reserve: { type: "string" }, background: { type: "boolean" }, log: { type: "string" } },
+        options: { port: { type: "string" }, reserve: { type: "string" }, background: { type: "boolean" }, log: { type: "string" }, "read-only": { type: "boolean" } },
       });
+      if (values["read-only"]) {
+        if (values.reserve !== undefined) throw new Error("--reserve has no use with --read-only: the read-only daemon grants nothing.");
+        return serveReadOnly({
+          port: values.port ? Number(values.port) : undefined,
+          mode: values.background ? "background" : "foreground",
+          log: values.log ? fileLog(values.log) : (line) => printer.line(line),
+        });
+      }
       return serve({
         port: values.port ? Number(values.port) : undefined,
         reserveMb: values.reserve ? parseMemory(values.reserve) : undefined,
@@ -2061,7 +2357,7 @@ async function main(argv: string[]): Promise<number> {
             log: { type: "string" },
           },
         });
-        if (values.bound !== undefined && values["when-idle"] !== true) return (console.error("headroom service restart --bound needs --when-idle."), 2);
+        if (values.bound !== undefined && values["when-idle"] !== true) return (printer.error("headroom service restart --bound needs --when-idle."), 2);
         if (values["when-idle"] === true || values.cancel === true) {
           return service.restartWhenIdle({ cancel: values.cancel === true, boundMs: values.bound === undefined ? undefined : parseTime(values.bound) });
         }
@@ -2075,7 +2371,8 @@ async function main(argv: string[]): Promise<number> {
         });
       }
       if (action === "status") return service.status();
-      console.error("Usage: headroom service install | restart | stop | start | uninstall | status | command");
+      if (action === "memory") return selfMemoryCommand(args, connect(), { out: (text) => printer.line(text), err: (text) => printer.error(text) });
+      printer.error("Usage: headroom service install | restart | stop | start | uninstall | status | command | memory");
       return 2;
     }
     case "status": {
@@ -2092,6 +2389,8 @@ async function main(argv: string[]): Promise<number> {
     }
     case "run":
       return run(rest);
+    case "wait":
+      return waitCommand(rest, connect(), { run: async (command) => (await runCommand(command, {}, null, false)).code });
     case "job":
       return jobCommand(rest, connect());
     case "pool-tags": {
@@ -2130,19 +2429,38 @@ async function main(argv: string[]): Promise<number> {
       return showThermal(values.json === true);
     }
     case "report": {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { days: { type: "string" }, level: { type: "string" }, json: { type: "boolean" } } });
+      if (rest[0] === "cap") return capReportCommand(rest.slice(1), printer, databasePath());
+      if (rest[0] === "picks") return pickReportCommand(rest.slice(1), printer, databasePath());
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { days: { type: "string" }, level: { type: "string" }, zone: { type: "string" }, crash: { type: "string", multiple: true }, db: { type: "string" }, json: { type: "boolean" } } });
       const days = Number(values.days ?? 7);
+      // The rank test of H197, with the crash times of the dumps.
+      if (positionals[0] === "crashes" && positionals.length === 1) {
+        const crashes = (values.crash ?? []).map(crashTime);
+        if (crashes.length === 0 || crashes.includes(null) || !(days > 0) || values.level !== undefined) return (printer.error(`Usage: ${CRASH_REPORT_USAGE}`), 2);
+        const ranks = readCrashRanks(values.db ?? databasePath(), crashes.filter((each) => each !== null), days);
+        printer.line(values.json === true ? JSON.stringify(ranks, null, 2) : crashReportLines(ranks).join("\n"));
+        return 0;
+      }
       // h296: the walk-forward replay of the grant policy of the memory.
       if (positionals[0] === "pool" && positionals.length === 1) {
         const level = Number(values.level ?? POOLED_LEVEL);
-        if (!(Number.isInteger(days) && days >= 2) || !isGrantPolicy({ mode: "pooled", level })) return (console.error(`Usage: ${POOL_REPORT_USAGE}`), 2);
-        const pool = readPoolReport(databasePath(), days, Date.now(), level);
-        console.log(values.json === true ? JSON.stringify(pool, null, 2) : poolReportLines(pool).join("\n"));
+        if (!(Number.isInteger(days) && days >= 2) || !isGrantPolicy({ mode: "pooled", level })) return (printer.error(`Usage: ${POOL_REPORT_USAGE}`), 2);
+        const zone = values.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (localTime(0, zone) === undefined) return (printer.error(`${zone} is not a time zone.\nUsage: ${POOL_REPORT_USAGE}`), 2);
+        // The daemon replays in a worker thread. With no daemon, or with an older one, this process replays.
+        const pool = await callPoolReport(connect(), { days, level, zone }, { path: databasePath(), now: Date.now() });
+        printer.line(values.json === true ? JSON.stringify(pool, null, 2) : poolReportLines(pool).join("\n"));
         return 0;
       }
-      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined) return (console.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}`), 2);
+      if (positionals[0] === "pace" && positionals.length === 1) {
+        if (!(Number.isInteger(days) && days >= 1) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (printer.error(`Usage: ${PACE_REPORT_USAGE}`), 2);
+        const pace = await callPaceReport(connect(), { days }, { path: databasePath(), now: Date.now() });
+        printer.line(values.json === true ? JSON.stringify(pace, null, 2) : paceReportLines(pace).join("\n"));
+        return 0;
+      }
+      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (printer.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${PACE_REPORT_USAGE}\n       ${PICK_REPORT_USAGE}\n       ${CAP_REPORT_USAGE}\n       ${CRASH_REPORT_USAGE}`), 2);
       const report = readLeaseReport(databasePath(), days, Date.now());
-      console.log(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
+      printer.line(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
       return 0;
     }
     case "history": {
@@ -2154,7 +2472,7 @@ Usage: ${HISTORY_USAGE}`), 2);
       if (!connection) return (console.error("headroom does not run."), 1);
       const history = await connection.call<History>(["resources", "history"], window);
       if (values.json) console.log(JSON.stringify(history, null, 2));
-      else for (const row of history.memory) console.log(`${new Date(row.at).toISOString().slice(11, 16)}  available ${mb(row.availableMb).padStart(8)}  committed ${mb(row.commitMb).padStart(8)}  non-paged ${mb(row.kernelNonpagedMb)}`);
+      else for (const row of history.memory) printer.line(`${utcClock(row.at)}  available ${mb(row.availableMb).padStart(8)}  committed ${mb(row.commitMb).padStart(8)}  non-paged ${mb(row.kernelNonpagedMb)}`);
       return 0;
     }
     case "memory":
@@ -2176,13 +2494,8 @@ Usage: ${HISTORY_USAGE}`), 2);
     case "reap":
       // H183: only the session of the caller, with the ID of its session file, can stop a process.
       return reapCommand(rest, connect(), await callerSession());
-    case "release": {
-      const connection = connect();
-      if (!connection || !rest[0]) return (console.error("Usage: headroom release <id>, with the daemon running"), 1);
-      const lease = await connection.call<Lease>(["resources", "release"], { id: rest[0], reason: "released by hand" });
-      console.log(`${lease.id}: ${lease.state}`);
-      return 0;
-    }
+    case "release":
+      return releaseCommand(rest, connect(), (await sessionHolder()) ?? "cli");
     case "ports": {
       const { values } = parseArgs({ args: rest, options: { json: { type: "boolean" } } });
       return showPorts(values.json === true);

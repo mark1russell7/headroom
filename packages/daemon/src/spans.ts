@@ -2,11 +2,13 @@
  * The child spans of the daemon, under the span of the host of a call. A lease decision, a job start and a write of a lease
  * row are child spans. A tick of the engine has no span of the host, so it starts no trace of its own.
  * Only a new decision of the safe stop starts one (`safe-stop-telemetry.ts`). This module loads
- * only the API of OpenTelemetry, so a client can import it.
+ * only the API and the W3C propagator of OpenTelemetry, so a client can import it.
  */
-import { grantNumberText, Store, type Lease } from "@headroom/core";
+import { grantNumberText, itemClassText, PERSON_PRIORITY, Store, type Lease, type StartBudget } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
-import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
+import { context, defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
+import { memoryStopOf } from "./memory-stop.ts";
 
 /** The name of the service in the resource of each span, and the name of the tracer of the daemon. */
 export const SERVICE_NAME = "headroom";
@@ -23,11 +25,17 @@ export const GRANT_NUMBER_ATTRIBUTE = "headroom.grant.number";
 /** The name of the span of a job start: the daemon admits the job of a granted lease. */
 export const JOB_START_SPAN = "job start";
 
+/** The name of the span of a job restore: a new daemon takes the start of a detached job that waited at a crash. */
+export const JOB_RESTORE_SPAN = "job restore";
+
 /** The name of the span of the rating of memory on the hook route: the free memory and the leases give the verdict. */
 export const HOOK_RATING_SPAN = "hook rating";
 
 /** The name of the span of one gate on the hook route. Its attribute `headroom.hook.gate` names the gate. */
 export const HOOK_GATE_SPAN = "hook gate";
+
+/** The propagator of the W3C trace context. It reads a `traceparent` with no propagator of the process. */
+const W3C = new W3CTraceContextPropagator();
 
 /** This function tells if `from` has a valid span. */
 function hasSpan(from: Context): boolean {
@@ -42,9 +50,40 @@ export function leaseAttributes(lease: Lease): Attributes {
   if (lease.parent !== undefined) attributes["headroom.lease.parent"] = lease.parent;
   // h305: the claim of the lease in MB, the room that it holds for itself and its inner jobs.
   if (lease.claim !== undefined) attributes["headroom.lease.claim"] = lease.claim;
+  // A job that its memory limit stopped. A trace query finds these leases by this attribute.
+  if (memoryStopOf(lease) !== null) attributes["headroom.lease.memory_limit_stop"] = true;
+  // The class of the lease in the queue, so a trace tells why the lease went before the other leases.
+  if (lease.priority >= PERSON_PRIORITY) attributes["headroom.lease.person"] = true;
+  if (lease.conditions?.force === true) attributes["headroom.lease.force"] = true;
   // The number of the last decision on the lease, for example 3.17: a box refuses a message with an older number.
   if (lease.number !== undefined) attributes[GRANT_NUMBER_ATTRIBUTE] = grantNumberText(lease.number);
+  // The lease has a kind, so its young hold can come from the peaks of its kind. The kind text is not an attribute.
+  attributes["headroom.lease.kind_known"] = lease.kind !== undefined;
+  // The age of the place that the lease took from an earlier request with no run.
+  if (lease.placeAt !== undefined) attributes["headroom.lease.place.age"] = (lease.requestedAt - lease.placeAt) / 1000;
   return attributes;
+}
+
+/**
+ * This function gives the attributes of the work item of a lease: its id, and its class in the queue. A lease with no item
+ * has no id. With no rank file, there is no class.
+ */
+export function itemAttributes(lease: Lease, itemClass: number | null): Attributes {
+  return {
+    ...(lease.item === undefined ? {} : { "headroom.lease.item": lease.item }),
+    ...(itemClass === null ? {} : { "headroom.lease.item_class": itemClassText(itemClass) }),
+  };
+}
+
+/**
+ * This function gives the attributes of the start budget of a lease for the span of its heartbeat. They are the budget, its
+ * rung and the count of the runs of the rung. So a trace tells why headroom paused a job. A lease with no budget has only the rung `none`.
+ */
+export function startBudgetAttributes(budget: StartBudget): Attributes {
+  return {
+    "headroom.start_budget.rung": budget.rung,
+    ...(budget.budget === null ? {} : { "headroom.start_budget.limit": budget.budget, "headroom.start_budget.runs": budget.runs }),
+  };
 }
 
 /**
@@ -95,6 +134,21 @@ export function jobStartTrace(lease: Lease, parent: Context = context.active()):
   const span = trace.getTracer(SERVICE_NAME).startSpan(JOB_START_SPAN, { kind: SpanKind.INTERNAL, attributes: leaseAttributes(lease) }, parent);
   span.end();
   return callTrace({ from: trace.setSpan(parent, span) }).traceparent;
+}
+
+/** This function gives the `traceparent` of the span of a context, or `undefined` for a context with no span. */
+export function traceparentOf(from: Context): string | undefined {
+  return hasSpan(from) ? callTrace({ from }).traceparent : undefined;
+}
+
+/** This function gives the context of a kept `traceparent`. A text that is not valid gives a context with no span. */
+export function contextOf(traceparent: string | undefined): Context {
+  return traceparent === undefined ? ROOT_CONTEXT : W3C.extract(ROOT_CONTEXT, { traceparent }, defaultTextMapGetter);
+}
+
+/** This function records the restore of a detached job as a child span of its request. */
+export function recordJobRestore(lease: Lease, parent: Context): void {
+  if (hasSpan(parent)) trace.getTracer(SERVICE_NAME).startSpan(JOB_RESTORE_SPAN, { kind: SpanKind.INTERNAL, attributes: leaseAttributes(lease) }, parent).end();
 }
 
 /** The attributes of each span of a write to the database of the daemon. */

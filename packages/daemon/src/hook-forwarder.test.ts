@@ -66,6 +66,15 @@ describe("the forwarder of the old command hook (H194)", () => {
     expect(seen[0]?.headers[HOOK_HEADER]).toBe(HOOK_CLIENT);
   });
 
+  it("sends a valid TRACEPARENT of the session, and no other value, so a bad value does not stop the hook", async () => {
+    mode = "new";
+    const given = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    for (const value of [given, "", "not a traceparent", `${given}\nx: 1`]) {
+      expect(await forward(event("pnpm test"), { HEADROOM_HOME: home, TRACEPARENT: value })).toEqual({ code: 0, stdout: JSON.stringify(DENY), stderr: "" });
+    }
+    expect(seen.map((request) => request.headers["traceparent"])).toEqual([given, undefined, undefined, undefined]);
+  });
+
   it("rates the command with the one copy of the rating when the daemon has no route (404)", async () => {
     mode = "old";
     const heavy = await forward(event("pnpm test"));

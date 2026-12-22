@@ -8,7 +8,9 @@
  * - The budget of a job: the most starts of its last runs, times `START_BUDGET_FACTOR`. The runs come from the first
  *   rung of a ladder with `START_RUNS_MIN` runs. The first rung is the runs of the job by the holder. Then come all runs
  *   of the job, then the runs of its key, its repo and its kind (H78). Most jobs have a new name, so the key decides most
- *   budgets. A rung with fewer runs does not decide alone: the budget is the largest of it and the next rungs.
+ *   budgets. A rung with fewer runs does not decide alone: the budget is the largest of it and the next rungs. A test job
+ *   reads only the runs of its own set of tests before the rung kind. So a run of many files does not get the budget of a
+ *   run of one file.
  * - The rate of the computer: the start rate that keeps the two kernel pools under the level of the automatic drain for
  *   the horizon (H278). It comes from the cost of a start in the last hour (H63).
  */
@@ -25,11 +27,22 @@ export const START_BUDGET_MIN = 50;
 /** The runs that let a rung decide the budget alone. One run that tested nothing gave a budget of 50 to a job of 296 starts. */
 export const START_RUNS_MIN = 3;
 
+/**
+ * The lowest budget of a test job until its set of tests has `START_RUNS_MIN` runs. The runs of another set of tests say
+ * nothing about this set. On 2026-12-12, a run of all the test files got a budget of 85 from the runs of fewer files. It started
+ * 388 processes, headroom paused it 50 times for 204 seconds, and 5 tests passed their time limits. With this
+ * budget, the pauses start past 2,000 starts. So a new run of tests that makes a storm of 5,000 starts still gets the pauses.
+ */
+export const START_BUDGET_NEW_TESTS = 1000;
+
 /** The horizon of the rate of the computer: the span of the forecasts of `headroom status`. */
 export const START_HORIZON_MINUTES: number = 24 * 60;
 
-/** The rungs of the ladder of the start budget, in their order. The rung `stated` is the budget of `--starts N`. */
-export const START_RUNGS = ["stated", "own", "job", "key", "repo", "kind", "none"] as const;
+/**
+ * The rungs of the ladder of the start budget, in their order. The rung `stated` is the budget of `--starts N`. The rung
+ * `new-tests` is `START_BUDGET_NEW_TESTS`, for a test job with too few runs of its set of tests.
+ */
+export const START_RUNGS = ["stated", "own", "job", "key", "repo", "kind", "new-tests", "none"] as const;
 
 /** A rung of the ladder of the start budget. */
 export type StartRung = (typeof START_RUNGS)[number];
@@ -67,16 +80,20 @@ function percentile90(values: readonly number[]): number {
 /**
  * This function gives the start budget of a job from the ladder. The first rung with `START_RUNS_MIN` runs ends the
  * ladder. Before it, a rung with 1 or 2 runs stays a candidate, and the rung with the most starts gives the budget.
+ *
+ * With `tests`, the job is a test job, and its rungs before the kind have only the runs of its set of tests. When none of
+ * them has `START_RUNS_MIN` runs, the budget is at least `START_BUDGET_NEW_TESTS`. With no past run at all, there is no budget.
  */
-export function startBudget(reads: StartReads): StartBudget {
+export function startBudget(reads: StartReads, tests: boolean = false): StartBudget {
   let best: StartBudget = NO_START_BUDGET;
   for (const rung of ["own", "job", "key", "repo", "kind"] as const) {
     const runs = reads[rung]().filter((each) => Number.isFinite(each) && each >= 0);
     if (runs.length === 0) continue;
     const most = rung === "kind" ? percentile90(runs) : Math.max(...runs);
     if (best.most === null || most > best.most) best = { budget: Math.max(START_BUDGET_MIN, Math.ceil(START_BUDGET_FACTOR * most)), rung, runs: runs.length, most };
-    if (runs.length >= START_RUNS_MIN) break;
+    if (runs.length >= START_RUNS_MIN && rung !== "kind") return best;
   }
+  if (tests && best.budget !== null && best.budget < START_BUDGET_NEW_TESTS) return { ...best, budget: START_BUDGET_NEW_TESTS, rung: "new-tests" };
   return best;
 }
 
@@ -108,6 +125,7 @@ export function jobsOverBudget(leases: readonly Lease[], budgetOf: (lease: Lease
 /** This function writes the source of a budget: "--starts", or "12 of the runs of its key". */
 function budgetSource(budget: StartBudget): string {
   if (budget.rung === "stated") return "--starts";
+  if (budget.rung === "new-tests") return `the lowest budget of a set of tests with fewer than ${START_RUNS_MIN} runs`;
   const from = budget.rung === "own" ? "its runs by this holder" : budget.rung === "job" ? "the runs of the job" : `the runs of its ${budget.rung}`;
   return `${budget.runs} of ${from}`;
 }

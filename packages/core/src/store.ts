@@ -8,10 +8,11 @@
  */
 
 import type { DatabaseSync } from "node:sqlite";
+import { parseNight } from "./night.ts";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
-import { isActive, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord } from "./broker.ts";
+import { isActive, type GivenBack, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord, type ProgramStarts } from "./broker.ts";
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
 import type { MemoryPeak, PeakKind, PeakPoint, PeakSummary } from "./memory-peaks.ts";
@@ -21,21 +22,28 @@ import { BATTERY_FLOOR_DEFAULT, type LeaseConditions, type UnmetCondition } from
 import { CPU_RESERVE_DEFAULT } from "./cpu.ts";
 import { AWAY_AFTER_DEFAULT_MS, BUSY_WAIT_DEFAULT_MS, PRESENT_RESERVE_DEFAULT } from "./presence.ts";
 import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.ts";
+import { personHoldersOf } from "./person.ts";
 import { safeStopImagesOf, type SafeStopOutcome, type SafeStopRecord } from "./safe-stop.ts";
-import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "./reap.ts";
+import type { SafeStopListChange } from "./safe-stop-list.ts";
+import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, ShadowTally, ShadowVerdict, StdoutKind } from "./reap.ts";
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
+import { KIND_PEAKS_KEPT, KIND_RUN_MIN_MS, runKind } from "./young-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
+import type { CapHistory } from "./cap-replay.ts";
 import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
 import type { GrantNumber } from "./grant-number.ts";
+import type { FloorRefusal } from "./floor-week.ts";
 import { redactCommand } from "./redact.ts";
-import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, type SpawnClass } from "./spawn.ts";
+import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, windowStartRate, type RunStarts, type SpawnClass } from "./spawn.ts";
 import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
+import { isWaitCause, type LeaseWait, type WaitCause } from "./wait-causes.ts";
+import type { RatePoint } from "./starts.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
 import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource, type SizedPeak } from "./predict.ts";
-import type { Amounts, McpServerSpec, OwnerKind, OwnerUsage, PoolTag, SessionLoad, SystemMemory } from "./types.ts";
+import { MEMORY, type Amounts, type McpServerSpec, type OwnerKind, type OwnerUsage, type PoolTag, type SessionLoad, type SystemMemory } from "./types.ts";
 
 /** One stored memory sample. */
 export interface MemoryRow extends SystemMemory {
@@ -225,7 +233,64 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(LEASE_USE_SCHEMA);
   },
+  // The time that a job waited before its request, and the amounts that a granted lease gave back while its job waits. A
+  // restart keeps both, so the job keeps its place and the amounts do not count again.
+  (db) => {
+    addMissingColumns(db, "leases", { waited_ms: "INTEGER", gave_back: "TEXT" });
+  },
+  // The time that each lease waited, by cause.
+  (db) => {
+    db.exec(LEASE_WAITS_SCHEMA);
+  },
+  // The count of the checks of the gate of long native paths, for a rate of the refusals of each session.
+  (db) => {
+    db.exec(NATIVE_CHECKS_SCHEMA);
+  },
+  // H218: the refusals of the floor of a command. A refused request has no lease, so this table is its only record.
+  (db) => {
+    db.exec(FLOOR_REFUSALS_SCHEMA);
+  },
+  // The verdict on each case of the shadow log, and the time of a stop by the automatic reap. The gate reads them.
+  (db) => {
+    addMissingColumns(db, "reap_shadow", { verdict: "TEXT", verdict_by: "TEXT", verdict_at: "INTEGER", auto_at: "INTEGER" });
+  },
+  // The work item of a lease. A restart keeps it, so a waiting lease keeps its class in the queue.
+  (db) => {
+    addMissingColumns(db, "leases", { item: "TEXT" });
+  },
+  // The kind of each lease, and the own peaks of the ended leases of each kind. The young holds of a kind come from them.
+  // The step fills them from the keyed leases of the file, so a kind does not wait for new runs.
+  (db) => {
+    addMissingColumns(db, "leases", { kind: "TEXT" });
+    db.exec(KIND_PEAKS_SCHEMA);
+    fillKinds(db);
+  },
+  // The place of a job that ended with no run, for its next request, and the command that queues a detached job again.
+  (db) => {
+    addMissingColumns(db, "leases", { place_at: "INTEGER", requeue: "TEXT" });
+  },
+  // The starts of a job by program, from the start trace, when its lease ends.
+  (db) => {
+    addMissingColumns(db, "leases", { programs: "TEXT" });
+  },
+  // The changes of the list of the safe stop: who, when, the two lists and the ask that approves a new program.
+  (db) => {
+    db.exec(SAFE_STOP_CHANGES_SCHEMA);
+  },
+  // The mark of the set of tests of a test job. The start budget of a test job comes only from the runs of its own set.
+  (db) => {
+    addMissingColumns(db, "lease_keys", { test_set: "TEXT" });
+  },
 ];
+
+/** The table of the refusals of the floor of a command (H218), with the signature of the command. */
+const FLOOR_REFUSALS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS floor_refusals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, holder TEXT NOT NULL, job TEXT NOT NULL, kind TEXT NOT NULL, repo TEXT,
+  filter TEXT, warm INTEGER, command TEXT NOT NULL, stated_mb REAL NOT NULL, floor_mb REAL NOT NULL, peak_mb REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS floor_refusals_at ON floor_refusals (at);
+`;
 
 /**
  * The table of the measured use of each granted lease at each memory sample, in whole MB. The key is the table, with no
@@ -252,12 +317,78 @@ CREATE TABLE IF NOT EXISTS open_files (
 `;
 
 /**
+ * The table of the waits of the leases by cause. The rows of a lease add up to its wait. An open row has the start of its
+ * open part in `since`, so a restart of the daemon does not lose the wait before it.
+ */
+const LEASE_WAITS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS lease_waits (
+  lease_id TEXT NOT NULL, cause TEXT NOT NULL, ms INTEGER NOT NULL, since INTEGER,
+  PRIMARY KEY (lease_id, cause)
+) WITHOUT ROWID;
+`;
+
+/**
  * The tables of the numbers of the decisions. `grant_epoch` has one row: the epoch of the last start of the broker.
  * `grant_gate` has the last applied number of each source of a box.
  */
 const GRANT_NUMBERS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS grant_epoch (id INTEGER PRIMARY KEY CHECK (id = 1), epoch INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS grant_gate (source TEXT PRIMARY KEY, epoch INTEGER NOT NULL, seq INTEGER NOT NULL);
+`;
+
+/**
+ * This function fills the kinds of a file of step 27.
+ *
+ * - Each keyed lease that waits or runs gets the kind of its key, so its end adds its own peak.
+ * - Each released keyed lease with a run of `KIND_RUN_MIN_MS` or more, a peak and no inner lease gives a row of `kind_peaks`.
+ *   Its peak is the peak of its job object. With no inner lease, that peak is the own peak of the run.
+ * - A lease with an inner lease gives no row, because the peak of its job object has the use of its inner jobs.
+ * - A run with a grant before the first lease with a parent gives no row. At that time, the store did not record the
+ *   parents, so it cannot tell if the run had inner jobs. The peaks of such runs made the hold of a kind too high.
+ * - Only the last `KIND_PEAKS_KEPT` rows of each kind go in.
+ */
+function fillKinds(db: DatabaseSync): void {
+  const rows = db
+    .prepare(
+      `SELECT l.id, l.state, l.peak_mb, l.granted_at, l.ended_at, k.* FROM leases l JOIN lease_keys k ON k.lease_id = l.id
+       WHERE l.state IN ('waiting', 'granted')
+          OR (l.state = 'released' AND l.peak_mb > 0 AND l.granted_at IS NOT NULL AND l.ended_at - l.granted_at >= ?
+              AND l.granted_at >= (SELECT MIN(p.requested_at) FROM leases p WHERE p.parent IS NOT NULL)
+              AND l.id NOT IN (SELECT i.parent FROM leases i WHERE i.parent IS NOT NULL))
+       ORDER BY l.ended_at, l.id`,
+    )
+    .all(KIND_RUN_MIN_MS);
+  const ended = new Map<string, { readonly id: string; readonly peak: number; readonly runMs: number; readonly endedAt: number }[]>();
+  const named = db.prepare("UPDATE leases SET kind = ? WHERE id = ?");
+  for (const row of rows) {
+    const kind = runKind(toKeyRow(row)?.key);
+    if (kind === null) continue;
+    const id = String(row["id"]);
+    if (row["state"] !== "released") {
+      named.run(kind, id);
+      continue;
+    }
+    const endedAt = Number(row["ended_at"]);
+    const runs = ended.get(kind) ?? [];
+    runs.push({ id, peak: Number(row["peak_mb"]), runMs: endedAt - Number(row["granted_at"]), endedAt });
+    ended.set(kind, runs);
+  }
+  const kept = db.prepare("INSERT OR REPLACE INTO kind_peaks (lease_id, resource, kind, peak, run_ms, ended_at) VALUES (?, ?, ?, ?, ?, ?)");
+  for (const [kind, runs] of ended) {
+    for (const run of runs.slice(-KIND_PEAKS_KEPT)) kept.run(run.id, MEMORY, kind, run.peak, run.runMs, run.endedAt);
+  }
+}
+
+/**
+ * The table of the own peaks of the ended leases of each kind. Each row is the peak of one id of one lease since
+ * its grant, with no inner lease. The store keeps the last `KIND_PEAKS_KEPT` rows of each kind and id.
+ */
+const KIND_PEAKS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS kind_peaks (
+  lease_id TEXT NOT NULL, resource TEXT NOT NULL, kind TEXT NOT NULL, peak REAL NOT NULL, run_ms INTEGER NOT NULL, ended_at INTEGER NOT NULL,
+  PRIMARY KEY (lease_id, resource)
+);
+CREATE INDEX IF NOT EXISTS kind_peaks_kind ON kind_peaks (kind, resource, ended_at);
 `;
 
 /** The table of the growths of the long leases at their ends (h308). Each row is the largest growth of one id of one lease. */
@@ -300,6 +431,51 @@ CREATE TABLE IF NOT EXISTS native_refusals (
 );
 CREATE INDEX IF NOT EXISTS native_refusals_at ON native_refusals (at);
 `;
+
+/**
+ * The table of the checks of the gate of long native paths. Each row is one session, one source and one UTC day. It has the
+ * count of the checks and the count of the refusals among them. A session with no known name has the empty text.
+ */
+const NATIVE_CHECKS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS native_checks (
+  day INTEGER NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, checks INTEGER NOT NULL, refused INTEGER NOT NULL,
+  PRIMARY KEY (day, source, session)
+);
+`;
+
+/** The length of the day of `native_checks`, in ms. A day starts at 00:00 UTC. */
+const CHECK_DAY_MS = 86_400_000;
+
+/** One check of the gate of long native paths: a command that runs node in a known folder, and the result of the check. */
+export interface NativeCheckEntry {
+  readonly at: number;
+  readonly source: "hook" | "run";
+  /** The name of the session, or `null` when no session is known. */
+  readonly session: string | null;
+  /** `true`: the gate refused the command. `false`: the command passed. */
+  readonly refused: boolean;
+}
+
+/** The input of `Engine.recordNativeCheck`. A check with no session name gets the name of the session file with its session ID. */
+export interface NativeCheckInput {
+  readonly source: "hook" | "run";
+  readonly session?: string | null | undefined;
+  readonly sessionId: string | null;
+  readonly refused: boolean;
+}
+
+/** The checks and the refusals of one session from one source, over the days of a range. */
+export interface NativeCheckCount {
+  readonly session: string | null;
+  readonly source: "hook" | "run";
+  readonly checks: number;
+  readonly refused: number;
+  /** The refusals divided by the checks, from 0 to 1. The two counts start at the same time, so older refusals are not in it. */
+  readonly rate: number;
+  /** The start of the first day and the end of the last day with a check, in ms since the epoch. */
+  readonly from: number;
+  readonly to: number;
+}
 
 /**
  * One refusal of the gate of long native paths (H203). The command ran node in a folder with a native image path over the
@@ -356,6 +532,8 @@ export const COMMAND_COLUMNS: readonly (readonly [table: string, column: string]
   ["peak_holders", "command"],
   // H294: the job of each hold of the start cap.
   ["start_cap_holds", "job"],
+  ["floor_refusals", "job"],
+  ["floor_refusals", "command"],
 ]);
 
 /**
@@ -439,12 +617,26 @@ export interface KeyedLease {
   /** The memory of the request in MB, or `null` for a request with no memory. */
   readonly memoryMb: number | null;
   readonly peakMb: number | null;
+  /** The lease limit in MB that stopped the run (H266), or `null`. */
+  readonly limitStopMb?: number | null | undefined;
   readonly requestedAt: number;
   readonly grantedAt: number | null;
   readonly endedAt: number | null;
   readonly exitCode: number | null;
+  /** The last reason of the lease, for example why its wait ended. */
+  readonly reason?: string | null | undefined;
+  /** This value is true when the run has a log file. A detached run always has one. */
+  readonly logged?: boolean | undefined;
   /** The key and the predictions, or `null` for a lease of an older client. */
   readonly keyed: LeaseKeyRow | null;
+}
+
+/** The column of the lease limit that stopped a run (H266), or 0. The release writes it in the usage. */
+const LIMIT_STOP = "COALESCE(json_extract(l.usage, '$.limitStopMb'), 0)";
+
+/** This function reads a row with the columns of a run with a measured peak (H215). */
+function toMeasuredRun(row: Record<string, unknown>): MeasuredRun {
+  return { id: String(row["id"]), job: String(row["job"]), holder: String(row["holder"]), peakMb: Number(row["peak_mb"]), endedAt: Number(row["ended_at"]) };
 }
 
 /** This function reads a row of `lease_keys`, or gives `null` for a row with a kind that this version does not know. */
@@ -463,6 +655,7 @@ function toKeyRow(row: Record<string, unknown>): LeaseKeyRow | null {
       warm: warm === null || warm === undefined ? null : Number(warm) === 1,
       packages: number(row["packages"]),
       command: String(row["command"] ?? ""),
+      ...(row["test_set"] === null || row["test_set"] === undefined ? {} : { testSet: String(row["test_set"]) }),
     },
     predictedMb: number(row["predicted_mb"]),
     rung: String(row["rung"]) as Rung,
@@ -485,8 +678,8 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
   const join = hasKeys ? "LEFT JOIN lease_keys k ON k.lease_id = l.id" : "";
   const rows = db
     .prepare(
-      `SELECT l.id, l.holder, l.job, l.state, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, l.requested_at, l.granted_at,
-         l.ended_at, l.exit_code, ${keys} FROM leases l ${join} WHERE l.requested_at >= ? ORDER BY l.requested_at, l.id`,
+      `SELECT l.id, l.holder, l.job, l.state, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, ${LIMIT_STOP} AS limit_stop_mb, l.requested_at, l.granted_at,
+         l.ended_at, l.exit_code, l.reason AS end_reason, l.log IS NOT NULL AS logged, ${keys} FROM leases l ${join} WHERE l.requested_at >= ? ORDER BY l.requested_at, l.id`,
     )
     .all(since);
   const number = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
@@ -497,12 +690,57 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
     state: String(row["state"]),
     memoryMb: number(row["memory_mb"]),
     peakMb: number(row["peak_mb"]),
+    limitStopMb: number(row["limit_stop_mb"]) || null,
     requestedAt: Number(row["requested_at"]),
     grantedAt: number(row["granted_at"]),
     endedAt: number(row["ended_at"]),
     exitCode: number(row["exit_code"]),
+    reason: row["end_reason"] === null || row["end_reason"] === undefined ? null : String(row["end_reason"]),
+    logged: Number(row["logged"]) === 1,
     keyed: row["kind"] === null || row["kind"] === undefined ? null : toKeyRow(row),
   }));
+}
+
+/**
+ * This function reads the waits by cause of the leases that a request started at or after `since`, by the id of the lease.
+ * It only reads. A database of an older version has no waits.
+ */
+export function leaseWaitCauses(db: DatabaseSync, since: number): Map<string, Partial<Record<WaitCause, number>>> {
+  const waits = new Map<string, Partial<Record<WaitCause, number>>>();
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lease_waits'").get() === undefined) return waits;
+  const rows = db.prepare("SELECT w.lease_id, w.cause, w.ms FROM lease_waits w JOIN leases l ON l.id = w.lease_id WHERE l.requested_at >= ?").all(since);
+  for (const row of rows) {
+    const cause = String(row["cause"]);
+    if (!isWaitCause(cause)) continue;
+    const id = String(row["lease_id"]);
+    waits.set(id, { ...waits.get(id), [cause]: Number(row["ms"]) });
+  }
+  return waits;
+}
+
+/**
+ * This function reads the refusals of the floor of a command at or after `since`, the oldest first (H218). It only reads.
+ * A database of an older version has no such table, so it gives an empty list.
+ */
+export function floorRefusals(db: DatabaseSync, since: number): FloorRefusal[] {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'floor_refusals'").get() === undefined) return [];
+  const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
+  return db
+    .prepare("SELECT * FROM floor_refusals WHERE at >= ? ORDER BY at, id")
+    .all(since)
+    .flatMap((row) => {
+      const kind = String(row["kind"]);
+      if (!isJobKind(kind)) return [];
+      return [{
+        at: Number(row["at"]),
+        holder: String(row["holder"]),
+        job: String(row["job"]),
+        signature: { kind, repo: text(row["repo"]), filter: text(row["filter"]), warm: row["warm"] === null ? null : Number(row["warm"]) === 1, command: String(row["command"]) },
+        statedMb: Number(row["stated_mb"]),
+        floorMb: Number(row["floor_mb"]),
+        peakMb: Number(row["peak_mb"]),
+      }];
+    });
 }
 
 /** The history of the leases and the memory that the replay of the grant policy reads (h296). */
@@ -582,6 +820,13 @@ CREATE TABLE IF NOT EXISTS reap_log (
 CREATE INDEX IF NOT EXISTS reap_log_at ON reap_log (at);
 `;
 
+/** The table of the changes of the list of the safe stop (`safe-stop-list.ts`). The two lists are JSON texts. No prune removes a row. */
+const SAFE_STOP_CHANGES_SCHEMA = `
+CREATE TABLE IF NOT EXISTS safe_stop_changes (
+  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, by TEXT, before TEXT NOT NULL, after TEXT NOT NULL, ask TEXT, ask_file TEXT, answered_by TEXT
+);
+`;
+
 /** The table of the records of the safe stop (`safe-stop.ts`). Step 18 of the schema makes it. */
 const SAFE_STOP_SCHEMA = `
 CREATE TABLE IF NOT EXISTS safe_stops (
@@ -630,6 +875,11 @@ export interface Config {
    */
   readonly rolesFile: string | null;
   /**
+   * The rank file of the work items, which orders the waiting leases. It has no default: `null` with no setting, and the
+   * queue then has no order by items.
+   */
+  readonly itemsFile: string | null;
+  /**
    * The memory in MB that a lease does not take (H60). The default is 1024. A grant waits when it leaves less than this.
    * A computer with a low-memory line of its own sets the same number here, so that no grant crosses that line.
    */
@@ -666,12 +916,33 @@ export interface Config {
    */
   readonly reapAuto: boolean;
   /**
+   * The learned memory limit (H177): false by default. True: `--mem auto` also gives a hard memory limit to a job with a
+   * measured run. The limit stops a job, so the owner of the computer turns it on.
+   */
+  readonly learnedLimit: boolean;
+  /** The quiet hours in local time (H42), for example `22:00-07:00`. It has no default: `null` with no setting, and the condition `night` then waits. */
+  readonly night: string | null;
+  /** The cores that the leases get together in the quiet hours (H42), or `null` for no limit. */
+  readonly nightCores: number | null;
+  /** The file with the carbon intensity of the electric grid for `grid<N` (H43). It has no default: `null` with no setting, and `grid<N` then waits. */
+  readonly gridFile: string | null;
+  /**
    * The images that the safe stop can stop (`safe-stop.ts`). The default has only `SystemSettings.exe`, and an empty list
    * turns the safe stop off. A new image is a decision of the owner of the computer.
    */
   readonly safeStopImages: readonly string[];
   /** The dry run of the safe stop: false by default. True: the safe stop writes its records and stops no process. */
   readonly safeStopDryRun: boolean;
+  /**
+   * The folder of the asks (`safe-stop-list.ts`): one file `<id>.json` for each question to the owner of the computer. It has
+   * no default. Without it, the safe stop gets no new program.
+   */
+  readonly asksFolder: string | null;
+  /**
+   * The holders that are persons (`person.ts`). A request of a person goes to the front of the queue. `null` is the
+   * default: the user of the daemon. An empty list turns the person class off.
+   */
+  readonly personHolders: readonly string[] | null;
   /**
    * The owner kinds of the start trace (H188). The daemon puts their processes in job objects, and also the processes of
    * the granted leases. Then it names each start in their trees. The default is `session`, `mcp`, `service` and `docker`. An
@@ -718,6 +989,17 @@ export const AWAY_AFTER_MIN_MS = 30_000;
 function msOf(value: string | undefined, min: number, fallback: number): number {
   const ms = Number(value);
   return value !== undefined && Number.isInteger(ms) && ms >= min && ms <= PRESENCE_TIME_MAX_MS ? ms : fallback;
+}
+
+/** This function reads the setting `night` (H42). A text that is not two local times gives no hours. */
+function nightOf(value: string | undefined): string | null {
+  return value === undefined || parseNight(value) === null ? null : value;
+}
+
+/** This function reads the setting `nightCores` (H42). A value that is not above 0 gives no limit. */
+function nightCoresOf(value: string | undefined): number | null {
+  const cores = Number(value);
+  return value !== undefined && Number.isFinite(cores) && cores > 0 ? cores : null;
 }
 
 /** This function reads the setting `cpuReserve` or `presentReserve`. A negative value or a value that is not a number gives the default. */
@@ -874,14 +1156,15 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq, item, waited_ms, gave_back, kind, place_at, requeue, programs)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET priority = excluded.priority, pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
            peak_starts_per_min = excluded.peak_starts_per_min, spawn = excluded.spawn, conditions_met_at = excluded.conditions_met_at,
            unmet = excluded.unmet, peak_cores = excluded.peak_cores, peak_gpu_mb = excluded.peak_gpu_mb, cancelled_by = excluded.cancelled_by,
-           loan = excluded.loan, number_epoch = excluded.number_epoch, number_seq = excluded.number_seq`,
+           loan = excluded.loan, number_epoch = excluded.number_epoch, number_seq = excluded.number_seq, gave_back = excluded.gave_back,
+           programs = excluded.programs`,
       )
       .run(
         lease.id, lease.holder, lease.job, JSON.stringify(lease.amounts), lease.priority, lease.pid, lease.ttlMs,
@@ -894,7 +1177,10 @@ export class Store {
         lease.cancelledBy ?? null, lease.folder ?? null,
         lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
         lease.parent ?? null, lease.claim ?? null, lease.detached === true ? 1 : null,
-        lease.number?.epoch ?? null, lease.number?.seq ?? null,
+        lease.number?.epoch ?? null, lease.number?.seq ?? null, lease.item ?? null,
+        lease.waitedMs ?? null, lease.gaveBack === undefined ? null : JSON.stringify(lease.gaveBack), lease.kind ?? null,
+        lease.placeAt ?? null, lease.requeue ?? null,
+        lease.programs === undefined ? null : JSON.stringify(lease.programs),
       );
   }
 
@@ -904,7 +1190,8 @@ export class Store {
    */
   saveLeasePeaks(changes: PeakChanges, now: number = Date.now()): void {
     const growths = changes.growths ?? [];
-    if (changes.saved.length === 0 && changes.dropped.length === 0 && growths.length === 0) return;
+    const kindPeaks = changes.kindPeaks ?? [];
+    if (changes.saved.length === 0 && changes.dropped.length === 0 && growths.length === 0 && kindPeaks.length === 0) return;
     transaction(this.#db, () => {
       const drop = this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id = ?");
       for (const id of changes.dropped) drop.run(id);
@@ -916,7 +1203,27 @@ export class Store {
       // h308: the growth of each long lease at its end. The margin of the long holds reads the last of them.
       const grew = this.#db.prepare("INSERT OR REPLACE INTO hold_growths (lease_id, resource, growth, ended_at) VALUES (?, ?, ?, ?)");
       for (const growth of growths) grew.run(growth.leaseId, growth.id, growth.growth, now);
+      // The own peak of each ended lease of a known kind. Only the last `KIND_PEAKS_KEPT` of each kind and id stay.
+      const kept = this.#db.prepare("INSERT OR REPLACE INTO kind_peaks (lease_id, resource, kind, peak, run_ms, ended_at) VALUES (?, ?, ?, ?, ?, ?)");
+      const prune = this.#db.prepare(
+        `DELETE FROM kind_peaks WHERE kind = ? AND resource = ? AND lease_id NOT IN
+           (SELECT lease_id FROM kind_peaks WHERE kind = ? AND resource = ? ORDER BY ended_at DESC, lease_id DESC LIMIT ?)`,
+      );
+      for (const peak of kindPeaks) kept.run(peak.leaseId, peak.id, peak.kind, peak.peak, Math.round(peak.runMs), now);
+      for (const kind of new Set(kindPeaks.map((peak) => JSON.stringify([peak.kind, peak.id])))) {
+        const [name, id] = JSON.parse(kind) as [string, string];
+        prune.run(name, id, name, id, KIND_PEAKS_KEPT);
+      }
     });
+  }
+
+  /** This function reads the own peaks of the ended leases of a kind for an id, the oldest first. */
+  kindPeaks(kind: string, id: string, limit: number = KIND_PEAKS_KEPT): number[] {
+    return this.#db
+      .prepare("SELECT peak FROM kind_peaks WHERE kind = ? AND resource = ? ORDER BY ended_at DESC, lease_id DESC LIMIT ?")
+      .all(kind, id, limit)
+      .map((row) => Number(row["peak"]))
+      .reverse();
   }
 
   /** This function reads the growths of the long leases of an id at their ends, the newest first (h308). */
@@ -925,6 +1232,26 @@ export class Store {
       .prepare("SELECT growth FROM hold_growths WHERE resource = ? ORDER BY ended_at DESC LIMIT ?")
       .all(id, limit)
       .map((row) => Number(row["growth"]));
+  }
+
+  /** This function writes the changed waits of the leases by cause. */
+  saveLeaseWaits(waits: readonly LeaseWait[]): void {
+    if (waits.length === 0) return;
+    transaction(this.#db, () => {
+      const save = this.#db.prepare("INSERT OR REPLACE INTO lease_waits (lease_id, cause, ms, since) VALUES (?, ?, ?, ?)");
+      for (const wait of waits) save.run(wait.leaseId, wait.cause, Math.round(wait.ms), wait.since);
+    });
+  }
+
+  /** This function reads the waits by cause of the leases that wait. */
+  leaseWaits(): LeaseWait[] {
+    return this.#db
+      .prepare("SELECT w.lease_id, w.cause, w.ms, w.since FROM lease_waits w JOIN leases l ON l.id = w.lease_id WHERE l.state = 'waiting' ORDER BY w.lease_id, w.cause")
+      .all()
+      .flatMap((row) => {
+        const cause = String(row["cause"]);
+        return isWaitCause(cause) ? [{ leaseId: String(row["lease_id"]), cause, ms: Number(row["ms"]), since: row["since"] === null ? null : Number(row["since"]) }] : [];
+      });
   }
 
   /** This function reads the measured peaks of the granted leases (h289). */
@@ -1030,6 +1357,7 @@ export class Store {
       batteryFloor: batteryFloorOf(values.get("batteryFloor")),
       usageFile: values.get("usageFile") ?? null,
       rolesFile: values.get("rolesFile") ?? null,
+      itemsFile: values.get("itemsFile") ?? null,
       memoryReserveMb: memoryReserveOf(values.get("memoryReserveMb")),
       cpuReserve: cpuReserveOf(values.get("cpuReserve")),
       presence: values.get("presence") !== "off",
@@ -1039,8 +1367,14 @@ export class Store {
       autoDrainMb: autoDrainOf(values.get("autoDrainMb")),
       worktreeAutoClean: values.get("worktreeAutoClean") === "on",
       reapAuto: values.get("reapAuto") === "on",
+      learnedLimit: values.get("learnedLimit") === "on",
+      night: nightOf(values.get("night")),
+      nightCores: nightCoresOf(values.get("nightCores")),
+      gridFile: values.get("gridFile") ?? null,
       safeStopImages: safeStopImagesOf(values.get("safeStopImages")),
       safeStopDryRun: values.get("safeStopDryRun") === "on",
+      asksFolder: values.get("asksFolder") ?? null,
+      personHolders: personHoldersOf(values.get("personHolders")),
       startTrace: traceKindsOf(values.get("startTrace")),
       startTraceHold: traceKindsOf(values.get("startTraceHold"), TRACE_HOLD_KINDS),
       startCap: startCapOf(values.get("startCap")),
@@ -1051,7 +1385,7 @@ export class Store {
 
   /**
    * This function sets one setting. `null` removes it. The value of `health`, `expiry`, `alerts`, `startCap`,
-   * `safeStopImages` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * `safeStopImages`, `personHolders` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {
@@ -1100,19 +1434,28 @@ export class Store {
     return this.#ofJob("l.peak_mb", "l.peak_mb IS NOT NULL", job, holder, limit, repo);
   }
 
+  /** This function reads the lease limits in MB that stopped the runs of `peaksOf` (H266). A run with no limit stop gives nothing. */
+  limitStopsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
+    return this.#ofJob(LIMIT_STOP, "l.peak_mb IS NOT NULL", job, holder, limit, repo).filter((mb) => mb > 0);
+  }
+
   /**
    * This function reads the process starts of the last runs of a job that ended, the newest first (H233). With a holder,
-   * only the runs of that holder. With a repo, it leaves out the runs with a key of another repo.
+   * only the runs of that holder. With a repo, it leaves out the runs with a key of another repo. With a test set, it reads
+   * only the runs of that set of tests.
    */
-  startTotalsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
-    return this.#ofJob("l.processes", COUNTED_STARTS, job, holder, limit, repo);
+  startTotalsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null, testSet: string | null = null): number[] {
+    return this.#ofJob("l.processes", COUNTED_STARTS, job, holder, limit, repo, testSet);
   }
 
   /** This function reads one column of the last runs of a job, the newest first, for `peaksOf` and `runTimesOf`. */
-  #ofJob(column: string, ran: string, job: string, holder: string | undefined, limit: number, repo: string | null): number[] {
-    const join = repo === null ? "" : "LEFT JOIN lease_keys k ON k.lease_id = l.id";
-    const where = [`l.job = ?`, ran, ...(holder === undefined ? [] : ["l.holder = ?"]), ...(repo === null ? [] : ["(k.repo IS NULL OR k.repo = ?)"])];
-    const values = [job, ...(holder === undefined ? [] : [holder]), ...(repo === null ? [] : [repo]), limit];
+  #ofJob(column: string, ran: string, job: string, holder: string | undefined, limit: number, repo: string | null, testSet: string | null = null): number[] {
+    const join = repo === null && testSet === null ? "" : "LEFT JOIN lease_keys k ON k.lease_id = l.id";
+    const where = [
+      `l.job = ?`, ran, ...(holder === undefined ? [] : ["l.holder = ?"]), ...(repo === null ? [] : ["(k.repo IS NULL OR k.repo = ?)"]),
+      ...(testSet === null ? [] : ["k.test_set = ?"]),
+    ];
+    const values = [job, ...(holder === undefined ? [] : [holder]), ...(repo === null ? [] : [repo]), ...(testSet === null ? [] : [testSet]), limit];
     const rows = this.#db.prepare(`SELECT ${column} AS value FROM leases l ${join} WHERE ${where.join(" AND ")} ORDER BY l.ended_at DESC LIMIT ?`).all(...values);
     return rows.map((row) => Number(row["value"]));
   }
@@ -1130,12 +1473,12 @@ export class Store {
   #writeLeaseKey(id: string, key: JobKey, memory: MemoryPrediction, run: RunEstimate, floor: LeaseFloor): void {
     this.#db
       .prepare(
-        `INSERT OR REPLACE INTO lease_keys (lease_id, kind, repo, lock, filter, warm, packages, command, predicted_mb, rung, runs, predicted_ms, run_from, floor_mb, below_peak)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO lease_keys (lease_id, kind, repo, lock, filter, warm, packages, command, predicted_mb, rung, runs, predicted_ms, run_from, floor_mb, below_peak, test_set)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id, key.kind, key.repo ?? null, key.lock ?? null, key.filter ?? null, key.warm === null || key.warm === undefined ? null : key.warm ? 1 : 0,
-        key.packages ?? null, key.command, memory.mb, memory.rung, memory.runs, run.ms, run.from, floor.floorMb, floor.belowPeak,
+        key.packages ?? null, key.command, memory.mb, memory.rung, memory.runs, run.ms, run.from, floor.floorMb, floor.belowPeak, key.testSet ?? null,
       );
   }
 
@@ -1152,8 +1495,23 @@ export class Store {
          ORDER BY l.ended_at DESC LIMIT 1`,
       )
       .get(key.command, key.kind, key.repo ?? null, key.filter ?? null, warm);
-    if (row === undefined) return null;
-    return { id: String(row["id"]), job: String(row["job"]), holder: String(row["holder"]), peakMb: Number(row["peak_mb"]), endedAt: Number(row["ended_at"]) };
+    return row === undefined ? null : toMeasuredRun(row);
+  }
+
+  /**
+   * This function reads the last run with a measured peak of the same kind and repo whose command has the head (H217). The
+   * test of the head is the test of `hasHead`: the words of the head in one row. A key with no repo has no such run.
+   */
+  lastHeadRun(key: JobKey, head: string): MeasuredRun | null {
+    if (key.repo === null || key.repo === undefined) return null;
+    const row = this.#db
+      .prepare(
+        `SELECT l.id, l.job, l.holder, l.peak_mb, l.ended_at FROM lease_keys k JOIN leases l ON l.id = k.lease_id
+         WHERE k.kind = ? AND k.repo = ? AND instr(' ' || k.command || ' ', ?) > 0 AND l.peak_mb IS NOT NULL AND l.ended_at IS NOT NULL
+         ORDER BY l.ended_at DESC LIMIT 1`,
+      )
+      .get(key.kind, key.repo, ` ${head} `);
+    return row === undefined ? null : toMeasuredRun(row);
   }
 
   /** This function reads the key of a lease (H78), or gives `null` for a lease with no key. */
@@ -1176,9 +1534,17 @@ export class Store {
     return this.#keyed("l.peak_mb", "l.peak_mb IS NOT NULL", key, scope, limit);
   }
 
-  /** This function reads the process starts of the last runs of a scope of a key that ended, the newest first (H233). */
+  /** This function reads the lease limits in MB that stopped the runs of `keyedPeaks` (H266). A run with no limit stop gives nothing. */
+  keyedLimitStops(key: JobKey, scope: KeyScope, limit: number = PEAK_RUNS): number[] {
+    return this.#keyed(LIMIT_STOP, "l.peak_mb IS NOT NULL", key, scope, limit).filter((mb) => mb > 0);
+  }
+
+  /**
+   * This function reads the process starts of the last runs of a scope of a key that ended, the newest first (H233). A key
+   * with a test set reads only the runs of that set at the scopes `key` and `repo`. The scope `kind` reads each set.
+   */
   keyedStarts(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS): number[] {
-    return this.#keyed("l.processes", COUNTED_STARTS, key, scope, limit);
+    return this.#keyed("l.processes", COUNTED_STARTS, key, scope, limit, scope === "kind" ? null : (key.testSet ?? null));
   }
 
   /** This function reads the run times in ms of the last runs of a scope of a key that ended with an exit code (H78). The newest run comes first. */
@@ -1187,8 +1553,10 @@ export class Store {
   }
 
   /** This function reads one column of the last runs of a scope of a key, the newest first. */
-  #keyed(column: string, ran: string, key: JobKey, scope: KeyScope, limit: number): number[] {
-    const { where, values } = keyWhere(key, scope);
+  #keyed(column: string, ran: string, key: JobKey, scope: KeyScope, limit: number, testSet: string | null = null): number[] {
+    const scoped = keyWhere(key, scope);
+    const where = testSet === null ? scoped.where : `${scoped.where} AND k.test_set = ?`;
+    const values = testSet === null ? scoped.values : [...scoped.values, testSet];
     return this.#db
       .prepare(`SELECT ${column} AS value FROM lease_keys k JOIN leases l ON l.id = k.lease_id WHERE ${where} AND ${ran} ORDER BY l.ended_at DESC LIMIT ?`)
       .all(...values, limit)
@@ -1248,16 +1616,20 @@ export class Store {
    * holder, only the runs of that holder. A run with no peak, from before H47, gives its average: a lower bound.
    */
   startPeaksOf(job: string, holder?: string, limit: number = SPAWN_RUNS): number[] {
+    return this.runStartsOf(job, holder, limit).map((run) => run.peak);
+  }
+
+  /**
+   * This function reads the start rates of the last runs of a job, the newest first, as `startPeaksOf`. Each run has its
+   * peak and its rate over the window of the start cap.
+   */
+  runStartsOf(job: string, holder?: string, limit: number = SPAWN_RUNS): RunStarts[] {
     const columns = "SELECT peak_starts_per_min, processes, granted_at, ended_at FROM leases";
     const ran = "ended_at IS NOT NULL AND granted_at IS NOT NULL AND (peak_starts_per_min IS NOT NULL OR processes IS NOT NULL)";
     const rows = holder === undefined
       ? this.#db.prepare(`${columns} WHERE job = ? AND ${ran} ORDER BY ended_at DESC LIMIT ?`).all(job, limit)
       : this.#db.prepare(`${columns} WHERE job = ? AND holder = ? AND ${ran} ORDER BY ended_at DESC LIMIT ?`).all(job, holder, limit);
-    return rows.map((row) =>
-      row["peak_starts_per_min"] === null || row["peak_starts_per_min"] === undefined
-        ? averageRate(Number(row["processes"]), Number(row["ended_at"]) - Number(row["granted_at"]))
-        : Number(row["peak_starts_per_min"]),
-    );
+    return rows.map(runStarts);
   }
 
   /**
@@ -1266,6 +1638,14 @@ export class Store {
    * end, and it counts too. A run with no peak gives its average rate.
    */
   firstRunPeaks(limit: number = FIRST_RUNS): number[] {
+    return this.firstRunStarts(limit).map((run) => run.peak);
+  }
+
+  /**
+   * This function gives the start rates of the last first runs, as `firstRunPeaks`. Each run has its peak and its rate
+   * over the window of the start cap.
+   */
+  firstRunStarts(limit: number = FIRST_RUNS): RunStarts[] {
     const rows = this.#db
       .prepare(
         `SELECT peak_starts_per_min, processes, granted_at, ended_at FROM leases
@@ -1274,11 +1654,7 @@ export class Store {
          ORDER BY ended_at DESC LIMIT ?`,
       )
       .all(limit);
-    return rows.map((row) =>
-      row["peak_starts_per_min"] === null || row["peak_starts_per_min"] === undefined
-        ? averageRate(Number(row["processes"]), Number(row["ended_at"]) - Number(row["granted_at"]))
-        : Number(row["peak_starts_per_min"]),
-    );
+    return rows.map(runStarts);
   }
 
   /** This function reads the capacity of each configured pool. */
@@ -1601,26 +1977,44 @@ export class Store {
 
   /** This function reads the shadow log (H183), the newest last match first, at most `REAP_ROWS_MAX` rows. */
   reapShadow(): ShadowRow[] {
-    const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
-    return this.#db
-      .prepare("SELECT * FROM reap_shadow ORDER BY last_at DESC LIMIT ?")
-      .all(REAP_ROWS_MAX)
-      .map((row) => ({
-        pid: Number(row["pid"]),
-        created: Number(row["created"]),
-        name: String(row["name"]),
-        firstAt: Number(row["first_at"]),
-        lastAt: Number(row["last_at"]),
-        aboveSince: Number(row["above_since"]),
-        samples: Number(row["samples"]),
-        privateMb: Number(row["private_mb"]),
-        peakMb: Number(row["peak_mb"]),
-        owner: String(row["owner"]),
-        session: text(row["session"]),
-        sessionId: text(row["session_id"]),
-        command: text(row["command"]),
-        stdout: String(row["stdout"]) as StdoutKind,
-      }));
+    return this.#db.prepare("SELECT * FROM reap_shadow ORDER BY last_at DESC LIMIT ?").all(REAP_ROWS_MAX).map(shadowRow);
+  }
+
+  /** This function counts all the cases of the shadow log for the gate of the automatic reap, with no limit of rows. */
+  shadowTally(): ShadowTally {
+    const row = this.#db
+      .prepare(
+        `SELECT min(first_at) AS first_at, count(*) AS cases, count(*) FILTER (WHERE verdict = 'right') AS right_cases, count(*) FILTER (WHERE verdict = 'wrong') AS wrong,
+           count(*) FILTER (WHERE verdict IS NULL AND auto_at IS NULL) AS unread FROM reap_shadow`,
+      )
+      .get();
+    const first = row?.["first_at"];
+    return {
+      firstAt: first === null || first === undefined ? null : Number(first),
+      cases: Number(row?.["cases"] ?? 0),
+      right: Number(row?.["right_cases"] ?? 0),
+      wrong: Number(row?.["wrong"] ?? 0),
+      unread: Number(row?.["unread"] ?? 0),
+    };
+  }
+
+  /**
+   * This function gives the case of a process ID for a verdict: the newest case with no verdict, or else the newest case.
+   * Two processes in the log can have the same ID.
+   */
+  shadowCase(pid: number): ShadowRow | null {
+    const row = this.#db.prepare("SELECT * FROM reap_shadow WHERE pid = ? ORDER BY verdict IS NOT NULL, last_at DESC LIMIT 1").get(pid);
+    return row === undefined ? null : shadowRow(row);
+  }
+
+  /** This function writes the verdict on one case of the shadow log. The last verdict counts. */
+  saveVerdict(pid: number, created: number, verdict: ShadowVerdict, by: string | null, at: number): void {
+    this.#db.prepare("UPDATE reap_shadow SET verdict = ?, verdict_by = ?, verdict_at = ? WHERE pid = ? AND created = ?").run(verdict, by, at, pid, created);
+  }
+
+  /** This function writes the time at which the automatic reap stopped the process of one case. */
+  saveAutoReap(pid: number, created: number, at: number): void {
+    this.#db.prepare("UPDATE reap_shadow SET auto_at = ? WHERE pid = ? AND created = ?").run(at, pid, created);
   }
 
   /** This function writes one row of the reap log (H183). */
@@ -1680,6 +2074,37 @@ export class Store {
       }));
   }
 
+  /**
+   * This function writes the list of the safe stop and the record of its change in one transaction. Thus no change of the
+   * list is without its record. `null` removes the setting. A change with the same programs has no record.
+   */
+  saveSafeStopImages(images: readonly string[] | null, change: SafeStopListChange | null): void {
+    transaction(this.#db, () => {
+      this.setConfig("safeStopImages", images === null ? null : JSON.stringify(images));
+      if (change === null) return;
+      this.#db
+        .prepare("INSERT INTO safe_stop_changes (at, by, before, after, ask, ask_file, answered_by) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(change.at, change.by, JSON.stringify(change.before), JSON.stringify(change.after), change.ask, change.askFile, change.answeredBy);
+    });
+  }
+
+  /** This function reads the changes of the list of the safe stop, the newest first, at most `REAP_ROWS_MAX` rows. */
+  safeStopListChanges(): SafeStopListChange[] {
+    const textOrNull = (value: unknown): string | null => (value === null ? null : String(value));
+    return this.#db
+      .prepare("SELECT * FROM safe_stop_changes ORDER BY id DESC LIMIT ?")
+      .all(REAP_ROWS_MAX)
+      .map((row) => ({
+        at: Number(row["at"]),
+        by: textOrNull(row["by"]),
+        before: JSON.parse(String(row["before"])) as string[],
+        after: JSON.parse(String(row["after"])) as string[],
+        ask: textOrNull(row["ask"]),
+        askFile: textOrNull(row["ask_file"]),
+        answeredBy: textOrNull(row["answered_by"]),
+      }));
+  }
+
   /** This function writes one record of the safe stop. */
   saveSafeStop(record: SafeStopRecord): void {
     this.#db
@@ -1704,6 +2129,19 @@ export class Store {
         outcome: String(row["outcome"]) as SafeStopOutcome,
         reason: String(row["reason"]),
       }));
+  }
+
+  /** This function writes one refusal of the floor of a command (H218). */
+  saveFloorRefusal(entry: FloorRefusal): void {
+    const { kind, repo, filter, warm, command } = entry.signature;
+    this.#db
+      .prepare("INSERT INTO floor_refusals (at, holder, job, kind, repo, filter, warm, command, stated_mb, floor_mb, peak_mb) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(entry.at, entry.holder, entry.job, kind, repo ?? null, filter ?? null, warm === null || warm === undefined ? null : warm ? 1 : 0, command, entry.statedMb, entry.floorMb, entry.peakMb);
+  }
+
+  /** This function gives the refusals of the floor of a command at or after a time, the oldest first (H218). */
+  floorRefusals(since: number): FloorRefusal[] {
+    return floorRefusals(this.#db, since);
   }
 
   /** This function writes one row of the log of the refusals of long native paths (H203). */
@@ -1733,6 +2171,39 @@ export class Store {
         longest: Number(row["longest"]),
         firstAt: Number(row["first_at"]),
         lastAt: Number(row["last_at"]),
+      }));
+  }
+
+  /** This function adds one check of the gate of long native paths to the counter of its session, source and UTC day. */
+  countNativeCheck(entry: NativeCheckEntry): void {
+    this.#db
+      .prepare(
+        `INSERT INTO native_checks (day, source, session, checks, refused) VALUES (?, ?, ?, 1, ?) ON CONFLICT (day, source, session)
+         DO UPDATE SET checks = checks + 1, refused = refused + excluded.refused`,
+      )
+      .run(Math.floor(entry.at / CHECK_DAY_MS), entry.source, entry.session ?? "", entry.refused ? 1 : 0);
+  }
+
+  /**
+   * This function gives the checks and the refusals of each session and source, for each UTC day that the range from `from`
+   * to `to` touches. The largest rate comes first. The counter has one row for each day, so a range counts whole days.
+   */
+  nativeCheckCounts(from: number, to: number): NativeCheckCount[] {
+    return this.#db
+      .prepare(
+        `SELECT session, source, SUM(checks) AS checks, SUM(refused) AS refused, MIN(day) AS first_day, MAX(day) AS last_day
+         FROM native_checks WHERE day >= ? AND day < ? GROUP BY session, source
+         ORDER BY CAST(SUM(refused) AS REAL) / SUM(checks) DESC, SUM(checks) DESC, session, source`,
+      )
+      .all(Math.floor(from / CHECK_DAY_MS), Math.ceil(to / CHECK_DAY_MS))
+      .map((row) => ({
+        session: row["session"] === "" ? null : String(row["session"]),
+        source: row["source"] === "run" ? "run" : "hook",
+        checks: Number(row["checks"]),
+        refused: Number(row["refused"]),
+        rate: Number(row["refused"]) / Number(row["checks"]),
+        from: Number(row["first_day"]) * CHECK_DAY_MS,
+        to: (Number(row["last_day"]) + 1) * CHECK_DAY_MS,
       }));
   }
 
@@ -1827,9 +2298,10 @@ export class Store {
 
   /**
    * This function removes the samples older than a time, and the leases that ended before the second time. The closed
-   * holds of the start cap (H294) go with the leases. The second time is the first time by default. The rows of the
-   * shadow log, of the reap log (H183), of the safe stop and of the refusals (H203) go before the third time. The third
-   * time is the second time by default.
+   * holds of the start cap (H294) go with the leases. The growths of the long leases also go with them, and each resource
+   * keeps only its last `HOLD_GROWTHS_KEPT` growths. The second time is the first time by default. The rows of the
+   * shadow log, of the reap log (H183) and of the safe stop go before the third time. The refusals (H203) and their checks
+   * also go before it. The third time is the second time by default.
    */
   prune(before: number, leasesBefore: number = before, reapBefore: number = leasesBefore): void {
     this.#db.prepare("DELETE FROM sleeps WHERE to_at < ?").run(before);
@@ -1844,12 +2316,20 @@ export class Store {
     this.#db.prepare("DELETE FROM peak_holders WHERE last_at < ?").run(before);
     this.#db.prepare("DELETE FROM leases WHERE ended_at IS NOT NULL AND ended_at < ?").run(leasesBefore);
     this.#db.prepare("DELETE FROM lease_keys WHERE lease_id NOT IN (SELECT id FROM leases)").run();
+    this.#db.prepare("DELETE FROM lease_waits WHERE lease_id NOT IN (SELECT id FROM leases)").run();
+    // The margin of the long holds reads only the last `HOLD_GROWTHS_KEPT` growths of each resource.
+    this.#db.prepare("DELETE FROM hold_growths WHERE ended_at < ?").run(leasesBefore);
+    this.#db
+      .prepare("DELETE FROM hold_growths WHERE rowid IN (SELECT id FROM (SELECT rowid AS id, ROW_NUMBER() OVER (PARTITION BY resource ORDER BY ended_at DESC, rowid DESC) AS place FROM hold_growths) WHERE place > ?)")
+      .run(HOLD_GROWTHS_KEPT);
     this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id NOT IN (SELECT id FROM leases WHERE state = 'granted')").run();
     this.#db.prepare("DELETE FROM reap_shadow WHERE last_at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM reap_log WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM safe_stops WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM native_refusals WHERE at < ?").run(reapBefore);
+    this.#db.prepare("DELETE FROM native_checks WHERE (day + 1) * ? <= ?").run(CHECK_DAY_MS, reapBefore);
     this.#db.prepare("DELETE FROM start_cap_holds WHERE until IS NOT NULL AND until < ?").run(leasesBefore);
+    this.#db.prepare("DELETE FROM floor_refusals WHERE at < ?").run(leasesBefore);
   }
 
   /** This function closes the database. */
@@ -1858,7 +2338,15 @@ export class Store {
   }
 }
 
-const CAP_HOLD_OUTCOMES: readonly StartCapHoldOutcome[] = ["granted", "passed", "ended", "restart"];
+const CAP_HOLD_OUTCOMES: readonly StartCapHoldOutcome[] = ["granted", "passed", "ended", "restart", "refused"];
+
+/** This function gives the start rates of the run of one row of the table of the leases. A run with no peak has its average rate. */
+function runStarts(row: Record<string, unknown>): RunStarts {
+  const processes = row["processes"] === null || row["processes"] === undefined ? null : Number(row["processes"]);
+  const stored = row["peak_starts_per_min"];
+  const peak = stored === null || stored === undefined ? averageRate(processes ?? 0, Number(row["ended_at"]) - Number(row["granted_at"])) : Number(stored);
+  return { peak, window: windowStartRate(peak, processes) };
+}
 
 /** This function gives the hold of one row of the table of the holds of the start cap (H294). */
 function capHold(row: Record<string, unknown>): StartCapHold {
@@ -1881,6 +2369,32 @@ function peakOf(row: Record<string, unknown>): MemoryPeak {
     lease: text(row["lease"]),
     peakMb: Number(row["peak_mb"]),
     command: text(row["command"]),
+  };
+}
+
+/** This function gives the case of one row of the shadow log (H183). */
+function shadowRow(row: Record<string, unknown>): ShadowRow {
+  const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
+  const time = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+  return {
+    pid: Number(row["pid"]),
+    created: Number(row["created"]),
+    name: String(row["name"]),
+    firstAt: Number(row["first_at"]),
+    lastAt: Number(row["last_at"]),
+    aboveSince: Number(row["above_since"]),
+    samples: Number(row["samples"]),
+    privateMb: Number(row["private_mb"]),
+    peakMb: Number(row["peak_mb"]),
+    owner: String(row["owner"]),
+    session: text(row["session"]),
+    sessionId: text(row["session_id"]),
+    command: text(row["command"]),
+    stdout: String(row["stdout"]) as StdoutKind,
+    verdict: row["verdict"] === "right" || row["verdict"] === "wrong" ? row["verdict"] : null,
+    verdictBy: text(row["verdict_by"]),
+    verdictAt: time(row["verdict_at"]),
+    autoAt: time(row["auto_at"]),
   };
 }
 
@@ -1941,6 +2455,7 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["cpu_cap"] === null || row["cpu_cap"] === undefined ? {} : { cpuCap: Number(row["cpu_cap"]) }),
     ...(row["peak_cores"] === null || row["peak_cores"] === undefined ? {} : { peakCores: Number(row["peak_cores"]) }),
     ...(row["peak_gpu_mb"] === null || row["peak_gpu_mb"] === undefined ? {} : { peakGpuMb: Number(row["peak_gpu_mb"]) }),
+    ...(row["programs"] === null || row["programs"] === undefined ? {} : { programs: JSON.parse(String(row["programs"])) as ProgramStarts[] }),
     ...(row["cancelled_by"] === null || row["cancelled_by"] === undefined ? {} : { cancelledBy: String(row["cancelled_by"]) }),
     ...(row["folder"] === null || row["folder"] === undefined ? {} : { folder: String(row["folder"]) }),
     ...(row["loan_ms"] === null || row["loan_ms"] === undefined ? {} : { loanMs: Number(row["loan_ms"]) }),
@@ -1948,8 +2463,14 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["loan"] === null || row["loan"] === undefined ? {} : { loan: JSON.parse(String(row["loan"])) as Loan }),
     ...(row["parent"] === null || row["parent"] === undefined ? {} : { parent: String(row["parent"]) }),
     ...(row["claim"] === null || row["claim"] === undefined ? {} : { claim: Number(row["claim"]) }),
+    ...(row["item"] === null || row["item"] === undefined ? {} : { item: String(row["item"]) }),
     ...(Number(row["detached"]) === 1 ? { detached: true } : {}),
+    ...(row["waited_ms"] === null || row["waited_ms"] === undefined ? {} : { waitedMs: Number(row["waited_ms"]) }),
+    ...(row["gave_back"] === null || row["gave_back"] === undefined ? {} : { gaveBack: JSON.parse(String(row["gave_back"])) as GivenBack }),
     ...grantNumberOfRow(row),
+    ...(row["kind"] === null || row["kind"] === undefined ? {} : { kind: String(row["kind"]) }),
+    ...(row["place_at"] === null || row["place_at"] === undefined ? {} : { placeAt: Number(row["place_at"]) }),
+    ...(row["requeue"] === null || row["requeue"] === undefined ? {} : { requeue: String(row["requeue"]) }),
   };
 }
 
@@ -1969,6 +2490,17 @@ export function readResourceSamples(path: string, from: number, to: number, ids:
   }
 }
 
+/** This function reads the path of the role registry from a store file, or `null` with no setting. It opens the file read-only. */
+export function readRolesFile(path: string): string | null {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE name = 'rolesFile'").get();
+    return row === undefined ? null : String(row["value"]);
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * This function reads the history of the leases and samples up to `until` from a store file, and the stored memory
  * reserve (h296). It opens the file read-only, so `headroom report pool` replays the history with no daemon. The reserve
@@ -1980,6 +2512,48 @@ export function readPoolHistory(path: string, until: number): { readonly history
     const row = db.prepare("SELECT value FROM settings WHERE name = 'memoryReserveMb'").get();
     const stored = row === undefined ? Number.NaN : Number(row["value"]);
     return { history: poolHistory(db, 0, until), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * This function reads the records of the start cap up to `until` from a store file, for the replay of the cap
+ * (`cap-replay.ts`). It opens the file read-only, so `headroom report cap` needs no daemon.
+ */
+export function readCapHistory(path: string, until: number): CapHistory {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    const number = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+    const settings = new Map(db.prepare("SELECT name, value FROM settings").all().map((row) => [String(row["name"]), String(row["value"])]));
+    const leases = db
+      .prepare(
+        `SELECT id, job, holder, requested_at, granted_at, ended_at, processes, peak_starts_per_min, spawn FROM leases
+         WHERE requested_at < ? AND granted_at IS NOT NULL AND ended_at IS NOT NULL ORDER BY requested_at, id`,
+      )
+      .all(until)
+      .map((row) => ({
+        id: String(row["id"]),
+        job: String(row["job"]),
+        holder: String(row["holder"]),
+        requestedAt: Number(row["requested_at"]),
+        grantedAt: Number(row["granted_at"]),
+        endedAt: Number(row["ended_at"]),
+        processes: number(row["processes"]),
+        peakStartsPerMin: number(row["peak_starts_per_min"]),
+        spawn: row["spawn"] === null || row["spawn"] === undefined ? null : (JSON.parse(String(row["spawn"])) as SpawnClass),
+      }));
+    const pools = db
+      .prepare("SELECT at, kernel_paged_mb, kernel_nonpaged_mb FROM memory WHERE at < ? ORDER BY at")
+      .all(until)
+      .map((row) => ({ at: Number(row["at"]), pagedMb: Number(row["kernel_paged_mb"]), nonpagedMb: Number(row["kernel_nonpaged_mb"]) }));
+    const rates = db
+      .prepare("SELECT at, used FROM resource_samples WHERE id = 'procs' AND at < ? ORDER BY at")
+      .all(until)
+      .map((row): RatePoint => [Number(row["at"]), number(row["used"])]);
+    const hasHolds = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'start_cap_holds'").get() !== undefined;
+    const holds = hasHolds ? db.prepare(`SELECT * FROM start_cap_holds WHERE since < ? ORDER BY ${CAP_HOLD_ORDER}`).all(until).map(capHold) : [];
+    return { leases, pools, rates, holds, cap: startCapOf(settings.get("startCap")), levelMb: autoDrainOf(settings.get("autoDrainMb")), heavyLimit: spawnLimitOf(settings.get("spawnHeavy")) };
   } finally {
     db.close();
   }

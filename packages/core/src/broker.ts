@@ -14,9 +14,13 @@ import type { JobUsage, ResourceId, Room } from "./resources.ts";
 import type { SpawnClass } from "./spawn.ts";
 import type { JobKey } from "./predict.ts";
 import { addGrowth, EMPTY_POOL, growthOf, HOLDS_POLICY, POOLED_LEVEL, poolMargin, type GrantPolicy, type Growth, type PoolSums, type RatioTable } from "./pool.ts";
-import { growthRatio, HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, type LongHoldRule } from "./long-hold.ts";
+import { growthRatio, HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, peakWindow, type LongHoldRule } from "./long-hold.ts";
 import { deadlockStep, drawnOf, drawOf as treeDraw, heldNodes, unusedOf, type Draw, type DrawSource, type TreeFacts, type Waiter, type WaitNode } from "./lease-tree.ts";
+import { KIND_MAX_LENGTH, KIND_RUN_MIN_MS, youngHold } from "./young-hold.ts";
 import { MEMORY, type Amounts } from "./types.ts";
+import { waitCycles, type WaitGraphNode } from "./wait-graph.ts";
+import { conditionCause, shortCause, WaitClocks, type LeaseWait, type WaitChanges } from "./wait-causes.ts";
+import { isItemId } from "./item-ranks.ts";
 import { newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
 
 /** The state of a lease. Only `waiting` and `granted` are active. */
@@ -53,6 +57,15 @@ export interface LeaseRequest {
   readonly duringDrain?: boolean | undefined;
   /** `--ignore-presence` (H33): a heavy job does not wait while Mark is busy, and gets no efficiency mode for Mark. */
   readonly ignorePresence?: boolean | undefined;
+  /** The big download of the job (H39), for example "an install". Its start waits on a metered or offline network. */
+  readonly download?: string | undefined;
+  /** `--any-network` (H39): a job with a big download starts also on a metered or offline network. */
+  readonly anyNetwork?: boolean | undefined;
+  /**
+   * `--force`: the lease can use the memory reserve. It still waits for free memory. The engine takes it only from a
+   * person holder (`person.ts`).
+   */
+  readonly force?: boolean | undefined;
   /** The hard cap of the job in cores, with `--cpu N --limit` (H23). The client of `headroom run` sets it on the job object. */
   readonly cpuCap?: number | undefined;
   /** The full path of the folder of the job, from the client of `headroom run` (H62). The rules of the containers read it. */
@@ -92,19 +105,73 @@ export interface LeaseRequest {
    */
   readonly claim?: number | undefined;
   /**
+   * The work item that the job serves, as `<group>/<id>`, from `headroom run --item`. The option `itemClass` of the broker
+   * ranks the waiting leases by it. An inner lease with no item gets the item of its outer lease.
+   */
+  readonly item?: string | undefined;
+  /**
    * The job is detached (H64, `headroom run --detach`): the daemon starts its client, outside the job of its outer lease.
    * Thus the end of the outer lease does not end this lease (h321). The daemon sets it, not the client.
    */
   readonly detached?: boolean | undefined;
+  /**
+   * The time in ms that the job waited before this request, from `headroom run --waited`. A job that waits for an outside
+   * result holds no lease in its wait, and it asks for its lease at its turn. The age of its wait counts in the order of
+   * the queue, so the job does not start again at the end of the queue.
+   */
+  readonly waitedMs?: number | undefined;
+  /**
+   * The kind of the job: the stated kind from `headroom run --kind`, or the kind that the engine gets from the key.
+   * A young lease of a kind with enough past runs holds the peak of its kind times the margin, not its stated amount.
+   */
+  readonly kind?: string | undefined;
+  /**
+   * The time of the place in the queue that this request takes. It comes from an earlier request of the same job and
+   * holder that ended with no run. The engine sets it, not the client. Without it, the time of the request gives the place.
+   */
+  readonly placeAt?: number | undefined;
+  /** The command that queues the job again, from the client of `headroom run --detach`. The engine redacts its secrets. */
+  readonly requeue?: string | undefined;
+}
+
+/** The start of the id of a turn. A turn is one ordered slot, for example the merge queue of one repository. */
+export const TURN_PREFIX = "turn:";
+
+/** The longest age of a wait that a request can state: 24 hours. */
+export const WAITED_MAX_MS = 86_400_000;
+
+/**
+ * This function gives the id of the slot of a turn. The leases of one turn start in the order of the queue, also when a
+ * later lease is smaller. One grant gives the turn and the other amounts of a request. Thus a job does not hold one of
+ * them while it waits for the other one.
+ */
+export function turnId(name: string): ResourceId {
+  return `${TURN_PREFIX}${name.trim().toLowerCase()}`;
+}
+
+/**
+ * The measured amounts that a granted lease gave back while its job waits. The lease stays granted and keeps its slots,
+ * because a slot is a lock of the job. The memory that the job uses still counts in the measured use of the computer.
+ */
+export interface GivenBack {
+  /** The ids of the measured amounts that the lease does not hold at this time. */
+  readonly ids: readonly ResourceId[];
+  readonly at: number;
+  /** `wait`: the client told that its job waits for an outside result. `cycle`: the broker ended a cycle of waits. */
+  readonly why: "wait" | "cycle";
+  readonly reason: string;
+  /** True after the end of an outside wait: the lease gets its amounts again when they fit. */
+  readonly ended?: boolean | undefined;
 }
 
 /**
  * This function gives the amounts that a lease holds (h305): its amounts, with the memory raised to its claim. A lease
- * with no claim holds its amounts.
+ * with no claim holds its amounts. A lease does not hold an amount that it gave back.
  */
-export function heldAmounts(lease: Pick<LeaseRequest, "amounts" | "claim">): Amounts {
-  if (lease.claim === undefined) return lease.amounts;
-  return { ...lease.amounts, [MEMORY]: Math.max(lease.amounts[MEMORY] ?? 0, lease.claim) };
+export function heldAmounts(lease: Pick<LeaseRequest, "amounts" | "claim"> & Pick<Lease, "gaveBack">): Amounts {
+  const amounts = lease.claim === undefined ? lease.amounts : { ...lease.amounts, [MEMORY]: Math.max(lease.amounts[MEMORY] ?? 0, lease.claim) };
+  const back = lease.gaveBack;
+  return back === undefined ? amounts : Object.fromEntries(Object.entries(amounts).filter(([id]) => !back.ids.includes(id)));
 }
 
 /**
@@ -153,6 +220,11 @@ function forPerson(lease: Lease): boolean {
   return lease.priority >= PERSON_PRIORITY;
 }
 
+/** This function tells if a lease can use the memory reserve (`--force`). */
+function usesReserve(lease: Lease): boolean {
+  return lease.conditions?.force === true;
+}
+
 /**
  * The head wait for a later request with no known run (h316). The backfill rule cannot tell when such a job ends, so it
  * cannot tell if the job delays the first request. Thus such a job keeps the old head wait of 10 minutes.
@@ -184,6 +256,32 @@ export interface LeaseDraw {
   readonly lentMb: number;
 }
 
+/**
+ * One cycle of waits that the broker ended at a tick. Each job of the cycle held a resource and waited for a resource of
+ * another job of the cycle.
+ */
+export interface CycleBreak {
+  readonly at: number;
+  /** The leases of the cycle. */
+  readonly leases: readonly { readonly id: string; readonly job: string; readonly holder: string }[];
+  /** The ids of the resources that the waiting leases of the cycle are short of. */
+  readonly short: readonly ResourceId[];
+  /** The lease that gave back its measured amounts, or the waiting lease that the broker cancelled. */
+  readonly victim: string;
+  readonly action: "gave-back" | "cancelled";
+}
+
+/** This function gives the text of a cycle of waits for a person: its jobs, the resources that they are short of, and the action. */
+export function cycleText(cycle: CycleBreak): string {
+  const jobs = cycle.leases.map((lease) => `${lease.job} (${lease.holder})`).join(", ");
+  const victim = cycle.leases.find((lease) => lease.id === cycle.victim)?.job ?? cycle.victim;
+  const action = cycle.action === "gave-back" ? `The lease of ${victim} gave back its memory while its job waits.` : `headroom cancelled the waiting lease of ${victim}.`;
+  return `${cycle.leases.length} leases waited for each other: ${jobs}. They are short of ${cycle.short.join(" and ")}. ${action}`;
+}
+
+/** The start of the reason of a lease in a cycle between locks that the broker cancelled. */
+export const LOCK_CYCLE_REASON_START = "cancelled to end a cycle of locks";
+
 /** The counts of the lease trees at one time (h243). The metrics of the daemon read them. */
 export interface LeaseTreeView {
   /** The memory that the granted inner leases borrowed from the idle holds of other trees, in MB. */
@@ -196,6 +294,10 @@ export interface LeaseTreeView {
   readonly stuck: number;
   /** The inner leases that ended with their outer lease, since the start of the broker (h321). */
   readonly parentEnds: number;
+  /** The cycles of waits over two or more resources that the broker ended, since the start of the broker. */
+  readonly cycles: number;
+  /** The granted leases that gave back their measured amounts while their jobs wait. */
+  readonly gaveBack: number;
 }
 
 /** A lease and its history. */
@@ -234,6 +336,11 @@ export interface Lease {
    * it from the counts of the heartbeats and of the release.
    */
   readonly peakStartsPerMin?: number | undefined;
+  /**
+   * The starts of the job by program, from the start trace, when the job ends. The program with the most starts
+   * comes first. Each name has its own row, also `conhost.exe`. A job that the trace did not follow has none.
+   */
+  readonly programs?: readonly ProgramStarts[] | undefined;
   /** The spawn class of the job (H47): a spawn-heavy job and a browser test do not run at the same time. */
   readonly spawn?: SpawnClass | undefined;
   /** The conditions of the lease (H31): `--when`, `--timing` and `--battery-ok`. A lease with none has no field. */
@@ -268,17 +375,44 @@ export interface Lease {
   readonly parent?: string | undefined;
   /** The claim of the lease in MB of memory (h305), from its request. A lease with no `--claim` has none. */
   readonly claim?: number | undefined;
+  /** The work item of the job, from its request or from its outer lease. */
+  readonly item?: string | undefined;
   /** The job is detached (H64): its client runs outside the job of its outer lease (h321). Other leases have none. */
   readonly detached?: boolean | undefined;
+  /** The time in ms that the job waited before its request, from its request. */
+  readonly waitedMs?: number | undefined;
+  /** The measured amounts that the granted lease does not hold while its job waits. A lease that holds all its amounts has none. */
+  readonly gaveBack?: GivenBack | undefined;
   /**
    * The number of the last decision on the lease: its request, a change of its state or a change of its loan. A box
    * refuses a message about the lease with an older number. A lease of a version before the numbers has none.
    */
   readonly number?: GrantNumber | undefined;
+  /** The kind of the job, from its request. A lease with no key and no `--kind` has none. */
+  readonly kind?: string | undefined;
+  /**
+   * The time of the place of the lease in the queue. It comes from an earlier request of the same job and holder that
+   * ended with no run. A lease with no such request has none, and `requestedAt` gives its place.
+   */
+  readonly placeAt?: number | undefined;
+  /** The command that queues the job again, with a mark in place of each secret. Only a detached job has it. */
+  readonly requeue?: string | undefined;
+}
+
+/** This function gives the time that sets the place of a lease in the queue: the time of its old place, or of its request. */
+export function placeOf(lease: Pick<Lease, "requestedAt" | "placeAt">): number {
+  return lease.placeAt ?? lease.requestedAt;
+}
+
+/** The process starts of one program in a job. `program` is the name of the image, for example `git.exe`. */
+export interface ProgramStarts {
+  readonly program: string;
+  readonly starts: number;
 }
 
 /** The fields of a lease that the engine measures while its job runs (H47, H23, H36), and the record of a condition that stops (H31). */
 export interface LeaseMeasures {
+  readonly programs?: readonly ProgramStarts[] | undefined;
   readonly peakCores?: number | undefined;
   readonly peakGpuMb?: number | undefined;
   readonly peakStartsPerMin?: number | undefined;
@@ -352,10 +486,21 @@ export interface BrokerOptions {
   /** The rule of the hold of a long lease (h308). The default is `longHold`. A replay gives `uncappedHold` for the rule of H187. */
   readonly holdRule?: LongHoldRule | undefined;
   /**
+   * This function gives the peak of the kind of a lease for an id. It is the 95th percentile of the own peaks of the past
+   * runs of the kind. It gives `null` for a kind with too few runs. Then a young lease holds its stated amount. The engine
+   * reads the peaks from the store. The default gives `null`.
+   */
+  readonly kindPeakOf?: ((lease: Lease, id: ResourceId) => number | null) | undefined;
+  /**
    * The peak of the hold of a long lease is the peak of this recent window, not the peak since the grant (h232). Thus an
    * old burst stops to hold room, and a job that peaks each day keeps its hold. The default is 24 hours.
    */
   readonly peakWindowMs?: number | undefined;
+  /**
+   * This function gives the longest past run of the job of a lease in ms. With too few runs of the same job, it gives
+   * `null`. A job that always ends in a few hours gets a shorter window of its peak (`peakWindow`). The default gives `null`.
+   */
+  readonly longestRunMs?: ((lease: Lease) => number | null) | undefined;
   /** The memory that the broker keeps free, in MB. The default is 1024. */
   readonly reserveMb?: number | undefined;
   /** A waiting request gains 1 of priority for each period of this length. The default is 1 minute. */
@@ -405,6 +550,11 @@ export interface BrokerOptions {
    * The default gives `null`.
    */
   readonly condition?: ((lease: Lease) => string | null) | undefined;
+  /**
+   * This function gives the class of a waiting lease from its work item. A smaller class starts first. In one class, the
+   * priority and the wait give the order. The default gives one class for all leases.
+   */
+  readonly itemClass?: ((lease: Lease) => number) | undefined;
   /**
    * This function gives the end that the client of a lease wrote before its release, or `null` (H202). The broker reads it
    * when the process of an active lease exited. Thus a job that ended while the daemon did not answer keeps its exit. The
@@ -537,14 +687,21 @@ export interface HeadView {
   readonly backfills: number;
 }
 
-/** The sums of the holds of the granted leases with a memory amount at one time (h308). The metrics read them. */
+/**
+ * The sums of the holds of the granted leases with a memory amount or a claim at one time (h308). The metrics read them.
+ * The two sums use one base, the larger of the amount and the claim. Thus `heldMb` is not above `statedMb` under the rule `longHold`.
+ */
 export interface HoldView {
-  /** The sum of the stated memory of the leases, in MB. */
+  /** The sum of the stated memory of the leases, in MB. A lease with a claim above its amount states its claim. */
   readonly statedMb: number;
   /** The sum of the holds of the same leases in the grant check, in MB. */
   readonly heldMb: number;
   /** The count of the leases with a hold below their stated memory. */
   readonly lowered: number;
+  /** The count of the leases with a window of the peak below the full window, because their job always ends in a few hours. */
+  readonly shortWindows: number;
+  /** The count of the young leases with a hold below their stated memory: the hold of their kind. */
+  readonly young: number;
   /** The margin of the long holds on their recent peaks. */
   readonly margin: number;
 }
@@ -566,6 +723,36 @@ export interface PeakChanges {
   readonly saved: readonly LeasePeak[];
   readonly dropped: readonly string[];
   readonly growths?: readonly HoldGrowth[] | undefined;
+  /** The own peaks of the ended leases of a known kind. The young holds of each kind come from them. */
+  readonly kindPeaks?: readonly KindPeak[] | undefined;
+  /** The young leases with a use above the hold of their kind. Each one holds its stated amount again. */
+  readonly kindBreaks?: readonly KindBreak[] | undefined;
+}
+
+/** A young lease with a use above the hold of its kind. From that measure, the lease holds its stated amount. */
+export interface KindBreak {
+  readonly leaseId: string;
+  readonly id: ResourceId;
+  readonly kind: string;
+  /** The use at the measure. */
+  readonly used: number;
+  /** The hold of the kind before the measure. */
+  readonly held: number;
+  /** The stated amount, with the claim. */
+  readonly amount: number;
+}
+
+/**
+ * The own peak of one id of an ended lease of a known kind. It is the peak of the measured use since the grant,
+ * with no inner lease. A lease that ran less than `KIND_RUN_MIN_MS` gives none.
+ */
+export interface KindPeak {
+  readonly leaseId: string;
+  readonly id: ResourceId;
+  readonly kind: string;
+  readonly peak: number;
+  /** The time from the grant to the end, in ms. */
+  readonly runMs: number;
 }
 
 /** The reason of a waiting lease from the store that no client called for in its heartbeat limit after a restart of the daemon. */
@@ -577,15 +764,27 @@ export const NO_REJOIN_REASON = "no client came back after a restart of the daem
  */
 export const REJOIN_WAIT_REASON = "waits for its client to come back after a restart of the daemon";
 
+/** The reason of the end of a lease whose client waited for its full `--wait` with no grant. */
+export const WAIT_ENDED_REASON = "the wait ended";
+
 /** The reason of a lease whose process exited with no release. */
-const EXITED = "the process exited";
+export const EXITED_REASON = "the process exited";
+
+/** The reason of a lease with no process whose heartbeat stopped. */
+export const NO_HEARTBEAT_REASON = "no heartbeat";
+
+/** The start of the reason of an inner lease that ended with its outer lease. */
+export const INNER_END_START = "its outer lease ";
+
+/** The words in the reason of a lease that cannot fit at any time. */
+export const NEVER_FITS_MARK = " is more than the capacity of ";
 
 /**
  * This function gives the reason of an inner lease that ended with its outer lease (h321), for example "its outer lease
  * claude (4a4fb407) ended (h321)".
  */
 export function innerEndReason(outer: Pick<Lease, "id" | "job">): string {
-  return `its outer lease ${outer.job} (${outer.id}) ended (h321)`;
+  return `${INNER_END_START}${outer.job} (${outer.id}) ended (h321)`;
 }
 
 /** The note after the reason of a lease that ended by the end record of its client (H202). */
@@ -651,8 +850,10 @@ export class Broker {
   readonly #holdStepMb: number;
   readonly #floorOf: (lease: Lease) => number | null;
   readonly #holdRule: LongHoldRule;
+  readonly #kindPeakOf: (lease: Lease, id: ResourceId) => number | null;
   readonly #peakSlotMs: number;
   readonly #peakWindowMs: number;
+  readonly #longestRunMs: (lease: Lease) => number | null;
   readonly #reserveMb: number;
   readonly #agingMs: number;
   readonly #headWaitMs: number;
@@ -664,6 +865,7 @@ export class Broker {
   readonly #conflict: (lease: Lease, other: Lease) => string | null;
   readonly #groupConflict: GroupConflict;
   readonly #condition: (lease: Lease) => string | null;
+  readonly #itemClass: (lease: Lease) => number;
   readonly #recordedEnd: (lease: Lease) => LeaseEnd | null;
   readonly #loanMaxMs: number;
   /** The grant policy of the memory (h296). */
@@ -683,6 +885,10 @@ export class Broker {
   readonly #droppedPeaks = new Set<string>();
   /** The growths of the leases that lost their records since the last `takePeaks()` (h308). */
   readonly #endedGrowths: HoldGrowth[] = [];
+  /** The own peaks of the ended leases of a known kind since the last `takePeaks()`. */
+  readonly #endedKindPeaks: KindPeak[] = [];
+  /** The young leases with a use above the hold of their kind since the last `takePeaks()`. */
+  readonly #kindBreaks: KindBreak[] = [];
   /** The options of this broker. A dry tick makes a copy of the broker with them (H220). */
   readonly #options: BrokerOptions;
   /** The first request that kept its place at the last tick (h316), or `null`. */
@@ -707,10 +913,17 @@ export class Broker {
   #deadlocks = 0;
   #stuck = 0;
   #parentEnds = 0;
+  /** The cycles of waits over two or more resources that this broker ended, and the breaks since the last `takeCycles()`. */
+  #cycles = 0;
+  readonly #cycleBreaks: CycleBreak[] = [];
+  /** The time that each waiting lease waited, by cause. */
+  readonly #waits = new WaitClocks();
   /** The epoch of the decisions of this start. */
   readonly #epoch: number;
   /** The number of the last decision, or the newest restored number. The next decision gets a newer number. */
   #lastNumber: GrantNumber | null = null;
+  /** The granted inner leases that ended with their outer lease since the last `takeInnerEnds()`, each outer lease first. */
+  readonly #innerEnds: string[] = [];
 
   constructor(options: BrokerOptions = {}) {
     this.#options = options;
@@ -724,7 +937,9 @@ export class Broker {
     this.#holdStepMb = options.holdStepMb ?? HOLD_STEP_MB;
     this.#floorOf = options.floorOf ?? (() => null);
     this.#holdRule = options.holdRule ?? longHold;
+    this.#kindPeakOf = options.kindPeakOf ?? (() => null);
     this.#peakWindowMs = options.peakWindowMs ?? PEAK_WINDOW_DEFAULT_MS;
+    this.#longestRunMs = options.longestRunMs ?? (() => null);
     this.#peakSlotMs = this.#peakWindowMs / PEAK_WINDOW_SLOTS;
     this.#reserveMb = options.reserveMb ?? 1024;
     this.#agingMs = options.agingMs ?? 60_000;
@@ -737,6 +952,7 @@ export class Broker {
     this.#conflict = options.conflict ?? (() => null);
     this.#groupConflict = options.groupConflict ?? (() => null);
     this.#condition = options.condition ?? (() => null);
+    this.#itemClass = options.itemClass ?? (() => 0);
     this.#recordedEnd = options.endOf ?? (() => null);
     this.#loanMaxMs = options.loanMaxMs ?? LOAN_MAX_DEFAULT_MS;
     this.#grant = options.grant ?? HOLDS_POLICY;
@@ -812,7 +1028,15 @@ export class Broker {
    */
   takePeaks(): PeakChanges {
     const growths = this.#endedGrowths.splice(0);
-    const changes = { saved: [...this.#savedPeaks.values()], dropped: [...this.#droppedPeaks], ...(growths.length === 0 ? {} : { growths }) };
+    const kindPeaks = this.#endedKindPeaks.splice(0);
+    const kindBreaks = this.#kindBreaks.splice(0);
+    const changes = {
+      saved: [...this.#savedPeaks.values()],
+      dropped: [...this.#droppedPeaks],
+      ...(growths.length === 0 ? {} : { growths }),
+      ...(kindPeaks.length === 0 ? {} : { kindPeaks }),
+      ...(kindBreaks.length === 0 ? {} : { kindBreaks }),
+    };
     this.#savedPeaks.clear();
     this.#droppedPeaks.clear();
     return changes;
@@ -830,8 +1054,12 @@ export class Broker {
     if (request.loanMs !== undefined && !(Number.isFinite(request.loanMs) && request.loanMs > 0)) throw new RangeError("The time limit of a loan must be a number above 0");
     if (request.startBudget !== undefined && !(Number.isInteger(request.startBudget) && request.startBudget > 0)) throw new RangeError("The start budget must be a whole number above 0");
     if (request.claim !== undefined && !(Number.isFinite(request.claim) && request.claim > 0)) throw new RangeError("The claim must be a number of MB above 0");
-    const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence);
+    if (request.waitedMs !== undefined && !(Number.isFinite(request.waitedMs) && request.waitedMs >= 0)) throw new RangeError("The time that the job waited must be a number of 0 or more");
+    if (request.item !== undefined && !isItemId(request.item)) throw new RangeError("The item must have the form <group>/<id>");
+    if (request.kind !== undefined && !(request.kind.trim().length > 0 && request.kind.length <= KIND_MAX_LENGTH)) throw new RangeError(`The kind must be a text of 1 to ${KIND_MAX_LENGTH} characters`);
+    const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence, request.download, request.force);
     const now = this.#now();
+    const item = request.item ?? (request.parent === undefined ? undefined : this.#leases.get(request.parent)?.item);
     const lease: Lease = {
       id: this.#newId(),
       holder: request.holder,
@@ -857,7 +1085,12 @@ export class Broker {
       // h290: the parent is a lease that the broker knows before this request. Thus the parents make no loop.
       ...(request.parent !== undefined && this.#leases.has(request.parent) ? { parent: request.parent } : {}),
       ...(request.claim === undefined ? {} : { claim: request.claim }),
+      ...(item === undefined ? {} : { item }),
       ...(request.detached === true ? { detached: true } : {}),
+      ...(request.waitedMs === undefined || request.waitedMs === 0 ? {} : { waitedMs: Math.min(request.waitedMs, WAITED_MAX_MS) }),
+      ...(request.kind === undefined ? {} : { kind: request.kind.trim() }),
+      ...(request.placeAt === undefined ? {} : { placeAt: Math.min(now, request.placeAt) }),
+      ...(request.requeue === undefined ? {} : { requeue: request.requeue }),
     };
     return this.#set(lease);
   }
@@ -927,6 +1160,56 @@ export class Broker {
     if (!lease || lease.state !== "granted") return lease;
     this.#held.delete(id);
     return this.#set({ ...lease, state: "cancelled", endedAt: this.#now(), reason, cancelledBy: by });
+  }
+
+  /**
+   * This function records that the job of a granted lease waits for an outside result, for example a CI run or a release.
+   * The lease gives back its measured amounts at once, so the room does not stay idle for the wait. It keeps its slots.
+   * It gives the lease, or `undefined` for an unknown id. A lease that is not granted does not change.
+   */
+  startOutsideWait(id: string, reason: string, capacity: Capacity): Lease | undefined {
+    const lease = this.#leases.get(id);
+    if (lease?.state !== "granted" || lease.loan !== undefined) return lease;
+    if (lease.gaveBack?.why === "wait" && lease.gaveBack.ended !== true) return lease;
+    const { gaveBack: _before, ...full } = lease;
+    return this.#set({ ...full, gaveBack: { ids: this.#measuredIds(full, capacity), at: this.#now(), why: "wait", reason } });
+  }
+
+  /** This function records the end of the outside wait of a lease. A later tick gives the lease its amounts again when they fit. */
+  endOutsideWait(id: string): Lease | undefined {
+    const lease = this.#leases.get(id);
+    if (lease?.state !== "granted" || lease.gaveBack?.why !== "wait" || lease.gaveBack.ended === true) return lease;
+    return this.#set({ ...lease, gaveBack: { ...lease.gaveBack, ended: true } });
+  }
+
+  /** This function sets the clocks of the waiting leases from the rows of a store, after `restore()`. */
+  restoreWaits(rows: Iterable<LeaseWait>): void {
+    this.#waits.restore([...rows].filter((row) => this.#leases.get(row.leaseId)?.state === "waiting"));
+  }
+
+  /** This function gives the changes of the waits by cause since the last call, and clears them. */
+  takeWaits(): WaitChanges {
+    return this.#waits.take();
+  }
+
+  /** This function gives the cycles of waits that the broker ended since the last call, and clears them. */
+  takeCycles(): CycleBreak[] {
+    return this.#cycleBreaks.splice(0);
+  }
+
+  /**
+   * This function gives the granted inner leases that ended with their outer lease since its last call, and clears them.
+   * The deepest lease is first. A waiting inner lease is not in the list: its job did not start, and its client ends.
+   */
+  takeInnerEnds(): Lease[] {
+    return this.#innerEnds.splice(0).reverse().flatMap((id) => this.#leases.get(id) ?? []);
+  }
+
+  /** This function adds a note to the reason of an ended lease, for example what the stop of its job did. */
+  noteEnd(id: string, note: string): Lease | undefined {
+    const lease = this.#leases.get(id);
+    if (!lease || isActive(lease)) return lease;
+    return this.#set({ ...lease, reason: lease.reason === null ? note : `${lease.reason}: ${note}` });
   }
 
   /** This function gives an active lease its process (H64). The daemon started the client of a lease that had no process. */
@@ -1032,7 +1315,7 @@ export class Broker {
       if (this.#leases.get(borrower)?.state !== "granted") continue;
       for (const amounts of lenders.values()) lentMb += amounts[MEMORY] ?? 0;
     }
-    return { lentMb, lends: this.#lends, deadlocks: this.#deadlocks, stuck: this.#stuck, parentEnds: this.#parentEnds };
+    return { lentMb, lends: this.#lends, deadlocks: this.#deadlocks, stuck: this.#stuck, parentEnds: this.#parentEnds, cycles: this.#cycles, gaveBack: [...this.#leases.values()].filter((lease) => lease.state === "granted" && lease.gaveBack !== undefined).length };
   }
 
   /**
@@ -1054,21 +1337,28 @@ export class Broker {
     return this.#holdOf(lease, id, this.#now());
   }
 
-  /** This function gives the sums of the holds of the granted leases with a memory amount (h308). The metrics read them. */
+  /** This function gives the sums of the holds of the granted leases with a memory amount or a claim (h308). The metrics read them. */
   holds(): HoldView {
     const now = this.#now();
     let statedMb = 0;
     let heldMb = 0;
     let lowered = 0;
+    let shortWindows = 0;
+    let young = 0;
     for (const lease of this.#leases.values()) {
-      const stated = lease.state === "granted" ? lease.amounts[MEMORY] : undefined;
+      // The hold starts from the larger of the amount and the claim, so the stated sum takes the same base.
+      const stated = lease.state === "granted" ? heldAmounts(lease)[MEMORY] : undefined;
       if (stated === undefined) continue;
       const held = this.#holdOf(lease, MEMORY, now);
       statedMb += stated;
       heldMb += held;
-      if (held < (heldAmounts(lease)[MEMORY] ?? 0)) lowered += 1;
+      if (held < stated) {
+        lowered += 1;
+        if (!this.#measuredLong(lease, MEMORY, now)) young += 1;
+      }
+      if (this.#windowOf(lease, now) < this.#peakWindowMs) shortWindows += 1;
     }
-    return { statedMb, heldMb, lowered, margin: this.#holdMargin(MEMORY) };
+    return { statedMb, heldMb, lowered, young, shortWindows, margin: this.#holdMargin(MEMORY) };
   }
 
   #free(capacity: Capacity, more: Iterable<ResourceId>, now = this.#now()): Record<string, number> {
@@ -1121,8 +1411,8 @@ export class Broker {
    * This function ends the inner leases of the ended outer leases (h321). A waiting or granted inner lease ends as
    * cancelled, and its reason names its outer lease. The end goes down the tree. A detached job stays, because its client
    * runs outside the job of its outer lease. A lease whose request came after the end of its outer lease also stays. The
-   * end of the lease does not stop a process. The job object of the outer job stops the processes of its inner
-   * jobs. The function gives the ended leases.
+   * broker stops no process: `takeInnerEnds()` gives the ended leases that had a grant, and the engine stops their jobs.
+   * The function gives the ended leases.
    */
   #endInner(now: number): Lease[] {
     const ended: Lease[] = [];
@@ -1133,6 +1423,7 @@ export class Broker {
         if (outer === null) continue;
         this.#held.delete(lease.id);
         ended.push(this.#set({ ...lease, state: "cancelled", endedAt: now, reason: innerEndReason(outer) }));
+        if (lease.state === "granted") this.#innerEnds.push(lease.id);
         this.#parentEnds += 1;
         more = true;
       }
@@ -1350,7 +1641,7 @@ export class Broker {
       if (reason === null) continue;
       this.#held.delete(lease.id);
       // H202: the client wrote the end of its job, and the daemon did not answer its release. The lease ends as released.
-      const end = reason === EXITED ? this.#recordedEnd(lease) : null;
+      const end = reason === EXITED_REASON ? this.#recordedEnd(lease) : null;
       if (end !== null) {
         changed.push(this.#set(endedLease(lease, end, now)));
         continue;
@@ -1362,14 +1653,21 @@ export class Broker {
 
     // h243: the inner leases go first. Each outer job waits for its inner job, so the room of an inner lease ends a wait of
     // two jobs or more. Then the leases that a person waits on: the wait of another lease does not raise it above them. Then
-    // the order of the priority, then the order of the requests.
+    // the order of the work items, then the order of the priority, then the order of the requests.
     const waiting = [...this.#leases.values()]
       .filter((lease) => lease.state === "waiting")
-      .map((lease) => ({ lease, inner: this.#ancestors(lease).length > 0 ? 1 : 0 }))
-      .sort((a, b) => b.inner - a.inner || Number(forPerson(b.lease)) - Number(forPerson(a.lease)) || this.#rank(b.lease, now) - this.#rank(a.lease, now) || a.lease.requestedAt - b.lease.requestedAt)
+      .map((lease) => ({ lease, inner: this.#ancestors(lease).length > 0 ? 1 : 0, itemClass: this.#itemClass(lease) }))
+      .sort((a, b) => b.inner - a.inner || Number(forPerson(b.lease)) - Number(forPerson(a.lease)) || a.itemClass - b.itemClass || this.#rank(b.lease, now) - this.#rank(a.lease, now) || waitsSince(a.lease) - waitsSince(b.lease))
       .map((each) => each.lease);
     this.#measure(capacity, now);
     const free = this.#free(capacity, waiting.flatMap((lease) => Object.keys(lease.amounts)), now);
+    // h243: the free room that the waiting inner leases keep from the leases with no parent. The keeper is the first inner
+    // lease that keeps a part. A lease that asks for its given-back amounts after an outside wait keeps the room too.
+    const kept: Record<string, number> = {};
+    let keeper: string | null = null;
+    const returned = this.#returnHolds(capacity, free, kept, now);
+    changed.push(...returned.changed);
+    if (returned.first !== null) keeper = `waits for the job (${returned.first.job}) that asks for its amounts again after its wait`;
     // h296: the pool of the granted leases, as the free room counts it. Each grant of this tick adds its growth to the pool.
     let pool = this.#pools(MEMORY, this.#room(MEMORY, capacity)) ? this.#poolOf([...this.#leases.values()].filter((lease) => lease.state === "granted"), now) : EMPTY_POOL;
     // H219: the loans end first, so an ended loan gives its room back to the queue of this tick.
@@ -1384,11 +1682,10 @@ export class Broker {
     let place = 0;
     // H178: the reservation of the first request after its long wait. A later request goes first only when it cannot delay it.
     let hold: Hold | null = null;
-    // h243: the free room that the waiting inner leases keep from the leases with no parent. The keeper is the first inner lease that keeps a part.
-    const kept: Record<string, number> = {};
-    let keeper: Lease | null = null;
     // h243: the inner leases that wait for room at the end of the loop, for the check of a cycle of waits.
     const innerShort: Array<{ lease: Lease; needs: Amounts }> = [];
+    // The inner leases that wait for room or for the end of another lease, for the graph of the waits.
+    const innerWaits: Array<{ lease: Lease; needs: Amounts }> = [];
     for (const waitingLease of waiting) {
       let lease = waitingLease;
       const never = this.#neverFits(lease, capacity);
@@ -1402,12 +1699,14 @@ export class Broker {
       // h291: a lease from the store gets no grant before its client calls. A grant with no client holds room that no job uses.
       // The lease has no place and holds no room, so it does not delay the leases after it.
       if (this.#rejoin.has(lease.id)) {
+        this.#waits.mark(lease.id, lease.requestedAt, "restart", now);
         if (lease.reason !== REJOIN_WAIT_REASON) changed.push(this.#set({ ...lease, reason: REJOIN_WAIT_REASON }));
         continue;
       }
       const unmet = this.#condition(lease);
       if (unmet !== null) {
         this.#held.add(lease.id);
+        this.#waits.mark(lease.id, lease.requestedAt, conditionCause(unmet), now);
         if (lease.reason !== unmet) changed.push(this.#set({ ...lease, reason: unmet }));
         continue;
       }
@@ -1422,7 +1721,9 @@ export class Broker {
       const index = inner ? -1 : place;
       if (!inner) place += 1;
       // h243: a lease with no parent gets the free room less the room that the inner leases that wait keep.
-      const open: Record<string, number> = { ...free };
+      // A lease with `force` can also use the memory reserve, so its free room is larger by the reserve.
+      const usable: Record<string, number> = usesReserve(lease) ? { ...free, [MEMORY]: (free[MEMORY] ?? 0) + this.#room(MEMORY, capacity).reserve } : free;
+      const open: Record<string, number> = { ...usable };
       for (const [id, part] of Object.entries(kept)) open[id] = (open[id] ?? 0) - part;
       const others = inner ? granted.filter((each) => !ancestors.includes(each)) : granted;
       const pair = (): string | null => this.#pairConflictOf(lease, others, inner ? [] : before);
@@ -1432,8 +1733,8 @@ export class Broker {
       // h296: under the pooled policy, a lease in the pool needs the growth of the margin, not its amount.
       const { needs, pool: grown } = this.#needsOf(lease, pool, capacity, now);
       // h305, h243: an inner lease gets the unused hold of its chain, the free room above 0 and the idle holds of other trees.
-      const draws = inner ? this.#drawsOf(lease, needs, ancestors, free, capacity, now) : null;
-      const room: Record<string, number> = draws === null ? open : { ...free };
+      const draws = inner ? this.#drawsOf(lease, needs, ancestors, usable, capacity, now) : null;
+      const room: Record<string, number> = draws === null ? open : { ...usable };
       const loanRoom: Record<string, number> = { ...room };
       for (const [id, draw] of Object.entries(draws ?? {})) {
         room[id] = draw.room;
@@ -1442,8 +1743,9 @@ export class Broker {
       }
       const tight = this.#shortOf(needs, room);
       // h243: a lease with no parent that fits in the free room, but not beside the inner leases that wait, waits for them.
-      const keeps = tight !== null && keeper !== null && !inner && this.#shortOf(needs, free) === null ? `waits for the inner job (${keeper.job}) that keeps the free room` : null;
-      const blocked = keeps ?? tight ?? pair();
+      const keeps = tight !== null && keeper !== null && !inner && this.#shortOf(needs, usable) === null ? keeper : null;
+      const against = keeps === null && tight === null ? pair() : null;
+      const blocked = keeps ?? tight ?? against;
       const grouped = blocked === null ? group() : null;
       const short = blocked ?? grouped ?? delays();
       // H219: a job that can borrow, and that does not fit in the free room, can start in the room that the long leases lend.
@@ -1476,7 +1778,10 @@ export class Broker {
       }
       before.push(lease);
       if (grouped !== null) next.push(lease);
+      const cause = keeps !== null ? "inner" : tight !== null ? shortCause(this.#shortId(needs, room) ?? "") : against !== null || grouped !== null ? "conflict" : "head";
+      this.#waits.mark(lease.id, lease.requestedAt, cause, now);
       if (lease.reason !== short || lease !== waitingLease) changed.push(this.#set({ ...lease, reason: short }));
+      if (inner) innerWaits.push({ lease, needs });
       if (inner && tight !== null) {
         innerShort.push({ lease, needs });
         // h243: a waiting inner lease keeps the free room that it can use. Thus a later lease with no parent does not take
@@ -1486,15 +1791,143 @@ export class Broker {
           const part = Math.min(Math.max(0, (free[id] ?? 0) - (kept[id] ?? 0)), Math.max(0, need - fromChain));
           if (part <= 0) continue;
           kept[id] = (kept[id] ?? 0) + part;
-          keeper ??= lease;
+          keeper ??= `waits for the inner job (${lease.job}) that keeps the free room`;
         }
       }
       // The first request keeps its place after a long wait: from now on, a later request goes first only when it cannot delay it.
       // A lease that a person waits on keeps it from its first tick.
-      if (index === 0 && (forPerson(lease) || now - lease.requestedAt > this.#headWaitMs)) hold = this.#holdFor(lease, capacity, open, granted, now);
+      if (index === 0 && (forPerson(lease) || now - waitsSince(lease) > this.#headWaitMs)) hold = this.#holdFor(lease, capacity, open, granted, now);
     }
     this.#headHeld = hold === null ? null : hold.head.id;
-    changed.push(...this.#endCycles(innerShort, capacity, free, now));
+    const broken = this.#breakCycles(innerWaits, capacity, now);
+    changed.push(...broken);
+    changed.push(...this.#endCycles(innerShort, capacity, broken.length === 0 ? free : this.#free(capacity, [], now), now));
+    return changed;
+  }
+
+  /** This function gives the ids of the measured amounts of a lease. A counted id is a slot, and a slot is a lock. */
+  #measuredIds(lease: Lease, capacity: Capacity): ResourceId[] {
+    return Object.keys(heldAmounts(lease)).filter((id) => this.#room(id, capacity).mode === "measured");
+  }
+
+  /** This function gives the part of each given-back amount that a lease needs from the free room: its hold less its measured use. */
+  #returnNeeds(lease: Lease): Record<ResourceId, number> {
+    const { gaveBack, ...full } = lease;
+    const amounts = heldAmounts(full);
+    return Object.fromEntries((gaveBack?.ids ?? []).map((id) => [id, Math.max(0, (amounts[id] ?? 0) - (this.#used(lease, id) ?? 0))]));
+  }
+
+  /**
+   * This function tells if a lease asks for its given-back amounts again. The outside wait of its job ended, or no inner
+   * job of a lease of an ended cycle waits.
+   */
+  #returns(lease: Lease): boolean {
+    if (lease.state !== "granted" || lease.gaveBack === undefined) return false;
+    if (lease.gaveBack.why === "wait") return lease.gaveBack.ended === true;
+    return ![...this.#leases.values()].some((each) => each.parent === lease.id && each.state === "waiting" && each.detached !== true);
+  }
+
+  /**
+   * This function gives the leases their given-back amounts again, before the waiting leases get their grants. The job of
+   * such a lease already runs, so it goes before a job that did not start. Some leases do
+   * not fit after an outside wait. Such a lease keeps the free room that it can use, so smaller leases do not take it.
+   */
+  #returnHolds(capacity: Capacity, free: Record<string, number>, kept: Record<string, number>, now: number): { readonly changed: Lease[]; readonly first: Lease | null } {
+    const changed: Lease[] = [];
+    let first: Lease | null = null;
+    const returning = [...this.#leases.values()].filter((lease) => this.#returns(lease)).sort((a, b) => waitsSince(a) - waitsSince(b));
+    for (const lease of returning) {
+      const needs = this.#returnNeeds(lease);
+      if (this.#shortOf(needs, Object.fromEntries(Object.entries(free).map(([id, room]) => [id, room - (kept[id] ?? 0)]))) === null) {
+        const { gaveBack: _gaveBack, ...full } = lease;
+        changed.push(this.#set(full));
+        for (const id of Object.keys(needs)) free[id] = (free[id] ?? 0) - this.#heldOf(full, id, this.#room(id, capacity), now);
+        continue;
+      }
+      if (lease.gaveBack?.why !== "wait") continue;
+      for (const [id, need] of Object.entries(needs)) kept[id] = (kept[id] ?? 0) + Math.min(need, Math.max(0, (free[id] ?? 0) - (kept[id] ?? 0)));
+      first ??= lease;
+    }
+    return { changed, first };
+  }
+
+  /**
+   * This function gives the graph of the waits. A granted lease waits for each inner lease of its job. An inner lease
+   * waits for the holders of the room that it is short of. It also waits for each granted lease that it conflicts with. A
+   * lease that asks for its amounts again waits for the holders of that room. A waiting lease with no granted parent is not in the graph, because no job waits for it.
+   */
+  #waitGraph(waits: ReadonlyArray<{ lease: Lease; needs: Amounts }>, capacity: Capacity, now: number): WaitGraphNode[] {
+    const free = this.#free(capacity, waits.flatMap((each) => Object.keys(each.needs)), now);
+    const granted = [...this.#leases.values()].filter((lease) => lease.state === "granted");
+    const inner = new Map<string, string[]>();
+    for (const lease of this.#leases.values()) {
+      if (!isActive(lease) || lease.parent === undefined || lease.detached === true) continue;
+      inner.set(lease.parent, [...(inner.get(lease.parent) ?? []), lease.id]);
+    }
+    const nodes: WaitGraphNode[] = granted.map((lease) => ({
+      id: lease.id,
+      waitsFor: inner.get(lease.id) ?? [],
+      gives: Object.fromEntries(Object.keys(heldAmounts(lease)).map((id) => [id, this.#backOf(lease, id, capacity, now)])),
+      ...(this.#returns(lease) && lease.gaveBack?.why === "wait" ? { needs: this.#returnNeeds(lease), room: free } : {}),
+    }));
+    for (const { lease, needs } of waits) {
+      if (this.#leases.get(lease.id)?.state !== "waiting") continue;
+      const ancestors = this.#ancestors(lease);
+      const draws = this.#drawsOf(lease, needs, ancestors, free, capacity, now);
+      nodes.push({
+        id: lease.id,
+        waitsFor: granted.filter((other) => !ancestors.includes(other) && this.#conflict(lease, other) !== null).map((other) => other.id),
+        needs,
+        room: Object.fromEntries(Object.entries(draws).map(([id, draw]) => [id, draw.room])),
+        gives: {},
+        counted: new Set(ancestors.map((each) => each.id)),
+      });
+    }
+    return nodes;
+  }
+
+  /**
+   * This function ends each cycle of waits. In such a cycle, for example, one job holds memory and waits for a slot, and
+   * the job with the slot waits for memory. The youngest granted lease of the cycle with an unused measured hold
+   * gives it back. It stays granted, and its job goes on with its wait. A slot does not go back, because its job can be inside
+   * the lock. Thus a cycle of locks only ends when the broker cancels its youngest waiting lease.
+   *
+   * A cycle whose memory is in real use has no hold to give back. It keeps the grace time of `#endCycles`, because the
+   * use of a job changes with no end of a lease.
+   */
+  #breakCycles(waits: ReadonlyArray<{ lease: Lease; needs: Amounts }>, capacity: Capacity, now: number): Lease[] {
+    const changed: Lease[] = [];
+    if (waits.length === 0) return changed;
+    for (let more = true; more; ) {
+      more = false;
+      for (const cycle of waitCycles(this.#waitGraph(waits, capacity, now))) {
+        const measured = cycle.short.filter((id) => this.#room(id, capacity).mode === "measured");
+        const leases = cycle.nodes.flatMap((id) => this.#leases.get(id) ?? []);
+        const unused = (lease: Lease): boolean => measured.some((id) => this.#heldOf(lease, id, this.#room(id, capacity), now) > 0);
+        const holder = leases.filter((lease) => lease.state === "granted" && lease.loan === undefined && unused(lease)).sort((a, b) => (b.grantedAt ?? 0) - (a.grantedAt ?? 0))[0];
+        const waiter = measured.length > 0 ? undefined : leases.filter((lease) => lease.state === "waiting").sort((a, b) => b.requestedAt - a.requestedAt)[0];
+        const victim = holder ?? waiter;
+        if (victim === undefined) continue;
+        const names = leases.map((lease) => lease.job).join(", ");
+        const next: Lease =
+          holder === undefined
+            ? { ...victim, state: "cancelled", endedAt: now, reason: `${LOCK_CYCLE_REASON_START}: the jobs ${names} wait for each other. Take all the slots of a job with one lease.` }
+            : { ...victim, gaveBack: { ids: [...new Set([...(victim.gaveBack?.ids ?? []), ...this.#measuredIds(victim, capacity)])], at: now, why: "cycle", reason: `a cycle of waits: ${names}` } };
+        if (holder === undefined) this.#held.delete(victim.id);
+        changed.push(this.#set(next));
+        this.#cycles += 1;
+        this.#cycleBreaks.push({
+          at: now,
+          leases: leases.map(({ id, job, holder: owner }) => ({ id, job, holder: owner })),
+          short: cycle.short,
+          victim: victim.id,
+          action: holder === undefined ? "cancelled" : "gave-back",
+        });
+        // The break changes the room of each other cycle, so the graph is made again.
+        more = true;
+        break;
+      }
+    }
     return changed;
   }
 
@@ -1576,14 +2009,19 @@ export class Broker {
    * the daemon also ends when its client does not call in that limit.
    */
   #endOf(lease: Lease, now: number): string | null {
-    if (lease.pid !== null && !this.#isAlive(lease.pid)) return EXITED;
+    if (lease.pid !== null && !this.#isAlive(lease.pid)) return EXITED_REASON;
     if (now - lease.heartbeatAt <= lease.ttlMs) return null;
     if (this.#rejoin.has(lease.id)) return NO_REJOIN_REASON;
-    return lease.pid === null ? "no heartbeat" : null;
+    return lease.pid === null ? NO_HEARTBEAT_REASON : null;
+  }
+
+  /** This function tells if the process of a lease runs. A lease without a process gives false. */
+  clientRuns(lease: Lease): boolean {
+    return lease.pid !== null && this.#isAlive(lease.pid);
   }
 
   #rank(lease: Lease, now: number): number {
-    return lease.priority + Math.floor((now - lease.requestedAt) / this.#agingMs);
+    return lease.priority + Math.floor((now - waitsSince(lease)) / this.#agingMs);
   }
 
   /**
@@ -1602,8 +2040,9 @@ export class Broker {
     for (const [name, amount] of Object.entries(heldAmounts(lease))) {
       const room = this.#room(name, capacity);
       // H33: a reserve that is larger while Mark works does not cancel a lease. The lease waits until Mark is away.
-      const limit = room.capacity - Math.min(room.reserve, room.lowestReserve ?? room.reserve);
-      if (amount > limit) return `${name}: ${amount} is more than the capacity of ${limit}`;
+      const reserve = name === MEMORY && usesReserve(lease) ? 0 : Math.min(room.reserve, room.lowestReserve ?? room.reserve);
+      const limit = room.capacity - reserve;
+      if (amount > limit) return `${name}: ${amount}${NEVER_FITS_MARK}${limit}`;
     }
     return null;
   }
@@ -1613,6 +2052,12 @@ export class Broker {
    * gives `null` when no lease conflicts. The granted leases come first.
    */
   #pairConflictOf(lease: Lease, granted: readonly Lease[], before: readonly Lease[]): string | null {
+    // The leases of one turn start in the order of the queue, also when a later lease needs less room.
+    const turns = Object.keys(lease.amounts).filter((id) => id.startsWith(TURN_PREFIX));
+    for (const turn of turns) {
+      const first = before.find((other) => other.amounts[turn] !== undefined);
+      if (first !== undefined) return `waits for ${turn}: the job ${first.job} asked first`;
+    }
     for (const other of [...granted, ...before]) {
       const reason = this.#conflict(lease, other);
       if (reason !== null) return reason;
@@ -1657,9 +2102,15 @@ export class Broker {
    */
   #measure(capacity: Capacity, now: number): void {
     for (const [id, records] of this.#peaks) {
-      if (this.#leases.get(id)?.state === "granted") continue;
+      const ended = this.#leases.get(id);
+      if (ended?.state === "granted") continue;
       // h308: the growth of each id after the long mark is a sample of the margin of the long holds.
       for (const [resource, record] of records) if (record.growth !== undefined) this.#endedGrowths.push({ leaseId: id, id: resource, growth: record.growth });
+      // The own peak of a lease of a known kind is a sample of the young holds of its kind.
+      const runMs = ended?.grantedAt === null || ended?.grantedAt === undefined ? null : (ended.endedAt ?? now) - ended.grantedAt;
+      if (ended?.kind !== undefined && runMs !== null && runMs >= KIND_RUN_MIN_MS) {
+        for (const [resource, record] of records) if (record.peak > 0) this.#endedKindPeaks.push({ leaseId: id, id: resource, kind: ended.kind, peak: record.peak, runMs });
+      }
       this.#peaks.delete(id);
       this.#droppedPeaks.add(id);
       for (const [key, record] of this.#savedPeaks) if (record.leaseId === id) this.#savedPeaks.delete(key);
@@ -1674,10 +2125,12 @@ export class Broker {
         const last = peaks.get(id);
         const long = last !== undefined && now - last.since >= this.#longRunMs;
         // h308: a use above the lowered hold of the last measure gives the lease its stated amount again, for a full `longRunMs`.
+        // The same holds for the hold of the kind of a young lease.
         const amount = heldAmounts(lease)[id] ?? 0;
-        const broke = long && last.held !== undefined && last.held < amount && used > last.held;
+        const broke = last?.held !== undefined && last.held < amount && used > last.held;
+        if (broke && !long && lease.kind !== undefined) this.#kindBreaks.push({ leaseId: lease.id, id, kind: lease.kind, used, held: last.held, amount });
         // h308: the growth of this measure over the peak of the recent window before it.
-        const ratio = long ? growthRatio(used, this.#recentPeak(last.slots, now)) : null;
+        const ratio = long ? growthRatio(used, this.#recentPeak(last.slots, now, this.#windowOf(lease, now))) : null;
         const growth = ratio === null ? last?.growth : Math.max(last?.growth ?? 0, ratio);
         // h232: a new object each time, so the copy of a dry tick keeps its own records.
         const measured: PeakRecord = {
@@ -1708,20 +2161,26 @@ export class Broker {
   }
 
   /** This function gives the peak of the slots in the recent window at a time (h232), or 0 with no slot. */
-  #recentPeak(slots: PeakRecord["slots"], now: number): number {
-    return Math.max(0, ...this.#recentSlots(slots, now).map((slot) => slot.peak));
+  #recentPeak(slots: PeakRecord["slots"], now: number, windowMs: number): number {
+    return Math.max(0, ...this.#recentSlots(slots, now, windowMs).map((slot) => slot.peak));
   }
 
-  /** This function gives the slots that are in the recent window at a time (h232). */
-  #recentSlots(slots: PeakRecord["slots"], now: number): PeakRecord["slots"] {
-    return slots.filter((slot) => slot.start + this.#peakSlotMs > now - this.#peakWindowMs);
+  /** This function gives the slots that are in the recent window at a time (h232). A record keeps the slots of the full window. */
+  #recentSlots(slots: PeakRecord["slots"], now: number, windowMs: number = this.#peakWindowMs): PeakRecord["slots"] {
+    return slots.filter((slot) => slot.start + this.#peakSlotMs > now - windowMs);
+  }
+
+  /** This function gives the window of the peak of a granted lease from the longest past run of its job. */
+  #windowOf(lease: Lease, now: number): number {
+    return peakWindow(this.#longestRunMs(lease), now - (lease.grantedAt ?? now), this.#peakWindowMs, this.#longRunMs);
   }
 
   /**
    * This function gives the part of a measured id that a granted lease holds (H187). Before a full `longRunMs` of
-   * measures, it is the amount. After it, the rule `longHold` gives it (h308): the peak of the recent window times the
+   * measures, it is the amount, or the hold of the kind of the lease (`youngHold`). After it, the rule `longHold` gives it (h308): the peak of the recent window times the
    * margin, or the use plus the step. It is not above the amount, and not below the floor or the claim. Thus a server that
    * asked for 1024 MB and uses 32 MB holds 96 MB after 30 minutes. A burst older than the window holds no room (h232).
+   * The window is shorter for a job that always ends in a few hours.
    */
   #holdOf(lease: Lease, id: ResourceId, now: number): number {
     const record = this.#peaks.get(lease.id)?.get(id);
@@ -1733,11 +2192,11 @@ export class Broker {
   /** This function gives the hold of a measured id of a granted lease from its record and its use (h308). */
   #holdWith(lease: Lease, id: ResourceId, record: PeakRecord, used: number, now: number): number {
     const amount = heldAmounts(lease)[id] ?? 0;
-    if (now - record.since < this.#longRunMs) return amount;
+    if (now - record.since < this.#longRunMs) return this.#youngHoldOf(lease, id, record, amount, now);
     const memory = id === MEMORY;
     return this.#holdRule({
       amount,
-      recentPeak: this.#recentPeak(record.slots, now),
+      recentPeak: this.#recentPeak(record.slots, now, this.#windowOf(lease, now)),
       used,
       margin: this.#holdMargin(id),
       // The step and the floor are amounts of memory.
@@ -1746,6 +2205,27 @@ export class Broker {
       // h305: a lease holds its claim for its full run, so an inner job in the claim never waits.
       claim: memory ? (lease.claim ?? 0) : 0,
     });
+  }
+
+  /**
+   * This function gives the hold of a measured id of a young lease. A lease of a kind with enough past runs holds the
+   * peak of its kind times the margin, from its first measure. A lease with a peak above that hold holds its amount. Its
+   * use rose above the hold of its kind once, so its kind does not fit it. A long lease can hold its amount again after a
+   * rise above its long hold. It gets no hold of its kind, because it is not young.
+   */
+  #youngHoldOf(lease: Lease, id: ResourceId, record: PeakRecord, amount: number, now: number): number {
+    if (lease.kind === undefined || lease.grantedAt === null || now - lease.grantedAt >= this.#longRunMs) return amount;
+    const kindPeak = this.#kindPeakOf(lease, id);
+    if (kindPeak === null || !Number.isFinite(kindPeak) || kindPeak <= 0) return amount;
+    const memory = id === MEMORY;
+    const hold = youngHold({
+      amount,
+      kindPeak,
+      margin: this.#holdMargin(id),
+      floor: memory ? this.#floorOf(lease) : null,
+      claim: memory ? (lease.claim ?? 0) : 0,
+    });
+    return record.peak > hold ? amount : hold;
   }
 
   /** This function tells if the broker measured an id of a granted lease for a full `longRunMs` (H187). */
@@ -1789,7 +2269,7 @@ export class Broker {
    * takes a lease only when the first request still fits beside it.
    */
   #inCap(lease: Lease, head: Lease, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity, now: number): boolean {
-    const passed = granted.filter((each) => (each.grantedAt ?? 0) > head.requestedAt);
+    const passed = granted.filter((each) => (each.grantedAt ?? 0) > placeOf(head));
     const needs = heldAmounts(head);
     return Object.entries(heldAmounts(lease)).every(([id, amount]) => {
       const need = needs[id];
@@ -1830,7 +2310,7 @@ export class Broker {
   #delays(lease: Lease, hold: Hold, now: number, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity): string | null {
     const run = this.#runOf(lease);
     // h316: the rule cannot tell the end of a job with no known run. So that job keeps the old head wait.
-    if (run === null && !forPerson(hold.head) && now - hold.head.requestedAt <= this.#headWaitUnknownRunMs) return null;
+    if (run === null && !forPerson(hold.head) && now - waitsSince(hold.head) <= this.#headWaitUnknownRunMs) return null;
     const end = run === null ? Number.POSITIVE_INFINITY : now + run;
     if (end <= (hold.startAt ?? now + this.#backfillMs)) return null;
     const extra = hold.extra;
@@ -1848,11 +2328,13 @@ export class Broker {
 
   /** This function tells which amount does not fit at this time, or gives `null` when all fit. */
   #shortOf(amounts: Amounts, free: Record<string, number>): string | null {
-    for (const [name, amount] of Object.entries(amounts)) {
-      const left = free[name] ?? 0;
-      if (amount > left) return `waits for ${name}: needs ${amount}, ${Math.max(0, Math.floor(left))} free`;
-    }
-    return null;
+    const name = this.#shortId(amounts, free);
+    return name === null ? null : `waits for ${name}: needs ${amounts[name] ?? 0}, ${Math.max(0, Math.floor(free[name] ?? 0))} free`;
+  }
+
+  /** This function gives the id of the first amount that does not fit at this time, or `null` when all fit. */
+  #shortId(amounts: Amounts, free: Record<string, number>): ResourceId | null {
+    return Object.entries(amounts).find(([name, amount]) => amount > (free[name] ?? 0))?.[0] ?? null;
   }
 
   /**
@@ -1900,7 +2382,7 @@ export class Broker {
   #memberOf(lease: Lease, now: number): { readonly growth: Growth; readonly heldMb: number; readonly capMb: number; readonly holdsMb: number } | null {
     const amount = lease.amounts[MEMORY];
     // h305: a lease with a claim keeps the rule of the holds, so it holds its claim for its inner jobs.
-    if (amount === undefined || lease.claim !== undefined) return null;
+    if (amount === undefined || lease.claim !== undefined || lease.gaveBack?.ids.includes(MEMORY) === true) return null;
     const table = this.#ratios(lease);
     if (table === null) return null;
     if (lease.state !== "granted") return { growth: growthOf(amount, 0, table), heldMb: 0, capMb: amount, holdsMb: amount };
@@ -1948,6 +2430,9 @@ export class Broker {
       lease = { ...change, number: this.#lastNumber };
     }
     this.#leases.set(lease.id, lease);
+    if (before?.state === "waiting" && lease.state !== "waiting") {
+      this.#waits.end(lease.id, lease.requestedAt, lease.grantedAt ?? lease.endedAt ?? this.#now(), lease.state === "granted");
+    }
     if (!isActive(lease)) {
       this.#rejoin.delete(lease.id);
       // h243: an ended borrower gives the lent room back to its lenders.
@@ -1959,11 +2444,20 @@ export class Broker {
 }
 
 /**
+ * This function gives the start of the wait of a lease, for the order of the queue. The start is the time of its place,
+ * less the time that its job waited before it.
+ */
+export function waitsSince(lease: Pick<Lease, "requestedAt" | "placeAt" | "waitedMs">): number {
+  return placeOf(lease) - (lease.waitedMs ?? 0);
+}
+
+/**
  * This function tells if a change of a lease is a decision. A decision is a new lease, a new state, a new loan or the
- * return of a loan. A box acts on these changes only.
+ * return of a loan. A change of the given-back amounts is a decision too. A box acts on these changes only.
  */
 function isDecision(before: Lease | undefined, after: Lease): boolean {
   if (before === undefined || before.state !== after.state) return true;
+  if (before.gaveBack !== after.gaveBack) return true;
   const a = before.loan;
   const b = after.loan;
   if (a === b) return false;

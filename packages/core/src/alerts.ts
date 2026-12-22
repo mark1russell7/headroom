@@ -14,9 +14,13 @@
  *   automatic drain. The other is failed starts (0xC0000142) while a pool is above its warning level. A pool above its
  *   warning level, or a pool that grows fast, alone gives no alert. `rebootAdvice()` reads the same effects. The message
  *   names the size, the growth and the tags that grow, so a driver leak shows here.
+ * - `pool` is also the event of a jump: the kernel memory in RAM rose 1 GB or more within one minute (`kernel-jump.ts`).
+ *   The message names the rise, the part that came back from the page file, and the jobs that started in that minute. The
+ *   engine adds it, not `detect()`.
  * - `desktop`: many processes in the session. The desktop heap can run out, and new processes then fail at their start.
  * - `disk`: little free space on a fixed drive. A full drive stops the builds, the tests and git of all the sessions.
- *   The message names the owners that wrote most in the last hour (H20).
+ *   The message leads with the trend of the drive and its interval, from the lowest use of each hour. It also gives the range
+ *   of the free space, and the owners that wrote most on all the drives in the last hour (H20).
  * - `ports`: few free dynamic TCP ports (H24). When none is free, new connections fail. The message names the owners
  *   with the most connections, and the count in TIME_WAIT.
  * - `service`: a shared service that does not answer for 2 checks in a row, or answers slowly for 3 checks (H27).
@@ -50,6 +54,9 @@
  * - `safe-stop`: headroom stopped a listed program that filled the memory with its handles (`safe-stop.ts`). The engine adds
  *   this alert after the decision, so `detect()` has no rule for it.
  *
+ * - `worktree`: also an event. A `git worktree remove` started while its tree held a link (`removal-watch.ts`). git for Windows
+ *   can delete the files of the target. It is critical when a target is outside the tree.
+ *
  * The alerts only report. headroom does not stop a process for an alert.
  *
  * The rules of each kind are in the alert part of its resource (`resources.ts`). `detect()` examines them in the
@@ -61,6 +68,7 @@ import type { StartBudget } from "./start-budget.ts";
 import type { StartCapReading } from "./start-cap.ts";
 import type { TrailPoint, TreeUse } from "./cpu.ts";
 import type { Forecast } from "./forecast.ts";
+import type { HourLow, RobustTrend, Swing } from "./robust-trend.ts";
 import { dockerAlerts, type DockerStatus } from "./docker.ts";
 import type { GpuRead } from "./gpu.ts";
 import type { LeaseContainers } from "./lease-containers.ts";
@@ -106,10 +114,14 @@ export type AlertKind =
   | "worktree"
   | "reap"
   | "safe-stop"
+  | "safe-stop-list"
   | "over"
   | "start-budget"
   | "start-cap"
-  | "expiry";
+  | "expiry"
+  | "wait-cycle"
+  | "job-stopped"
+  | "no-run";
 
 /** The level of an alert. Only some kinds set it. */
 export type AlertSeverity = "warning" | "critical";
@@ -164,6 +176,11 @@ export interface AlertRules {
   readonly readerMb: number;
   /** A heavy reader with less available memory than this, in MB, starts a reader warning (H192). The default is 2048. */
   readonly readerAvailableMb: number;
+  /**
+   * A search program (grep, find, rg) that reads this much or more in each minute, for 5 minutes, starts a notice to its
+   * session, in MB. The default is 500. 0 turns it off.
+   */
+  readonly readerRateMb: number;
   /** A commit charge above this part of its limit starts an alert. The default is 0.9. */
   readonly commitRatio: number;
   /** The warning level of the non-paged pool, in MB. Above it, failed starts are an effect and start an alert (H279). The default is 3072. */
@@ -174,6 +191,8 @@ export interface AlertRules {
   readonly pagedMb: number;
   /** The fast growth of the paged pool in one hour, in MB. Since H279 it starts no alert, because a growth is no effect. The default is 500. */
   readonly pagedGrowthMb: number;
+  /** A rise of the kernel memory in RAM of this size or more within one minute, in MB, starts a pool alert. The default is 1024. 0 turns it off. */
+  readonly kernelJumpMb: number;
   /** More processes than this in the session start an alert. The default is 1000. */
   readonly processes: number;
   /** Less free space than this on a fixed drive, in MB, starts a disk warning. The default is 20480. */
@@ -261,11 +280,13 @@ export const DEFAULT_ALERT_RULES: AlertRules = {
   cacheAvailableMb: 6144,
   readerMb: 51_200,
   readerAvailableMb: 2048,
+  readerRateMb: 500,
   commitRatio: 0.9,
   poolMb: 3072,
   poolGrowthMb: 500,
   pagedMb: 4096,
   pagedGrowthMb: 500,
+  kernelJumpMb: 1024,
   processes: 1000,
   diskWarnMb: 20_480,
   diskCriticalMb: 5120,
@@ -372,6 +393,10 @@ export interface DiskInput extends DiskSpace {
   readonly droppedMb?: number | undefined;
   /** The length of the window, in minutes. */
   readonly windowMinutes?: number | undefined;
+  /** The trend of the use from its hourly lowest values, or `null` with less than 4 hours of readings. */
+  readonly trend?: RobustTrend | null | undefined;
+  /** The range of the free space over the window of the trend. */
+  readonly swing?: Swing | null | undefined;
 }
 
 /**
@@ -393,10 +418,10 @@ export interface AlertInput {
   readonly ownerOf: ReadonlyMap<number, string>;
   readonly kindOf: ReadonlyMap<string, OwnerKind>;
   readonly leases: readonly Lease[];
-  /** The non-paged pool one hour ago, in MB, when the history has it. */
-  readonly poolHourAgoMb?: number | undefined;
-  /** The paged pool one hour ago, in MB, when the history has it. */
-  readonly pagedHourAgoMb?: number | undefined;
+  /** The lowest non-paged pool of the last hour and its growth, when the history has them. */
+  readonly nonpagedLow?: HourLow | null | undefined;
+  /** The lowest paged pool of the last hour and its growth, when the history has them. */
+  readonly pagedLow?: HourLow | null | undefined;
   /** The load of the session. */
   readonly load?: SessionLoad | undefined;
   /** The fixed drives. */
@@ -485,14 +510,17 @@ function readingsOf(
 }
 
 /**
- * This function gives the change of each instance from the history of a check. A kernel pool gets its growth over
- * one hour. A drive gets the loss of its free space over its window.
+ * This function gives the change of each instance from the history of a check. A kernel pool gets its
+ * lowest size of the last hour. A drive gets its trend, its range and the loss of its free space over its window.
  */
 function changesOf(input: AlertInput): Map<ResourceId, Change> {
   const changes = new Map<ResourceId, Change>();
-  if (input.poolHourAgoMb !== undefined) changes.set("pool:nonpaged", { windowMs: HOUR_MS, usedGain: input.memory.kernelNonpagedMb - input.poolHourAgoMb });
-  if (input.pagedHourAgoMb !== undefined) changes.set("pool:paged", { windowMs: HOUR_MS, usedGain: input.memory.kernelPagedMb - input.pagedHourAgoMb });
-  for (const disk of input.disks ?? []) changes.set(`disk:${disk.mount}`, { windowMs: (disk.windowMinutes ?? 0) * 60_000, freeLoss: disk.droppedMb ?? 0 });
+  for (const [id, low] of [["pool:nonpaged", input.nonpagedLow], ["pool:paged", input.pagedLow]] as const) {
+    if (low !== undefined && low !== null) changes.set(id, { windowMs: HOUR_MS, usedGain: low.growthMb ?? undefined, low });
+  }
+  for (const disk of input.disks ?? []) {
+    changes.set(`disk:${disk.mount}`, { windowMs: (disk.windowMinutes ?? 0) * 60_000, freeLoss: disk.droppedMb ?? 0, trend: disk.trend, swing: disk.swing });
+  }
   // The rate of the process starts is an average over the time that the reads cover (H29).
   if (input.starts !== undefined) changes.set("procs", { windowMs: input.starts.spanMs });
   return changes;

@@ -9,12 +9,15 @@
  *   its parent.
  * - `headroom starts --slow [--hours <n>] [--json]` (H199): the spread of the lag and of the commit time over the span,
  *   and each slow step of the writer with its cause. The 1-minute samples of the store tell the state of the system in
- *   the minute of each step.
+ *   the minute of each step. `--gate` examines the p99 lag of the span against its limit of 250 ms. The exit code is 0 only
+ *   when the limit holds and the histograms cover 90 % of the span.
  * - `headroom starts --daily [--days <n>] [--by program|holder] [--json]`: the starts of each UTC day of the last 7 days
  *   or the last `n` days (`dailyStarts`). `--by program` is the default: it groups them by the program of the parent and
  *   the program. `--by holder` groups them by the owner of `headroom status` and its kind, for example `session:<name>`.
  *   The counts of a day stay after the 24 hours of the log, for 400 days. The text gives the top 15 rows of each day.
  *   `--json` gives all of them.
+ * - `headroom starts --match <text> [--hours <n>] [--json]`: the count of the starts whose command line holds the text,
+ *   and of the node starts among them. The span is the last 24 hours or the last `n` hours (`starts-match.ts`).
  *
  * The daemon also calls `writeStartsBeforeStop` after an unclean stop, for example a bugcheck. It keeps the starts of the
  * last 2 minutes before the stop in a JSON file, so they stay after the 24 hours of the log. The daemon calls it in a worker
@@ -37,6 +40,7 @@ import {
   slowStepsBetween,
   START_LOG_DAILY_KEEP_DAYS,
   START_LOG_SLOW_MS,
+  startLogLagGate,
   startLogSpan,
   startLogSpreads,
   startsBetween,
@@ -50,13 +54,15 @@ import {
   type SlowCause,
   type SlowStep,
   type SlowStepContext,
+  type StartLogLagGate,
   type StartLogSpread,
   type StartLogSpreads,
   type WasteFinding,
 } from "@headroom/core";
+import { MATCH_HOURS_DEFAULT, MATCH_HOURS_MAX, MATCH_TEXT_MAX, readStartsMatch, tracedStartsMatch } from "./starts-match.ts";
 
 export const STARTS_USAGE =
-  "headroom starts <pid> [--at <time>] [--json] | headroom starts --top|--slow [--hours <n>] [--json] | headroom starts --daily [--days <n>] [--by program|holder] [--json]";
+  "headroom starts <pid> [--at <time>] [--json] | headroom starts --top|--slow [--hours <n>] [--json] | headroom starts --slow --gate [--hours <n>] [--json] | headroom starts --match <text> [--hours <n>] [--json] | headroom starts --daily [--days <n>] [--by program|holder] [--json]";
 
 /** The outputs of the command. The tests replace them. */
 export interface StartsOutput {
@@ -175,8 +181,11 @@ export function wasteLines(waste: readonly WasteFinding[]): string[] {
   return lines;
 }
 
-/** This function runs `headroom starts`. `path` is the file of the start log. */
-export function startsCommand(args: readonly string[], path: string, output: StartsOutput = CONSOLE, sources: StartsSources = {}): number {
+/**
+ * This function runs `headroom starts`. `path` is the file of the start log. It gives a promise only for `--match`, whose
+ * read has a span.
+ */
+export function startsCommand(args: readonly string[], path: string, output: StartsOutput = CONSOLE, sources: StartsSources = {}): number | Promise<number> {
   let parsed;
   try {
     parsed = parseArgs({
@@ -185,7 +194,9 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
       options: {
         top: { type: "boolean" },
         slow: { type: "boolean" },
+        gate: { type: "boolean" },
         daily: { type: "boolean" },
+        match: { type: "string" },
         hours: { type: "string" },
         days: { type: "string" },
         by: { type: "string" },
@@ -198,14 +209,17 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
     return 2;
   }
   const { values, positionals } = parsed;
+  if (values.match !== undefined) return matchCommand(values, positionals, path, output, sources);
   if (values.daily === true || values.days !== undefined || values.by !== undefined) return dailyCommand(values, positionals, path, output, sources);
   const top = values.top === true;
   const slow = values.slow === true;
-  const hours = values.hours === undefined ? 1 : Number(values.hours);
+  // The limit of the gate is for a day.
+  const hours = values.hours === undefined ? (values.gate === true ? 24 : 1) : Number(values.hours);
   const pid = positionals.length === 1 ? Number(positionals[0]) : Number.NaN;
   const at = values.at === undefined ? null : Date.parse(values.at);
   const spanned = top || slow;
-  const usable = top && slow ? false : spanned ? positionals.length === 0 && hours > 0 && hours <= 24 && values.at === undefined : Number.isInteger(pid) && pid > 0 && values.hours === undefined && (at === null || !Number.isNaN(at));
+  const gate = values.gate === true;
+  const usable = (top && slow) || (gate && !slow) ? false : spanned ? positionals.length === 0 && hours > 0 && hours <= 24 && values.at === undefined : Number.isInteger(pid) && pid > 0 && values.hours === undefined && (at === null || !Number.isNaN(at));
   if (!usable) {
     output.err(`Usage: ${STARTS_USAGE}`);
     return 2;
@@ -216,7 +230,7 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
   }
   const db = openStartLog(path);
   try {
-    if (slow) return slowCommand(db, hours, values.json === true, output, sources);
+    if (slow) return slowCommand(db, hours, values.json === true, gate, output, sources);
     if (top) {
       const ranking = rankStarters(db, hours * HOUR_MS, TOP);
       if (values.json === true) {
@@ -271,6 +285,52 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
 
 type StartLogDb = ReturnType<typeof openStartLog>;
 
+/** The options of `headroom starts`, as `parseArgs` gives them. */
+interface StartsValues {
+  readonly top?: boolean | undefined;
+  readonly slow?: boolean | undefined;
+  readonly daily?: boolean | undefined;
+  readonly match?: string | undefined;
+  readonly hours?: string | undefined;
+  readonly days?: string | undefined;
+  readonly by?: string | undefined;
+  readonly at?: string | undefined;
+  readonly json?: boolean | undefined;
+}
+
+/**
+ * This function runs `headroom starts --match <text> [--hours <n>]`: the count of the starts whose command line holds the
+ * text, and of the node starts among them. The match is case-sensitive. An adoption is no start.
+ */
+async function matchCommand(values: StartsValues, positionals: readonly string[], path: string, output: StartsOutput, sources: StartsSources): Promise<number> {
+  const text = values.match ?? "";
+  const hours = values.hours === undefined ? MATCH_HOURS_DEFAULT : Number(values.hours);
+  const usable =
+    values.top !== true && values.slow !== true && values.daily !== true && values.days === undefined && values.by === undefined && values.at === undefined && positionals.length === 0;
+  if (!usable || text === "" || text.length > MATCH_TEXT_MAX || !(hours > 0 && hours <= MATCH_HOURS_MAX)) {
+    output.err(`Usage: ${STARTS_USAGE}\n--match is a text of 1 to ${MATCH_TEXT_MAX} characters. --hours is a number above 0, at most ${MATCH_HOURS_MAX}.`);
+    return 2;
+  }
+  const answer = await tracedStartsMatch({ path, text, hours, now: (sources.now ?? Date.now)() }, readStartsMatch);
+  if (answer === null) {
+    output.err(`The start log is not there: ${path}. The daemon writes it while the start trace runs (headroom config start-trace).`);
+    return 1;
+  }
+  if (values.json === true) {
+    output.out(JSON.stringify(answer, null, 2));
+    return 0;
+  }
+  const span = `${timeText(Date.parse(answer.span.from)).slice(0, 16)} to ${timeText(Date.parse(answer.span.to)).slice(0, 16)} UTC`;
+  const starts = answer.all === 1 ? "1 start" : `${answer.all.toLocaleString("en-US")} starts`;
+  output.out(
+    [
+      `The starts whose command line holds ${JSON.stringify(text)}, over the last ${hours} h (${span}): ${starts}, ${answer.node.toLocaleString("en-US")} of them node starts.`,
+      "The log has only the processes of the start trace. An adoption is no start. The match is case-sensitive.",
+    ].join("\n"),
+  );
+  return 0;
+}
+
 /** The days of `--daily` with no `--days`. */
 export const DAILY_DAYS_DEFAULT = 7;
 /** The most rows of each day in the text of `--daily`. `--json` gives all of them. */
@@ -282,7 +342,7 @@ const DAILY_SHOWN = 15;
  * no start in the log.
  */
 function dailyCommand(
-  values: { readonly daily?: boolean | undefined; readonly days?: string | undefined; readonly by?: string | undefined; readonly top?: boolean | undefined; readonly slow?: boolean | undefined; readonly hours?: string | undefined; readonly at?: string | undefined; readonly json?: boolean | undefined },
+  values: StartsValues,
   positionals: readonly string[],
   path: string,
   output: StartsOutput,
@@ -391,6 +451,16 @@ function spreadLines(spreads: StartLogSpreads, from: number): string[] {
   return lines;
 }
 
+/** This function writes the line of the lag gate. */
+function gateLine(gate: StartLogLagGate): string {
+  const cover = `The histograms cover ${Math.round(gate.covered * 100)} % of the span.`;
+  if (gate.state === "not-measured") return `The gate of the lag is not measured. ${cover}`;
+  const p99 = spreadMs(gate.p99Ms ?? 0);
+  return gate.state === "holds"
+    ? `The gate of the lag holds: the p99 is ${p99}, and the limit is ${gate.limitMs} ms. ${cover}`
+    : `The gate of the lag fails: the p99 is ${p99}, above the limit of ${gate.limitMs} ms. ${cover}`;
+}
+
 /** This function writes the line of a slow step. */
 function slowLine(step: ExplainedSlowStep): string {
   const lag = step.lagMs === null ? "" : `, lag ${step.lagMs.toLocaleString("en-US")} ms`;
@@ -398,10 +468,12 @@ function slowLine(step: ExplainedSlowStep): string {
 }
 
 /** This function runs `headroom starts --slow` (H199): the spreads of the span, and each slow step with its cause. */
-function slowCommand(db: StartLogDb, hours: number, json: boolean, output: StartsOutput, sources: StartsSources): number {
+function slowCommand(db: StartLogDb, hours: number, json: boolean, gated: boolean, output: StartsOutput, sources: StartsSources): number {
   const to = (sources.now ?? Date.now)();
   const from = to - hours * HOUR_MS;
   const spreads = startLogSpreads(db, from, to);
+  const gate = startLogLagGate(spreads, to - from);
+  const code = gated && gate.state !== "holds" ? 1 : 0;
   const steps = slowStepsBetween(db, from, to);
   const samples = steps.length === 0 ? [] : (sources.samples?.(from - SAMPLE_NEAR_MS, to + SAMPLE_NEAR_MS) ?? null);
   const explained: ExplainedSlowStep[] = steps.map((step) => {
@@ -409,11 +481,11 @@ function slowCommand(db: StartLogDb, hours: number, json: boolean, output: Start
     return { ...step, cause: slowStepCause(step, context), context };
   });
   if (json) {
-    output.out(JSON.stringify({ from, to, spreads, steps: explained }, null, 2));
-    return 0;
+    output.out(JSON.stringify({ from, to, spreads, gate, steps: explained }, null, 2));
+    return code;
   }
   const span = `${timeText(from).slice(0, 16)} to ${timeText(to).slice(11, 16)} UTC`;
-  const lines = [`The start log over the last ${hours} h (${span}):`, ...spreadLines(spreads, from)];
+  const lines = [`The start log over the last ${hours} h (${span}):`, ...spreadLines(spreads, from), ...(gated ? [gateLine(gate)] : [])];
   if (explained.length === 0) lines.push(`No step of the writer was slow (above ${START_LOG_SLOW_MS} ms).`);
   else {
     const what = explained.length === 1 ? "1 step of the writer was slow" : `${explained.length.toLocaleString("en-US")} steps of the writer were slow`;
@@ -422,7 +494,7 @@ function slowCommand(db: StartLogDb, hours: number, json: boolean, output: Start
     if (samples === null) lines.push("The samples of the store were not read, so the state of the system in each minute is not known.");
   }
   output.out(lines.join("\n"));
-  return 0;
+  return code;
 }
 
 /**

@@ -10,12 +10,15 @@ import {
   namesSessionFiles,
   ownSession,
   reapCandidates,
+  reapGate,
   reapNotice,
   reapStep,
   SHADOW_MIN_MS,
   ShadowTracker,
   stdoutKindOf,
   writesFile,
+  type AutoReapEvent,
+  type ShadowTally,
   type StdoutKind,
 } from "./reap.ts";
 import type { Sampler } from "./sampler.ts";
@@ -254,6 +257,20 @@ describe("the candidates of headroom reap (H183)", () => {
   });
 });
 
+describe("the gate of the automatic reap", () => {
+  const DAY = 24 * HOUR;
+  const tally = (change: Partial<ShadowTally> = {}): ShadowTally => ({ firstAt: T0, cases: 3, right: 3, wrong: 0, unread: 0, ...change });
+
+  it("opens only after 7 days of the log with a verdict on each case and no wrong case", () => {
+    expect(reapGate(tally(), T0 + 7 * DAY)).toMatchObject({ open: true, cases: 3, spanMs: 7 * DAY, needMs: 7 * DAY });
+    expect(reapGate(tally(), T0 + 7 * DAY - 1)).toMatchObject({ open: false, reason: expect.stringContaining("the gate needs 7 d") });
+    expect(reapGate(tally({ right: 2, unread: 1 }), T0 + 30 * DAY)).toMatchObject({ open: false, reason: "1 case has no verdict" });
+    expect(reapGate(tally({ right: 1, wrong: 2 }), T0 + 30 * DAY)).toMatchObject({ open: false, reason: "2 cases are wrong" });
+    // An empty log is no proof.
+    expect(reapGate({ firstAt: null, cases: 0, right: 0, wrong: 0, unread: 0 }, T0)).toMatchObject({ open: false, spanMs: 0, reason: "the shadow log has no case" });
+  });
+});
+
 describe("Engine reap (H183)", () => {
   let dir: string;
   let sessions: string;
@@ -283,12 +300,16 @@ describe("Engine reap (H183)", () => {
     ...extra,
   ];
 
+  let stdout: StdoutKind;
+  /** The images of the processes, by process ID, for a sampler that reads them. */
+  const withImages = (images: Record<number, string>, services: string[] = []): Sampler => ({ ...makeSampler(), programPath: (pid) => images[pid], servicePrograms: () => services });
+
   const makeSampler = (withStart = true): Sampler => ({
     memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
     processes: list,
     commandLine: (pid) => (pid === 27308 ? GREP_LINE : null),
     ...(withStart ? { processStart: (pid: number) => liveStart(pid) } : {}),
-    stdoutKind: () => "pipe",
+    stdoutKind: () => stdout,
     close: () => undefined,
   });
 
@@ -326,6 +347,7 @@ describe("Engine reap (H183)", () => {
     grep = node(27308, 200, "grep.exe", T0 - 3.5 * HOUR, 1536);
     liveStart = (pid) => list().find((each) => each.pid === pid)?.startedAt;
     stops = [];
+    stdout = "pipe";
     engine = start();
   });
 
@@ -370,15 +392,128 @@ describe("Engine reap (H183)", () => {
         sessionId: "6f1c-kestrel",
         command: GREP_COMMAND,
         stdout: "pipe",
+        verdict: null,
+        verdictBy: null,
+        verdictAt: null,
+        autoAt: null,
       },
     ]);
-    // The shadow log stops no process, also with the setting on.
+    // The setting alone stops no process: the gate is closed.
     expect(engine.setConfig({ reapAuto: true }).reapAuto).toBe(true);
     now += 10_000;
     engine.tick();
     expect(stops).toEqual([]);
     expect(engine.reapShadow().auto).toBe(true);
     expect(() => engine.setConfig({ reapAuto: "yes" as unknown as boolean })).toThrow(RangeError);
+  });
+
+  describe("the automatic reap", () => {
+    const DAY = 24 * HOUR;
+    let events: AutoReapEvent[];
+    let store: Store;
+
+    /** This function puts an old case with a verdict in the log, turns the setting on, and brings grep.exe over the line. */
+    const prepare = (verdict: "right" | "wrong" | null = "right", ageMs = 8 * DAY, stopProcess?: (pid: number) => void, reapAuto = true): void => {
+      store = new Store(":memory:");
+      const old = { pid: 900, created: T0 - 10 * DAY, name: "rg.exe", privateMb: 900, ageMs: DAY, owner: "session:kestrel", session: "kestrel", sessionId: "6f1c-kestrel", command: "rg x", aboveSince: T0 - ageMs, stdout: "pipe" as const };
+      store.saveShadow(T0 - ageMs, [old]);
+      if (verdict !== null) store.saveVerdict(900, old.created, verdict, null, T0 - DAY);
+      restart(undefined, stopProcess, store);
+      events = [];
+      engine.onAutoReap((event) => events.push(event));
+      engine.setConfig({ reapAuto });
+      // The first read above the line was at T0.
+      now = T0 + SHADOW_MIN_MS - MIN;
+      engine.tick();
+      expect(stops).toEqual([]);
+      now = T0 + SHADOW_MIN_MS + MIN;
+      engine.tick();
+    };
+    const again = (): void => {
+      now += 10_000;
+      engine.tick();
+    };
+
+    it("stops the real case one time when the setting is on and the gate is open", () => {
+      prepare();
+      again();
+      expect(stops).toEqual([27308]);
+      expect(events).toMatchObject([{ outcome: "stopped", match: { pid: 27308, session: "kestrel" } }]);
+      expect(engine.reapLog()).toMatchObject([{ pid: 27308, action: "auto-stopped", by: null, result: "ok" }]);
+      expect(engine.reapShadow().rows.find((row) => row.pid === 27308)).toMatchObject({ autoAt: T0 + SHADOW_MIN_MS + MIN, verdict: null });
+      expect(engine.alerts().active.find((each) => each.id.startsWith("auto-reap:"))?.message).toContain("headroom reap --wrong 27308");
+      // The stopped case has no verdict, and the gate stays open. A wrong verdict closes it.
+      expect(engine.reapGate()).toMatchObject({ open: true, cases: 2, unread: 0 });
+      expect(engine.reapVerdict(27308, "wrong", KESTREL)).toMatchObject({ outcome: "saved", gate: { open: false, wrong: 1 } });
+    });
+
+    it.each([
+      ["a case is wrong", "wrong", 8 * DAY],
+      ["a case has no verdict", null, 8 * DAY],
+      ["the log is shorter than 7 days", "right", 6 * DAY],
+    ] as const)("stops nothing when %s", (_name, verdict, age) => {
+      prepare(verdict, age);
+      again();
+      expect(engine.reapShadow().rows.map((row) => row.pid)).toContain(27308);
+      expect(stops).toEqual([]);
+      expect(events).toEqual([]);
+    });
+
+    it("stops nothing with the setting off, also with an open gate", () => {
+      prepare("right", 8 * DAY, undefined, false);
+      expect(engine.reapShadow().rows.map((row) => row.pid)).toContain(27308);
+      expect(stops).toEqual([]);
+      expect(events).toEqual([]);
+    });
+
+    it("never stops a writer, and keeps a process whose standard output is unknown", () => {
+      stdout = "file";
+      prepare();
+      expect(engine.reapShadow().rows.map((row) => row.pid)).toEqual([900]);
+      expect(stops).toEqual([]);
+      stdout = "unknown";
+      prepare();
+      again();
+      expect(stops).toEqual([]);
+      expect(events).toMatchObject([{ outcome: "kept", call: null, reason: expect.stringContaining("can be a writer") }]);
+      // The kept case has no verdict, so it closes the gate until somebody reads it.
+      expect(engine.reapGate()).toMatchObject({ open: false, unread: 1 });
+    });
+
+    it("does not stop a new process with the same ID, or a process with a session below it", () => {
+      liveStart = () => T0 + 5_000;
+      prepare();
+      expect(stops).toEqual([]);
+      expect(events).toMatchObject([{ outcome: "kept", reason: expect.stringContaining("new process") }]);
+      liveStart = (pid) => list().find((each) => each.pid === pid)?.startedAt;
+      extra = [node(300, 27308, "claude.exe", T0 - HOUR)];
+      prepare();
+      expect(stops).toEqual([]);
+      expect(events).toMatchObject([{ outcome: "kept", reason: expect.stringContaining("runs below it") }]);
+    });
+
+    it("logs a failed stop, and the case with no verdict closes the gate", () => {
+      let tries = 0;
+      prepare("right", 8 * DAY, () => {
+        tries += 1;
+        throw new Error("access denied");
+      });
+      again();
+      expect(tries).toBe(1);
+      expect(events).toMatchObject([{ outcome: "failed", reason: "the stop failed: access denied" }]);
+      expect(engine.reapLog()).toMatchObject([{ action: "auto-stopped", result: "the stop failed: access denied" }]);
+      expect(engine.reapGate()).toMatchObject({ open: false, unread: 1 });
+    });
+
+    it("takes a verdict from the session of the process or from a person, and keeps the verdict of a person", () => {
+      prepare(null);
+      expect(engine.reapVerdict(1, "right", null)).toMatchObject({ outcome: "not-found", row: null });
+      expect(engine.reapVerdict(27308, "right", OTTER)).toMatchObject({ outcome: "not-yours", message: expect.stringContaining("not to the session otter") });
+      expect(engine.reapVerdict(27308, "right", KESTREL)).toMatchObject({ outcome: "saved", row: { verdict: "right", verdictBy: "kestrel" }, gate: { open: false, unread: 1 } });
+      expect(engine.reapVerdict(900, "wrong", null)).toMatchObject({ outcome: "saved", row: { verdict: "wrong", verdictBy: null }, gate: { open: false, wrong: 1 } });
+      expect(engine.reapVerdict(900, "right", KESTREL).outcome).toBe("not-yours");
+      expect(engine.reapVerdict(900, "right", null)).toMatchObject({ outcome: "saved", gate: { open: true, right: 2 } });
+    });
   });
 
   it("does not stop the process of another session: it records a request and shows an alert until the process ends", () => {
@@ -415,6 +550,87 @@ describe("Engine reap (H183)", () => {
     expect(result).toMatchObject({ outcome: "stopped", notice: null });
     expect(stops).toEqual([27308]);
     expect(engine.reapLog()).toMatchObject([{ pid: 27308, action: "stopped", by: "kestrel", result: "ok" }]);
+  });
+
+  it("stops the process through one handle: a start that changes after the check gives no stop", () => {
+    const steps: string[] = [];
+    let heldStart: number | undefined = T0 - 3.5 * HOUR;
+    let ends = false;
+    const holdProcess = (pid: number) => {
+      steps.push(`open ${pid}`);
+      return {
+        start: () => (steps.push("start"), heldStart),
+        stop: () => (steps.push("stop"), !ends),
+        close: () => void steps.push("close"),
+      };
+    };
+    engine.close();
+    now = T0;
+    shell = true;
+    // No fake of the stop: the engine uses the handle of the sampler.
+    engine = new Engine({ sampler: { ...makeSampler(), holdProcess }, store: new Store(":memory:"), now: () => now, sessionsDir: sessions });
+    engine.tick();
+    shell = false;
+    now += 10_000;
+    engine.tick();
+    // The first check sees the start of the orphan. Then the orphan ends, and a new process gets its ID.
+    heldStart = T0 + 15_000;
+    expect(engine.reap(27308, KESTREL)).toMatchObject({ outcome: "ended" });
+    heldStart = undefined;
+    expect(engine.reap(27308, KESTREL)).toMatchObject({ outcome: "ended" });
+    expect(steps).toEqual(["open 27308", "start", "close", "open 27308", "start", "close"]);
+    heldStart = T0 - 3.5 * HOUR;
+    ends = true;
+    expect(engine.reap(27308, KESTREL)).toMatchObject({ outcome: "ended" });
+    expect(engine.reapLog()).toEqual([]);
+    ends = false;
+    steps.length = 0;
+    expect(engine.reap(27308, KESTREL)).toMatchObject({ outcome: "stopped" });
+    expect(steps).toEqual(["open 27308", "start", "stop", "close"]);
+  });
+
+  describe("a request over TCP", () => {
+    const CONNECTION = { localPort: 4310, remotePort: 50_100 };
+
+    /** This function makes a sampler whose table has one client row: the process `pid` holds the connection of the request. */
+    const withPeer = (pid: number): Sampler => ({
+      ...makeSampler(),
+      tcpEndpoints: () => [{ localAddress: "127.0.0.1", localPort: CONNECTION.remotePort, remoteAddress: "127.0.0.1", remotePort: CONNECTION.localPort, state: "established", pid }],
+    });
+
+    beforeEach(() => {
+      extra = [node(300, 100, "node.exe", T0 + 1000), node(310, 110, "node.exe", T0 + 1000), node(320, 4, "node.exe", T0 + 1000)];
+    });
+
+    it("stops a process of the session that the connection proves, also when the request names no session", () => {
+      restart(withPeer(300));
+      expect(engine.reapFrom(27308, KESTREL, CONNECTION).outcome).toBe("stopped");
+      expect(engine.reapFrom(27308, null, CONNECTION).outcome).toBe("stopped");
+      expect(stops).toEqual([27308, 27308]);
+      expect(engine.reapLog()[0]).toMatchObject({ action: "stopped", by: "kestrel", byId: "6f1c-kestrel" });
+    });
+
+    it("refuses a request that names another session, and records nothing", () => {
+      restart(withPeer(310));
+      const result = engine.reapFrom(27308, KESTREL, CONNECTION);
+      expect(result).toMatchObject({ outcome: "wrong-caller", notice: null });
+      expect(result.message).toContain("names the session kestrel, but the session otter sent it");
+      expect(stops).toEqual([]);
+      expect(engine.reapLog()).toEqual([]);
+    });
+
+    it("stops nothing without a proof of the caller, and the log does not name the caller of a request", () => {
+      // The process 320 has no session above it.
+      restart(withPeer(320));
+      expect(engine.reapFrom(27308, KESTREL, CONNECTION)).toMatchObject({ outcome: "not-proven", message: expect.stringContaining("no session runs above the process node.exe (pid 320)") });
+      expect(engine.reapFrom(27308, OTTER, CONNECTION).outcome).toBe("asked");
+      expect(engine.reapLog()).toMatchObject([{ action: "asked", by: null, byId: null }]);
+      // A call with no connection, and a computer with no read of the TCP processes.
+      expect(engine.reapFrom(27308, KESTREL, undefined).outcome).toBe("not-proven");
+      restart();
+      expect(engine.reapFrom(27308, KESTREL, CONNECTION).outcome).toBe("not-proven");
+      expect(stops).toEqual([]);
+    });
   });
 
   it("does not stop a new process with a reused ID: the start decides, and the new process is no orphan", () => {
@@ -628,6 +844,33 @@ describe("Engine reap (H183)", () => {
     expect(engine.alerts().active.some((each) => each.kind === "reap")).toBe(false);
   });
 
+  it("reads the reap requests again after a failed read of the store, and reports the failures", () => {
+    const file = join(dir, "headroom.db");
+    restart(undefined, undefined, new Store(file));
+    expect(engine.reap(27308, OTTER).outcome).toBe("asked");
+    engine.close();
+    const store = new Store(file);
+    const read = store.reapRequests.bind(store);
+    let failures = 2;
+    store.reapRequests = (since) => {
+      if (failures-- > 0) throw new Error("the database is locked");
+      return read(since);
+    };
+    now += 10_000;
+    engine = new Engine({ sampler: makeSampler(), store, now: () => now, sessionsDir: sessions, stopProcess: () => undefined });
+    const faults: [string, boolean][] = [];
+    engine.onFault((fault) => faults.push([fault.operation, fault.repeat]));
+    const shown = (): boolean => engine.alerts().active.some((each) => each.kind === "reap");
+    for (const active of [false, false, true]) {
+      // A failed read does not stop the tick: the owners of this read are there.
+      engine.tick();
+      expect(engine.status().owners.length).toBeGreaterThan(0);
+      expect(shown()).toBe(active);
+      now += 10_000;
+    }
+    expect(faults).toEqual([["reap.replay", false], ["reap.replay", true]]);
+  });
+
   it("gives no session to the tree of wininit.exe below a new process with no start, and stops none of it (H212)", () => {
     // The case of 2026-11-19: the parent of wininit.exe ended at the boot. A new process of the session otter got its ID
     // between the read of the starts and the read of the list, so the read has no start of it.
@@ -665,5 +908,64 @@ describe("Engine reap (H183)", () => {
     ]);
     expect(engine.reap(1832, OTTER)).toMatchObject({ outcome: "needs-owner" });
     expect(stops).toEqual([]);
+  });
+
+  it("gives no case for a service, a program of Windows or a known user app, and tells the reason of each", () => {
+    // The case of 2026-11-19: the recorded parent of OneDrive.Sync.Service started 1.6 s before it.
+    const start = T0 - 3.5 * HOUR;
+    const drive = node(40692, 200, "OneDrive.Sync.Service.exe", start, 63);
+    extra = [drive, node(500, 200, "Agent.exe", start, 40), node(501, 200, "RuntimeBroker.exe", start, 30), node(502, 200, "tool.exe", start, 20), node(503, 200, "hidden.exe", start, 10)];
+    const images = {
+      27308: "C:\\Program Files\\Git\\usr\\bin\\grep.exe",
+      40692: "C:\\Program Files\\Microsoft OneDrive\\25.1\\OneDrive.Sync.Service.exe",
+      500: "C:\\Program Files\\Vendor\\Agent.exe",
+      501: "C:\\WINDOWS\\System32\\RuntimeBroker.exe",
+      502: "D:\\work\\kestrel\\tool.exe",
+    };
+    restart(withImages(images, ["c:\\program files\\vendor\\agent.exe"]));
+    expect(engine.reapList(true).map((each) => each.pid)).toEqual([27308, 502]);
+    expect(engine.reapView().refusals.map((each) => [each.pid, each.kept.class, each.session])).toEqual([
+      [40692, "user-app", "kestrel"],
+      [500, "service", "kestrel"],
+      [501, "system", "kestrel"],
+      [503, "unreadable", "kestrel"],
+    ]);
+    // The session keeps the owner for the memory view.
+    expect(engine.status().owners.find((each) => each.owner === "session:kestrel (orphan)")?.processes).toBe(6);
+    const result = engine.reap(40692, KESTREL);
+    expect(result).toMatchObject({ outcome: "kept", kept: { class: "user-app" }, notice: null });
+    expect(result.message).toBe("headroom reap does not stop OneDrive.Sync.Service.exe (pid 40692): it is a program of OneDrive, a known user app.");
+    for (const pid of [500, 501, 503]) expect(engine.reap(pid, KESTREL).outcome).toBe("kept");
+    expect(stops).toEqual([]);
+    expect(engine.reapLog()).toEqual([]);
+    // A program of the session still gets its stop.
+    expect(engine.reap(502, KESTREL).outcome).toBe("stopped");
+    expect(stops).toEqual([502]);
+  });
+
+  it("keeps a program of Windows out of the shadow log", () => {
+    restart(withImages({ 27308: "C:\\Windows\\System32\\findstr.exe" }));
+    now = T0 + SHADOW_MIN_MS + MIN;
+    engine.tick();
+    expect(engine.reapShadow().rows).toEqual([]);
+  });
+
+  it("reads the services one time in 10 minutes, and keeps the last list after a failed read", () => {
+    let reads = 0;
+    let fails = false;
+    const image = "C:\\Program Files\\Vendor\\grep.exe";
+    const servicePrograms = (): string[] => {
+      reads += 1;
+      if (fails) throw new Error("the Service Control Manager refused");
+      return [image];
+    };
+    restart({ ...withImages({ 27308: image }), servicePrograms });
+    expect(engine.reapList()).toEqual([]);
+    engine.reapList();
+    expect(reads).toBe(1);
+    fails = true;
+    now += 11 * MIN;
+    expect(engine.reap(27308, KESTREL)).toMatchObject({ outcome: "kept", kept: { class: "service" } });
+    expect(reads).toBe(2);
   });
 });

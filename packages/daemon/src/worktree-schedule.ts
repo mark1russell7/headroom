@@ -122,7 +122,7 @@ export class WorktreeSchedule {
     this.#options = options;
     const last = options.record();
     this.#lastAt = timeOf(last?.clean.at);
-    this.#more = (last?.clean.remaining ?? 0) > 0;
+    this.#more = (last?.clean.remaining ?? 0) > 0 || last?.clean.unread === true;
     const plan = options.plan();
     const newest = last !== null && (plan === null || (timeOf(last.at) ?? 0) >= (timeOf(plan.at) ?? 0)) ? last : plan;
     if (newest !== null) this.#alert(newest);
@@ -211,7 +211,7 @@ export class WorktreeSchedule {
     if (record === null) return;
     const clean = record.clean;
     if ((timeOf(clean.at) ?? 0) >= startedAt - 60_000) this.#helperRan(record, clean.starts);
-    const left = (clean.remaining ?? 0) > 0 ? ` ${clean.remaining} trees are for the next batch (${clean.stopped === "memory" ? "too little memory" : clean.stopped === "held" ? "a memory hold did not end" : "the batch was full"}).` : "";
+    const left = (clean.remaining ?? 0) > 0 ? ` ${clean.remaining} trees are for the next batch (${clean.stopped === "memory" ? "too little memory" : clean.stopped === "held" ? "a hold did not end" : "the batch was full"}).` : "";
     this.#options.log(
       `The worktree cleanup ended with code ${code ?? "unknown"}: removed ${clean.removed} trees, deleted node_modules in ${clean.nodeModules}, pruned ${clean.pruned}, ${clean.failed} failed.${left} Keep: ${record.counts.keep}. Orphans: ${record.counts.orphan}.`,
     );

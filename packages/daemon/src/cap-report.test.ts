@@ -1,0 +1,106 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { START_CAP_WAIT_START, Store, type Lease } from "@headroom/core";
+import { createPrinter } from "@mark1russell7/text/print";
+import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
+import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
+import { callerOf, defineModule, tracingInterceptor } from "@procedures/client";
+import { afterEach, describe, expect, it } from "vitest";
+import { CAP_REPLAY_SPAN, capReportCommand, capReportInput, capReportProcedures, readCapReport, type CapReport } from "./cap-report.ts";
+import { startTelemetry } from "./telemetry.ts";
+
+// The store of this file is synthetic: four pushes and two tests in one hour, with one hold of the cap.
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const START = Date.UTC(2026, 0, 5, 8);
+
+const stops: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  for (const stop of stops.splice(0).reverse()) await stop();
+});
+
+/** This function writes a store with one hour of samples, and gives its path. */
+function storeFile(): string {
+  const folder = mkdtempSync(join(tmpdir(), "headroom-cap-report-"));
+  stops.push(() => rmSync(folder, { recursive: true, force: true }));
+  const path = join(folder, "headroom.db");
+  const store = new Store(path);
+  for (let minute = -10; minute < 70; minute += 1) {
+    const memory = { totalMb: 32_000, availableMb: 24_000, commitMb: 20_000, commitLimitMb: 64_000, kernelPagedMb: 2000, kernelNonpagedMb: 1000 };
+    store.saveSample(START + minute * MINUTE, memory, [], undefined, [{ id: "procs", capacity: null, used: 400, free: null }] as unknown as Parameters<Store["saveSample"]>[4]);
+  }
+  const save = (id: string, job: string, at: number, waitMs: number): void =>
+    store.saveLease({ id, holder: "shop", job, amounts: { memory: 1000 }, priority: 0, state: "released", requestedAt: START + at * MINUTE, grantedAt: START + at * MINUTE + waitMs, endedAt: START + (at + 5) * MINUTE, heartbeatAt: START, pid: null, ttlMs: 1000, reason: "done", peakMb: 500, processes: 200, peakStartsPerMin: 300, spawn: { heavy: false, source: "history", perMinute: null, runs: 0 } } as unknown as Lease);
+  for (const [index, at] of [2, 12, 22, 32].entries()) save(`p${index}`, "git push", at, index === 3 ? 2 * MINUTE : 0);
+  for (const [index, at] of [5, 25].entries()) save(`t${index}`, "vitest run", at, 0);
+  store.openCapHold({ leaseId: "p3", job: "git push", holder: "shop", since: START + 32.5 * MINUTE, reason: START_CAP_WAIT_START });
+  store.closeCapHold("p3", START + 34 * MINUTE, "granted");
+  store.close();
+  return path;
+}
+
+describe("headroom report cap", () => {
+  it("reads the real waits, their part under a hold, the two rules and the gates from a store", () => {
+    const report = readCapReport(storeFile(), START, START + HOUR);
+    expect(report.real).toEqual({ leases: 6, total: 2, capHold: 1.5 });
+    expect(report.waits.map((each) => each.rule)).toEqual(["peak", "window"]);
+    // The computer of this store is quiet, so the replay has no wait for the cap. The gate sees the difference.
+    expect(report.share).toMatchObject({ realShare: 0.75, passed: false });
+    expect(report.pools).toMatchObject({ passed: true, passedLevel: [] });
+    const [peak, window] = report.rates.all;
+    expect(peak?.mean).toBeGreaterThan(window?.mean ?? Number.POSITIVE_INFINITY);
+    // With a kind, the report counts only the jobs of that kind.
+    expect(readCapReport(storeFile(), START, START + HOUR, "test").real).toEqual({ leases: 2, total: 0, capHold: 0 });
+  });
+
+  it("gives no read for a window with no lease", () => {
+    const report = readCapReport(storeFile(), START + 50 * MINUTE, START + HOUR);
+    expect(report).toMatchObject({ real: { leases: 0 }, share: { passed: null }, rates: { all: [], firsts: [] }, forecast: null });
+  });
+
+  it("reads the window of the command, and refuses a wrong option", () => {
+    const now = START + 10 * 24 * HOUR;
+    expect(capReportInput({}, now)).toEqual({ from: now - 7 * 24 * HOUR, to: now });
+    expect(capReportInput({ days: "0.5", kind: "push" }, now)).toEqual({ from: now - 12 * HOUR, to: now, kind: "push" });
+    expect(capReportInput({ from: "2026-01-05T08:00Z", to: "2026-01-05T09:00Z" }, now)).toEqual({ from: START, to: START + HOUR });
+    for (const wrong of [{ days: "0" }, { days: "x" }, { to: "2026-01-05T09:00Z" }, { from: "soon" }, { days: "2", from: "2026-01-05T08:00Z" }, { from: "2026-01-05T09:00Z", to: "2026-01-05T08:00Z" }]) expect(capReportInput(wrong, now), JSON.stringify(wrong)).toBeTypeOf("string");
+  });
+
+  it("prints the report or its JSON, and gives the code 2 with the usage for a wrong option", async () => {
+    const path = storeFile();
+    const out: string[] = [];
+    const err: string[] = [];
+    const printer = createPrinter({ out: { write: (text) => out.push(text) }, err: { write: (text) => err.push(text) } });
+    const window = ["--from", "2026-01-05T08:00Z", "--to", "2026-01-05T09:00Z"];
+    expect(await capReportCommand(window, printer, path)).toBe(0);
+    expect(out.join("")).toContain("Real waits: 2.0 min, 1.5 min under a hold of the cap.");
+    expect(out.join("")).toContain("Gate of the cap share: fail.");
+    out.length = 0;
+    expect(await capReportCommand([...window, "--json"], printer, path)).toBe(0);
+    expect(JSON.parse(out.join(""))).toMatchObject({ real: { leases: 6 }, kind: null });
+    for (const wrong of [["--days", "x"], ["--unknown"]]) expect(await capReportCommand(wrong, printer, path)).toBe(2);
+    expect(err.join("")).toContain("Usage: headroom report cap");
+  });
+
+  it("runs as the procedure report.cap, with a span of the replay under the span of the call", async () => {
+    const path = storeFile();
+    const capture: TelemetryCapture = captureTelemetry({ sdk: "external" });
+    const context = startTelemetry({ version: "0.0.0-test", spanProcessors: [new SimpleSpanProcessor({ exporter: capture.spanExporter })], env: {} });
+    stops.push(() => context.shutdown());
+    const call = callerOf(defineModule("test", capReportProcedures((input) => readCapReport(path, input.from, input.to, input.kind))));
+    const interceptors = [tracingInterceptor({ onSpan: () => undefined })];
+    const report = await call<CapReport>(["report", "cap"], { from: START, to: START + HOUR }, { interceptors });
+    expect(report.real.leases).toBe(6);
+    const spans = await capture.spans();
+    const replay = spans.filter((span) => span.name === CAP_REPLAY_SPAN);
+    expect(replay.length).toBe(1);
+    expect(replay[0]?.attributes).toEqual({ "headroom.report.window": 3600, "headroom.report.leases": 6, "headroom.report.cap_share.gate": "fail", "headroom.report.kernel_pools.gate": "pass" });
+    // The parent is the span of the call of the procedure.
+    const parent = spans.find((span) => span.spanContext().spanId === replay[0]?.parentSpanContext?.spanId);
+    expect(parent?.name).toContain("report.cap");
+    // A window that does not go up stops at the input.
+    await expect(call(["report", "cap"], { from: 5, to: 5 }, { interceptors })).rejects.toThrow();
+  });
+});

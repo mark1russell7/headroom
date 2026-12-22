@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestDaemon } from "./fixtures/test-daemon.ts";
 import { leftText } from "./loan.ts";
+import { MEMORY_LIMIT_CODE } from "./memory-stop.ts";
 
 // H262: the end of a job whose command left a process. The command itself, started as a user starts it.
 const cli = join(import.meta.dirname, "cli.ts");
@@ -31,8 +32,12 @@ writeSync(1, "grandchild " + child.pid + "\\n");
 ${fill ? 'const keep = []; try { for (;;) keep.push(Buffer.alloc(1 << 20, 1)); } catch { writeSync(2, "the allocation failed\\n"); process.exit(3); }' : "process.exit(0);"}
 `;
 
+/** The line of a job that stopped at its memory limit. */
+const STOP_LINE = /headroom: lease [0-9a-f]{8} stopped at its memory limit of 200 MB \(peak \d+ MB\)\. The run exits with code 137\./;
+
 interface Ended {
   readonly code: number | null;
+  readonly out: string;
   readonly err: string;
   /** The pid of the grandchild, or 0 when the command wrote none. */
   readonly grandchild: number;
@@ -57,7 +62,7 @@ function headroom(home: string, args: readonly string[]): Promise<Ended> {
       }
     });
     child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString("utf8")));
-    child.on("close", (code) => resolve({ code, err, grandchild, afterLineMs: lineAt === 0 ? Number.NaN : Date.now() - lineAt }));
+    child.on("close", (code) => resolve({ code, out, err, grandchild, afterLineMs: lineAt === 0 ? Number.NaN : Date.now() - lineAt }));
   });
 }
 
@@ -120,7 +125,8 @@ describe.skipIf(process.platform !== "win32")("the end of a job with no daemon (
   });
 });
 
-describe.skipIf(process.platform !== "win32")("the end of a job at its memory limit (H262)", () => {
+// On Linux, the test needs the user manager of systemd, as `cgroup.linux.test.ts` does.
+describe.skipIf(process.platform !== "win32" && process.env["HEADROOM_CGROUP_TEST"] !== "1")("the end of a job at its memory limit (H262)", () => {
   let home = "";
   let daemon: ChildProcess;
 
@@ -141,13 +147,53 @@ describe.skipIf(process.platform !== "win32")("the end of a job at its memory li
     const ended = await headroom(home, args);
     try {
       expect(ended.grandchild).toBeGreaterThan(0);
-      expect(ended.code).not.toBe(0);
+      expect(ended.code).toBe(MEMORY_LIMIT_CODE);
       expect(ended.afterLineMs).toBeLessThan(DRAIN_MS + MARGIN_MS);
       expect(await ends(ended.grandchild)).toBe(true);
       expect(ended.err).toMatch(/It stopped 1 process that the command left\./);
-      expect(ended.err).toContain("the job reached its memory limit");
+      expect(ended.err).toContain("the lease limit of 200 MB stopped the job");
+      expect(ended.err).toMatch(STOP_LINE);
+      expect(readFileSync(join(home, "full.log"), "utf8")).toMatch(STOP_LINE);
+      const job = await headroom(home, ["job", "full"]);
+      expect(job.out).toMatch(/exited with code 137 .*stopped at its memory limit of 200 MB \(peak \d+ MB\)/);
     } finally {
       cleanUp(ended.grandchild);
+    }
+  });
+
+  it("writes the line of the stop to the log of a detached job", { timeout: 90_000 }, async () => {
+    const log = join(home, "detached.log");
+    // The first test gave the command a peak at the limit, so the floor of H215 refuses this lease without a reason.
+    const started = await headroom(home, ["run", "--detach", "--below-peak", "the test needs the limit", "--mem", "200m", "--limit", "--wait", "30s", "--job", "detached", "--log", log, "--", process.execPath, "-e", command(true)]);
+    expect(started.code).toBe(0);
+    const text = (): string => readFileSync(log, "utf8");
+    for (let read = 0; read < 700 && !STOP_LINE.test(text()); read += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(text()).toMatch(STOP_LINE);
+    expect(text().match(/stopped at its memory limit/g)).toHaveLength(1);
+    cleanUp(Number(/grandchild (\d+)/.exec(text())?.[1] ?? 0));
+  });
+
+  it("stops a job that goes over the lease that --mem auto learned, and not its first run (H177)", { timeout: 120_000 }, async () => {
+    const run = (name: string, script: string): Promise<Ended> =>
+      headroom(home, ["run", "--mem", "auto", "--wait", "30s", "--job", "learned", "--log", join(home, `${name}.log`), "--", process.execPath, "-e", script]);
+    const first = await run("first", "setTimeout(() => {}, 200)");
+    expect(first.code).toBe(0);
+    expect(first.err).not.toContain("the job cannot use more than");
+    // The setting is off by default, so a job with a measured run gets no limit.
+    const off = await run("off", "setTimeout(() => {}, 200)");
+    expect(off.code).toBe(0);
+    expect(off.err).toContain("at the rung job");
+    expect(off.err).not.toContain("the job cannot use more than");
+    expect((await headroom(home, ["config", "learned-limit", "on"])).code).toBe(0);
+    // A command that ran before has a floor of its own. Thus this text is not the text of the test above.
+    const second = await run("second", `void "learned";${command(true)}`);
+    try {
+      expect(second.err).toContain("at the rung job");
+      expect(second.err).toMatch(/the job cannot use more than .*its past runs give its memory/);
+      expect(second.code).not.toBe(0);
+      expect(second.err).toContain("the job reached its memory limit, which --mem auto learned from its past runs.");
+    } finally {
+      cleanUp(second.grandchild);
     }
   });
 });

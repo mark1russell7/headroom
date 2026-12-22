@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, Store, type Config, type Sampler } from "@headroom/core";
@@ -32,12 +32,20 @@ describe("the procedure config.set", () => {
     return new Engine({ sampler, store: new Store(join(dir, "config.db")), sessionsDir: "/nowhere" });
   }
 
-  it("carries the list and the dry run of the safe stop to the engine", async () => {
-    const procedures = resourceProcedures(engine());
+  it("carries the list and the dry run of the safe stop to the engine, with the ask of a new program", async () => {
+    const each = engine();
+    const procedures = resourceProcedures(each);
+    const asks = mkdtempSync(join(tmpdir(), "headroom-asks-"));
+    dirs.push(asks);
+    writeFileSync(join(asks, "one.json"), JSON.stringify({ status: "answered", ask: "Allow Widgets.exe?", answer: "yes" }));
+    expect((await configSet(procedures, { asksFolder: asks })).asksFolder).toBe(asks);
+    await expect(configSet(procedures, { safeStopImages: ["Widgets.exe"] })).rejects.toThrow(/names no ask/);
     const base = await configSet(procedures, {});
     expect([base.safeStopImages, base.safeStopDryRun]).toEqual([["SystemSettings.exe"], false]);
-    const changed = await configSet(procedures, { safeStopImages: ["SystemSettings.exe", "Widgets.exe"], safeStopDryRun: true });
+    const changed = await configSet(procedures, { safeStopImages: ["SystemSettings.exe", "Widgets.exe"], safeStopDryRun: true, by: "shop", ask: "one" });
     expect([changed.safeStopImages, changed.safeStopDryRun]).toEqual([["SystemSettings.exe", "Widgets.exe"], true]);
+    const changes = procedures.find((procedure) => procedure.path.join(".") === "resources.safeStopChanges")?.handler as unknown as (input: unknown, context: unknown) => Promise<unknown>;
+    expect(await changes({}, {})).toMatchObject([{ by: "shop", ask: "one", before: ["SystemSettings.exe"], after: ["SystemSettings.exe", "Widgets.exe"] }]);
     expect((await configSet(procedures, { safeStopImages: [] })).safeStopImages).toEqual([]);
     for (const bad of [{ safeStopImages: [""] }, { safeStopImages: ["*.exe"] }, { safeStopImages: "a.exe" }, { safeStopDryRun: "on" }]) await expect(configSet(procedures, bad)).rejects.toThrow();
     const again = await configSet(procedures, { safeStopImages: null, safeStopDryRun: null });
@@ -50,6 +58,16 @@ describe("the procedure config.set", () => {
     expect((await configSet(procedures, { memoryReserveMb: 2048 })).memoryReserveMb).toBe(2048);
     expect(each.status()).toMatchObject({ reserveMb: 2048 });
     expect((await configSet(procedures, { memoryReserveMb: null })).memoryReserveMb).toBe(1024);
+    each.close();
+  });
+
+  it("carries the quiet hours and their cores to the engine (H42)", async () => {
+    const each = engine();
+    const procedures = resourceProcedures(each);
+    expect(await configSet(procedures, { night: "22:00-7:00", nightCores: 1 })).toMatchObject({ night: "22:00-07:00", nightCores: 1 });
+    await expect(configSet(procedures, { night: "late" })).rejects.toThrow(/two different local times/);
+    await expect(configSet(procedures, { nightCores: 0 })).rejects.toThrow();
+    expect(await configSet(procedures, { night: null, nightCores: null })).toMatchObject({ night: null, nightCores: null });
     each.close();
   });
 
@@ -91,6 +109,16 @@ describe("the procedure config.set", () => {
     expect(each.reapShadow().auto).toBe(true);
     expect((await configSet(procedures, { reapAuto: null })).reapAuto).toBe(false);
     await expect(configSet(procedures, { reapAuto: "on" })).rejects.toThrow();
+    each.close();
+  });
+
+  it("carries the setting of the learned memory limit to the engine, with off as the default (H177)", async () => {
+    const each = engine();
+    const procedures = resourceProcedures(each);
+    expect((await configSet(procedures, { batteryFloor: 25 })).learnedLimit).toBe(false);
+    expect((await configSet(procedures, { learnedLimit: true })).learnedLimit).toBe(true);
+    expect((await configSet(procedures, { learnedLimit: null })).learnedLimit).toBe(false);
+    await expect(configSet(procedures, { learnedLimit: "on" })).rejects.toThrow();
     each.close();
   });
 });

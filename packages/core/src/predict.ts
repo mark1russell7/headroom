@@ -12,16 +12,23 @@
  * - `repo`: the same kind, repo, filter and warm state (the lockfile changed)
  * - `fit`: the same kind and warm state over each repo, a fit of the log of the peak on the log of the packages
  * - `kind`: the last runs of the same kind
- * - `none`: no run, so the client uses its default
+ * - `none`: no run, so the client uses its default (`autoDefaultMb`)
+ *
+ * The kind is a field of the rungs `key` and `repo`. A git command has the kind `git`, and a text reader has the kind
+ * `read` (H222). Thus the test runs of a repository do not size its git commands.
+ *
+ * A git push is different. Its peak comes from the hook of its repository and from the change, not from its text. Thus a
+ * push with a repository takes the larger amount of the rungs `key` and `repo` before the rung `job`. See `PUSH_RULE`.
  *
  * Each function of this file is pure. The reads come from the store in the daemon, and from a replay of the store in
  * `headroom report leases`. Thus the backtest and the daemon use the same rule.
  */
 
+import { afterLimitStop } from "./limit-stop.ts";
 import { leastSquares, quantile, sd } from "@mark1russell7/rigor-statistics";
 
 /** The kinds of a job. The client finds the kind from the command. The core only compares it. */
-export const JOB_KINDS = ["install", "test", "typecheck", "build", "lint", "browser", "other"] as const;
+export const JOB_KINDS = ["install", "test", "typecheck", "build", "lint", "browser", "push", "git", "read", "other"] as const;
 
 /** The kind of a job, for example `test`. */
 export type JobKind = (typeof JOB_KINDS)[number];
@@ -45,6 +52,25 @@ export interface JobKey {
   readonly packages: number | null;
   /** The command text without absolute paths, temp names and hex ids. */
   readonly command: string;
+  /**
+   * The mark of the set of tests of a test job: the first 16 hex characters of a SHA-256. It comes from the whole command,
+   * the package and the variables that select tests. Only the start budget reads it. A job of another kind has none, and a
+   * job of an older client has none.
+   */
+  readonly testSet?: string | null | undefined;
+}
+
+/**
+ * The light kinds (H222): the commands of git and gh that move no large pack, and the programs that read text. Their
+ * peak does not come from the packages of the repository. Thus they do not use the fit, and with no run they get a small default.
+ */
+export const LIGHT_KINDS: ReadonlySet<JobKind> = new Set<JobKind>(["git", "read"]);
+/** The default amount of a light kind with no run in MB. It is the lowest amount of `PEAK_RULE`. */
+export const LIGHT_DEFAULT_MB = 256;
+
+/** This function gives the default amount of `--mem auto` for a job with no run: the smaller one for a light kind (H222). */
+export function autoDefaultMb(kind: JobKind | null | undefined, defaultMb: number): number {
+  return kind !== null && kind !== undefined && LIGHT_KINDS.has(kind) ? Math.min(defaultMb, LIGHT_DEFAULT_MB) : defaultMb;
 }
 
 /** The rungs of the ladder, in their order. */
@@ -85,7 +111,12 @@ export interface PeakReads {
   sized(): readonly SizedPeak[];
   /** The runs of the same kind. */
   kind(): readonly number[];
+  /** The lease limits in MB that stopped a run of a rung (H266), from the same runs as the rung. A reader without them gives none. */
+  stops?(rung: StopRung): readonly number[];
 }
+
+/** The rungs that read the limit stops (H266): the runs of the job and of its key, not the runs of each repository. */
+export type StopRung = "own" | "job" | "key" | "repo";
 
 /**
  * The rule that gives an amount from the peaks of a rung:
@@ -122,6 +153,13 @@ export const LEGACY_RULE: AmountRule = { quantile: 0.9, factor: 1.25, spread: 0,
  */
 export const PEAK_RULE: AmountRule = { quantile: 0.9, factor: 1.1, spread: 0, addMb: 128, floorMb: 256, stepMb: 64 };
 
+/**
+ * The least amount of a git push: the 95th percentile of its peaks and 30% more. The peaks of a push vary with the checks
+ * that its hook starts. A push that reaches its memory limit stops with no clear error. Thus a push gets the larger
+ * amount of this rule and of the rule of each other job. With few runs, the 95th percentile is the highest peak.
+ */
+export const PUSH_RULE: AmountRule = { quantile: 0.95, factor: 1.3, spread: 0, addMb: 0, floorMb: 256, stepMb: 64 };
+
 /** The prediction of the memory of a job. */
 export interface MemoryPrediction {
   /** The amount in MB, or `null` at the rung `none`. */
@@ -132,6 +170,8 @@ export interface MemoryPrediction {
   readonly runs: number;
   /** The highest peak of those runs in MB, or `null` at the rung `none`. */
   readonly peakMb: number | null;
+  /** The highest lease limit that stopped one of those runs in MB (H266), only when it raised the amount. */
+  readonly limitStopMb?: number | undefined;
 }
 
 /** This function rounds an amount up to the step of a rule, and gives at least its floor. */
@@ -182,19 +222,38 @@ export function fitPackages(runs: readonly SizedPeak[], packages: number, rule: 
 /**
  * This function predicts the memory of a job (H78). It takes the first rung with runs. Without a key, only the rung
  * `job` can have runs, as before H78. The rungs `key` and `repo` need a repo, and the fit needs a count of packages.
+ *
+ * A limit stop in the runs of the rung raises the amount (H266). The job wanted more than its limit, and the peaks of
+ * the other runs do not tell it. `capMb` is the most memory that a lease can get. It holds only the raised amount.
+ *
+ * For a git push with a repo, the rungs `key` and `repo` come before the rung `job`, and the larger amount of the two
+ * counts. Thus one light push of a new lockfile, or of the same text, does not lower the amount below the past pushes of the repo.
  */
-export function predictMemory(reads: PeakReads, key: JobKey | null | undefined, rule: AmountRule = PEAK_RULE): MemoryPrediction {
-  const of = (rung: Rung, peaks: readonly number[]): MemoryPrediction | null => {
-    const mb = amountOf(peaks, rule);
-    return mb === null ? null : { mb, rung, runs: peaks.length, peakMb: Math.round(Math.max(...peaks)) };
+export function predictMemory(reads: PeakReads, key: JobKey | null | undefined, rule: AmountRule = PEAK_RULE, capMb: number = Number.POSITIVE_INFINITY): MemoryPrediction {
+  const push = key?.kind === "push";
+  const of = (rung: Rung, peaks: readonly number[], from?: StopRung): MemoryPrediction | null => {
+    const base = amountOf(peaks, rule);
+    if (base === null) return null;
+    const mb = push ? Math.max(base, amountOf(peaks, PUSH_RULE) ?? 0) : base;
+    const found = { mb, rung, runs: peaks.length, peakMb: Math.round(Math.max(...peaks)) };
+    const limitStopMb = Math.max(0, ...(from === undefined ? [] : (reads.stops?.(from) ?? [])));
+    const raised = limitStopMb === 0 ? 0 : Math.min(afterLimitStop(limitStopMb), capMb);
+    return raised > mb ? { ...found, mb: raised, limitStopMb } : found;
   };
+  if (push && key?.repo !== null) {
+    const ofKey = of("key", reads.key(), "key");
+    const ofRepo = of("repo", reads.repo(), "repo");
+    const larger = (ofRepo?.mb ?? 0) > (ofKey?.mb ?? 0) ? ofRepo : ofKey;
+    if (larger !== null) return larger;
+  }
   const own = reads.own();
-  const found = of("job", own.length > 0 ? own : reads.job());
+  const found = own.length > 0 ? of("job", own, "own") : of("job", reads.job(), "job");
   if (found !== null) return found;
   if (key !== null && key !== undefined) {
-    const keyed = key.repo === null ? null : (of("key", reads.key()) ?? of("repo", reads.repo()));
+    // The reads of a push came first, and they had no run.
+    const keyed = push || key.repo === null ? null : (of("key", reads.key(), "key") ?? of("repo", reads.repo(), "repo"));
     if (keyed !== null) return keyed;
-    if (key.packages !== null && key.packages > 0) {
+    if (key.packages !== null && key.packages > 0 && !LIGHT_KINDS.has(key.kind)) {
       const sized = reads.sized();
       const fit = fitPackages(sized, key.packages, rule);
       if (fit !== null) return { mb: fit.mb, rung: "fit", runs: fit.runs, peakMb: Math.round(Math.max(...sized.map((run) => run.peakMb))) };
