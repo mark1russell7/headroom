@@ -15,6 +15,9 @@
  *   the program. `--by holder` groups them by the owner of `headroom status` and its kind, for example `session:<name>`.
  *   The counts of a day stay after the 24 hours of the log, for 400 days. The text gives the top 15 rows of each day.
  *   `--json` gives all of them.
+ * - `headroom starts --owners [--hours <n>] [--budget <n>] [--json]`: the starts of each owner against a budget of starts a
+ *   minute (`ownerStartBudget`). It leaves out the starts of the harness. The exit code is 3 when an owner passes the budget,
+ *   so a scheduled job can use the command as a gate.
  *
  * The daemon also calls `writeStartsBeforeStop` after an unclean stop, for example a bugcheck. It keeps the starts of the
  * last 2 minutes before the stop in a JSON file, so they stay after the 24 hours of the log. The daemon calls it in a worker
@@ -31,6 +34,8 @@ import {
   lastStartBefore,
   type MissReason,
   openStartLog,
+  OWNER_START_BUDGET,
+  ownerStartBudget,
   parentsOf,
   rankStarters,
   slowStepCause,
@@ -44,6 +49,8 @@ import {
   type DailyHolderStarts,
   type DailyProgramStarts,
   type LoggedStart,
+  type OwnerStarter,
+  type OwnerStartReport,
   type RankedPair,
   type RankedStarter,
   type ResourceRow,
@@ -56,7 +63,7 @@ import {
 } from "@headroom/core";
 
 export const STARTS_USAGE =
-  "headroom starts <pid> [--at <time>] [--json] | headroom starts --top|--slow [--hours <n>] [--json] | headroom starts --daily [--days <n>] [--by program|holder] [--json]";
+  "headroom starts <pid> [--at <time>] [--json] | headroom starts --top|--slow [--hours <n>] [--json] | headroom starts --daily [--days <n>] [--by program|holder] [--json] | headroom starts --owners [--hours <n>] [--budget <n>] [--json]";
 
 /** The outputs of the command. The tests replace them. */
 export interface StartsOutput {
@@ -186,6 +193,8 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
         top: { type: "boolean" },
         slow: { type: "boolean" },
         daily: { type: "boolean" },
+        owners: { type: "boolean" },
+        budget: { type: "string" },
         hours: { type: "string" },
         days: { type: "string" },
         by: { type: "string" },
@@ -199,6 +208,7 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
   }
   const { values, positionals } = parsed;
   if (values.daily === true || values.days !== undefined || values.by !== undefined) return dailyCommand(values, positionals, path, output, sources);
+  if (values.owners === true || values.budget !== undefined) return ownersCommand(values, positionals, path, output);
   const top = values.top === true;
   const slow = values.slow === true;
   const hours = values.hours === undefined ? 1 : Number(values.hours);
@@ -270,6 +280,68 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
 }
 
 type StartLogDb = ReturnType<typeof openStartLog>;
+
+/** The exit code of `--owners` when an owner passes the budget. */
+export const OWNERS_OVER_EXIT = 3;
+/** The most owners in the text of `--owners`. `--json` gives all of them. */
+const OWNERS_SHOWN = 15;
+
+/** This function writes the lines of the starts of each owner against the budget. */
+function ownerLines(report: OwnerStartReport, hours: number): string[] {
+  const list = (starters: readonly OwnerStarter[]): string[] => starters.map((each) => `    ${each.starts.toLocaleString("en-US").padStart(8)}  ${cut(each.text)}`);
+  const lines = [`The process starts of each owner in the last ${hours} h, budget ${report.budget} a minute in each 10 minutes:`];
+  for (const row of report.owners.slice(0, OWNERS_SHOWN)) {
+    const counts = `${row.starts.toLocaleString("en-US")} starts, ${row.harness.toLocaleString("en-US")} more of the harness`;
+    lines.push(`  ${row.peakPerMinute.toFixed(1).padStart(8)} a minute at the peak  ${row.owner}  (${counts})`);
+  }
+  if (report.owners.length > OWNERS_SHOWN) lines.push(`  ${report.owners.length - OWNERS_SHOWN} more owners. --json gives all of them.`);
+  for (const finding of report.findings) {
+    lines.push(
+      `Over the budget: ${finding.owner}, ${finding.peakPerMinute.toFixed(1)} a minute from ${timeText(finding.peakAt).slice(0, 16)} UTC. Windows over the budget: ${finding.windows}.`,
+      "  The programs with the most starts:",
+      ...list(finding.programs),
+      "  The callers with the most starts, by their command line:",
+      ...list(finding.callers),
+    );
+  }
+  if (report.findings.length === 0) lines.push("No owner is over the budget.");
+  if (report.unowned > 0) lines.push(`${report.unowned.toLocaleString("en-US")} starts have no owner in the log, so no budget counts them.`);
+  lines.push("The budget does not count the starts of the harness: its git calls and its status line, each with its children.");
+  return lines;
+}
+
+/**
+ * This function runs `headroom starts --owners [--hours <n>] [--budget <n>]`: the starts of each owner against the budget. The
+ * exit code is 3 when an owner passes the budget.
+ */
+function ownersCommand(
+  values: { readonly owners?: boolean | undefined; readonly budget?: string | undefined; readonly top?: boolean | undefined; readonly slow?: boolean | undefined; readonly hours?: string | undefined; readonly at?: string | undefined; readonly json?: boolean | undefined },
+  positionals: readonly string[],
+  path: string,
+  output: StartsOutput,
+): number {
+  const hours = values.hours === undefined ? 1 : Number(values.hours);
+  const budget = values.budget === undefined ? OWNER_START_BUDGET : Number(values.budget);
+  const alone = values.owners === true && values.top !== true && values.slow !== true && values.at === undefined && positionals.length === 0;
+  if (!alone || !(hours > 0 && hours <= 24) || !(budget > 0 && Number.isFinite(budget))) {
+    output.err(`Usage: ${STARTS_USAGE}\n--hours is more than 0 and at most 24. --budget is more than 0.`);
+    return 2;
+  }
+  if (!existsSync(path)) {
+    output.err(`The start log is not there: ${path}. The daemon writes it while the start trace runs (headroom config start-trace).`);
+    return 1;
+  }
+  const db = openStartLog(path);
+  let report: OwnerStartReport | null;
+  try {
+    report = ownerStartBudget(db, hours * HOUR_MS, budget);
+  } finally {
+    db.close();
+  }
+  if (values.json === true) output.out(JSON.stringify(report, null, 2));
+  else output.out(report === null ? `The start log has no start: ${path}.` : ownerLines(report, hours).join("\n"));
+  return report !== null && report.findings.length > 0 ? OWNERS_OVER_EXIT : 0;
+}
 
 /** The days of `--daily` with no `--days`. */
 export const DAILY_DAYS_DEFAULT = 7;

@@ -882,6 +882,10 @@ On 2026-11-15 and 2026-11-16, 4 bugchecks stopped this computer, each with the c
 - The section `waste` gives each pair of `KNOWN_WASTE_PAIRS` (`start-pairs.ts`): a parent that starts a child with no need.
 - The first known pair is `tzutil.exe` under `gh.exe`. On Windows, `gh` with no `TZ` starts `tzutil.exe` two times.
 - For each known pair, `waste` gives the top callers: the command lines of the processes that started the parent. Thus a new caller shows by name.
+- `headroom starts --owners [--hours <n>] [--budget <n>]` gives the starts of each owner against a budget, by default 60 a minute.
+- The budget is for the mean of a window of 10 minutes. Thus a short burst gives no finding.
+- The budget leaves out the starts of the harness, because a session cannot cut them. These are the `git` calls of `claude.exe` and the shell of its status line, each with its children.
+- The exit code of `--owners` is 3 when an owner passes the budget. A scheduled job can use the command as a gate.
 - `headroom starts --daily [--days <n>] [--by program|holder]` gives the starts of each UTC day of the last 7 days or `n` days. The default `--by program` groups them by owner and program. The owner is the program of the parent, from the command line of the parent.
 - `--by holder` groups them by the holder: the owner of `headroom status` (`session:<name>`, or the `--holder` of a lease) and its kind. The daemon decides the holder of each start with the rule of its process table (`TraceBook.add`). The reader thread then writes it on the row of the start.
 - The holder of a row matches on the job key, the pid and the time of the message. The writer keeps the row id of each start for 10 minutes. A new daemon starts with no row ids. Thus a job key that it uses again does not give a holder to a row of an older daemon.

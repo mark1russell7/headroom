@@ -814,6 +814,7 @@ export {
   lastStartBefore,
   msFiletime,
   openStartLog,
+  ownerStartBudget,
   parentsOf,
   rankStarters,
   slowStepCause,
@@ -859,6 +860,8 @@ export type {
   StartRanking,
   StartRow,
 } from "./start-log.ts";
+export { isStatusLineShell, OWNER_START_BUDGET, OWNER_START_WINDOW_MS, OwnerStartCounter } from "./owner-start-budget.ts";
+export type { OwnerStart, OwnerStarter, OwnerStartFinding, OwnerStartReport, OwnerStartRow } from "./owner-start-budget.ts";
 export { commandProgram, imageName, KNOWN_WASTE_PAIRS, PairCounter } from "./start-pairs.ts";
 export type { PairStart, RankedPair, WasteCaller, WasteFinding, WastePair } from "./start-pairs.ts";
 export {

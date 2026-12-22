@@ -221,6 +221,8 @@ The command `headroom starts` reads the file, so it needs no daemon:
 - `headroom starts <pid> --at <time>` gives the program, the command line, the exit and the parents of the pid of a dump.
 - `headroom starts --top --hours 1` ranks the starters of the last hour, by program and by the command line of the parent. `--hours 24` gives the day.
 - The ranking also gives the pairs of a program and its parent program. Each known wasteful pair shows with its cause, its fix and the callers of its parent.
+- `headroom starts --owners --hours 24` gives the starts of each owner against a budget of 60 starts a minute. It leaves out the starts of the harness: its `git` calls and its status line, each with its children.
+- Each owner over the budget shows with its programs and its callers, and the exit code is 3. `--budget <n>` changes the budget.
 - `headroom starts --slow --hours 24` gives the spread of the lag and of the commit time over the span (H199). It also lists each slow step of the writer with its cause.
 - `headroom starts --daily --days 7` gives the starts of each UTC day, by the program of the parent and the program. The log keeps its rows 24 hours, but the counts of each day stay 400 days.
 - `headroom starts --daily --by holder` gives the starts of each UTC day by the owner of `headroom status`, for example `session:<name>`, with its kind.

@@ -44,6 +44,7 @@ import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { redactCommand } from "./redact.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
 import type { MissReason } from "./start-misses.ts";
+import { OwnerStartCounter, type OwnerStartReport } from "./owner-start-budget.ts";
 import { commandProgram, PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
 import type { OwnerKind } from "./types.ts";
 
@@ -1172,37 +1173,84 @@ const WASTE_CALLERS = 10;
  */
 function rankPairs(db: DatabaseSync, from: number, minutes: number, top: number): { readonly pairs: RankedPair[]; readonly waste: WasteFinding[] } {
   const counter = new PairCounter<number>();
-  const since = from - START_LOG_PAIR_LOOKBACK_MS;
-  const starts = db
-    .prepare(
-      `SELECT at, pid, ppid, CAST(created AS TEXT) AS created, image, parent_command AS parentCommand, ${adoptedSql("")} AS adopted
-       FROM starts WHERE rowid >= ? ORDER BY rowid`,
-    )
-    .iterate(firstRowFrom(db, "starts", since)) as Iterator<{ at: number; pid: number; ppid: number | null; created: string | null; image: number | null; parentCommand: number | null; adopted: number }>;
-  const exits = db
-    .prepare("SELECT at, pid, CAST(created AS TEXT) AS created FROM exits WHERE rowid >= ? ORDER BY rowid")
-    .iterate(firstRowFrom(db, "exits", since)) as Iterator<{ at: number; pid: number; created: string | null }>;
+  const text = textReader(db);
+  walkRows(
+    db,
+    from - START_LOG_PAIR_LOOKBACK_MS,
+    (row) => counter.start({ ...row, image: row.image === null ? null : text(row.image), adopted: row.adopted === 1 }, row.at >= from),
+    (exit) => counter.exit(exit.pid, exit.created),
+  );
+  return counter.result(minutes, top, text, Math.min(top, WASTE_CALLERS));
+}
+
+/** A start row with the ids of its texts, as `walkRows` gives it. */
+interface WalkedStart {
+  readonly at: number;
+  readonly pid: number;
+  readonly ppid: number | null;
+  readonly created: string | null;
+  readonly image: number | null;
+  readonly command: number | null;
+  readonly parentCommand: number | null;
+  readonly owner: number | null;
+  readonly adopted: number;
+}
+
+/** This function gives a reader of the texts of the log by their ids. It reads each text one time. */
+function textReader(db: DatabaseSync): (id: number) => string | null {
   const textOf = db.prepare("SELECT text FROM texts WHERE id = ?");
   const texts = new Map<number, string | null>();
-  const text = (id: number): string | null => {
+  return (id) => {
     if (!texts.has(id)) texts.set(id, (textOf.get(id) as { text: string } | undefined)?.text ?? null);
     return texts.get(id) ?? null;
   };
+}
+
+/** This function gives each start and each exit from `since` to the newest row, in the order of time. */
+function walkRows(db: DatabaseSync, since: number, onStart: (row: WalkedStart) => void, onExit: (exit: { readonly pid: number; readonly created: string | null }) => void): void {
+  // A file of an older version has no owner on its rows.
+  const owner = hasColumn(db, "starts", "holder") ? "holder" : "NULL";
+  const starts = db
+    .prepare(
+      `SELECT at, pid, ppid, CAST(created AS TEXT) AS created, image, command, parent_command AS parentCommand, ${owner} AS owner, ${adoptedSql("")} AS adopted
+       FROM starts WHERE rowid >= ? ORDER BY rowid`,
+    )
+    .iterate(firstRowFrom(db, "starts", since)) as Iterator<WalkedStart>;
+  const exits = db
+    .prepare("SELECT at, pid, CAST(created AS TEXT) AS created FROM exits WHERE rowid >= ? ORDER BY rowid")
+    .iterate(firstRowFrom(db, "exits", since)) as Iterator<{ at: number; pid: number; created: string | null }>;
   let start = starts.next();
   let exit = exits.next();
   while (start.done !== true) {
     // At the same time, a start comes first: a parent can end just after it starts a child.
     if (exit.done !== true && exit.value.at < start.value.at) {
-      counter.exit(exit.value.pid, exit.value.created);
+      onExit(exit.value);
       exit = exits.next();
       continue;
     }
-    const row = start.value;
-    counter.start({ pid: row.pid, ppid: row.ppid, created: row.created, image: row.image === null ? null : text(row.image), parentCommand: row.parentCommand, adopted: row.adopted === 1 }, row.at >= from);
+    onStart(start.value);
     start = starts.next();
   }
   exits.return?.();
-  return counter.result(minutes, top, text, Math.min(top, WASTE_CALLERS));
+}
+
+/**
+ * This function gives the starts of each owner of the last `spanMs` before the newest row, against the budget of starts a
+ * minute. It leaves out the starts of the harness (`OwnerStartCounter`). It gives `null` for a log with no row.
+ */
+export function ownerStartBudget(db: DatabaseSync, spanMs: number, budget?: number): OwnerStartReport | null {
+  const span = startLogSpan(db);
+  if (span.to === null || span.from === null) return null;
+  const from = Math.max(span.from, span.to - spanMs);
+  const text = textReader(db);
+  const counter = new OwnerStartCounter<number>(from, text);
+  walkRows(
+    db,
+    from - START_LOG_PAIR_LOOKBACK_MS,
+    (row) => counter.start({ ...row, image: row.image === null ? null : text(row.image), adopted: row.adopted === 1 }),
+    (exit) => counter.exit(exit.pid, exit.created),
+  );
+  return counter.result(span.to, budget);
 }
 
 /**
@@ -1351,7 +1399,8 @@ export function dailyByProgram(rows: readonly DailyStarts[]): DailyProgramStarts
 
 /**
  * This function adds the rows of `dailyStarts` over the programs: the starts of each day by the owner of `headroom
- * status`. The rows come by day, then the most starts first. A later start budget of each owner can read these sums.
+ * status`. The rows come by day, then the most starts first. These sums have the harness starts in them. The budget of each
+ * owner leaves them out, so it reads the rows of the log (`ownerStartBudget`).
  */
 export function dailyByHolder(rows: readonly DailyStarts[]): DailyHolderStarts[] {
   return sumBy(
