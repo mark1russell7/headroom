@@ -1,4 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -156,6 +158,101 @@ describe("deploy: the gate of H234", () => {
     const listed = git(["worktree", "list", "--porcelain"]);
     expect(listed).toMatch(/locked headroom release/);
   });
+});
+
+/** The program that starts a CLI again and again until the stop file exists. It writes one JSON line for each start. */
+const STARTER = `
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync } from "node:fs";
+const [cli, log, stop, every] = process.argv.slice(2);
+while (!existsSync(stop)) {
+  const run = spawnSync(process.execPath, ["--no-warnings", cli, "help"], { encoding: "utf8", windowsHide: true });
+  appendFileSync(log, JSON.stringify({ code: run.status, out: run.stdout.trim() }) + "\\n");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(every));
+}
+`;
+
+interface Start {
+  readonly code: number | null;
+  readonly out: string;
+}
+
+describe("deploy: a CLI that starts through a whole deploy", () => {
+  /** The install takes this time, so many starts occur while the new release has no packages. */
+  const INSTALL_MS = 1_200;
+  const pause = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+  /** This function commits a CLI that imports the package `dep`, and the source of that package for the install. */
+  const commitRelease = (version: number): string => {
+    // Version 2 also imports a package that version 1 does not have.
+    const names = version === 1 ? ["dep"] : ["dep", "extra"];
+    rmSync(join(checkout, "vendor"), { recursive: true, force: true });
+    for (const name of names) {
+      mkdirSync(join(checkout, "vendor", name), { recursive: true });
+      writeFileSync(join(checkout, "vendor", name, "package.json"), JSON.stringify({ name, version: `${version}.0.0`, type: "module", exports: "./index.js" }));
+      writeFileSync(join(checkout, "vendor", name, "index.js"), `export const ${name} = ${version};\n`);
+    }
+    writeFileSync(join(checkout, "package.json"), '{ "type": "module" }');
+    writeFileSync(join(checkout, ".gitignore"), "node_modules\n");
+    const imports = names.map((name) => `import { ${name} } from "${name}";\n`).join("");
+    // Release 2 needs version 2 of `dep`: a start with the old package fails.
+    return commitCli(`${imports}if (dep !== ${version}) throw new Error("the wrong version of dep");\nconsole.log("release ${version}");\n`, `release ${version}`);
+  };
+  /** This function is the install of the fixture: it removes the old packages, waits, and puts the packages of the commit there. */
+  const install = (folder: string, waitMs: number): ProgramResult => {
+    rmSync(join(folder, "node_modules"), { recursive: true, force: true });
+    pause(waitMs);
+    cpSync(join(folder, "vendor"), join(folder, "node_modules"), { recursive: true });
+    return OK;
+  };
+  /** This function does a change while another process starts the CLI again and again, and gives each start. */
+  const startsDuring = async (cli: string, change: () => void): Promise<Start[]> => {
+    const program = join(root, "starter.mjs");
+    const log = join(root, "starts.log");
+    const stop = join(root, "stop");
+    writeFileSync(program, STARTER);
+    const child = spawn(process.execPath, [program, cli, log, stop, "20"], { stdio: "ignore", windowsHide: true });
+    const ended = once(child, "exit");
+    try {
+      // The change starts after the first start ended, and the program ends after one more start.
+      while (!existsSync(log)) pause(20);
+      change();
+      pause(300);
+    } finally {
+      writeFileSync(stop, "");
+      await ended;
+    }
+    return readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Start);
+  };
+
+  it("has no failed start when the new commit changes a package and imports a new one", async () => {
+    const calls = newCalls();
+    const a = commitRelease(1);
+    expect(deploy(paths, opsFor(calls, { install: (folder) => install(folder, 0) }), { ref: a })).toMatchObject({ ok: true });
+    const b = commitRelease(2);
+    const starts = await startsDuring(currentCli(paths.releases), () => {
+      expect(deploy(paths, opsFor(calls, { install: (folder) => install(folder, INSTALL_MS) }), { ref: b })).toMatchObject({ ok: true, changed: true });
+    });
+    expect(starts.filter((each) => each.code !== 0)).toEqual([]);
+    expect(starts.length).toBeGreaterThan(5);
+    // Each start is of one full release, first of the old one and then of the new one.
+    const seen = starts.map((each) => each.out);
+    expect(new Set(seen)).toEqual(new Set(["release 1", "release 2"]));
+    expect(seen).toEqual([...seen].sort());
+  }, 60_000);
+
+  it("has failed starts with the old way, a change in the checkout that the CLI runs from: thus the test above can fail", async () => {
+    const a = commitRelease(1);
+    const b = commitRelease(2);
+    git(["checkout", "-q", a]);
+    install(checkout, 0);
+    const starts = await startsDuring(join(checkout, "packages", "daemon", "src", "cli.ts"), () => {
+      git(["checkout", "-q", b]);
+      install(checkout, INSTALL_MS);
+    });
+    expect(starts.some((each) => each.code !== 0)).toBe(true);
+    expect(starts.at(-1)).toEqual({ code: 0, out: "release 2" });
+  }, 60_000);
 });
 
 describe("deploy: the stores", () => {

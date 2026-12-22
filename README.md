@@ -1169,7 +1169,7 @@ Before H234, a deploy was `git pull`, then `pnpm install`, then a restart, all i
 4. The store check: the code of the release opens a copy of each store and does its migrations on the copy. The start log gets a copy of its schema with no rows, so the check takes a short time. When the release migrates a store, the deploy keeps a full copy of that store for a rollback.
 5. The switch: the link `<checkout>-releases/current` points to the release. The command files (`~/.local/bin/headroom`, and `headroom.cmd` on Windows) and the service start the CLI through that link. Then the daemon restarts when no lease waits, as `headroom service restart --when-idle` does. The wait has a bound of 10 minutes, and `--bound` gives a different bound.
 
-When a step fails, the link does not change, and the CLI of the release that runs keeps working. The old CLI works during the whole deploy, so the deploy can run in a lease of `headroom run`. A deploy keeps the 3 newest releases, the current release and the previous release.
+When a step fails, the link does not change, and the CLI of the release that runs keeps working. The old CLI works during the whole deploy, so the deploy can run in a lease of `headroom run`. A test starts the CLI again and again through a deploy with a changed package, and no start fails. A deploy keeps the 3 newest releases, the current release and the previous release.
 
 - `headroom deploy --rollback` points the link to the previous release. When the current release migrated a store, the rollback stops the daemon, puts the copy of that store back and starts the daemon. The changes in that store after the deploy are not in the copy.
 - `headroom deploy --status [--json]` gives the link, the previous release and the kept releases.
