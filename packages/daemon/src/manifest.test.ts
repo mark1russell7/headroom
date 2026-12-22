@@ -53,7 +53,7 @@ describe("the manifest of the daemon", () => {
 
   it("gives only the procedures of one namespace", async () => {
     const manifest = await connect(token).call<ProcedureManifest>(["procedure", "manifest"], { namespace: "disk" });
-    expect(manifest.procedures.map((entry) => entry.path.join("."))).toEqual(["disk.report"]);
+    expect(manifest.procedures.map((entry) => entry.path.join("."))).toEqual(["disk.report", "disk.speed"]);
   });
 
   it("refuses a call with a wrong token", async () => {

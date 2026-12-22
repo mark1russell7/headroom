@@ -2,6 +2,7 @@
  * The sampler reads the memory of the computer and of its processes. Each platform has its own sampler.
  */
 
+import type { DriveCounters } from "./disk-speed.ts";
 import { platformOf } from "./platform.ts";
 import type { GpuSample } from "./gpu.ts";
 import type { PowerEvent } from "./power.ts";
@@ -64,6 +65,8 @@ export interface Sampler {
   openFiles?(pid: number): number | undefined;
   /** This function reads the free space of the fixed drives. It does not read a network drive or a removable drive, because they can stop the read. */
   disks?(): DiskSpace[];
+  /** This function reads the counters of the same drives: the bytes read, the bytes written and the busy time (H37). */
+  driveCounters?(): DriveCounters[];
   /** This function reads the byte counters of the physical adapters and the Wi-Fi adapters (H24). */
   network?(): NetAdapter[];
   /** This function reads the TCP connections of IPv4 and IPv6 with their processes, and the dynamic port range (H24). */

@@ -3,13 +3,15 @@
  *
  * - `headroom disk report [--drive C:] [--deep] [--json]` sizes the known places of each drive, and saves the report.
  * - `headroom disk clean [--apply] [--json]` removes only the data that is disposable by definition. Without `--apply`, it is a dry run.
+ * - `headroom disk speed [--rated-tb 600] [--rated-years 5] [--json]` gives the use of each drive and of its write life (H37).
  *
- * The command runs in its own process. The daemon only tells the temp root and the state of the leases.
+ * The report and the cleanup run in their own process. The daemon only tells the temp root and the state of the leases.
+ * The speed comes from the daemon.
  */
 
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
-import { liveTempIds, type Config, type JobPhase, type JobState } from "@headroom/core";
+import { driveSize, liveTempIds, type Config, type JobPhase, type JobState } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { cleanLines, listProcesses, pnpmStorePrune, runClean, type DaemonView } from "./disk-clean.ts";
 import {
@@ -31,9 +33,10 @@ import {
   type DiskReport,
 } from "./disk-report.ts";
 import { diskCleanLogPath, diskReportPath } from "./paths.ts";
-import type { DaemonStatus } from "./procedures.ts";
+import { printer } from "./print.ts";
+import type { DaemonStatus, DiskSpeedAnswer } from "./procedures.ts";
 
-export const DISK_USAGE = "headroom disk report [--drive C:] [--deep] [--json] | headroom disk clean [--apply] [--json]";
+export const DISK_USAGE = "headroom disk report [--drive C:] [--deep] [--json] | headroom disk clean [--apply] [--json] | headroom disk speed [--rated-tb 600] [--rated-years 5] [--json]";
 
 /** The outputs of the command. The tests replace them. */
 export interface DiskOutput {
@@ -41,7 +44,7 @@ export interface DiskOutput {
   readonly err: (text: string) => void;
 }
 
-const CONSOLE: DiskOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: DiskOutput = { out: (text) => printer.line(text), err: (text) => printer.error(text) };
 
 /** The age of a report that the cleanup uses for the list for Mark: 24 hours. */
 const REPORT_MAX_AGE_MS = 24 * 3_600_000;
@@ -153,11 +156,50 @@ async function cleanCommand(argv: readonly string[], connection: Connection | nu
   return 0;
 }
 
-/** This function gives the output of `headroom disk report|clean`, and its exit code. */
+const MIB = 1024 * 1024;
+
+/** This function gives the lines of `headroom disk speed`: the use of the last minute, the written bytes and the write life. */
+export function speedLines(answer: DiskSpeedAnswer): string[] {
+  if (answer.drives.length === 0) return ["The daemon has no counters of a drive yet."];
+  return answer.drives.flatMap((drive) => {
+    const now =
+      drive.busyPercent === null
+        ? "no speed yet: the daemon has one reading"
+        : `${drive.busyPercent.toFixed(0)}% busy, reads ${((drive.readBytesPerSecond ?? 0) / MIB).toFixed(1)} MiB/s, writes ${((drive.writtenBytesPerSecond ?? 0) / MIB).toFixed(1)} MiB/s`;
+    const day = drive.writtenBytesPerDay === null ? "less than one day of readings" : `${driveSize(drive.writtenBytesPerDay / MIB)} a day`;
+    const lines = [`${drive.mount} (${drive.device}): ${now}`, `  written ${driveSize(drive.writtenBytes / MIB)} since ${new Date(drive.since).toISOString().slice(0, 16)}Z, ${day}`];
+    if (drive.life !== null) {
+      const years = drive.life.years === null ? "" : `, and the rated bytes last ${drive.life.years.toFixed(1)} years`;
+      lines.push(`  write life: one week uses ${(drive.life.yearPartPerWeek * 100).toFixed(1)}% of a rated year (${drive.life.pace.toFixed(2)} times the rated pace${years})`);
+    }
+    return lines;
+  });
+}
+
+/** This function gives the output of `headroom disk speed`, and its exit code. */
+async function speedCommand(argv: readonly string[], connection: Connection | null, output: DiskOutput): Promise<number> {
+  const { values } = parseArgs({ args: [...argv], options: { "rated-tb": { type: "string" }, "rated-years": { type: "string" }, json: { type: "boolean" } } });
+  const [terabytes, years] = [values["rated-tb"], values["rated-years"]].map((value) => (value === undefined ? undefined : Number(value)));
+  if ([terabytes, years].some((value) => value !== undefined && !(value > 0))) {
+    output.err("headroom disk speed: --rated-tb and --rated-years need a number above 0, for example --rated-tb 600 --rated-years 5.");
+    return 2;
+  }
+  if (connection === null) {
+    output.err("headroom disk speed: the daemon does not answer.");
+    return 1;
+  }
+  const answer = await connection.call<DiskSpeedAnswer>(["disk", "speed"], { ratedTerabytes: terabytes, ratedYears: years });
+  if (values.json === true) output.out(JSON.stringify(answer, null, 2));
+  else for (const line of speedLines(answer)) output.out(line);
+  return 0;
+}
+
+/** This function gives the output of `headroom disk report|clean|speed`, and its exit code. */
 export async function diskCommand(argv: readonly string[], connection: Connection | null, output: DiskOutput = CONSOLE): Promise<number> {
   const [action, ...rest] = argv;
   if (action === "report") return reportCommand(rest, connection, output);
   if (action === "clean") return cleanCommand(rest, connection, output);
+  if (action === "speed") return speedCommand(rest, connection, output);
   output.err(`Usage: ${DISK_USAGE}`);
   return 2;
 }

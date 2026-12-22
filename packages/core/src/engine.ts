@@ -106,6 +106,7 @@ import {
 } from "./safe-stop.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
+import { DriveSpeeds, parseDriveWrites } from "./disk-speed.ts";
 import { DISK_TREND_WINDOW_MS, diskTrend, driveLoss, lossTrend, type DiskTrend, type DriveLoss, type FreeReading } from "./disk-trend.ts";
 import type { Step } from "./step.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
@@ -618,6 +619,8 @@ const WAIT_BEAT_MS = 60_000;
 const STOP_WINDOW_MS = 2 * 60_000;
 const POOL_TAGS_EVERY_MS = 5 * 60_000;
 const POOL_TAGS_KEEP_MS = 60 * 60_000;
+/** The time between two writes of the drive bytes to the store. */
+const DRIVE_WRITES_SAVE_MS = 5 * 60_000;
 /** The window of the readings of the free space of the drives. */
 const DISK_KEEP_MS = 60 * 60_000;
 /** The time between two fits of the trend of a drive. One fit reads up to 6 hours of samples. */
@@ -864,6 +867,8 @@ export class Engine {
   /** The fit of each instance and part at the last sample, by `<id>|<part>`. A part with no trend is absent. */
   #trends = new Map<string, Trend>();
   /** The trend of each drive by its instance, for example `disk:C:`, and the time of the last fit. */
+  readonly #driveSpeeds: DriveSpeeds;
+  #driveWritesAt = Number.NEGATIVE_INFINITY;
   #diskTrends = new Map<string, DiskTrend>();
   #diskTrendsAt = Number.NEGATIVE_INFINITY;
   /** The planned drain for a reboot (H34), from the settings. */
@@ -938,6 +943,7 @@ export class Engine {
   constructor(options: EngineOptions) {
     this.#sampler = options.sampler;
     this.#store = options.store;
+    this.#driveSpeeds = new DriveSpeeds(parseDriveWrites(this.#store.driveWrites()));
     this.#now = options.now ?? Date.now;
     this.#reserveMb = options.reserveMb ?? this.#store.config().memoryReserveMb;
     this.#processors = options.processors ?? availableParallelism();
@@ -1294,6 +1300,7 @@ export class Engine {
         this.#store.savePoolTags(now, read, this.#bootedAt);
       }
       this.#readDisks(now);
+      this.#readDriveSpeeds(now);
       this.#readNetwork(now);
       this.#readBattery();
       this.#readMeters();
@@ -2872,6 +2879,24 @@ export class Engine {
     const inMb = (bytes: ReadonlyMap<string, number> | undefined): Map<string, { readonly kind: OwnerKind; readonly mb: number }> =>
       new Map([...(bytes ?? [])].map(([owner, each]) => [owner, { kind: this.#counters.kindOf(owner), mb: each / MB }]));
     return { written: inMb(sums.get("writeBytes")), read: inMb(sums.get("readBytes")) };
+  }
+
+  /** This function reads the counters of the drives (H37), and writes the bytes by day to the store each 5 minutes. */
+  #readDriveSpeeds(now: number): void {
+    if (!this.#sampler.driveCounters) return;
+    try {
+      this.#driveSpeeds.add(now, this.#sampler.driveCounters());
+    } catch {
+      return;
+    }
+    if (now - this.#driveWritesAt < DRIVE_WRITES_SAVE_MS) return;
+    this.#driveWritesAt = now;
+    this.#store.setDriveWrites(JSON.stringify(this.#driveSpeeds.writes()));
+  }
+
+  /** This function gives the speeds of the drives and their written bytes (H37). */
+  driveSpeeds(): DriveSpeeds {
+    return this.#driveSpeeds;
   }
 
   /** This function reads the free space of the fixed drives, and keeps the readings of the last hour. */

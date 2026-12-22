@@ -2,9 +2,11 @@
  * The sampler of Linux and WSL. It reads `/proc`, so it starts no process.
  */
 
-import { existsSync, readdirSync, readFileSync, readlinkSync, statfsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statfsSync, statSync } from "node:fs";
 import { homedir, uptime } from "node:os";
+import { basename, dirname } from "node:path";
 import { readCgroupMemory, withinCgroup } from "./container-memory.ts";
+import { deviceNumbers, parseBlockStat, type DriveCounters } from "./disk-speed.ts";
 import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
 import { MB, type Sampler } from "./sampler.ts";
@@ -457,7 +459,7 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     return linuxProgramPath(pid, root);
   }
 
-  return { memory, processes, processTree, commandLine, processStart, programPath, stdoutKind, openFiles, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
+  return { memory, processes, processTree, commandLine, processStart, programPath, stdoutKind, openFiles, disks: () => linuxDisks(), driveCounters: () => linuxDriveCounters(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
 }
 
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */
@@ -490,6 +492,31 @@ export function linuxDisks(mounts: readonly string[] = ["/", homedir()]): DiskSp
       list.push({ mount, freeMb: Math.round((stats.bavail * stats.bsize) / MB), totalMb: Math.round((stats.blocks * stats.bsize) / MB) });
     } catch {
       // The folder is not readable: it has no free space to show.
+    }
+  }
+  return list;
+}
+
+/**
+ * This function reads the counters of the drives of "/" and of the home folder from `/sys/dev/block` (H37). A partition
+ * gives the counters of its whole device, because the write life is a fact of the device. A file system with no block
+ * device (for example `tmpfs`, `overlay` or `btrfs`) has no counters.
+ */
+export function linuxDriveCounters(mounts: readonly string[] = ["/", homedir()], blocks: string = "/sys/dev/block", deviceOf: (mount: string) => bigint = (mount) => statSync(mount, { bigint: true }).dev): DriveCounters[] {
+  const seen = new Set<bigint>();
+  const list: DriveCounters[] = [];
+  for (const mount of mounts) {
+    try {
+      const dev = deviceOf(mount);
+      if (seen.has(dev)) continue;
+      seen.add(dev);
+      const { major, minor } = deviceNumbers(dev);
+      const link = realpathSync(`${blocks}/${major}:${minor}`);
+      const folder = existsSync(`${link}/partition`) ? dirname(link) : link;
+      const counters = parseBlockStat(readFileSync(`${folder}/stat`, "utf8"));
+      if (counters !== null) list.push({ mount, device: basename(folder), ...counters });
+    } catch {
+      // The file system has no block device, or the folder is not readable.
     }
   }
   return list;

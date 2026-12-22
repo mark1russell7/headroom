@@ -256,7 +256,7 @@ A spawn-heavy job and a browser test do not run at the same time:
 - **The options.** `--spawn-heavy` marks a new job that starts many processes. `--no-spawn-heavy` marks a job as normal, also when its past runs are above the limit.
 - **The sum.** Several moderate jobs together also make a burst. Beside a browser test, the other leases together start at most the limit. Each lease counts its own rate of the last 30 seconds, else its learned peak. A browser test waits while the sum is above the limit. Another lease waits while its rate pushes the sum above the limit. The sum counts the jobs that run, and the queued jobs that wait only for the sum. A job that waits for memory starts no process, so it does not count. Thus a job with few starts goes before a browser test that waits for memory.
 - **The start budget.** `--starts N` gives the budget of a job. Past N starts, `headroom run` pauses the job between starts (H245, Windows). It counts the starts of the job object 4 times a second. Over the budget, it suspends each process of the job, but not itself. When the allowance of 60 starts a minute catches up, it resumes them. At the end, the job gets one line with the count of the pauses and their time. A job with no `--starts` gets the same pauses past 2 times its budget from its past runs. A run that failed before its first child process does not count. A source with 1 or 2 runs does not decide the budget alone. Then the larger budget of that source and of the next sources applies. The daemon gives this rule in the first heartbeat answer, 3 seconds after the start. On 2026-11-30, a test run with no `--starts` made 5,082 starts in 82 seconds with a budget of 50, and got only a warning.
-- **The measure of that rule.** `headroom report pace [--days 7] [--json]` replays the past leases. Each lease uses the runs that ended before it. A lease above 600 starts a minute is a storm. A pause of each other lease is a false pause. The report gives the false pauses, the storms that the rule pauses, and the added time, at 1, 1.5, 2, 3 and 5 times the budget. The rule passes when the upper end of the 95% interval of the false pauses is 1% or less. On a Linux computer with 10,421 leases in 7 days, the rule at 2 times the budget had 48 false pauses (0.46%, at most 0.61%). The median false pause added 0.1 minutes. The same report is the procedure `report.pace`.
+- **The measure of that rule.** `headroom report pace [--days 7] [--json]` replays the past leases. Each lease uses the runs that ended before it. A lease above 600 starts a minute is a storm. A pause of each other lease is a false pause. The report gives the false pauses, the storms that the rule pauses, and the added time. It gives them at 1, 1.5, 2, 3 and 5 times the budget. The rule passes when the upper end of the 95% interval of the false pauses is 1% or less. On a Linux computer with 10,421 leases in 7 days, the rule at 2 times the budget had 48 false pauses (0.46%, at most 0.61%). The median false pause added 0.1 minutes. The same report is the procedure `report.pace`.
 
 
 `headroom status` gives the line `Spawn-heavy now: test-churn (server-stack), 1,870 a minute.` `headroom job` and its JSON give the peak, the average and the class of a job. The dashboard gives them in the timeline of the jobs. A wait gives a reason that names the other job:
@@ -498,6 +498,7 @@ headroom disk report                     # the known places, 30 seconds
 headroom disk report --drive C: --deep   # also the largest folders to depth 3, 3 minutes
 headroom disk clean                      # a dry run: what the cleanup deletes
 headroom disk clean --apply              # delete it, and log each delete
+headroom disk speed --rated-tb 600       # how busy each drive is, and the use of its write life
 ```
 
 - The report runs in the process of the command, not in the daemon. It sizes a fixed list of places: the free space of each drive and the temp folders.
@@ -520,6 +521,19 @@ headroom disk clean --apply              # delete it, and log each delete
 - The cleanup refuses each path with `.before-devdrive` in it, each disk image and each path in `~/git`. It does not touch the temp folder of a live job.
 - `~/.headroom/disk-clean.log` gets one line for each delete: the time, the kind, the size and the path.
 - The disk alert and the disk forecast alert end with the hint `Run headroom disk report to see what uses the space.`
+
+### The speed and the write life of the drives (H37)
+
+`headroom disk speed` gives for each drive the busy time, the read rate and the write rate of the last minute. It also gives the written bytes of at most 30 days.
+
+- The maker of an SSD gives a rating in terabytes written, and the years of the warranty. `--rated-tb 600 --rated-years 5` compares the written bytes with it.
+- The answer gives the part of one rated year that one week uses, and the years until the rated bytes are written. It needs one day of readings.
+- Linux gives the counters of the whole device of a partition. Windows gives the counters of each volume, so add the volumes of one SSD.
+- The daemon reads the counters with the processes, with no program start. It saves the bytes of each day, so a restart loses no byte.
+- A sleep of the computer gives no rate. After a start of the computer, the counters begin at 0, and the daemon adds the new bytes.
+- The same answer is the procedure `disk.speed`. The metrics are `system.disk.io` and `system.disk.io_time`, by `system.device`.
+- A job has no limit of its disk rate. Windows does not support the disk rate control of a job object from version 1607 of Windows 10.
+- On Linux, the limit needs the `io` controller, which systemd does not give to the services of a user by default.
 
 ### The git worktrees of the sessions (H175)
 

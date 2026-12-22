@@ -1081,6 +1081,17 @@ export class Store {
     else this.#db.prepare("INSERT INTO settings VALUES ('autoDrainHold', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(String(at));
   }
 
+  /** This function reads the written bytes of the drives by day (H37), as the text of `DriveSpeeds.writes`. */
+  driveWrites(): string | null {
+    const row = this.#db.prepare("SELECT value FROM settings WHERE name = 'driveWrites'").get();
+    return row === undefined ? null : String(row["value"]);
+  }
+
+  /** This function writes the written bytes of the drives by day (H37), so a restart of the daemon keeps them. */
+  setDriveWrites(text: string): void {
+    this.#db.prepare("INSERT INTO settings VALUES ('driveWrites', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(text);
+  }
+
   /** This function writes the planned drain to the settings (H34), so it continues after a restart of the daemon. `null` removes it. */
   setDrain(drain: Drain | null): void {
     if (drain === null) this.#db.prepare("DELETE FROM settings WHERE name = 'drain'").run();
