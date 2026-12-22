@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { START_CAP_SHORT_WAIT_REASON, Store, WAIT_ENDED_REASON, type KeyedLease, type Lease } from "@headroom/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { foregroundLines, foregroundWaits, leaseReport, leaseReportLines, readLeaseReport, replayKey, ruleName, RULE_GRID } from "./lease-report.ts";
+import { foregroundLines, foregroundWaits, leaseReport, leaseReportLines, nearLines, readLeaseReport, replayKey, ruleName, RULE_GRID } from "./lease-report.ts";
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
@@ -155,5 +155,30 @@ describe("The floor section of the report (H215)", () => {
     expect(lines).toContain("  The rule refuses 1. Of those with a peak, 1 of 1 used more than the amount (median peak/amount 1.58×).");
     expect(lines).toContain("  1 lease started below the floor with a reason (--below-peak).");
     expect(lines).toContain("  visuals bundle (visuals): 300 MB, floor 715 MB. Reason: a half input");
+  });
+});
+
+describe("the requests with no memory or no key in the report (H217)", () => {
+  it("gives the count of the changed leases by source, and their peak over the amount of the rule and over the stated amount", () => {
+    const row = { job: "pnpm test", holder: "shop" };
+    const lines = nearLines({
+      noAmount: 3,
+      noKey: 2,
+      changed: [
+        { ...row, id: "a", memoryMb: null, nearMb: 1000, source: "command", peakMb: 900 },
+        { ...row, id: "b", memoryMb: 500, nearMb: 1000, source: "head", peakMb: 1100 },
+        { ...row, id: "c", memoryMb: null, nearMb: 512, source: "auto", peakMb: null },
+      ],
+    });
+    expect(lines.slice(2)).toEqual([
+      "  3 leases with no memory amount, 2 with an amount and no key.",
+      "  The rule changes 3: 1 from the same command, 1 from the same first words, 1 from the ladder of --mem auto.",
+      "  Of those with a peak, 1 of 2 used more than the amount of the rule (median peak/amount 1.00×).",
+      "  With the stated amounts, 1 of 1 used more (median peak/amount 2.20×).",
+      "  job (holder)      stated MB  rule MB   source  peak MB  peak/amount",
+      "  pnpm test (shop)       none     1000  command      900        0.90×",
+      "  pnpm test (shop)        500     1000     head     1100        1.10×",
+      "  pnpm test (shop)       none      512     auto  no read      no read",
+    ]);
   });
 });

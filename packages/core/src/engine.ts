@@ -162,6 +162,7 @@ import {
   type WindowsReboot,
 } from "./reboot.ts";
 import { decideFloor, peakFloor, PeakFloorError, type PeakFloor } from "./peak-floor.ts";
+import { nearAmount, type NearAmount, type NearRequest } from "./near-amount.ts";
 import { redactCommand, redactKey } from "./redact.ts";
 import { MB, type Sampler } from "./sampler.ts";
 import { checkHealth, type ServiceHealth } from "./services.ts";
@@ -1547,6 +1548,22 @@ export class Engine {
    */
   floorOf(rawKey: JobKey): PeakFloor | null {
     return peakFloor(this.#store.lastCommandRun(redactKey(rawKey)));
+  }
+
+  /**
+   * This function gives the amount of a request that states no memory or gives no key, from its nearest key (H217). It
+   * gives `null` when the request keeps its amount. See `near-amount.ts`.
+   */
+  nearAmount(job: string, holder: string | undefined, request: NearRequest): NearAmount | null {
+    const key = redactKey(request.key);
+    return nearAmount(
+      { ...request, key },
+      {
+        command: () => this.#store.lastCommandRun(key),
+        head: () => (request.head === null ? null : this.#store.lastHeadRun(key, redactCommand(request.head))),
+        auto: () => this.predictMemory(redactCommand(job), holder, key),
+      },
+    );
   }
 
   /** This function gives the command line of a process with a mark in place of each secret (H186), or `null` with no read. */

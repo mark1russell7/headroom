@@ -207,8 +207,8 @@ function programKind(words: readonly string[], depth = 0): JobKind {
   return PROGRAM_KINDS.get(name) ?? "other";
 }
 
-/** This function gives the kind of one part of a line, after its variables and its wrappers (`timeout 280`, `cross-env`). */
-function partKind(part: string): JobKind {
+/** This function gives the words of one part of a line, after its variables and its wrappers (`timeout 280`, `cross-env`). */
+function programWords(part: string): readonly string[] {
   const words = part.trim().split(/\s+/).filter((word) => word.length > 0).map(unquote);
   let at = 0;
   while (at < words.length) {
@@ -221,7 +221,12 @@ function partKind(part: string): JobKind {
     at++;
     while (at < words.length && /^(?:-\S*|\d+(?:\.\d+)?[smhd]?|[A-Za-z_][A-Za-z0-9_]*=\S*)$/.test(words[at] ?? "")) at++;
   }
-  return programKind(words.slice(at));
+  return words.slice(at);
+}
+
+/** This function gives the kind of one part of a line, after its variables and its wrappers. */
+function partKind(part: string): JobKind {
+  return programKind(programWords(part));
 }
 
 /** This function gives the kind of a job name of one word from its words, for example `alerts-sources-test`. */
@@ -288,6 +293,39 @@ export function normalizeCommand(text: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 500);
+}
+
+/** The programs of other programs. A head of one of these words alone says nothing about the job. */
+const HOSTS: ReadonlySet<string> = new Set([...MANAGERS, ...RUNNERS, ...SCRIPT_HOSTS, "python", "python3"]);
+
+/** The most words of a head. */
+const HEAD_WORDS = 3;
+
+/**
+ * This function gives the head of a command (H217): the program and its first words, up to the first option and at most 3
+ * words. The part of the line that gives the kind counts, for example `pnpm test` in `cd app && pnpm test --run`. A head
+ * has 2 words or more, or it is a program with a known kind, for example `vitest`. Else the function gives `null`.
+ */
+export function headOf(text: string): string | null {
+  const script = scriptOf(text);
+  const kind = kindOf(script);
+  const parts = script.split(PART_END).filter((each) => each.trim().length > 0 && !/^\s*(?:cd|export|set)\s/.test(each));
+  const part = parts.find((each) => partKind(each) === kind) ?? parts[0];
+  if (part === undefined) return null;
+  const words = programWords(part);
+  const stop = words.findIndex((word, at) => at > 0 && word.startsWith("-"));
+  const head = words.slice(0, Math.min(HEAD_WORDS, stop < 0 ? words.length : stop));
+  const [program] = head;
+  if (program === undefined || (head.length === 1 && (HOSTS.has(program) || !PROGRAM_KINDS.has(programOf(program))))) return null;
+  return head.join(" ");
+}
+
+/**
+ * This function gives the nearest key of a request with no key (H217): the key of its job text in its folder. A request
+ * with no folder has no facts, so its key has no repo.
+ */
+export function keyOfJob(job: string, folder: string | undefined): JobKey {
+  return (folder === undefined ? null : keyOfRun([job], folder)) ?? jobKey([job], NO_FACTS);
 }
 
 /** This function gives the folder of a leading `cd` of a line, or `cwd` for a line with no leading `cd`. */

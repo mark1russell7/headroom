@@ -2,7 +2,7 @@
  * The client of the daemon: it finds the daemon through its discovery file and calls its procedures.
  */
 
-import { PEAK_FLOOR_CODE, processIsAlive, type Lease } from "@headroom/core";
+import { PEAK_FLOOR_CODE, processIsAlive, type Lease, type NearAmount } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
@@ -23,6 +23,8 @@ export interface Connection {
  */
 export interface AdmittedLease extends Lease {
   readonly traceparent?: string | undefined;
+  /** The memory from the nearest key, for a request with no memory amount or no key (H217). */
+  readonly near?: NearAmount | undefined;
 }
 
 /** The propagator of the W3C trace context. It reads a `traceparent` with no propagator of the process. */

@@ -1042,7 +1042,15 @@ headroom: The lease of 500 MB is below the floor of 884 MB for this command. The
 headroom: --mem auto gives 884 MB: the floor of this command, the peak of its last run (803 MB, job visuals bundle) times 1.1.
 ```
 
-`headroom report leases` replays the floor over its window, with the same rule as the daemon. It gives the leases that the rule refuses, with their peak over their amount. It also gives the leases of `--mem auto` that it raises, and the leases with a reason.
+**A request with no memory or no key (H217).** The floor of its nearest key gives the memory of the lease. The first of these sources with a run counts:
+
+1. The last run of the same command.
+2. The last run of the same kind and repository whose command has the same first words, for example `git commit` or `pnpm test`.
+3. The ladder of `--mem auto`, for a request with no memory only.
+
+A client that sends no key gets a key from its job text and its folder. A stated amount below that floor goes up to the floor, with no refusal. A run with no `--mem` prints the amount and its source. `--below-peak` keeps the stated amount. A request with no past run keeps its amount, for example a lease that only holds a slot.
+
+`headroom report leases` replays the floor over its window, with the same rule as the daemon. It gives the leases that the rule refuses, with their peak over their amount. It also gives the leases of `--mem auto` that it raises, and the leases with a reason. A second section replays the rule of the nearest key: the count of the leases that it changes, and their peak over their amount.
 
 ### The loan of an unused hold (H219)
 

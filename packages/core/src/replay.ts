@@ -10,8 +10,9 @@
  */
 
 import { quantile, wilson } from "@mark1russell7/rigor-statistics";
-import { FIT_RUNS, KIND_RUNS, PEAK_RUNS, predictMemory, type AmountRule, type JobKey, type JobKind, type Rung, type SizedPeak } from "./predict.ts";
+import { FIT_RUNS, KIND_RUNS, PEAK_RULE, PEAK_RUNS, predictMemory, type AmountRule, type JobKey, type JobKind, type Rung, type SizedPeak } from "./predict.ts";
 import { PEAK_FLOOR_FACTOR, peakFloor, signatureText, type MeasuredRun } from "./peak-floor.ts";
+import { hasHead, nearAmount, type NearAmount, type NearSource } from "./near-amount.ts";
 import type { KeyedLease } from "./store.ts";
 
 /** The gate of the share of the runs with a peak over their request. The upper end of its 95% Wilson interval must hold it. */
@@ -287,4 +288,74 @@ export function replayFloor(leases: readonly KeyedLease[], since: number, factor
     else if (lease.memoryMb < floor.floorMb) (row.auto ? raised : refused).push(row);
   }
   return { leases: count, withFloor, refused, raised, below };
+}
+
+/** A lease with no memory or with no key whose amount the rule of H217 changes. */
+export interface NearRow {
+  readonly id: string;
+  readonly job: string;
+  readonly holder: string;
+  /** The memory of the lease in MB, or `null` when the request stated none. */
+  readonly memoryMb: number | null;
+  /** The amount of the rule in MB. */
+  readonly nearMb: number;
+  readonly source: NearSource;
+  /** The peak of the lease in MB, or `null` with no peak. */
+  readonly peakMb: number | null;
+}
+
+/** The result of the replay of the rule of H217 over a window. */
+export interface NearReplay {
+  /** The count of the leases of the window with no memory amount. */
+  readonly noAmount: number;
+  /** The count of the leases of the window with a memory amount and no key. */
+  readonly noKey: number;
+  /** The leases whose amount the rule changes, in the order of their requests. */
+  readonly changed: readonly NearRow[];
+}
+
+/**
+ * This function replays the rule of H217 over the leases of a window. The leases are in the order of their requests, as
+ * `keyedLeases` gives them. The sources of a lease are the runs that ended before its request. `keyOf` gives the nearest
+ * key of a lease, and `headOf` gives the head of the command of a key.
+ */
+export function replayNear(leases: readonly KeyedLease[], options: { readonly since: number; readonly keyOf: (lease: KeyedLease) => JobKey; readonly headOf: (command: string) => string | null }): NearReplay {
+  const asked = leases.filter((lease) => lease.requestedAt >= options.since && lease.keyed?.belowPeak == null && (lease.memoryMb === null || lease.keyed === null));
+  const askedIds = new Set(asked.map((lease) => lease.id));
+  const ended = leases.filter((lease) => lease.peakMb !== null && lease.endedAt !== null && lease.keyed !== null).sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
+  // The replay of the ladder gives a row only for a lease with a peak. The peak of the lease itself does not change its prediction.
+  const ladder = new Map(
+    replayLeases(
+      leases.map((lease) => (askedIds.has(lease.id) && lease.peakMb === null ? { ...lease, peakMb: 0, endedAt: null } : lease)),
+      { rule: PEAK_RULE, ladder: true, defaultMb: 0, since: options.since, keyOf: options.keyOf },
+    ).map((row) => [row.id, row]),
+  );
+  const last = new Map<string, MeasuredRun>();
+  const seen: { readonly key: JobKey; readonly run: MeasuredRun }[] = [];
+  let next = 0;
+  const changed: NearRow[] = [];
+  for (const lease of asked) {
+    while (next < ended.length && (ended[next]?.endedAt ?? 0) < lease.requestedAt) {
+      const run = ended[next++] as KeyedLease;
+      if (run.keyed === null) continue;
+      const measured = { id: run.id, job: run.job, holder: run.holder, peakMb: run.peakMb ?? 0, endedAt: run.endedAt ?? 0 };
+      last.set(signatureText(run.keyed.key), measured);
+      seen.push({ key: run.keyed.key, run: measured });
+    }
+    const key = options.keyOf(lease);
+    const head = options.headOf(key.command);
+    const near: NearAmount | null = nearAmount(
+      { statedMb: lease.memoryMb ?? undefined, key, head },
+      {
+        command: () => last.get(signatureText(key)) ?? null,
+        head: () => (head === null || key.repo === null ? null : (seen.findLast((each) => each.key.kind === key.kind && each.key.repo === key.repo && hasHead(each.key.command, head))?.run ?? null)),
+        auto: () => {
+          const row = ladder.get(lease.id);
+          return row === undefined || row.rung === "none" ? { mb: null, rung: "none", runs: 0, peakMb: null } : { mb: row.requestMb, rung: row.rung, runs: row.runs, peakMb: null };
+        },
+      },
+    );
+    if (near !== null) changed.push({ id: lease.id, job: lease.job, holder: lease.holder, memoryMb: lease.memoryMb, nearMb: near.memoryMb, source: near.source, peakMb: lease.peakMb });
+  }
+  return { noAmount: asked.filter((lease) => lease.memoryMb === null).length, noKey: asked.filter((lease) => lease.memoryMb !== null).length, changed };
 }

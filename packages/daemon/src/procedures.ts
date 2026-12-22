@@ -4,6 +4,7 @@
 
 import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
+import { nearRequest } from "./near-request.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
@@ -515,10 +516,12 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     })
     .handler(async (input: LeaseInput): Promise<AdmittedLease> =>
       inChildSpan(LEASE_DECISION_SPAN, {}, (span) => {
+        // H217: a request with no memory or no key gets the memory of its nearest key.
+        const near = nearRequest(engine, input);
         const decided = engine.request({
           holder: input.holder,
           job: input.job,
-          amounts: input.amounts,
+          amounts: near === null ? input.amounts : { ...input.amounts, memory: near.memoryMb },
           priority: input.priority,
           pid: input.pid,
           ttlMs: input.ttlMs,
@@ -540,7 +543,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
         });
         span?.setAttributes(decisionAttributes(decided));
         // The job start is a child of the decision, because the decision admitted the job.
-        return admitted(decided);
+        return near === null ? admitted(decided) : { ...admitted(decided), near };
       }),
     )
     .build() as AnyProcedure;
@@ -591,7 +594,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       // The queue keeps the context of the decision. The daemon starts the client at the grant, in a job start span below it.
       return decide(() => {
         // h321: the client of a detached job runs outside the job of its outer lease, so the end of the outer lease does not end it.
-        const lease = engine.request({ ...request, detached: true });
+        const near = nearRequest(engine, request);
+        const lease = engine.request({ ...request, ...(near === null ? {} : { amounts: { ...request.amounts, memory: near.memoryMb } }), detached: true });
         deferred.add(lease.id, { ...start, log: input.log });
         return engine.get(lease.id) ?? lease;
       });

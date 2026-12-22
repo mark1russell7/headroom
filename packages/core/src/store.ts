@@ -466,6 +466,11 @@ export interface KeyedLease {
   readonly keyed: LeaseKeyRow | null;
 }
 
+/** This function reads a row with the columns of a run with a measured peak (H215). */
+function toMeasuredRun(row: Record<string, unknown>): MeasuredRun {
+  return { id: String(row["id"]), job: String(row["job"]), holder: String(row["holder"]), peakMb: Number(row["peak_mb"]), endedAt: Number(row["ended_at"]) };
+}
+
 /** This function reads a row of `lease_keys`, or gives `null` for a row with a kind that this version does not know. */
 function toKeyRow(row: Record<string, unknown>): LeaseKeyRow | null {
   const kind = row["kind"];
@@ -1160,8 +1165,23 @@ export class Store {
          ORDER BY l.ended_at DESC LIMIT 1`,
       )
       .get(key.command, key.kind, key.repo ?? null, key.filter ?? null, warm);
-    if (row === undefined) return null;
-    return { id: String(row["id"]), job: String(row["job"]), holder: String(row["holder"]), peakMb: Number(row["peak_mb"]), endedAt: Number(row["ended_at"]) };
+    return row === undefined ? null : toMeasuredRun(row);
+  }
+
+  /**
+   * This function reads the last run with a measured peak of the same kind and repo whose command has the head (H217). The
+   * test of the head is the test of `hasHead`: the words of the head in one row. A key with no repo has no such run.
+   */
+  lastHeadRun(key: JobKey, head: string): MeasuredRun | null {
+    if (key.repo === null || key.repo === undefined) return null;
+    const row = this.#db
+      .prepare(
+        `SELECT l.id, l.job, l.holder, l.peak_mb, l.ended_at FROM lease_keys k JOIN leases l ON l.id = k.lease_id
+         WHERE k.kind = ? AND k.repo = ? AND instr(' ' || k.command || ' ', ?) > 0 AND l.peak_mb IS NOT NULL AND l.ended_at IS NOT NULL
+         ORDER BY l.ended_at DESC LIMIT 1`,
+      )
+      .get(key.kind, key.repo, ` ${head} `);
+    return row === undefined ? null : toMeasuredRun(row);
   }
 
   /** This function reads the key of a lease (H78), or gives `null` for a lease with no key. */

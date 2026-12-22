@@ -30,6 +30,7 @@ import {
   PEAK_RULE,
   replayFloor,
   replayLeases,
+  replayNear,
   RUNGS,
   START_CAP_SHORT_WAIT_REASON,
   WAIT_ENDED_REASON,
@@ -40,10 +41,11 @@ import {
   type JobKey,
   type JobKind,
   type KeyedLease,
+  type NearReplay,
   type ReplayRow,
 } from "@headroom/core";
 import { quantile } from "@mark1russell7/rigor-statistics";
-import { filterOf, kindOf, normalizeCommand } from "./job-key.ts";
+import { filterOf, headOf, kindOf, normalizeCommand } from "./job-key.ts";
 
 /** The amount of `--mem auto` at the rung `none`, in MB. The CLI uses the same value. */
 export const AUTO_DEFAULT_MB = 1024;
@@ -140,6 +142,8 @@ export interface LeaseReport {
    * version has none.
    */
   readonly floor?: FloorReplay | undefined;
+  /** The walk-forward replay of the rule for a request with no memory or no key (H217). A report of an older version has none. */
+  readonly near?: NearReplay | undefined;
   /** The foreground runs of each day that did not start within their wait. A report of an older version has none. */
   readonly foreground?: readonly ForegroundWaits[] | undefined;
 }
@@ -250,6 +254,7 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
     byKind: measuresBy(current.rows, (row) => row.kind ?? "other", JOB_KINDS),
     grid,
     floor: replayFloor(history, since),
+    near: replayNear(history, { since, keyOf: replayKey, headOf }),
     foreground: foregroundWaits(window, since, until),
   };
 }
@@ -366,6 +371,7 @@ export function leaseReportLines(report: LeaseReport): string[] {
         ? `  Of the rules that hold both gates, ${report.chosen.name} has the lowest request/peak sum.`
         : `  No rule of the grid holds both gates. Of the rules that hold the over gate, ${report.chosen.name} has the lowest request/peak sum.`,
     ...(report.floor === undefined ? [] : floorLines(report.floor)),
+    ...(report.near === undefined ? [] : nearLines(report.near)),
     ...(report.foreground === undefined ? [] : foregroundLines(report.foreground)),
   ];
   return lines;
@@ -401,6 +407,41 @@ export function floorLines(floor: FloorReplay): string[] {
     ...list(floor.raised),
     `  ${floor.below.length} ${floor.below.length === 1 ? "lease" : "leases"} started below the floor with a reason (--below-peak).`,
     ...floor.below.slice(-FLOOR_ROWS).map((row) => `  ${row.job.slice(0, 60)} (${row.holder.slice(0, 20)}): ${Math.round(row.memoryMb)} MB, floor ${row.floorMb} MB. Reason: ${row.reason ?? "none"}`),
+  ];
+}
+
+/**
+ * This function gives the section of the requests with no memory or no key (H217). The ratio of a lease is its peak over
+ * its amount, as in the floor section. It gives the ratio with the amount of the rule and with the stated amount.
+ */
+export function nearLines(near: NearReplay): string[] {
+  const measured = near.changed.flatMap((row) => (row.peakMb === null ? [] : [{ ...row, peakMb: row.peakMb }]));
+  const median = (values: readonly number[]): string => times(values.length === 0 ? null : quantile(values, 0.5));
+  const after = measured.map((row) => row.peakMb / row.nearMb);
+  const stated = measured.flatMap((row) => (row.memoryMb === null || row.memoryMb === 0 ? [] : [row.peakMb / row.memoryMb]));
+  const count = (source: string): number => near.changed.filter((row) => row.source === source).length;
+  const rows = near.changed.slice(-FLOOR_ROWS);
+  return [
+    "",
+    "The requests with no memory or no key (H217): the nearest key gives the amount.",
+    `  ${near.noAmount} ${near.noAmount === 1 ? "lease" : "leases"} with no memory amount, ${near.noKey} with an amount and no key.`,
+    `  The rule changes ${near.changed.length}: ${count("command")} from the same command, ${count("head")} from the same first words, ${count("auto")} from the ladder of --mem auto.`,
+    `  Of those with a peak, ${after.filter((ratio) => ratio > 1).length} of ${measured.length} used more than the amount of the rule (median peak/amount ${median(after)}).`,
+    `  With the stated amounts, ${stated.filter((ratio) => ratio > 1).length} of ${stated.length} used more (median peak/amount ${median(stated)}).`,
+    ...(rows.length === 0
+      ? []
+      : table(
+          ["job (holder)", "stated MB", "rule MB", "source", "peak MB", "peak/amount"],
+          rows.map((row) => [
+            `${row.job.slice(0, 60)} (${row.holder.slice(0, 20)})`,
+            row.memoryMb === null ? "none" : String(Math.round(row.memoryMb)),
+            String(Math.round(row.nearMb)),
+            row.source,
+            row.peakMb === null ? "no read" : String(Math.round(row.peakMb)),
+            times(row.peakMb === null ? null : row.peakMb / row.nearMb),
+          ]),
+        )),
+    ...(near.changed.length > FLOOR_ROWS ? [`  (the last ${FLOOR_ROWS} of ${near.changed.length})`] : []),
   ];
 }
 

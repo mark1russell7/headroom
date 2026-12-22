@@ -137,7 +137,8 @@ import {
 import { createPrinter } from "@mark1russell7/text/print";
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
-import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, jobTraceEnv, waitForGrant, type Connection } from "./client.ts";
+import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, jobTraceEnv, waitForGrant, type AdmittedLease, type Connection } from "./client.ts";
+import { nearLine } from "./near-request.ts";
 import { DEFAULT_PORT, fileLog, serve } from "./daemon.ts";
 import { stableCli } from "./deploy.ts";
 import { DEPLOY_USAGE, deployCommand } from "./deploy-cli.ts";
@@ -1182,6 +1183,9 @@ async function run(argv: string[]): Promise<number> {
     first = await askLease(next);
   }
   // H26: a session can wait on this id with `headroom job <id>`, also after its shell stops.
+  // H217: a run with no --mem takes the memory of its nearest key. A daemon of an older version gives no such field.
+  const near = (first as AdmittedLease).near;
+  if (near !== undefined) console.error(nearLine(near, Date.now(), mb));
   console.error(leaseLine(first));
   started(first.id);
   // H31: a daemon of an older version does not know the conditions, and it grants the lease without them.
