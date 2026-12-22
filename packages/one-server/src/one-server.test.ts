@@ -47,7 +47,7 @@ const shape = (tools: Tools) =>
     .toSorted((a, b) => (a.name < b.name ? -1 : 1));
 
 /** This function gives the text of the first block of a result. */
-const textOf = (result: Result): string => (result.content as { text?: string }[])[0]?.text ?? "";
+const firstBlockText = (result: Result): string => (result.content as { text?: string }[])[0]?.text ?? "";
 
 /** This function replaces the values that change with each call: the time stamps, the lease ids, the lease numbers and the trace ids. */
 const steady = (text: string): string =>
@@ -98,7 +98,7 @@ async function both(key: string, input: Record<string, unknown>): Promise<{ read
 
 /** This function asks one server for a small lease, and gives its id. */
 async function leaseOf(client: Client, name: string): Promise<string> {
-  return (JSON.parse(textOf(await client.callTool({ name, arguments: { holder: "session", job: "small", amounts: { memory: 1 }, ttlMs: 60_000 } }))) as { id: string }).id;
+  return (JSON.parse(firstBlockText(await client.callTool({ name, arguments: { holder: "session", job: "small", amounts: { memory: 1 }, ttlMs: 60_000 } }))) as { id: string }).id;
 }
 
 beforeAll(async () => {
@@ -136,7 +136,7 @@ describe("the tools of headroom in the one procedures server", () => {
   it("give the same fields in the status", async () => {
     // The amounts of a live computer change between the two calls, so the test compares the fields.
     const results = await both("resources.status", {});
-    const fields = (result: Result): string[] => Object.keys(JSON.parse(textOf(result)) as object).toSorted();
+    const fields = (result: Result): string[] => Object.keys(JSON.parse(firstBlockText(result)) as object).toSorted();
     expect(fields(results.own)).toContain("memory");
     expect(fields(results.one)).toEqual(fields(results.own));
   });
@@ -145,8 +145,8 @@ describe("the tools of headroom in the one procedures server", () => {
     // Each server gets a lease of its own, because a release changes the lease.
     const ids = { own: await leaseOf(own, "resources_lease"), one: await leaseOf(one, "resources.lease") };
     const results = { own: await own.callTool({ name: clientName(key), arguments: { id: ids.own } }), one: await one.callTool({ name: key, arguments: { id: ids.one } }) };
-    expect(textOf(results.own)).toContain(ids.own);
-    expect(textOf(results.one)).toContain(ids.one);
+    expect(firstBlockText(results.own)).toContain(ids.own);
+    expect(firstBlockText(results.one)).toContain(ids.one);
     expect(partsOf(results.own).isError).toBe(false);
     expect(partsOf(results.one)).toEqual(partsOf(results.own));
   });
