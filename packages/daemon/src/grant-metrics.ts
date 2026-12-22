@@ -18,7 +18,7 @@ export const GRANT_DIPS_METRIC = "headroom.grant.dips";
 export const GRANT_MEMBERS_METRIC = "headroom.grant.members";
 /** The attribute of the policy. */
 export const GRANT_POLICY_ATTRIBUTE = "headroom.grant.policy";
-/** The sum of the stated memory of the granted leases, in MB (h308). */
+/** The sum of the stated memory of the granted leases, in MB (h308). A lease with a claim above its amount states its claim. */
 export const GRANT_STATED_METRIC = "headroom.grant.stated";
 /** The sum of the holds of the same leases in the grant check, in MB (h308). A long lease holds less than it states. */
 export const GRANT_HELD_METRIC = "headroom.grant.held";
