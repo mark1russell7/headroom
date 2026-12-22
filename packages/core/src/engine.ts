@@ -80,7 +80,15 @@ import {
   SHADOW_MIN_MS,
   ShadowTracker,
   type ReapCandidate,
+  type AutoReapEvent,
+  autoReapText,
   type ReapEntry,
+  type ReapGate,
+  reapGate,
+  type ShadowMatch,
+  type ShadowVerdict,
+  type VerdictResult,
+  verdictRefusal,
   type ReapResult,
   type ShadowView,
 } from "./reap.ts";
@@ -905,6 +913,9 @@ export class Engine {
   /** The records of the safe stop that the store could not write, the oldest first. Each read of the processes tries again. */
   #safeStopsUnsaved: readonly SafeStopRecord[] = [];
   readonly #safeStopListeners = new Set<(event: SafeStopEvent) => void>();
+  /** The last result of the automatic reap on each process that runs, by `processKey()`. */
+  readonly #autoReaped = new Map<string, AutoReapEvent["outcome"]>();
+  readonly #autoReapListeners = new Set<(event: AutoReapEvent) => void>();
   /** The stop of one process for `headroom reap <pid>` (H183), for a cancel of a job and for the safe stop. */
   readonly #stopProcess: (pid: number) => void;
   /** The role registry: `resources.peer` (H46) and the owners of the containers (H38) read it. */
@@ -1236,9 +1247,11 @@ export class Engine {
       // long line, so a cut cannot keep a part of a secret.
       this.#store.saveProcessOwners(this.#records.observe(now, this.#processes, ownerOf, (pid) => this.#commandLine(pid), sessionOf, refused));
       this.#handles.read(now, this.#processes);
-      // H183: the shadow log of the automatic reap rule. No rule stops a process in this version.
+      // H183: the shadow log of the automatic reap rule. The gate is read before the write, so a new case does not close it.
       const shadow = this.#shadow.sample(now, this.#processes, (info) => this.#records.get(info), (pid) => this.#sampler.stdoutKind?.(pid) ?? "unknown");
+      const gate = shadow.length > 0 && this.#store.config().reapAuto ? reapGate(this.#store.shadowTally(), now) : null;
       this.#store.saveShadow(now, shadow);
+      this.#autoReap(now, shadow, gate?.open === true);
       if (!this.#reapNotesRead) this.#readReapNotes(now);
       this.#endReapNotes();
       // H38: the containers of Docker get their part of the owner `docker`. The rest is `docker (VM)`. The processes of
@@ -2097,11 +2110,92 @@ export class Engine {
     return [...this.#safeStopsUnsaved.toReversed(), ...this.#store.safeStops()];
   }
 
-  /** This function gives the shadow log of the automatic reap rule, with the rule and the setting `reapAuto` (H183). */
+  /**
+   * This function runs the automatic reap on the matches of one read. It stops a process only when the setting is on and
+   * the gate is open. A process with the standard output `unknown` can be a writer, so it stays. The guards are the guards
+   * of the safe stop, and the start of the read must also be the start of the record.
+   */
+  #autoReap(now: number, matches: readonly ShadowMatch[], open: boolean): void {
+    if (this.#autoReaped.size > 0) {
+      const live = new Set(this.#processes.map((info) => processKey(info)));
+      for (const key of this.#autoReaped.keys()) if (!live.has(key)) this.#autoReaped.delete(key);
+    }
+    if (!open) return;
+    for (const match of matches) {
+      const info = this.#processes.find((each) => each.pid === match.pid);
+      if (info === undefined) continue;
+      const key = processKey(info);
+      const before = this.#autoReaped.get(key);
+      // A stopped process can stay in the reads for some time. A failed stop closes the gate, because its case has no verdict.
+      if (before === "stopped") continue;
+      const kept = this.#autoReapGuard(match, info);
+      let outcome: AutoReapEvent["outcome"] = "kept";
+      let reason = kept ?? "";
+      let call: AutoReapEvent["call"] = null;
+      if (kept === null) {
+        const from = this.#now();
+        try {
+          this.#stopProcess(match.pid);
+          outcome = "stopped";
+          reason = "ok";
+        } catch (error) {
+          outcome = "failed";
+          reason = `the stop failed: ${error instanceof Error ? error.message : String(error)}`;
+        }
+        call = { from, to: this.#now() };
+        const { pid, created, name, session, sessionId, privateMb, command } = match;
+        this.#store.saveReap({ at: now, pid, created, name, session, sessionId, by: null, byId: null, action: "auto-stopped", privateMb, command, result: reason });
+        if (outcome === "stopped") this.#store.saveAutoReap(pid, created, now);
+      }
+      this.#autoReaped.set(key, outcome);
+      if (before === outcome && call === null) continue;
+      const event: AutoReapEvent = { at: now, match, outcome, reason, call };
+      this.note({ id: `auto-reap:${key}`, kind: "reap", subject: `${match.name} (${match.pid})`, pid: match.pid, mb: match.privateMb, message: autoReapText(event), severity: "warning" }, REAP_NOTICE_MS);
+      for (const listener of this.#autoReapListeners) listener(event);
+    }
+  }
+
+  /** This function gives the reason to keep a match of the automatic reap, or `null`. */
+  #autoReapGuard(match: ShadowMatch, info: ProcessInfo): string | null {
+    if (match.stdout === "unknown") return "the kind of its standard output is not known, so it can be a writer";
+    if (match.created <= 0 || info.startedAt === undefined || Math.abs(info.startedAt - match.created) > 1) return "its start is not the start of its record";
+    return this.#safeStopGuard(info);
+  }
+
+  /** This function calls the listener for each new result of the automatic reap. It gives a function that removes the listener. */
+  onAutoReap(listener: (event: AutoReapEvent) => void): () => void {
+    this.#autoReapListeners.add(listener);
+    return () => this.#autoReapListeners.delete(listener);
+  }
+
+  /** This function gives the gate of the automatic reap: open or closed, with the counts of the shadow log. */
+  reapGate(): ReapGate {
+    return reapGate(this.#store.shadowTally(), this.#now());
+  }
+
+  /**
+   * This function writes the verdict on the case of a process ID in the shadow log. `caller` is the session that read the
+   * case, or `null` for a person with no session. `verdictRefusal()` gives the rights.
+   */
+  reapVerdict(pid: number, verdict: ShadowVerdict, caller: SessionRef | null): VerdictResult {
+    const row = this.#store.shadowCase(pid);
+    if (row === null) return { pid, outcome: "not-found", message: `The shadow log has no case with the process ID ${pid}.`, row: null, gate: this.reapGate() };
+    const refusal = verdictRefusal(row, caller);
+    if (refusal !== null) return { pid, outcome: "not-yours", message: `The verdict on ${row.name} (pid ${pid}) was not saved: ${refusal}.`, row: null, gate: this.reapGate() };
+    const at = this.#now();
+    const by = caller?.name ?? null;
+    this.#store.saveVerdict(pid, row.created, verdict, by, at);
+    const gate = this.reapGate();
+    const message = `${row.name} (pid ${pid}), first in the log at ${new Date(row.firstAt).toISOString().slice(0, 16)}Z, has the verdict ${verdict}. The gate of the automatic reap is ${gate.open ? "open" : "closed"}: ${gate.reason}.`;
+    return { pid, outcome: "saved", message, row: { ...row, verdict, verdictBy: by, verdictAt: at }, gate };
+  }
+
+  /** This function gives the shadow log of the automatic reap rule, with the rule, the setting `reapAuto` and the gate (H183). */
   reapShadow(): ShadowView {
     const rows = this.#store.reapShadow();
     return {
       auto: this.#store.config().reapAuto,
+      gate: this.reapGate(),
       minMb: SHADOW_MIN_MB,
       minMs: SHADOW_MIN_MS,
       readers: [...READER_PROGRAMS],

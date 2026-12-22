@@ -4,17 +4,18 @@
  * - `headroom reap [--all] [--json]` lists them, with the private memory, the age, the session and the command line.
  * - `headroom reap <pid> [--json]` stops a process of the session of the caller. For a process of another session, it
  *   records a request and shows it as an alert. It does not stop it.
- * - `headroom reap --shadow [--json]` shows the shadow log: the processes that an automatic rule stops in a later version.
+ * - `headroom reap --shadow [--json]` shows the shadow log: the processes that match the automatic rule, and its gate.
+ * - `headroom reap --right <pid>` and `headroom reap --wrong <pid>` give the verdict on a case of the shadow log.
  * - `headroom reap --log [--json]` shows the stops and the requests.
  *
  * headroom has no path that sends a notice to one session. A request goes to the reap log and to `headroom alerts`.
  */
 
 import { parseArgs } from "node:util";
-import { commandText, diskSize, ownSession, spanText, type ReapCandidate, type ReapEntry, type ReapResult, type SessionRef, type ShadowView } from "@headroom/core";
+import { commandText, diskSize, ownSession, spanText, type ReapCandidate, type ReapEntry, type ReapGate, type ReapResult, type SessionRef, type ShadowRow, type ShadowView, type VerdictResult } from "@headroom/core";
 import type { Connection } from "./client.ts";
 
-export const REAP_USAGE = "headroom reap [--all] [--json] | headroom reap <pid> [--json] | headroom reap --shadow [--json] | headroom reap --log [--json]";
+export const REAP_USAGE = "headroom reap [--all] [--json] | headroom reap <pid> [--json] | headroom reap --shadow [--json] | headroom reap --right <pid> | headroom reap --wrong <pid> | headroom reap --log [--json]";
 
 /** The exit code of `headroom reap <pid>` when no process has the ID. */
 export const NO_PROCESS = 3;
@@ -58,24 +59,39 @@ export function reapListLines(list: readonly ReapCandidate[], caller: SessionRef
   return lines;
 }
 
+/** This function gives the first line of the shadow log: the setting, the gate and the effect of the two. */
+function gateLine(auto: boolean, gate: ReapGate | undefined): string {
+  if (gate === undefined) return `Automatic reap: ${auto ? "on" : "off"}. The daemon is of an older version, and its rule stops no process.`;
+  const effect = auto && gate.open ? "The rule stops each process that matches." : "The rule stops no process.";
+  return `Automatic reap: ${auto ? "on" : "off"}. Its gate is ${gate.open ? "open" : "closed"}: ${gate.reason}. ${effect}`;
+}
+
+/** This function writes the verdict on a case. A row of a daemon of an older version has none. */
+function verdictText(row: Partial<Pick<ShadowRow, "verdict" | "verdictBy" | "autoAt">>): string {
+  const stopped = typeof row.autoAt === "number" ? `, stopped by the rule at ${when(row.autoAt)}` : "";
+  if (row.verdict === undefined || row.verdict === null) return `no verdict${stopped}`;
+  return `${row.verdict}, by ${row.verdictBy ?? "a person"}${stopped}`;
+}
+
 /** This function gives the lines of `headroom reap --shadow` (H183). */
 export function shadowLines(view: ShadowView): string[] {
   const lines = [
-    `Automatic reap: ${view.auto ? "on" : "off"}. In this version no rule stops a process. The daemon only writes this shadow log.`,
+    gateLine(view.auto, view.gate as ReapGate | undefined),
     `The rule: a reader (${view.readers.join(", ")}) whose parent is proven gone, whose command names a transcript or a scratchpad`,
     `folder of a session, and that holds more than ${diskSize(view.minMb)} of private memory for more than ${spanText(view.minMs / 60_000)}. A writer is not in the log.`,
   ];
   if (!view.stdoutKnown) {
-    lines.push("The kind of the standard output is not known for each process (stdout unknown). For such a process, the writer test reads only the arguments (sort -o).");
+    lines.push("The kind of the standard output is not known for each process (stdout unknown). For such a process, the writer test reads only the arguments (sort -o), and the rule does not stop it.");
   }
   if (view.rows.length === 0) return [...lines, "The shadow log is empty."];
   lines.push(`${view.rows.length} ${view.rows.length === 1 ? "process" : "processes"} in the shadow log, the newest first:`);
   for (const row of view.rows) {
     const command = row.command === null ? row.name : commandText(row.command, LINE_COMMAND_MAX);
     const span = `${when(row.firstAt)} to ${when(row.lastAt)}`;
-    lines.push(`  ${String(row.pid).padEnd(8)} peak ${diskSize(row.peakMb).padStart(8)}  ${row.samples} samples, ${span}  ${sessionText(row, null)}  stdout ${row.stdout}`);
+    lines.push(`  ${String(row.pid).padEnd(8)} peak ${diskSize(row.peakMb).padStart(8)}  ${row.samples} samples, ${span}  ${sessionText(row, null)}  stdout ${row.stdout}  ${verdictText(row)}`);
     lines.push(`           ${command}`);
   }
+  lines.push("Read each case, then give its verdict: headroom reap --right <pid> or headroom reap --wrong <pid>.");
   return lines;
 }
 
@@ -84,8 +100,8 @@ export function reapLogLines(entries: readonly ReapEntry[]): string[] {
   if (entries.length === 0) return ["The reap log is empty."];
   return entries.map((each) => {
     const session = each.session === null ? "no session" : `session ${each.session}`;
-    const by = each.by === null ? "a caller with no session" : each.by;
-    return `  ${when(each.at)}  ${each.action.padEnd(11)} ${`${each.name} (${each.pid})`.padEnd(22)} ${diskSize(each.privateMb).padStart(8)}  ${session}, by ${by}: ${each.result}`;
+    const by = each.action === "auto-stopped" ? "the automatic rule" : (each.by ?? "a caller with no session");
+    return `  ${when(each.at)}  ${each.action.padEnd(12)} ${`${each.name} (${each.pid})`.padEnd(22)} ${diskSize(each.privateMb).padStart(8)}  ${session}, by ${by}: ${each.result}`;
   });
 }
 
@@ -97,7 +113,7 @@ export function reapExit(result: ReapResult): number {
 
 /**
  * This function runs `headroom reap`. `caller` is the session of the caller, or `null`. It gives 0 for a list, a stop, a
- * request or a record. It gives 3 when no process has the ID. It gives 1 for a process whose parent is not proven gone,
+ * request, a record or a verdict. It gives 3 when no process and no case has the ID. It gives 1 for a process whose parent is not proven gone,
  * and for a process of a session or of headroom. It also gives 1 for a failed stop, or when the daemon does not run. It
  * gives 2 for a wrong use. A process ID has only the digits 0 to 9, so `0x10` and `1e3` are a wrong use.
  */
@@ -110,8 +126,10 @@ export async function reapCommand(argv: readonly string[], connection: Connectio
     return 2;
   }
   const { values, positionals } = parsed;
-  const [target] = positionals;
-  const modes = [target !== undefined, values.shadow === true, values.log === true].filter(Boolean).length;
+  const verdict = values.right === undefined ? (values.wrong === undefined ? undefined : "wrong") : "right";
+  const [first] = positionals;
+  const target = first ?? values.right ?? values.wrong;
+  const modes = [first !== undefined, values.right !== undefined, values.wrong !== undefined, values.shadow === true, values.log === true].filter(Boolean).length;
   const pid = target === undefined ? 0 : /^\d+$/.test(target) ? Number(target) : Number.NaN;
   if (positionals.length > 1 || modes > 1 || (target !== undefined && (!Number.isSafeInteger(pid) || pid <= 0)) || (values.all === true && modes > 0)) {
     io.err(`Usage: ${REAP_USAGE}`);
@@ -131,6 +149,11 @@ export async function reapCommand(argv: readonly string[], connection: Connectio
     const entries = await connection.call<ReapEntry[]>(["resources", "reapLog"], {});
     for (const line of json ? [JSON.stringify(entries, null, 2)] : reapLogLines(entries)) io.out(line);
     return 0;
+  }
+  if (verdict !== undefined) {
+    const result = await connection.call<VerdictResult>(["resources", "reapVerdict"], { pid, verdict, caller });
+    (json || result.outcome === "saved" ? io.out : io.err)(json ? JSON.stringify(result, null, 2) : result.message);
+    return result.outcome === "saved" ? 0 : result.outcome === "not-found" ? NO_PROCESS : 1;
   }
   if (target === undefined) {
     const all = values.all === true;
@@ -156,6 +179,6 @@ function parse(argv: readonly string[]) {
   return parseArgs({
     args: [...argv],
     allowPositionals: true,
-    options: { all: { type: "boolean" }, shadow: { type: "boolean" }, log: { type: "boolean" }, json: { type: "boolean" } },
+    options: { all: { type: "boolean" }, shadow: { type: "boolean" }, right: { type: "string" }, wrong: { type: "string" }, log: { type: "boolean" }, json: { type: "boolean" } },
   });
 }

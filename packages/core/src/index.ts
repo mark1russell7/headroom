@@ -392,21 +392,25 @@ export {
   liveSession,
   namesSessionFiles,
   ownSession,
+  autoReapText,
   READER_PROGRAMS,
   REAP_COMMAND_MAX,
+  REAP_GATE_MS,
   REAP_KEEP_MS,
   REAP_NOTICE_MS,
   reapCandidate,
   reapCandidates,
+  reapGate,
   reapNotice,
   reapStep,
   SHADOW_MIN_MB,
   SHADOW_MIN_MS,
   ShadowTracker,
   stdoutKindOf,
+  verdictRefusal,
   writesFile,
 } from "./reap.ts";
-export type { ReapAction, ReapCandidate, ReapEntry, ReapOutcome, ReapResult, ReapStep, ShadowMatch, ShadowRow, ShadowView, StdoutKind } from "./reap.ts";
+export type { AutoReapEvent, ReapAction, ReapCandidate, ReapEntry, ReapGate, ReapOutcome, ReapResult, ReapStep, ShadowMatch, ShadowRow, ShadowTally, ShadowVerdict, ShadowView, StdoutKind, VerdictResult } from "./reap.ts";
 export type { Peer, PeerErrorCode, PeerInput, PeerSources, Role, RolesState } from "./peer.ts";
 export {
   DEFAULT_DYNAMIC_PORTS,

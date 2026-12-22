@@ -10,12 +10,15 @@ import {
   namesSessionFiles,
   ownSession,
   reapCandidates,
+  reapGate,
   reapNotice,
   reapStep,
   SHADOW_MIN_MS,
   ShadowTracker,
   stdoutKindOf,
   writesFile,
+  type AutoReapEvent,
+  type ShadowTally,
   type StdoutKind,
 } from "./reap.ts";
 import type { Sampler } from "./sampler.ts";
@@ -254,6 +257,20 @@ describe("the candidates of headroom reap (H183)", () => {
   });
 });
 
+describe("the gate of the automatic reap", () => {
+  const DAY = 24 * HOUR;
+  const tally = (change: Partial<ShadowTally> = {}): ShadowTally => ({ firstAt: T0, cases: 3, right: 3, wrong: 0, unread: 0, ...change });
+
+  it("opens only after 7 days of the log with a verdict on each case and no wrong case", () => {
+    expect(reapGate(tally(), T0 + 7 * DAY)).toMatchObject({ open: true, cases: 3, spanMs: 7 * DAY, needMs: 7 * DAY });
+    expect(reapGate(tally(), T0 + 7 * DAY - 1)).toMatchObject({ open: false, reason: expect.stringContaining("the gate needs 7 d") });
+    expect(reapGate(tally({ right: 2, unread: 1 }), T0 + 30 * DAY)).toMatchObject({ open: false, reason: "1 case has no verdict" });
+    expect(reapGate(tally({ right: 1, wrong: 2 }), T0 + 30 * DAY)).toMatchObject({ open: false, reason: "2 cases are wrong" });
+    // An empty log is no proof.
+    expect(reapGate({ firstAt: null, cases: 0, right: 0, wrong: 0, unread: 0 }, T0)).toMatchObject({ open: false, spanMs: 0, reason: "the shadow log has no case" });
+  });
+});
+
 describe("Engine reap (H183)", () => {
   let dir: string;
   let sessions: string;
@@ -283,12 +300,13 @@ describe("Engine reap (H183)", () => {
     ...extra,
   ];
 
+  let stdout: StdoutKind;
   const makeSampler = (withStart = true): Sampler => ({
     memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
     processes: list,
     commandLine: (pid) => (pid === 27308 ? GREP_LINE : null),
     ...(withStart ? { processStart: (pid: number) => liveStart(pid) } : {}),
-    stdoutKind: () => "pipe",
+    stdoutKind: () => stdout,
     close: () => undefined,
   });
 
@@ -326,6 +344,7 @@ describe("Engine reap (H183)", () => {
     grep = node(27308, 200, "grep.exe", T0 - 3.5 * HOUR, 1536);
     liveStart = (pid) => list().find((each) => each.pid === pid)?.startedAt;
     stops = [];
+    stdout = "pipe";
     engine = start();
   });
 
@@ -370,15 +389,128 @@ describe("Engine reap (H183)", () => {
         sessionId: "6f1c-kestrel",
         command: GREP_COMMAND,
         stdout: "pipe",
+        verdict: null,
+        verdictBy: null,
+        verdictAt: null,
+        autoAt: null,
       },
     ]);
-    // The shadow log stops no process, also with the setting on.
+    // The setting alone stops no process: the gate is closed.
     expect(engine.setConfig({ reapAuto: true }).reapAuto).toBe(true);
     now += 10_000;
     engine.tick();
     expect(stops).toEqual([]);
     expect(engine.reapShadow().auto).toBe(true);
     expect(() => engine.setConfig({ reapAuto: "yes" as unknown as boolean })).toThrow(RangeError);
+  });
+
+  describe("the automatic reap", () => {
+    const DAY = 24 * HOUR;
+    let events: AutoReapEvent[];
+    let store: Store;
+
+    /** This function puts an old case with a verdict in the log, turns the setting on, and brings grep.exe over the line. */
+    const prepare = (verdict: "right" | "wrong" | null = "right", ageMs = 8 * DAY, stopProcess?: (pid: number) => void, reapAuto = true): void => {
+      store = new Store(":memory:");
+      const old = { pid: 900, created: T0 - 10 * DAY, name: "rg.exe", privateMb: 900, ageMs: DAY, owner: "session:kestrel", session: "kestrel", sessionId: "6f1c-kestrel", command: "rg x", aboveSince: T0 - ageMs, stdout: "pipe" as const };
+      store.saveShadow(T0 - ageMs, [old]);
+      if (verdict !== null) store.saveVerdict(900, old.created, verdict, null, T0 - DAY);
+      restart(undefined, stopProcess, store);
+      events = [];
+      engine.onAutoReap((event) => events.push(event));
+      engine.setConfig({ reapAuto });
+      // The first read above the line was at T0.
+      now = T0 + SHADOW_MIN_MS - MIN;
+      engine.tick();
+      expect(stops).toEqual([]);
+      now = T0 + SHADOW_MIN_MS + MIN;
+      engine.tick();
+    };
+    const again = (): void => {
+      now += 10_000;
+      engine.tick();
+    };
+
+    it("stops the real case one time when the setting is on and the gate is open", () => {
+      prepare();
+      again();
+      expect(stops).toEqual([27308]);
+      expect(events).toMatchObject([{ outcome: "stopped", match: { pid: 27308, session: "kestrel" } }]);
+      expect(engine.reapLog()).toMatchObject([{ pid: 27308, action: "auto-stopped", by: null, result: "ok" }]);
+      expect(engine.reapShadow().rows.find((row) => row.pid === 27308)).toMatchObject({ autoAt: T0 + SHADOW_MIN_MS + MIN, verdict: null });
+      expect(engine.alerts().active.find((each) => each.id.startsWith("auto-reap:"))?.message).toContain("headroom reap --wrong 27308");
+      // The stopped case has no verdict, and the gate stays open. A wrong verdict closes it.
+      expect(engine.reapGate()).toMatchObject({ open: true, cases: 2, unread: 0 });
+      expect(engine.reapVerdict(27308, "wrong", KESTREL)).toMatchObject({ outcome: "saved", gate: { open: false, wrong: 1 } });
+    });
+
+    it.each([
+      ["a case is wrong", "wrong", 8 * DAY],
+      ["a case has no verdict", null, 8 * DAY],
+      ["the log is shorter than 7 days", "right", 6 * DAY],
+    ] as const)("stops nothing when %s", (_name, verdict, age) => {
+      prepare(verdict, age);
+      again();
+      expect(engine.reapShadow().rows.map((row) => row.pid)).toContain(27308);
+      expect(stops).toEqual([]);
+      expect(events).toEqual([]);
+    });
+
+    it("stops nothing with the setting off, also with an open gate", () => {
+      prepare("right", 8 * DAY, undefined, false);
+      expect(engine.reapShadow().rows.map((row) => row.pid)).toContain(27308);
+      expect(stops).toEqual([]);
+      expect(events).toEqual([]);
+    });
+
+    it("never stops a writer, and keeps a process whose standard output is unknown", () => {
+      stdout = "file";
+      prepare();
+      expect(engine.reapShadow().rows.map((row) => row.pid)).toEqual([900]);
+      expect(stops).toEqual([]);
+      stdout = "unknown";
+      prepare();
+      again();
+      expect(stops).toEqual([]);
+      expect(events).toMatchObject([{ outcome: "kept", call: null, reason: expect.stringContaining("can be a writer") }]);
+      // The kept case has no verdict, so it closes the gate until somebody reads it.
+      expect(engine.reapGate()).toMatchObject({ open: false, unread: 1 });
+    });
+
+    it("does not stop a new process with the same ID, or a process with a session below it", () => {
+      liveStart = () => T0 + 5_000;
+      prepare();
+      expect(stops).toEqual([]);
+      expect(events).toMatchObject([{ outcome: "kept", reason: expect.stringContaining("new process") }]);
+      liveStart = (pid) => list().find((each) => each.pid === pid)?.startedAt;
+      extra = [node(300, 27308, "claude.exe", T0 - HOUR)];
+      prepare();
+      expect(stops).toEqual([]);
+      expect(events).toMatchObject([{ outcome: "kept", reason: expect.stringContaining("runs below it") }]);
+    });
+
+    it("logs a failed stop, and the case with no verdict closes the gate", () => {
+      let tries = 0;
+      prepare("right", 8 * DAY, () => {
+        tries += 1;
+        throw new Error("access denied");
+      });
+      again();
+      expect(tries).toBe(1);
+      expect(events).toMatchObject([{ outcome: "failed", reason: "the stop failed: access denied" }]);
+      expect(engine.reapLog()).toMatchObject([{ action: "auto-stopped", result: "the stop failed: access denied" }]);
+      expect(engine.reapGate()).toMatchObject({ open: false, unread: 1 });
+    });
+
+    it("takes a verdict from the session of the process or from a person, and keeps the verdict of a person", () => {
+      prepare(null);
+      expect(engine.reapVerdict(1, "right", null)).toMatchObject({ outcome: "not-found", row: null });
+      expect(engine.reapVerdict(27308, "right", OTTER)).toMatchObject({ outcome: "not-yours", message: expect.stringContaining("not to the session otter") });
+      expect(engine.reapVerdict(27308, "right", KESTREL)).toMatchObject({ outcome: "saved", row: { verdict: "right", verdictBy: "kestrel" }, gate: { open: false, unread: 1 } });
+      expect(engine.reapVerdict(900, "wrong", null)).toMatchObject({ outcome: "saved", row: { verdict: "wrong", verdictBy: null }, gate: { open: false, wrong: 1 } });
+      expect(engine.reapVerdict(900, "right", KESTREL).outcome).toBe("not-yours");
+      expect(engine.reapVerdict(900, "right", null)).toMatchObject({ outcome: "saved", gate: { open: true, right: 2 } });
+    });
   });
 
   it("does not stop the process of another session: it records a request and shows an alert until the process ends", () => {

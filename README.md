@@ -320,15 +320,17 @@ On 2026-11-15, a `grep.exe` over the transcript of a session stayed after its sh
 headroom reap            # each process of a session whose parent is proven gone
 headroom reap --all      # also the orphans that no session started
 headroom reap 27308      # stop a process of your session
-headroom reap --shadow   # the processes that a later automatic rule stops
+headroom reap --shadow   # the processes that match the automatic rule, and its gate
+headroom reap --right 27308   # the verdict on a case: a stop is correct. --wrong: a stop does harm
 headroom reap --log      # the stops and the requests
 ```
 
 - A row has the process ID, the private memory, the age, the session and the command line. `(yours)` marks a process of your session.
 - For a process of another session, headroom does not stop it. It records a request and shows it in `headroom alerts`. headroom has no path that sends a notice to one session.
 - A process of a session that ended needs the owner of the machine. headroom records it in the same way.
-- The shadow log records each reader with no parent that reads the files of a session: grep, rg, sort, findstr or cat. It records the reader when it holds more than 500 MB for more than 30 minutes. No rule stops a process in this version.
-- `headroom config reap-auto on|off` is the setting of the later automatic mode. Off is the default, and in this version on stops no process.
+- The shadow log records each reader with no parent that reads the files of a session: grep, rg, sort, findstr or cat. It records the reader when it holds more than 500 MB for more than 30 minutes.
+- `headroom config reap-auto on|off` is the setting of the automatic mode, and off is the default. With on, the daemon stops a process of the shadow log only when the gate is open.
+- The gate needs 7 days of the shadow log, a verdict on each case and no wrong case. A session reads the cases of its own processes, and a person reads each case.
 
 The rule and the tables are in [docs/RESOURCES.md](docs/RESOURCES.md#h183-headroom-reap-and-the-shadow-log).
 

@@ -22,7 +22,7 @@ import { CPU_RESERVE_DEFAULT } from "./cpu.ts";
 import { AWAY_AFTER_DEFAULT_MS, BUSY_WAIT_DEFAULT_MS, PRESENT_RESERVE_DEFAULT } from "./presence.ts";
 import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.ts";
 import { safeStopImagesOf, type SafeStopOutcome, type SafeStopRecord } from "./safe-stop.ts";
-import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "./reap.ts";
+import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, ShadowTally, ShadowVerdict, StdoutKind } from "./reap.ts";
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
@@ -224,6 +224,10 @@ const MIGRATIONS: readonly Migration[] = [
   // H218: the refusals of the floor of a command. A refused request has no lease, so this table is its only record.
   (db) => {
     db.exec(FLOOR_REFUSALS_SCHEMA);
+  },
+  // The verdict on each case of the shadow log, and the time of a stop by the automatic reap. The gate reads them.
+  (db) => {
+    addMissingColumns(db, "reap_shadow", { verdict: "TEXT", verdict_by: "TEXT", verdict_at: "INTEGER", auto_at: "INTEGER" });
   },
 ];
 
@@ -1707,26 +1711,44 @@ export class Store {
 
   /** This function reads the shadow log (H183), the newest last match first, at most `REAP_ROWS_MAX` rows. */
   reapShadow(): ShadowRow[] {
-    const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
-    return this.#db
-      .prepare("SELECT * FROM reap_shadow ORDER BY last_at DESC LIMIT ?")
-      .all(REAP_ROWS_MAX)
-      .map((row) => ({
-        pid: Number(row["pid"]),
-        created: Number(row["created"]),
-        name: String(row["name"]),
-        firstAt: Number(row["first_at"]),
-        lastAt: Number(row["last_at"]),
-        aboveSince: Number(row["above_since"]),
-        samples: Number(row["samples"]),
-        privateMb: Number(row["private_mb"]),
-        peakMb: Number(row["peak_mb"]),
-        owner: String(row["owner"]),
-        session: text(row["session"]),
-        sessionId: text(row["session_id"]),
-        command: text(row["command"]),
-        stdout: String(row["stdout"]) as StdoutKind,
-      }));
+    return this.#db.prepare("SELECT * FROM reap_shadow ORDER BY last_at DESC LIMIT ?").all(REAP_ROWS_MAX).map(shadowRow);
+  }
+
+  /** This function counts all the cases of the shadow log for the gate of the automatic reap, with no limit of rows. */
+  shadowTally(): ShadowTally {
+    const row = this.#db
+      .prepare(
+        `SELECT min(first_at) AS first_at, count(*) AS cases, count(*) FILTER (WHERE verdict = 'right') AS right_cases, count(*) FILTER (WHERE verdict = 'wrong') AS wrong,
+           count(*) FILTER (WHERE verdict IS NULL AND auto_at IS NULL) AS unread FROM reap_shadow`,
+      )
+      .get();
+    const first = row?.["first_at"];
+    return {
+      firstAt: first === null || first === undefined ? null : Number(first),
+      cases: Number(row?.["cases"] ?? 0),
+      right: Number(row?.["right_cases"] ?? 0),
+      wrong: Number(row?.["wrong"] ?? 0),
+      unread: Number(row?.["unread"] ?? 0),
+    };
+  }
+
+  /**
+   * This function gives the case of a process ID for a verdict: the newest case with no verdict, or else the newest case.
+   * Two processes in the log can have the same ID.
+   */
+  shadowCase(pid: number): ShadowRow | null {
+    const row = this.#db.prepare("SELECT * FROM reap_shadow WHERE pid = ? ORDER BY verdict IS NOT NULL, last_at DESC LIMIT 1").get(pid);
+    return row === undefined ? null : shadowRow(row);
+  }
+
+  /** This function writes the verdict on one case of the shadow log. The last verdict counts. */
+  saveVerdict(pid: number, created: number, verdict: ShadowVerdict, by: string | null, at: number): void {
+    this.#db.prepare("UPDATE reap_shadow SET verdict = ?, verdict_by = ?, verdict_at = ? WHERE pid = ? AND created = ?").run(verdict, by, at, pid, created);
+  }
+
+  /** This function writes the time at which the automatic reap stopped the process of one case. */
+  saveAutoReap(pid: number, created: number, at: number): void {
+    this.#db.prepare("UPDATE reap_shadow SET auto_at = ? WHERE pid = ? AND created = ?").run(at, pid, created);
   }
 
   /** This function writes one row of the reap log (H183). */
@@ -1999,6 +2021,32 @@ function peakOf(row: Record<string, unknown>): MemoryPeak {
     lease: text(row["lease"]),
     peakMb: Number(row["peak_mb"]),
     command: text(row["command"]),
+  };
+}
+
+/** This function gives the case of one row of the shadow log (H183). */
+function shadowRow(row: Record<string, unknown>): ShadowRow {
+  const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
+  const time = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+  return {
+    pid: Number(row["pid"]),
+    created: Number(row["created"]),
+    name: String(row["name"]),
+    firstAt: Number(row["first_at"]),
+    lastAt: Number(row["last_at"]),
+    aboveSince: Number(row["above_since"]),
+    samples: Number(row["samples"]),
+    privateMb: Number(row["private_mb"]),
+    peakMb: Number(row["peak_mb"]),
+    owner: String(row["owner"]),
+    session: text(row["session"]),
+    sessionId: text(row["session_id"]),
+    command: text(row["command"]),
+    stdout: String(row["stdout"]) as StdoutKind,
+    verdict: row["verdict"] === "right" || row["verdict"] === "wrong" ? row["verdict"] : null,
+    verdictBy: text(row["verdict_by"]),
+    verdictAt: time(row["verdict_at"]),
+    autoAt: time(row["auto_at"]),
   };
 }
 

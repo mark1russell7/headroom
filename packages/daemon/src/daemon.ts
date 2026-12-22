@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { uptime as systemUptime } from "node:os";
-import { createSampler, DockerReader, Engine, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
+import { autoReapText, createSampler, DockerReader, Engine, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -32,6 +32,7 @@ import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
+import { reapTelemetry } from "./reap-telemetry.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
@@ -338,6 +339,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     recordSafeStop(event);
     if (event.record !== null) log(safeStopText(event.record));
   });
+  // H183: a trace for each result of the automatic reap, the gate with its counts, and a line in the log for each result.
+  const reapMetrics = reapTelemetry(engine);
+  const offAutoReap = engine.onAutoReap((event) => {
+    reapMetrics.record(event);
+    log(autoReapText(event));
+  });
   const offCapHold = engine.onCapHold((hold) => {
     capMetrics.hold(hold);
     if (hold.outcome === "passed") log(`The start cap gave a pass to the lease ${hold.leaseId} (${hold.job.slice(0, 120)} of ${hold.holder}) after ${Math.round(((hold.until ?? hold.since) - hold.since) / 1000)} s of wait (H294).`);
@@ -429,6 +436,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     stopped = true;
     offCapHold();
     offSafeStop();
+    offAutoReap();
+    reapMetrics.stop();
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();

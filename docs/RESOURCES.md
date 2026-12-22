@@ -1652,7 +1652,7 @@ A read with no count of handles or with no commit limit gives a keep. The gain o
 
 **The incident.** On 2026-11-15, a `grep.exe` read the transcript of a session. Its parent shell ended, and the process stayed. It held 1.5 GB of private memory for 3.5 hours. No session knew that the process was its process, and no rule of headroom stopped it.
 
-H183 gives the sessions a tool and a record. It stops no process by a rule.
+H183 gives the sessions a tool and a record. The automatic rule is off by default, and a gate keeps it closed until people read its record.
 
 **`headroom reap`.** The list has each process whose parent is proven gone by the rule of H182. A process with no record is not in the list, because no record proves its owner.
 
@@ -1678,7 +1678,7 @@ The daemon finds the running session of the record. When the record and the sess
 - headroom has no path that sends a notice to one session. The CLI prints the text of the request, and the alert shows it in `headroom alerts` and on the dashboard.
 - The daemon trusts the session that the CLI sends. A local caller can stop its own processes with the tools of the system, so the check prevents a mistake, not an attack.
 
-**The shadow log.** At each read of the processes, the daemon records each process that the automatic rule stops in a later version. A process matches when all of these are true:
+**The shadow log.** At each read of the processes, the daemon records each process that the automatic rule matches. A process matches when all of these are true:
 
 - Its parent is proven gone (H182).
 - Its program is of the reader class: `grep`, `rg`, `sort`, `findstr` or `cat`.
@@ -1686,16 +1686,35 @@ The daemon finds the running session of the record. When the record and the sess
 - It held more than 500 MB of private memory for more than 30 minutes. A read below the line starts the time again. A restart of the daemon and a sleep of the computer also start it again. The row of a process keeps the start of its last period above the line.
 - It is not a writer. A process whose standard output is a file is a writer. `sort -o <file>` is also a writer.
 
-**The writer test on Windows.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file. On Windows, the kind of the standard output of another process needs its table of handles. The daemon has no such read yet, so the kind is `unknown`, and only `sort -o` shows a writer. On Linux, a failed read of the link also gives `unknown`, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. An automatic mode must not stop a process with the kind `unknown` until this read exists.
+**The writer test on Windows.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file. On Windows, the kind of the standard output of another process needs its table of handles. The daemon has no such read yet, so the kind is `unknown`, and only `sort -o` shows a writer. On Linux, a failed read of the link also gives `unknown`, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. The automatic rule does not stop a process with the kind `unknown`. Thus on Windows it stops nothing until this read exists.
 
-**The setting `reapAuto`.** `headroom config reap-auto on|off` sets it, and off is the default. In this version, on stops no process. The code of an automatic stop is not written. A later version turns the automatic mode on only after 7 days of shadow log with no wrong case. The setting can turn it off.
+**The verdicts.** `headroom reap --right <pid>` says that a stop of the process is correct. `headroom reap --wrong <pid>` says that a stop does harm, for example because a program still reads its output. The procedure is `resources.reapVerdict`.
 
-**The tables.** The step 3 of the store adds two tables. The store keeps their rows for 30 days, or for the history of the samples when it is longer.
+- A session gives a verdict only on the cases of its own processes. A caller with no session is a person, and a person reads each case.
+- The last verdict counts. A session does not replace the verdict of a person.
+- Two processes in the log can have the same ID. The newest case with no verdict comes first.
+- The daemon trusts the session that the CLI sends, as `headroom reap <pid>` does.
+
+**The gate.** `reapGate()` in `reap.ts` decides if the automatic rule can stop a process. Each part must be true:
+
+- The log has a case, and its first case is 7 days old. An empty log proves nothing. The store removes a case 30 days after its last match, so an old proof ends.
+- Each case has a verdict. A case that the rule stopped needs none, or the first stop closes the gate.
+- No case is wrong. A wrong verdict on a stop of the rule also closes the gate.
+
+**The automatic rule.** `headroom config reap-auto on|off` sets it, and off is the default. The daemon stops a match of the shadow log only when the setting is on and the gate is open. It reads the gate before it writes the new cases of the same read.
+
+- The guards are the guards of the safe stop. They keep a session, the daemon, a client of a lease and a process above one of them. They also keep a new process with the same ID. The start of the process must also be the start of its record.
+- A process with the standard output `unknown` stays, because it can be a writer.
+- A stop goes to the reap log with the action `auto-stopped`, and to `headroom alerts` for 24 hours. The case in the shadow log gets the time of the stop.
+- A process that a guard kept has no verdict, so it closes the gate until somebody reads the case. A failed stop does the same.
+- Each new result is a span `automatic reap` with the process, the outcome and the reason. The span has no command line. The metrics are `headroom.reap.auto`, `headroom.reap.cases` and `headroom.reap.gate`.
+
+**The tables.** The step 3 of the store adds two tables. The step 22 adds the verdict and the time of an automatic stop to `reap_shadow`. The store keeps their rows for 30 days, or for the history of the samples when it is longer.
 
 - `reap_shadow` has one row for each process of the shadow log, by its process ID and its start. A row has the first and the last match and the count of the matches. It also has the private memory at the last match, its peak, the session, the command line and the kind of the standard output.
 - `reap_log` has one row for each stop and each request: the time, the process, its session, the session that asked, the action and the result.
 
-**The views.** `headroom reap --shadow` gives the rule and the rows of the shadow log. `headroom reap --log` gives the stops and the requests. `--json` gives the data of each view.
+**The views.** `headroom reap --shadow` gives the rule, the gate and the rows of the shadow log. `headroom reap --log` gives the stops and the requests. `--json` gives the data of each view.
 
 ### H38: Docker inside
 

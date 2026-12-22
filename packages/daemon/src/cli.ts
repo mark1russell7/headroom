@@ -29,8 +29,8 @@
  * - `headroom reboot-plan [--json]`: the reboot budget: the kernel pools, a waiting Windows update, the uptime and a recommendation (H34).
  * - `headroom drain --at <HH:MM|now> [--until <HH:MM>]` and `headroom drain --cancel`: a planned drain for a reboot (H34).
  * - `headroom cancel <id> | --job <name> [--holder <h>] [--all]`: take a waiting lease off the queue. Its job does not start.
- * - `headroom reap [--all] | <pid> | --shadow | --log`: the processes whose parent is proven gone, and a stop of a process of the own session (H183).
- * - `headroom config reap-auto on|off`: the setting of a later automatic reap. In this version it stops no process (H183).
+ * - `headroom reap [--all] | <pid> | --shadow | --right <pid> | --wrong <pid> | --log`: the processes whose parent is proven gone, and a stop of a process of the own session (H183).
+ * - `headroom config reap-auto on|off`: the automatic reap. It stops a process only when its gate is open (H183).
  * - `headroom config safe-stop-images <images>|off` and `safe-stop-dry-run on|off`: the programs of the safe stop, and its dry run.
  * - `headroom config start-cap <steps>|off`: the cap on the process starts at the grant of a lease (H197).
  * - `headroom report crashes --crash <UTC time> [--days 7] [--db <file>] [--json]`: the rank of the start rate at each crash of the computer (H197).
@@ -291,8 +291,8 @@ const HELP = `headroom: the memory and job broker of this computer
                on: the daemon removes the worktrees of its plan, in batches. off (the default): it writes
                only the plan to ~/.headroom/worktree-plan.json.
   headroom config reap-auto [on | off | --clear]
-               The setting of a later automatic reap. off is the default. In this version, on stops
-               no process: the daemon only writes the shadow log of headroom reap --shadow.
+               The automatic reap. off is the default. With on, the daemon stops a process of the
+               shadow log only when the gate of headroom reap --shadow is open.
   headroom config safe-stop-images [<image>[,<image>] | off | --clear]
                The programs that headroom stops when they hold more than 2,000,000 handles and the commit
                is almost full. The default: SystemSettings.exe. off: headroom stops no program.
@@ -1593,7 +1593,7 @@ function printConfig(config: Config): void {
   if (typeof config.reapAuto === "boolean") {
     console.log(
       config.reapAuto
-        ? "reap-auto: on. In this version it stops no process. The daemon writes the shadow log (headroom reap --shadow)."
+        ? "reap-auto: on. The daemon stops a process of the shadow log only when the gate is open (headroom reap --shadow)."
         : "reap-auto: off (the default). The daemon writes the shadow log (headroom reap --shadow) and stops no process.",
     );
   }
@@ -1703,7 +1703,7 @@ async function startTraceHoldConfig(connection: Connection, value: string | unde
   return 0;
 }
 
-/** `headroom config reap-auto on|off` sets the automatic reap (H183). `--clear` gives the default: off. In this version it stops no process. */
+/** `headroom config reap-auto on|off` sets the automatic reap (H183). `--clear` gives the default: off. */
 async function reapAutoConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra || (value !== undefined && value !== "on" && value !== "off")) {
     console.error("Usage: headroom config reap-auto on, headroom config reap-auto off, or headroom config reap-auto --clear (the default: off)");
