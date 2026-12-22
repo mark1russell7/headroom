@@ -215,6 +215,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@mark1russell7/optional':
+        specifier: ^1.6.0
+        version: 1.6.0
       '@mark1russell7/rigor-statistics':
         specifier: ^0.2.9
         version: 0.2.19

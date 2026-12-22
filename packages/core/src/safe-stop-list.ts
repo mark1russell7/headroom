@@ -15,6 +15,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isRecord, textOf } from "@mark1russell7/optional/read";
 import type { Alert } from "./alerts.ts";
 import { isSafeStopImage, SAFE_STOP_IMAGES_DEFAULT } from "./safe-stop.ts";
 
@@ -92,9 +93,6 @@ export function sameSafeStopImages(one: readonly string[], two: readonly string[
   return one.length === two.length && one.every((image) => isSafeStopImage(image, two));
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
-
 /** This function reads the document of an ask. It gives the reason as text when the document is not an answered ask. */
 export function parseSafeStopAsk(id: string, file: string, json: string): SafeStopAsk | string {
   let data: unknown;
@@ -105,12 +103,12 @@ export function parseSafeStopAsk(id: string, file: string, json: string): SafeSt
   }
   if (!isRecord(data)) return `the file of the ask ${id} is not an ask`;
   if (data["id"] !== undefined && data["id"] !== id) return `the file of the ask ${id} has a different ID`;
-  if (data["status"] !== "answered") return `the ask ${id} has no answer: its status is ${textOf(data["status"]) || "not known"}`;
-  const answer = textOf(data["answer"]).trim();
+  if (data["status"] !== "answered") return `the ask ${id} has no answer: its status is ${textOf(data, "status") || "not known"}`;
+  const answer = (textOf(data, "answer") ?? "").trim();
   if (answer === "") return `the ask ${id} has no answer`;
   const questions = new Map<string, string>();
-  if (Array.isArray(data["questions"])) for (const each of data["questions"] as unknown[]) if (isRecord(each)) questions.set(textOf(each["id"]), textOf(each["text"]));
-  return { id, file, answeredBy: textOf(data["answeredBy"]) || null, answer, text: `${textOf(data["title"])}\n${textOf(data["ask"])}`, questions };
+  if (Array.isArray(data["questions"])) for (const each of data["questions"] as unknown[]) if (isRecord(each)) questions.set(textOf(each, "id") ?? "", textOf(each, "text") ?? "");
+  return { id, file, answeredBy: textOf(data, "answeredBy") || null, answer, text: `${textOf(data, "title") ?? ""}\n${textOf(data, "ask") ?? ""}`, questions };
 }
 
 /** This function reads the file of an ask. It gives the reason as text when it cannot read an answered ask. */
