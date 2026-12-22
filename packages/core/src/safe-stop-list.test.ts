@@ -174,6 +174,8 @@ describe("the ask of the owner", () => {
       '"a/b" is not the ID of an ask',
       '"" is not the ID of an ask',
     ]);
+    writeFileSync(join(dir, "large.json"), " ".repeat(1_048_577));
+    expect(readSafeStopAsk(dir, "large")).toBe("the file of the ask large is too large");
     expect(readSafeStopAsk(null, "open")).toMatch(/folder of the asks is not set/);
     expect(new SafeStopAskError(["a.exe"], "x")).toMatchObject({ code: SAFE_STOP_ASK_CODE, images: ["a.exe"] });
   });

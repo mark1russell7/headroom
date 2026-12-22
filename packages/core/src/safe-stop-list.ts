@@ -13,7 +13,7 @@
  * record keeps the path of the file, and the alert tells each change.
  */
 
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord, textOf } from "@mark1russell7/optional/read";
 import type { Alert } from "./alerts.ts";
@@ -117,11 +117,16 @@ export function readSafeStopAsk(folder: string | null, id: string): SafeStopAsk 
   if (id.length > SAFE_STOP_ASK_ID_MAX || !ASK_ID.test(id)) return `${JSON.stringify(id.slice(0, SAFE_STOP_ASK_ID_MAX))} is not the ID of an ask`;
   const file = join(folder, `${id}.json`);
   let json: string;
+  let open: number | null = null;
   try {
-    if (statSync(file).size > ASK_BYTES_MAX) return `the file of the ask ${id} is too large`;
-    json = readFileSync(file, "utf8");
+    // One open file gives the size and the text, so another file cannot take its place between the two.
+    open = openSync(file, "r");
+    if (fstatSync(open).size > ASK_BYTES_MAX) return `the file of the ask ${id} is too large`;
+    json = readFileSync(open, "utf8");
   } catch {
     return `the folder of the asks has no readable ask ${id}`;
+  } finally {
+    if (open !== null) closeSync(open);
   }
   return parseSafeStopAsk(id, file, json);
 }
@@ -138,7 +143,8 @@ function saidOf(text: string, image: string): Said {
     const before = words.slice(0, at);
     const after = words.slice(at + phrase.length);
     if (/[\p{L}\p{N}]$/u.test(before) || /^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(after)) continue;
-    if (/\b(?:not|never|dont|cannot|cant|no)\b[^.,;:!?]*$/.test(before)) return "refused";
+    const part = before.split(/[.,;:!?]/).at(-1) ?? "";
+    if (/\b(?:not|never|dont|cannot|cant|no)\b/.test(part)) return "refused";
     said = "allowed";
   }
   return said;
