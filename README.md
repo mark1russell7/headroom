@@ -589,6 +589,8 @@ The rules of safety, with a test for each:
 
 - A tree with changes or with commits that are not on a remote gets a backup at its remote first. When the backup fails, the command refuses with exit code 1, and the tree stays.
 - It refuses with exit code 1 a tree with a lock. Then it changes nothing.
+- It refuses a tree that holds the folder of a job that runs or waits under a lease. The refusal names the job. No option skips this rule. `headroom worktree clean` skips such a tree.
+- It removes an empty folder that git does not list. A refusal of each other such path names the condition that failed.
 - It does not wait for the idle time.
 - Start it from a folder outside the tree. Windows cannot delete a folder in use.
 - When an earlier run stopped after git unregistered the tree, run it again. Before `git worktree remove`, the command adds the tree to `~/.headroom/worktree-removals.json`. When the folder is gone, the entry goes. A later run finishes the delete only for a tree with an entry. When the folder has a `.git` file, its git folder must also be gone. It deletes the folder links first, so it does not follow a junction out of the tree. When a delete fails, the step names the error. For EBUSY or EPERM on Windows, it also names the probable cause. A process has its working folder in the tree, or holds a file of it open.

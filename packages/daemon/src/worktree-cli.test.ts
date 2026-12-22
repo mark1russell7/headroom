@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { nodeRunner } from "@headroom/core";
+import type { Connection } from "./client.ts";
 import { worktreeLogPath } from "./paths.ts";
 import { cleanLines, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
 
@@ -207,11 +208,11 @@ describe("headroom worktree remove of a folder that git does not list", () => {
   });
   const root = join(base, "git");
 
-  const run = async (path: string, runner = nodeRunner()): Promise<{ code: number; text: string; waits: number[] }> => {
+  const run = async (path: string, runner = nodeRunner(), connection: Connection | null = null): Promise<{ code: number; text: string; waits: number[] }> => {
     const lines: string[] = [];
     const waits: number[] = [];
     const output: WorktreeOutput = { out: (text) => void lines.push(text), err: (text) => void lines.push(text) };
-    const code = await worktreeCommand(["remove", path, "--root", root], { output, runner, cwd: base, memory: async () => () => null, commandLines: async () => [], connect: () => null, outerLease: undefined, treeProcesses: async () => [], sleep: async (ms) => void waits.push(ms) });
+    const code = await worktreeCommand(["remove", path, "--root", root], { output, runner, cwd: base, memory: async () => () => null, commandLines: async () => [], connect: () => connection, outerLease: undefined, treeProcesses: async () => [], sleep: async (ms) => void waits.push(ms) });
     return { code, text: lines.join("\n"), waits };
   };
 
@@ -235,6 +236,22 @@ describe("headroom worktree remove of a folder that git does not list", () => {
     });
     expect(second).toMatchObject({ code: 0, waits: [1000] });
     expect(existsSync(left)).toBe(false);
+  });
+
+  it("refuses a folder where a job of the daemon runs, and a daemon that does not answer", async () => {
+    const left = join(root, "app-wt", "busy");
+    mkdirSync(left, { recursive: true });
+    const calls: string[] = [];
+    const daemon = (answer: () => unknown): Connection => ({ endpoint: "test", call: async <T>(path: readonly string[]) => (calls.push(path.join(".")), answer() as T) });
+    const busy = await run(left, nodeRunner(), daemon(() => ({ leases: [{ id: "ab12", job: "tests of app", state: "granted", folder: left }] })));
+    expect(busy.code).toBe(1);
+    expect(busy.text).toContain("tests of app (lease ab12, running");
+    const silent = await run(left, nodeRunner(), daemon(() => { throw new Error("no answer"); }));
+    expect(silent.code).toBe(1);
+    expect(silent.text).toContain("the daemon did not give the folders of its jobs (no answer)");
+    expect(existsSync(left)).toBe(true);
+    expect((await run(left, nodeRunner(), daemon(() => ({ leases: [] })))).code).toBe(0);
+    expect(calls).toEqual(["resources.status", "resources.status", "resources.status"]);
   });
 
   it("refuses a folder with one file, and names the condition that failed", async () => {

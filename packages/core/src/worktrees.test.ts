@@ -16,6 +16,7 @@ import {
   hookNaming,
   hooksPathOf,
   installLinkRefusal,
+  jobFolders,
   keepAlert,
   LinkCache,
   linksInto,
@@ -652,6 +653,18 @@ describe("removeWorktree", () => {
     expect(changed(fake)).toBe(false);
     expect(fake.writes).toEqual([]);
     expect(fake.exists(`${ROOT}/app-wt/unknown/src/a.ts`) && fake.exists(`${ROOT}/app-wt/ghost/.git`) && fake.exists(`${ROOT}/app-wt/elsewhere/src/a.ts`)).toBe(true);
+  });
+
+  it("refuses a tree that holds the folder of a job that runs or waits, and names the job", async () => {
+    const fake = make();
+    const lease = (state: string, folder?: string) => ({ job: "tests of app", id: "ab12", state, folder });
+    const refused = async (...leases: ReturnType<typeof lease>[]): Promise<string | null> =>
+      (await removeWorktree(tree, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main: `${ROOT}/app`, platform: "linux", dryRun: true, jobs: () => jobFolders(leases) })).refused;
+    expect(await refused(lease("granted", tree))).toMatch(/is the folder of a job: tests of app \(lease ab12, running, in .*Wait for its end, or stop it/);
+    expect(await refused(lease("waiting", `${tree}/packages/one`))).toMatch(/tests of app \(lease ab12, waiting/);
+    expect(await refused(lease("granted", tree), lease("waiting", tree))).toMatch(/the folder of 2 jobs/);
+    // An ended job, a job of an older client, and a folder with the same start of the name hold nothing.
+    expect(await refused(lease("released", tree), lease("granted"), lease("granted", `${tree}-2`), lease("granted", `${ROOT}/app`))).toBeNull();
   });
 
   it("removes an empty folder that git does not list, with no entry in the record", async () => {

@@ -147,7 +147,7 @@ describe("the walk guard of headroom worktree (h245)", () => {
       commandLines: async () => ((available = 500), []),
     });
     expect(await worktreeCommand(["clean", "--orphans", "--wait", "30ms", "--root", root], deps)).toBe(WALK_NOT_STARTED);
-    expect(lines.join("\n")).toContain("The run stopped: the memory hold did not end in the wait. 1 orphans are for the next run.");
+    expect(lines.join("\n")).toContain("The run stopped: the memory hold did not end in the wait, or the daemon did not give its jobs. 1 orphans are for the next run.");
     expect(existsSync(join(orphan, "node_modules"))).toBe(true);
     expect(daemon.calls.at(-1)?.path).toBe("resources release");
   });

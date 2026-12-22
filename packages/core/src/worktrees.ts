@@ -384,6 +384,38 @@ export interface SafetyContext {
    * it, so each push or commit of that checkout fails without it. Without them, the check reads the hooks of `mains`.
    */
   readonly hooks?: readonly HookFile[] | undefined;
+  /**
+   * This function gives the jobs that run or wait, each with its folder. A tree that holds the folder of a job is refused,
+   * because the job then loses its files, or it cannot start. No option skips this rule. Without it, there is no check.
+   */
+  readonly jobs?: (() => readonly JobFolder[]) | undefined;
+}
+
+/** One job that runs or waits, with the folder where it runs. */
+export interface JobFolder {
+  /** The name of the job. */
+  readonly job: string;
+  /** The ID of its lease. */
+  readonly id: string;
+  readonly folder: string;
+  readonly state: "waiting" | "granted";
+}
+
+/** This function gives the folders of the active jobs of a list of leases. A lease with no folder gives none. */
+export function jobFolders(leases: readonly { readonly job: string; readonly id: string; readonly state: string; readonly folder?: string | undefined }[]): JobFolder[] {
+  return leases.flatMap(({ job, id, state, folder }) => (folder !== undefined && (state === "waiting" || state === "granted") ? [{ job, id, folder, state }] : []));
+}
+
+/** This function gives the reason to refuse a tree that holds the folder of a job, or `null`. It compares the real paths too. */
+function jobRefusal(path: string, context: SafetyContext): string | null {
+  const platform = context.platform ?? process.platform;
+  const real = (each: string): string => context.runner.realPath?.(each) ?? each;
+  const forms = [path, real(path)];
+  const inTree = (folder: string): boolean => forms.some((form) => samePath(folder, form, platform) || isInside(form, folder, platform));
+  const held = (context.jobs?.() ?? []).filter(({ folder }) => inTree(folder) || inTree(real(folder)));
+  if (held.length === 0) return null;
+  const names = held.map(({ job, id, state, folder }) => `${job} (lease ${id}, ${state === "granted" ? "running" : "waiting"}, in ${folder})`);
+  return `${path} is the folder of ${held.length === 1 ? "a job" : `${held.length} jobs`}: ${names.join(", ")}. Wait for its end, or stop it with headroom cancel.`;
 }
 
 /** One git hook of a main checkout, with its text. */
@@ -469,7 +501,8 @@ function hookRefusal(path: string, context: Pick<SafetyContext, "hooks" | "mains
 
 /**
  * This function gives the reason to refuse an action on a path, or `null`. It refuses a path outside the roots and a root.
- * It also refuses a main checkout, a folder that holds one, and a folder with a `.git` folder.
+ * It also refuses a main checkout, a folder that holds one, a folder with a `.git` folder, and a folder that holds the
+ * folder of a job.
  */
 export function refusal(path: string, context: SafetyContext): string | null {
   const platform = context.platform ?? process.platform;
@@ -477,7 +510,7 @@ export function refusal(path: string, context: SafetyContext): string | null {
   if (!context.roots.some((root) => isInside(root, path, platform))) return `${path} is outside the roots (${context.roots.join(", ")}).`;
   if (context.mains.some((main) => samePath(main, path, platform) || isInside(path, main, platform))) return `${path} is a main checkout, or it holds one.`;
   if (context.runner.stat(join(path, ".git"))?.kind === "dir") return `${path} has a .git folder, so it is a main checkout.`;
-  return hookRefusal(path, context);
+  return jobRefusal(path, context) ?? hookRefusal(path, context);
 }
 
 /** This function finds the main checkouts directly under the roots: the folders with a `.git` folder. It skips the links. */
@@ -1746,6 +1779,8 @@ export interface CleanOptions {
    * throws, the run stops with `held`, and the next run examines the rest.
    */
   readonly gate?: (() => Promise<void>) | undefined;
+  /** This function gives the jobs that run or wait. The run skips a tree that holds the folder of one ({@link SafetyContext.jobs}). */
+  readonly jobs?: (() => readonly JobFolder[]) | undefined;
 }
 
 /**
@@ -1824,7 +1859,7 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
     return links;
   };
   const hooks = options.hooks ?? readHooks(scan.mains, options.runner, options.platform);
-  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner: options.runner, platform: options.platform, linksOf, hooks };
+  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner: options.runner, platform: options.platform, linksOf, hooks, jobs: options.jobs };
   const reads = sharedReads(options.runner, options.platform);
   const limited = !options.dryRun;
   const max = options.max ?? WORKTREE_BATCH_MAX;
@@ -2066,6 +2101,8 @@ export function treeProcessSteps(found: readonly TreeProcess[] | null): string[]
 
 /** The options of `clean --orphans`. */
 export interface OrphanCleanOptions {
+  /** This function gives the jobs that run or wait. The run skips an orphan that holds the folder of one ({@link SafetyContext.jobs}). */
+  readonly jobs?: (() => readonly JobFolder[]) | undefined;
   readonly runner: WorktreeRunner;
   /**
    * The git hooks of the main checkouts, from {@link readHooks} (H257): a tree that a hook names is refused. The default
@@ -2174,7 +2211,7 @@ export async function cleanOrphans(scan: WorktreeScan, options: OrphanCleanOptio
     return links;
   };
   const hooks = options.hooks ?? readHooks(scan.mains, runner, platform);
-  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner, platform, linksOf, hooks };
+  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner, platform, linksOf, hooks, jobs: options.jobs };
   const freeBefore = freeSpace(scan.roots, runner);
   const actions: OrphanAction[] = [];
   let changed = 0;
