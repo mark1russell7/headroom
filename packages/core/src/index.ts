@@ -317,7 +317,9 @@ export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, ReplayOptions, 
 export { Engine, HISTORY_PARTS } from "./engine.ts";
 export { isChildOf, stopTree, TREE_STOP_READS, treeOrder } from "./stop-tree.ts";
 export type { TreeStop, TreeStopMiss, TreeStopParts } from "./stop-tree.ts";
-export { gb } from "./units.ts";
+export { driveSize, gb } from "./units.ts";
+export { DISK_TREND_MIN_SPAN_MS, DISK_TREND_WINDOW_MS, diskBursts, diskTrend, diskTrendText, driveText, lossTrend } from "./disk-trend.ts";
+export type { DiskBursts, DiskTrend, DriveFacts, FreeReading } from "./disk-trend.ts";
 export type {
   Alerts,
   CancelQuery,

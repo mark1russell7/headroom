@@ -206,10 +206,13 @@ export function spanText(minutes: number): string {
   return minutes >= 48 * 60 ? `${Math.round(minutes / 1440)} days` : minutesText(minutes);
 }
 
-/** This function gives a rate in one hour for a person, with no sign: "4.1 GB an hour", or "0.9 GB a day" for a slow rate. */
-export function rateText(rate: number, unit: Unit): string {
+/**
+ * This function gives a rate in one hour for a person, with no sign: "4.1 GB an hour", or "0.9 GB a day" for a slow rate.
+ * `size` gives the text of an amount in MB.
+ */
+export function rateText(rate: number, unit: Unit, size: (mb: number) => string = diskSize): string {
   const perHour = Math.abs(rate);
-  if (unit === "MB") return perHour >= 100 ? `${diskSize(perHour)} an hour` : `${diskSize(perHour * 24)} a day`;
+  if (unit === "MB") return perHour >= 100 ? `${size(perHour)} an hour` : `${size(perHour * 24)} a day`;
   if (unit === "count") return perHour >= 10 ? `${Math.round(perHour)} an hour` : `${Math.round(perHour * 24)} a day`;
   // A charge in Wh that changes in one hour is a power in W.
   if (unit === "Wh") return `${perHour.toFixed(1)} W`;

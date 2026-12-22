@@ -106,6 +106,7 @@ import {
 } from "./safe-stop.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
+import { DISK_TREND_WINDOW_MS, diskTrend, lossTrend, type DiskTrend, type FreeReading } from "./disk-trend.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
 import {
   DISK_HINT,
@@ -271,6 +272,8 @@ export interface EngineOptions {
 export interface DiskStatus extends DiskSpace {
   /** The free space that the drive loses in one hour, in MB, over the last hour. It is 0 when the free space grew. */
   readonly dropMbPerHour: number;
+  /** The trend of the last 6 hours with its bursts. It is absent with less than 2 hours of readings. */
+  readonly trend?: DiskTrend | undefined;
 }
 
 /** A row of the tree of the active leases in the status (h321). */
@@ -614,6 +617,8 @@ const POOL_TAGS_EVERY_MS = 5 * 60_000;
 const POOL_TAGS_KEEP_MS = 60 * 60_000;
 /** The window of the readings of the free space of the drives. */
 const DISK_KEEP_MS = 60 * 60_000;
+/** The time between two fits of the trend of a drive. One fit reads up to 6 hours of samples. */
+const DISK_TREND_MS = 5 * 60_000;
 /** The shortest time that the store keeps an ended lease, for `headroom job` (H26). With a shorter retention, the leases stay this long. */
 const LEASE_KEEP_MS = 7 * 24 * 3_600_000;
 /** H178: the engine keeps the expected run time of a job for this time. Thus a tick reads the store at most one time a minute for each job. */
@@ -857,6 +862,9 @@ export class Engine {
   readonly #trendPoints = new Map<ResourceId, ResourcePoint[]>();
   /** The fit of each instance and part at the last sample, by `<id>|<part>`. A part with no trend is absent. */
   #trends = new Map<string, Trend>();
+  /** The trend of each drive by its instance, for example `disk:C:`, and the time of the last fit. */
+  #diskTrends = new Map<string, DiskTrend>();
+  #diskTrendsAt = Number.NEGATIVE_INFINITY;
   /** The planned drain for a reboot (H34), from the settings. */
   #drain: Drain | null = null;
   readonly #onDrainStart: () => void;
@@ -1044,6 +1052,7 @@ export class Engine {
       list.push([row.at, point(row.used), point(row.free)]);
       this.#trendPoints.set(row.id, list);
     }
+    this.#fitDisks(this.#startedAt);
     this.#fitTrends();
   }
 
@@ -1060,14 +1069,44 @@ export class Engine {
       if (old < 0) this.#trendPoints.delete(id);
       else if (old > 0) list.splice(0, old);
     }
+    this.#fitDisks(now);
     this.#fitTrends();
   }
 
-  /** This function fits the used part and the free part of each instance with points. The fit starts after the last wake. */
+  /** This function fits the trend of each drive on the samples of the last 6 hours, at most one time in 5 minutes. */
+  #fitDisks(now: number): void {
+    if (now - this.#diskTrendsAt < DISK_TREND_MS) return;
+    this.#diskTrendsAt = now;
+    const from = now - DISK_TREND_WINDOW_MS;
+    const since = Math.max(from, this.#bootedAt, this.#resumedAt, this.#store.sleepsSince(from).at(-1)?.[1] ?? 0);
+    const trends = new Map<string, DiskTrend>();
+    for (const id of this.#trendPoints.keys()) {
+      if (!id.startsWith("disk:")) continue;
+      const trend = diskTrend(this.#store.resourceSince(id, since).flatMap((row): FreeReading[] => (row.free === null ? [] : [[row.at, row.free]])));
+      if (trend !== null) trends.set(id, trend);
+    }
+    this.#diskTrends = trends;
+  }
+
+  /** This function gives the trend of each drive by its mount point, for the metrics. */
+  diskTrends(): ReadonlyMap<string, DiskTrend> {
+    return new Map([...this.#diskTrends].map(([id, trend]) => [id.slice("disk:".length), trend]));
+  }
+
+  /**
+   * This function fits the used part and the free part of each instance with points. The fit starts after the last wake. A
+   * drive with a trend of the last 6 hours uses it, because a burst of temporary files moves a fit of one hour.
+   */
   #fitTrends(): void {
     const since = Math.max(this.#bootedAt, this.#resumedAt);
     const trends = new Map<string, Trend>();
     for (const [id, list] of this.#trendPoints) {
+      const disk = this.#diskTrends.get(id);
+      if (disk !== undefined) {
+        const loss = lossTrend(disk);
+        if (loss !== null) trends.set(`${id}|free`, loss);
+        continue;
+      }
       for (const part of ["used", "free"] as const) {
         const trend = fitTrend(list, part, { since });
         if (trend !== null) trends.set(`${id}|${part}`, trend);
@@ -2347,7 +2386,7 @@ export class Engine {
       sessions: this.#sessions,
       alerts: [...this.#alerts.values()],
       session: this.#load,
-      disks: this.#disks.map((disk) => ({ mount: disk.mount, freeMb: disk.freeMb, totalMb: disk.totalMb, dropMbPerHour: this.#diskWindow(disk.mount).dropMbPerHour })),
+      disks: this.#disks.map((disk) => ({ mount: disk.mount, freeMb: disk.freeMb, totalMb: disk.totalMb, dropMbPerHour: this.#diskWindow(disk.mount).dropMbPerHour, trend: this.#diskTrends.get(`disk:${disk.mount}`) })),
       resources: withKinds(this.#measurements, attribution, forecasts),
       writes: this.#writes,
       reads: this.#reads,
@@ -2639,7 +2678,7 @@ export class Engine {
     }
     const disks: DiskInput[] = this.#disks.map((disk) => {
       const { droppedMb, windowMinutes } = this.#diskWindow(disk.mount);
-      return { ...disk, droppedMb, windowMinutes };
+      return { ...disk, droppedMb, windowMinutes, trend: this.#diskTrends.get(`disk:${disk.mount}`) };
     });
     const found = detect(
       {
@@ -3080,6 +3119,8 @@ export class Engine {
     // H32: a fit does not span the sleep, so the forecasts start again with the points after the wake.
     this.#trendPoints.clear();
     this.#trends = new Map();
+    this.#diskTrends = new Map();
+    this.#diskTrendsAt = Number.NEGATIVE_INFINITY;
     this.#poolsTrend = null;
     // H34: the times of the automatic drain do not span the sleep.
     this.#autoHighSince = null;

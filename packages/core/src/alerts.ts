@@ -63,6 +63,7 @@ import type { Lease } from "./broker.ts";
 import type { StartBudget } from "./start-budget.ts";
 import type { StartCapReading } from "./start-cap.ts";
 import type { TrailPoint, TreeUse } from "./cpu.ts";
+import type { DiskTrend } from "./disk-trend.ts";
 import type { Forecast } from "./forecast.ts";
 import { dockerAlerts, type DockerStatus } from "./docker.ts";
 import type { GpuRead } from "./gpu.ts";
@@ -384,6 +385,8 @@ export interface DiskInput extends DiskSpace {
   readonly droppedMb?: number | undefined;
   /** The length of the window, in minutes. */
   readonly windowMinutes?: number | undefined;
+  /** The trend of the last 6 hours. With it, the text of the alert gives the trend and the bursts, not the difference of two readings. */
+  readonly trend?: DiskTrend | undefined;
 }
 
 /**
@@ -504,7 +507,7 @@ function changesOf(input: AlertInput): Map<ResourceId, Change> {
   const changes = new Map<ResourceId, Change>();
   if (input.poolHourAgoMb !== undefined) changes.set("pool:nonpaged", { windowMs: HOUR_MS, usedGain: input.memory.kernelNonpagedMb - input.poolHourAgoMb });
   if (input.pagedHourAgoMb !== undefined) changes.set("pool:paged", { windowMs: HOUR_MS, usedGain: input.memory.kernelPagedMb - input.pagedHourAgoMb });
-  for (const disk of input.disks ?? []) changes.set(`disk:${disk.mount}`, { windowMs: (disk.windowMinutes ?? 0) * 60_000, freeLoss: disk.droppedMb ?? 0 });
+  for (const disk of input.disks ?? []) changes.set(`disk:${disk.mount}`, { windowMs: (disk.windowMinutes ?? 0) * 60_000, freeLoss: disk.droppedMb ?? 0, trend: disk.trend });
   // The rate of the process starts is an average over the time that the reads cover (H29).
   if (input.starts !== undefined) changes.set("procs", { windowMs: input.starts.spanMs });
   return changes;

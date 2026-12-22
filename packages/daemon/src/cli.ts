@@ -55,6 +55,7 @@ import {
   createSampler,
   diskLevel,
   diskSize,
+  driveText,
   forecastLine,
   forecastText,
   gpuLines,
@@ -471,11 +472,7 @@ function printStatus(status: DaemonStatus): void {
   printSafeStop(printer, status.safeStop);
   const disks = status.disks ?? [];
   if (disks.length > 0) {
-    const each = disks.map((disk) => {
-      const drop = disk.dropMbPerHour >= 1024 ? ` (${diskSize(disk.dropMbPerHour)} less each hour)` : "";
-      return `${disk.mount} ${diskSize(disk.freeMb)} free of ${diskSize(disk.totalMb)}${drop}`;
-    });
-    console.log(`Disks: ${each.join(", ")}.`);
+    console.log(`Disks: ${disks.map(driveText).join(", ")}.`);
   }
   // A daemon of an older version gives no writes and no owners of the resources.
   if (status.writes !== undefined) {

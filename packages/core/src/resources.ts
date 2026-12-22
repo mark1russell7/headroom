@@ -13,10 +13,11 @@ import type { LeaseRoot } from "./lease-roots.ts";
 import { childrenOf, orphanName } from "./owners.ts";
 import { MB } from "./sampler.ts";
 import type { Amounts, BatteryRead, DiskSpace, NetRead, OwnerKind, PowerMeters, ProcessInfo, SessionLoad, SystemMemory, TcpTable } from "./types.ts";
-import { diskSize, gb } from "./units.ts";
+import { diskSize, driveSize, gb } from "./units.ts";
 import type { OwnerCores, OwnerReads, OwnerWrites, ProcessReads } from "./counters.ts";
 import { coresText, cpuRateOf, CPU_RESERVE_DEFAULT, heldMs, type TrailPoint, type TreeUse } from "./cpu.ts";
 import { splitUses, type DockerStatus } from "./docker.ts";
+import { diskTrendText, type DiskTrend } from "./disk-trend.ts";
 import { forecastFrom, rateText, spanText, type Forecast, type ForecastTarget, type Part, type TargetName, type Trend } from "./forecast.ts";
 import { dynamicUse, netFlows, tcpByOwner } from "./network.ts";
 import { gpuOwners, gpuOwnersText, type GpuAdapter, type GpuRead } from "./gpu.ts";
@@ -258,6 +259,8 @@ export interface Change {
   readonly usedGain?: number | undefined;
   /** The loss of the free part over the window. */
   readonly freeLoss?: number | undefined;
+  /** The trend of a drive over the last 6 hours. */
+  readonly trend?: DiskTrend | undefined;
 }
 
 /** The text of one alert: its subject, its message and its size in MB. */
@@ -643,7 +646,7 @@ function diskForecastText({ measurement, readings }: InstanceFacts, forecast: Fo
   return {
     subject: `drive ${mount}`,
     mb: Math.round(measurement.free ?? 0),
-    message: `Drive ${mount} loses ${rateText(forecast.rate, "MB")}. At this rate, it has ${diskSize(forecast.target.amount)} free ${whenText(forecast)}.${writersText(readings.writes)} ${DISK_HINT}`,
+    message: `Drive ${mount} loses ${rateText(forecast.rate, "MB", driveSize)}. At this rate, it has ${driveSize(forecast.target.amount)} free ${whenText(forecast)}.${writersText(readings.writes)} ${DISK_HINT}`,
   };
 }
 
@@ -1080,13 +1083,14 @@ const DISK: Resource = {
           const dropped = change?.freeLoss ?? 0;
           const minutes = (change?.windowMs ?? 0) / 60_000;
           const window = minutes >= 55 ? "one hour ago" : `${Math.round(minutes)} minutes ago`;
-          const drop = dropped >= 100 && minutes >= 1 ? `, ${diskSize(dropped)} less than ${window}` : "";
+          const drop = dropped >= 100 && minutes >= 1 ? `, ${driveSize(dropped)} less than ${window}` : "";
+          const trend = change?.trend === undefined ? drop : `, ${diskTrendText(change.trend)}`;
           // The write counters do not name the drive, so each disk alert names the same owners (H20).
           const writers = writersText(readings.writes);
           return {
             subject: `drive ${mount}`,
             mb: Math.round(free),
-            message: `Drive ${mount} has ${diskSize(free)} free of ${diskSize(measurement.capacity ?? 0)}${drop}.${writers} ${DISK_HINT}`,
+            message: `Drive ${mount} has ${driveSize(free)} free of ${driveSize(measurement.capacity ?? 0)}${trend}.${writers} ${DISK_HINT}`,
           };
         },
       },

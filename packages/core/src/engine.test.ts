@@ -486,7 +486,7 @@ describe("Engine disks", () => {
     expect(engine.status().disks[0]?.dropMbPerHour).toBe(295_700);
     const [alert] = engine.alerts().active;
     expect(alert).toMatchObject({ id: "disk:C:", kind: "disk", severity: "critical", mb: 4300 });
-    expect(alert?.message).toBe("Drive C: has 4.2 GB free of 952 GB, 289 GB less than one hour ago. New large files: C:\\Users\\<you>\\pool.etl (96 GB). Run `headroom disk report` to see what uses the space.");
+    expect(alert?.message).toBe("Drive C: has 4.2 GiB free of 952 GiB, 289 GiB less than one hour ago. New large files: C:\\Users\\<you>\\pool.etl (96 GB). Run `headroom disk report` to see what uses the space.");
 
     // The search for large files runs at most one time in 5 minutes.
     now += 2 * 60_000;
@@ -772,7 +772,7 @@ describe("Engine writes and processor use of the owners", () => {
       ]);
       expect(status.resources.find((each) => each.id === "disk:C:")?.owners[0]).toEqual({ owner: "session:shop", kind: "session", value: 6144, unit: "MB/h" });
       expect(status.resources.find((each) => each.id === "memory")?.owners[0]).toMatchObject({ owner: "session:shop", unit: "MB", value: 200 });
-      expect(engine.alerts().active[0]?.message).toBe("Drive C: has 4.2 GB free of 952 GB. Most writes in the last hour: session:shop 6 GB, mcp:vex 300 MB. Run `headroom disk report` to see what uses the space.");
+      expect(engine.alerts().active[0]?.message).toBe("Drive C: has 4.2 GiB free of 952 GiB. Most writes in the last hour: session:shop 6 GB, mcp:vex 300 MB. Run `headroom disk report` to see what uses the space.");
       expect(store.writesSince(0)).toEqual([
         { at: 1_060_000, owner: "mcp:vex", kind: "mcp", amount: 300 },
         { at: 1_060_000, owner: "session:shop", kind: "session", amount: 6144 },
@@ -1063,7 +1063,7 @@ describe("Engine forecasts (H32)", () => {
       expect(status.resources.filter((each) => each.forecast !== undefined).map((each) => each.id)).toEqual(["disk:C:"]);
       const alert = first.engine.alerts().active.find((each) => each.kind === "forecast");
       expect(alert).toMatchObject({ id: "forecast:disk:C:", severity: "warning" });
-      expect(alert?.message).toContain("Drive C: loses 5.9 GB an hour. At this rate, it has 5 GB free in 3 h");
+      expect(alert?.message).toContain("Drive C: loses 5.9 GiB an hour. At this rate, it has 5 GiB free in 3 h");
       first.engine.close();
 
       // A start of the daemon reads the points of the last hour from the store.
@@ -1079,6 +1079,55 @@ describe("Engine forecasts (H32)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Engine disk trend", () => {
+  /** This function runs the engine for some minutes with the free space of each minute, and gives its drive, its forecast and its alerts. */
+  function run(minutes: number, freeAt: (minute: number) => number) {
+    let now = 1_000_000;
+    let minute = 0;
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+      processes: () => [],
+      disks: () => [{ mount: "C:", freeMb: freeAt(minute), totalMb: 974_848 }],
+      close: () => undefined,
+    };
+    const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere" });
+    for (; minute <= minutes; minute += 1) {
+      engine.tick();
+      now += 60_000;
+    }
+    const status = engine.status();
+    const result = {
+      disk: status.disks[0], alerts: engine.alerts().active.filter((each) => each.id.endsWith("disk:C:")), metric: engine.diskTrends().get("C:"),
+      forecast: status.resources.find((each) => each.id === "disk:C:")?.forecast,
+    };
+    // A trend does not span a sleep.
+    engine.powerEvent({ type: "resume" });
+    engine.tick();
+    expect(engine.diskTrends().size).toBe(0);
+    engine.close();
+    return result;
+  }
+
+  it("gives no forecast and no loss for bursts that come back, also while a burst fills the drive for 40 minutes", () => {
+    // The last burst writes 6 GiB in 40 minutes. A fit of the last hour gives a time to full for it.
+    const { disk, alerts, metric, forecast } = run(300, (minute) => 25 * 1024 - (minute >= 260 ? (minute - 260) * 150 : minute % 70 >= 50 && minute % 70 < 62 ? 3 * 1024 : 0));
+    expect(disk?.trend?.minutesToFull).toBeNull();
+    expect(disk?.trend?.bursts?.count).toBe(3);
+    expect(metric).toEqual(disk?.trend);
+    expect(forecast).toBeUndefined();
+    expect(alerts.map((each) => each.id)).toEqual(["disk:C:"]);
+    expect(alerts[0]?.message).toMatch(/^Drive C: has 19\.1 GiB free of 952 GiB, no clear loss over 5 h, 3 bursts, the largest 3 GiB, back in 13 min\. /);
+  });
+
+  it("uses the trend of a clear loss for the forecast and for the text of the alert", () => {
+    const { alerts, forecast } = run(300, (minute) => 25 * 1024 - (2 * 1024 * minute) / 60);
+    expect(forecast).toMatchObject({ rate: -2048, confidence: 0.95, target: { on: "free", amount: 5120, name: "critical" }, minutes: 300 });
+    const level = alerts.find((each) => each.kind === "disk");
+    expect(level?.message).toContain("Drive C: has 15 GiB free of 952 GiB, 2 GiB less each hour over 5 h (95%: 2 GiB to 2 GiB), full in 7 h 3");
+    expect(alerts.find((each) => each.kind === "forecast")?.message).toContain("Drive C: loses 2 GiB an hour. At this rate, it has 5 GiB free in 5 h");
   });
 });
 
