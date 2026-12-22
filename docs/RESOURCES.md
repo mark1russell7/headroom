@@ -1348,6 +1348,17 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 - On a Linux VM with 16 processors on 2026-12-08, the read of the rows and the links took approximately 6 ms, with 262 processes. A call with a fresh read of the processes took approximately 23 ms.
 - H273 adds two reads of `stat` and one more read of each link for each holder, and one read of `/proc/stat`. H274 adds one read of the link `exe` for each process of the walk below Claude Code.
 
+**The refusals.** Each refusal of `resources.peer` has a reason. The counter `headroom.peer.refusals` has the reason in the attribute `headroom.peer.refusal` and the code in `error.type`. The span of the call has the same two attributes. The ports and the process IDs are in the message only.
+
+| Reason | Code | Cause |
+| --- | --- | --- |
+| `no-row` | `NO_CONNECTION` | No loopback connection with the two ports has a process. |
+| `two-holders` | `NO_CONNECTION` | More than one process holds a connection with the two ports. |
+| `ended-during-read` | `PEER_GONE` | The holder ended, or closed the socket, during the read of the socket. |
+| `new-process` | `PEER_GONE` | The holder ended, and a new process has its process ID. |
+| `ended-before-walk` | `PEER_GONE` | The holder ended before the walk to its session. |
+| `not-supported` | `NOT_SUPPORTED` | The platform gives no process for a connection. |
+
 **The command.** `headroom peer <localPort> <remotePort> [--json]` gives the answer for a check by hand. An error gives the exit code 3.
 
 ### H47: spawn-heavy jobs and browser tests

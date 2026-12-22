@@ -13,6 +13,7 @@ import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, typ
 import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
+import { recordPeer } from "./peer-telemetry.ts";
 import { recordReap } from "./reap-telemetry.ts";
 import { GRANT_ADMISSION_SPAN, inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
@@ -838,7 +839,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       output: "json",
       effects: { reads: ["headroom", "process"], writes: [], destructive: false },
     })
-    .handler(async (input: PeerInput): Promise<Peer> => engine.peer(input))
+    .handler(async (input: PeerInput): Promise<Peer> => recordPeer(() => engine.peer(input)))
     .build() as AnyProcedure;
 
   const services = createProcedure()

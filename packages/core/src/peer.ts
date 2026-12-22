@@ -53,14 +53,38 @@ export interface PeerService extends WindowsService {
 /** The error codes of `resources.peer`. */
 export type PeerErrorCode = "NO_CONNECTION" | "PEER_GONE" | "NOT_SUPPORTED";
 
+/**
+ * The reason of a refusal of `resources.peer`. It is one of these words, so a count for each reason stays small.
+ *
+ * - `no-row`: no loopback connection with the two ports has a process.
+ * - `two-holders`: more than one process holds a connection with the two ports.
+ * - `ended-during-read`: the holder ended, or closed the socket, during the read of the socket.
+ * - `new-process`: the holder ended, and a new process has its process ID.
+ * - `ended-before-walk`: the holder ended before the walk to its session.
+ * - `not-supported`: the platform gives no process for a connection.
+ */
+export type PeerRefusal = "no-row" | "two-holders" | "ended-during-read" | "new-process" | "ended-before-walk" | "not-supported";
+
+/** The error code of each reason. The code is a part of the API. The reason is for the telemetry. */
+const REFUSAL_CODES: Readonly<Record<PeerRefusal, PeerErrorCode>> = {
+  "no-row": "NO_CONNECTION",
+  "two-holders": "NO_CONNECTION",
+  "ended-during-read": "PEER_GONE",
+  "new-process": "PEER_GONE",
+  "ended-before-walk": "PEER_GONE",
+  "not-supported": "NOT_SUPPORTED",
+};
+
 /** An error of `resources.peer`. The procedure host sends its `code` to the caller. */
 export class PeerError extends Error {
   readonly code: PeerErrorCode;
+  readonly reason: PeerRefusal;
 
-  constructor(code: PeerErrorCode, message: string) {
+  constructor(reason: PeerRefusal, message: string) {
     super(message);
     this.name = "PeerError";
-    this.code = code;
+    this.code = REFUSAL_CODES[reason];
+    this.reason = reason;
   }
 }
 
@@ -388,7 +412,7 @@ export class PeerResolver {
    */
   resolve(input: PeerInput): Peer {
     const read = this.#sources.tcpEndpoints;
-    if (read === undefined) throw new PeerError("NOT_SUPPORTED", "This platform gives no process for a TCP connection, so headroom finds no peer");
+    if (read === undefined) throw new PeerError("not-supported", "This platform gives no process for a TCP connection, so headroom finds no peer");
     const owner = ownerOf(read(input.remotePort, input.localPort), input);
     const pid = owner.pid;
     const snapshot = this.#sources.processes();
@@ -447,7 +471,7 @@ export class PeerResolver {
       list = this.#sources.freshProcesses();
       peer = find(list, pid, start);
     }
-    if (peer === undefined) throw new PeerError("PEER_GONE", `The process ${pid} of the connection ended before the walk`);
+    if (peer === undefined) throw new PeerError("ended-before-walk", `The process ${pid} of the connection ended before the walk`);
     const byPid = new Map(list.map((info) => [info.pid, info]));
     const up = byPid.get(peer.ppid);
     const parent = up !== undefined && startedFirst(up, peer) ? up.pid : undefined;
@@ -574,8 +598,8 @@ function ownerOf(rows: readonly TcpEndpoints[], input: PeerInput): Owner {
     owners.set(row.pid, !owners.has(row.pid) || owners.get(row.pid) === start ? start : null);
   }
   const [owner] = owners;
-  if (owner === undefined) throw new PeerError("NO_CONNECTION", `No loopback connection from the port ${input.remotePort} to the port ${input.localPort} has a process`);
-  if (owners.size > 1) throw new PeerError("NO_CONNECTION", `The processes ${[...owners.keys()].join(", ")} each hold a connection from the port ${input.remotePort} to the port ${input.localPort}`);
+  if (owner === undefined) throw new PeerError("no-row", `No loopback connection from the port ${input.remotePort} to the port ${input.localPort} has a process`);
+  if (owners.size > 1) throw new PeerError("two-holders", `The processes ${[...owners.keys()].join(", ")} each hold a connection from the port ${input.remotePort} to the port ${input.localPort}`);
   return { pid: owner[0], startedAt: owner[1] };
 }
 
@@ -589,10 +613,11 @@ function ownerOf(rows: readonly TcpEndpoints[], input: PeerInput): Owner {
 function peerStart(owner: Owner, live: number | undefined, verified: boolean): number | undefined {
   if (owner.startedAt === undefined) return live;
   if (owner.startedAt === null) {
-    throw new PeerError("PEER_GONE", `The process ${owner.pid} of the connection ended, or closed the socket, during the read of the socket`);
+    throw new PeerError("ended-during-read", `The process ${owner.pid} of the connection ended, or closed the socket, during the read of the socket`);
   }
-  if (verified && (live === undefined || !sameStart(live, owner.startedAt))) {
-    throw new PeerError("PEER_GONE", `The process ${owner.pid} of the connection ended after the read of the socket. A new process can have the process ID ${owner.pid}`);
+  if (verified && live === undefined) throw new PeerError("ended-before-walk", `The process ${owner.pid} of the connection ended after the read of the socket`);
+  if (verified && !sameStart(live, owner.startedAt)) {
+    throw new PeerError("new-process", `The process ${owner.pid} of the connection ended after the read of the socket. A new process has the process ID ${owner.pid}`);
   }
   return owner.startedAt;
 }
