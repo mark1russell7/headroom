@@ -3,8 +3,9 @@
  * context of OpenTelemetry and a tracer provider with the resource of the service. That entry loads no SDK of
  * `@opentelemetry/sdk-node`, no exporter and no instrumentation.
  *
- * - The export of the spans and the metrics has its settings in the file `otel.env` in the folder of headroom
- *   (`exportProcessors`). With no endpoint, the daemon loads no exporter, and no span or metric leaves the process.
+ * - The export of the spans, the metrics and the log records has its settings in the file `otel.env` in the folder of
+ *   headroom (`exportProcessors`). With no endpoint, the daemon loads no exporter, and no signal leaves the process.
+ * - Each line of the log of the daemon is also a log record (`withDiagnostics`). It has the ids of the active span.
  * - With the export of the metrics, the daemon records the metrics of the Node runtime, for example the delay of the event
  *   loop (`nodejs.eventloop.delay.p99`). They feed the capacity model of the daemon.
  * - The host starts the context before its listeners, and its last stop phase, `flush the output`, stops it.
@@ -16,8 +17,9 @@
  */
 import { readFileSync } from "node:fs";
 import { isSpanContextValid, trace } from "@opentelemetry/api";
+import { diagnostics } from "@mark1russell7/otel-ts/log";
 import { startNodeContext, type NodeContext, type NodeContextOptions } from "@mark1russell7/otel-ts/node/context";
-import { loadOtelEnv, meterProviderFromEnv, spanProcessorsFromEnv, withRuntimeMetrics, type StoppableTelemetry } from "@mark1russell7/otel-ts/node/env";
+import { loadOtelEnv, loggerProviderFromEnv, meterProviderFromEnv, spanProcessorsFromEnv, withRuntimeMetrics, type StoppableTelemetry } from "@mark1russell7/otel-ts/node/env";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The name of the service in the resource of each span, and the name of the tracer of the daemon. */
@@ -60,11 +62,13 @@ export function startTelemetry(options: TelemetryOptions): StoppableTelemetry {
   return options.meterProvider === undefined ? started : withRuntimeMetrics(started);
 }
 
-/** The export of the spans and the metrics: its span processors, its meter provider and the endpoint that they send to. */
+/** The export of the spans, the metrics and the log records: its span processors, its providers and the endpoint that they send to. */
 export interface SpanExport {
   readonly spanProcessors: NonNullable<NodeContextOptions["spanProcessors"]>;
   /** The meter provider of the export of the metrics, or `undefined` when the daemon does not export metrics. */
   readonly meterProvider?: NodeContextOptions["meterProvider"];
+  /** The logger provider of the export of the log records, or `undefined` when the daemon does not export log records. */
+  readonly loggerProvider?: NodeContextOptions["loggerProvider"];
   /** The value of `OTEL_EXPORTER_OTLP_ENDPOINT`, or `undefined` when the daemon does not export. */
   readonly endpoint: string | undefined;
   /** The cause when the settings file is bad. The daemon then does not export. */
@@ -72,8 +76,8 @@ export interface SpanExport {
 }
 
 /**
- * This function gives the export of the spans and the metrics. It sets each `OTEL_*` variable of the settings file `file`
- * that `env` does not have. With no value in `OTEL_EXPORTER_OTLP_ENDPOINT`, it gives no processor and no meter provider,
+ * This function gives the export of the spans, the metrics and the log records. It sets each `OTEL_*` variable of the settings file `file`
+ * that `env` does not have. With no value in `OTEL_EXPORTER_OTLP_ENDPOINT`, it gives no processor and no provider,
  * and it loads no exporter. A bad settings file does not stop the daemon: the function gives no export and the cause in
  * `problem`.
  */
@@ -82,11 +86,13 @@ export async function exportProcessors(file: string, env: NodeJS.ProcessEnv = pr
     loadOtelEnv(file, env);
     // The meter provider first: it is a factory that starts nothing, so a failed load of the spans leaves nothing running.
     const meterProvider = await meterProviderFromEnv(env);
+    const loggerProvider = await loggerProviderFromEnv(env);
     const spanProcessors = await spanProcessorsFromEnv(env);
-    const exporting = spanProcessors.length > 0 || meterProvider !== undefined;
+    const exporting = spanProcessors.length > 0 || meterProvider !== undefined || loggerProvider !== undefined;
     return {
       spanProcessors,
       ...(meterProvider === undefined ? {} : { meterProvider }),
+      ...(loggerProvider === undefined ? {} : { loggerProvider }),
       endpoint: exporting ? env["OTEL_EXPORTER_OTLP_ENDPOINT"] : undefined,
     };
   } catch (error) {
@@ -103,4 +109,28 @@ export function traceWords(): string {
 /** This function gives a log that writes each line with the trace ids of the active span. A line with no span does not change. */
 export function withTraceIds(log: (line: string) => void): (line: string) => void {
   return (line) => log(`${line}${traceWords()}`);
+}
+
+/** The name of the scope of the log records of the daemon. */
+const LOG_SCOPE = "headroom";
+
+/** The lines that tell a failure. Their log record has the severity `warn`, and each other line has the severity `info`. */
+const FAILURE_LINE = /\b(failed|did not|cannot|could not)\b/i;
+
+/**
+ * This function gives a log that also emits each line as a log record, through `diagnostics()` of `@mark1russell7/otel-ts`.
+ * The record has the text of the line with no trace words. It takes the ids of the active span from its context. With no
+ * logger provider, a record goes nowhere and the line still goes to `log`. A failed record does not stop a line.
+ */
+export function withDiagnostics(log: (line: string) => void): (line: string) => void {
+  const records = diagnostics(LOG_SCOPE, { version: daemonVersion() });
+  return (line) => {
+    try {
+      if (FAILURE_LINE.test(line)) records.warn(line);
+      else records.info(line);
+    } catch {
+      // A record that fails must not hide the line of the text file.
+    }
+    log(line);
+  };
 }
