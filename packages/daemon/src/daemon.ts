@@ -389,7 +389,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
 
   // H294: the metrics of the start cap come after the start of the telemetry, so they use its meter provider. Each pass
   // also goes to the log.
-  const capMetrics = startCapMetrics(() => engine.startCapStatus());
+  const capMetrics = startCapMetrics(() => engine.startCapStatus(), (lease) => engine.expectedStartRate(lease));
+  // The errors of the forecast of the cap: the start rate of each lease, and the kernel pools of each hour.
+  const offCapChange = engine.onChange((changed) => capMetrics.changed(changed));
+  const offPoolForecast = engine.onPoolForecast((error) => capMetrics.poolForecast(error));
   // The first failed read of each kind of the grant gauges gives a line with the trace ids of its error record.
   const gaugeReadFailed: ReadFailureReport = ({ name, message, id, attributes }) => {
     log(`headroom cannot read the ${attributes?.[READ_SOURCE_ATTRIBUTE]} for its gauges: ${name}: ${message} (error record ${id})`);
@@ -564,6 +567,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     if (stopped) return;
     stopped = true;
     offCapHold();
+    offCapChange();
+    offPoolForecast();
     offSafeStop();
     offCycle();
     offWaitEnd();

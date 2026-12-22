@@ -7,9 +7,9 @@
  *
  * - The rate: the measured starts of the computer in the last 2 minutes (the window of `starts<N`), plus the expected rate
  *   of the new lease. Each lease of that window also adds the part of its expected rate that the window does not hold yet.
- * - The expected rate of a lease: the learned peak of the past runs of its job (H47). A job with no runs counts as the
- *   90th percentile of the real peaks of the first runs of other jobs. A job with `--no-spawn-heavy` counts its learned
- *   peak, or 0. A job with `--spawn-heavy` and no runs counts as the spawn-heavy limit.
+ * - The expected rate of a lease: the learned peak of the past runs of its job (H47), by the rule `START_CAP_RATE_RULE`.
+ *   A job with no runs counts as the 90th percentile of the real peaks of the first runs of other jobs. A job with
+ *   `--no-spawn-heavy` counts its learned peak, or 0. A job with `--spawn-heavy` and no runs counts as the spawn-heavy limit.
  * - A light job, at most 1 % of the cap, does not wait: under the square law it adds at most 2 % to the risk.
  * - A lease that waits longer than the head wait of H178 (10 minutes) stops counting its own rate. It then starts when
  *   the computer and the new leases are under the cap.
@@ -28,7 +28,7 @@
 
 import type { Lease } from "./broker.ts";
 import { forecastCap } from "./start-budget.ts";
-import { countText, type OwnerStarts } from "./starts.ts";
+import { countText, type OwnerStarts, type StartSourceName } from "./starts.ts";
 
 /** One step of the cap: from `afterMs` after the boot, at most `perMinute` process starts in one minute. */
 export interface StartCapStep {
@@ -115,13 +115,33 @@ export function startCapOf(value: string | undefined): StartCap {
 }
 
 /**
- * This function gives the expected start rate of a lease in one minute: the learned peak of its job (H47). Without a
- * learned peak, a job with `--no-spawn-heavy` counts as 0, and a job with `--spawn-heavy` as the spawn-heavy limit. Each
- * other job counts as `prior`, the rate of a job with no runs.
+ * The rule that gives the expected start rate of a lease from its past runs:
+ *
+ * - `peak`: the peak of the 30-second windows. The cap measures the computer over 2 minutes. A job that ends in less
+ *   time then counts up to 4 times its real part of that window.
+ * - `window`: the peak, but at most all the starts of the run over the 2 minutes of the cap. No run can give the window
+ *   of the cap a higher rate. Thus the rule takes off only starts that did not occur.
  */
-export function expectedRate(lease: Lease, prior: number, heavyLimit: number): number {
+export const START_RATE_RULES = ["peak", "window"] as const;
+
+/** A rule of the expected start rate. */
+export type StartRateRule = (typeof START_RATE_RULES)[number];
+
+/**
+ * The rule that the cap uses. The cap is a safety guard, so it keeps the old rule. Change it only after
+ * `headroom report cap` passes the gate of the kernel pools on the store of the computer. The report gives the error of
+ * the two rules.
+ */
+export const START_CAP_RATE_RULE: StartRateRule = "peak";
+
+/**
+ * This function gives the expected start rate of a lease in one minute: the learned rate of its job (H47) by the rule.
+ * Without a learned rate, a job with `--no-spawn-heavy` counts as 0, and a job with `--spawn-heavy` as the spawn-heavy
+ * limit. Each other job counts as `prior`, the rate of a job with no runs.
+ */
+export function expectedRate(lease: Pick<Lease, "spawn">, prior: number, heavyLimit: number, rule: StartRateRule = "peak"): number {
   const spawn = lease.spawn;
-  const learned = spawn?.perMinute ?? null;
+  const learned = (rule === "window" ? (spawn?.windowPerMinute ?? spawn?.perMinute) : spawn?.perMinute) ?? null;
   if (learned !== null) return Math.max(0, learned);
   if (spawn?.source === "opted-out") return 0;
   if (spawn?.source === "declared") return heavyLimit;
@@ -174,6 +194,8 @@ export interface StartCapFacts {
    * keep their wait. The engine gives them only in the first window after its start, so a failed read does not hold them.
    */
   readonly restored?: ReadonlySet<string> | undefined;
+  /** The rule of the expected rate of each lease. The default is `peak`. */
+  readonly rateRule?: StartRateRule | undefined;
 }
 
 /**
@@ -227,6 +249,48 @@ export function startCapPass(facts: StartCapPassFacts): string | null {
     if (oldest === null || wait.since < oldest.since || (wait.since === oldest.since && (wait.requestedAt < oldest.requestedAt || (wait.requestedAt === oldest.requestedAt && wait.id < oldest.id)))) oldest = wait;
   }
   return oldest?.id ?? null;
+}
+
+/**
+ * The pass of the cap over time (H294). The engine and the replay of the cap use this one class, so the replay has the
+ * rule of the engine. The pass stays with its lease while the lease waits for the cap. A new pass starts the gap at once.
+ * Thus a tick gives at most one pass, also when the lease with the pass starts in the same tick.
+ */
+export class StartCapPasses {
+  #held: string | null = null;
+  #lastAt: number | null = null;
+
+  /** The time of the last pass, or `null`. */
+  get lastAt(): number | null {
+    return this.#lastAt;
+  }
+
+  /** This function sets the time of the last pass after a restart of the daemon, so the gap to the next pass stays. */
+  restore(lastAt: number | null): void {
+    this.#lastAt = lastAt;
+  }
+
+  /**
+   * This function gives the id of the lease with the pass at this time, or `null`. No pass applies while the kernel pools
+   * are at the level of the automatic drain.
+   */
+  at(now: number, forecast: number | null, waits: readonly StartCapWait[]): string | null {
+    if (forecast !== null && forecast <= 0) return null;
+    if (this.#held !== null && waits.some((each) => each.id === this.#held)) return this.#held;
+    const id = startCapPass({ now, waits, lastPassAt: this.#lastAt, forecast, boundMs: START_CAP_BOUND_MS, gapMs: START_CAP_PASS_GAP_MS });
+    if (id !== null) {
+      this.#held = id;
+      this.#lastAt = now;
+    }
+    return id;
+  }
+
+  /** This function takes the pass back from a lease that no longer waits. It gives true when the lease had the pass. */
+  take(id: string): boolean {
+    if (this.#held !== id) return false;
+    this.#held = null;
+    return true;
+  }
 }
 
 /** A session that makes many starts outside its jobs while leases wait for the cap (H294). */
@@ -402,6 +466,8 @@ export interface StartCapHold {
   readonly outcome: StartCapHoldOutcome | null;
   /** The first reason of the hold. */
   readonly reason: string;
+  /** The largest source of the starts at the end of the hold, for the metrics. The store does not keep it. */
+  readonly source?: StartSourceName | undefined;
 }
 
 /**
@@ -447,7 +513,7 @@ export function startCapSum(lease: Lease, granted: readonly Lease[], facts: Star
   const stepCap = capAt(facts.cap, facts.sinceBootMs);
   const cap = forecastCap(stepCap, facts.forecast ?? null);
   if (cap === null || stepCap === null || facts.machine === null) return null;
-  const rate = (each: Lease): number => expectedRate(each, facts.prior, facts.heavyLimit);
+  const rate = (each: Lease): number => expectedRate(each, facts.prior, facts.heavyLimit, facts.rateRule);
   const expected = rate(lease);
   if (expected <= cap * START_CAP_LIGHT_SHARE) return null;
   const own = facts.now - lease.requestedAt > facts.progressMs ? 0 : Math.min(expected, cap);

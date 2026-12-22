@@ -2,6 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { random } from "@mark1russell7/rigor-generators";
 import { describe, expect, it } from "vitest";
 import { Broker, type Capacity, type Lease, type LeaseRequest } from "./broker.ts";
 import { Engine } from "./engine.ts";
@@ -20,6 +21,7 @@ import {
   startsSumConflict,
   SUM_WAIT_START,
   windowRate,
+  windowStartRate,
   type SpawnClass,
 } from "./spawn.ts";
 import { Store } from "./store.ts";
@@ -71,6 +73,29 @@ describe("spawn learning (H47)", () => {
   it("takes the options of the run: --spawn-heavy and --no-spawn-heavy", () => {
     expect(learnSpawn([], 600, true)).toEqual({ heavy: true, source: "declared", perMinute: null, runs: 0 });
     expect(learnSpawn([1870], 600, false)).toEqual({ heavy: false, source: "opted-out", perMinute: 1870, runs: 1 });
+  });
+
+  it("learns the rate over the window of the start cap beside the peak, and keeps the peak for the class", () => {
+    expect(learnSpawn([1870, 400], 600, undefined, [300, 400])).toEqual({ heavy: true, source: "history", perMinute: 1870, windowPerMinute: 400, runs: 2 });
+    expect(learnSpawn([700], 600, false, [50])).toEqual({ heavy: false, source: "opted-out", perMinute: 700, windowPerMinute: 50, runs: 1 });
+  });
+
+  it("never gives the window of the start cap less than a run started in it, for random runs", () => {
+    const draw = random("window-start-rate");
+    for (let run = 0; run < 200; run += 1) {
+      // A run of 1 to 20 windows of 30 seconds, each with its starts. The window of the cap has at most 4 of them.
+      const starts = Array.from({ length: draw.int(1, 20) }, () => (draw.int(0, 3) === 0 ? draw.int(0, 1200) : draw.int(0, 40)));
+      const processes = starts.reduce((sum, each) => sum + each, 0);
+      const peak = Math.max(...starts) * 2;
+      const real = Math.max(...starts.map((_, index) => starts.slice(index, index + 4).reduce((sum, each) => sum + each, 0))) / 2;
+      const rate = windowStartRate(peak, processes);
+      expect(rate, starts.join(" ")).toBeGreaterThanOrEqual(real);
+      expect(rate).toBeLessThanOrEqual(peak);
+    }
+    // With no count of the starts, only the peak is known.
+    expect(windowStartRate(900, null)).toBe(900);
+    // 100 starts in a short run: 50 a minute over the 2 minutes of the cap, not the 200 of its peak.
+    expect(windowStartRate(200, 100)).toBe(50);
   });
 
   it("ends the class of a job with no window above the limit in the last 5 minutes (H58)", () => {
@@ -487,7 +512,7 @@ describe("Engine spawn rule (H47)", () => {
     // The average: 1,150 processes in 70 seconds.
     expect(engine.jobs({ query: job.id })[0]).toMatchObject({ peakStartsPerMin: 1920, averageStartsPerMin: 986, spawn: { heavy: false } });
     // The next run of the job learns the peak, and the option of a run still decides.
-    expect(engine.spawnClass("vitest", "client")).toEqual({ heavy: true, source: "history", perMinute: 1920, runs: 1 });
+    expect(engine.spawnClass("vitest", "client")).toEqual({ heavy: true, source: "history", perMinute: 1920, windowPerMinute: 575, runs: 1 });
   });
 
   it("learns a job name from its past runs, the runs of the same holder first, with the limit of the settings", () => {
@@ -496,8 +521,8 @@ describe("Engine spawn rule (H47)", () => {
     past("a", "test-churn", "server-stack", 1870);
     past("b", "test-churn", "server-stack", 400);
     past("c", "test-churn", "shop", 90);
-    expect(engine.spawnClass("test-churn", "server-stack")).toEqual({ heavy: true, source: "history", perMinute: 1870, runs: 2 });
-    expect(engine.spawnClass("test-churn", "shop")).toEqual({ heavy: false, source: "history", perMinute: 90, runs: 1 });
+    expect(engine.spawnClass("test-churn", "server-stack")).toEqual({ heavy: true, source: "history", perMinute: 1870, windowPerMinute: 500, runs: 2 });
+    expect(engine.spawnClass("test-churn", "shop")).toEqual({ heavy: false, source: "history", perMinute: 90, windowPerMinute: 90, runs: 1 });
     expect(engine.spawnClass("test-churn", "organizer")).toMatchObject({ heavy: true, perMinute: 1870, runs: 3 });
     expect(engine.config().spawnHeavy).toBe(600);
     expect(engine.setConfig({ spawnHeavy: 2000 }).spawnHeavy).toBe(2000);

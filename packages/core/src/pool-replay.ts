@@ -17,10 +17,13 @@
  *   the memory less the load of the other processes and less the reserve.
  * - A standing lease was granted before the start, or by another path in the replay (h308). Its use is in the measured
  *   memory, so the replay adds none. The broker holds its room by its rule, and its inner leases draw from its hold.
+ * - With the option `startCap`, the replay also has the start cap (`cap-replay.ts`). Each wait then has its parts: the
+ *   memory, the first request and the cap.
  */
 
 import { bootstrapClusters, noiseFloor, quantile, sorted, type Interval } from "@mark1russell7/rigor-statistics";
 import { Broker, type BrokerOptions, type Capacity, type Lease } from "./broker.ts";
+import { ReplayCap, waitPart, type ReplayPools, type ReplayStartCap, type WaitPart, type WaitSplit } from "./cap-replay.ts";
 import { POOL_MIN_RUNS, ratioTable, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { MEMORY } from "./types.ts";
 
@@ -123,6 +126,8 @@ export interface PoolReplayOptions {
   readonly broker?: ReplayBrokerOptions | undefined;
   /** The maker of the queue of the replay. The default makes the broker of the engine. `comparePicks` then compares two queues. */
   readonly makeBroker?: ((options: BrokerOptions) => ReplayBroker) | undefined;
+  /** The start cap of the replay. The default is none: no lease waits for it. */
+  readonly startCap?: ReplayStartCap | undefined;
 }
 
 /** The wait of one lease in a replay run. */
@@ -134,6 +139,10 @@ export interface ReplayWait {
   readonly waitMs: number;
   /** False for a lease that did not start before the end of the drain. Its wait is then a lower limit. */
   readonly granted: boolean;
+  /** The parts of the wait, from the reason of the broker at each tick. */
+  readonly split: WaitSplit;
+  /** The time of the hold of the start cap, in ms: from the first wait for the cap to the end of the wait. */
+  readonly capHoldMs: number;
 }
 
 /** One memory sample of a replay run. */
@@ -166,6 +175,8 @@ export interface PoolReplayRun {
   readonly leastAvailableMb: number;
   /** The starts of later leases before a first request that kept its place (h316): the backfill starts of the hold of H178. */
   readonly backfills: number;
+  /** The kernel pools at each memory sample. With no start cap, the list is empty. */
+  readonly pools: readonly ReplayPools[];
 }
 
 /** The default time between two ticks of the replay. */
@@ -318,6 +329,9 @@ interface Entry {
   grantedAt: number | null;
   endAt: number;
   done: boolean;
+  /** The part of the wait that the last reason of the broker names, and the parts so far. */
+  part: WaitPart;
+  readonly split: Record<WaitPart, number>;
 }
 
 /**
@@ -340,6 +354,8 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
   const samples = memory.filter((sample) => sample.at >= start - HOUR_MS && sample.at < stop);
   const loads = otherLoads(ran, samples, options);
   const arrivals = ran.filter((lease) => lease.requestedAt >= start && lease.requestedAt < stop).sort((a, b) => a.requestedAt - b.requestedAt || a.id.localeCompare(b.id));
+
+  const cap = options.startCap === undefined ? null : new ReplayCap(options.startCap, arrivals);
 
   let now = start;
   const entries = new Map<string, Entry>();
@@ -376,6 +392,7 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
       const entry = entries.get(lease.id);
       return entry === undefined ? (standingById.get(lease.id)?.runMs ?? null) : entry.runMs;
     },
+    ...(cap === null ? {} : { groupConflict: (lease, others) => cap.conflict(lease, others) }),
     grant: options.policy,
     ratios: (lease) => entries.get(lease.id)?.table ?? null,
   });
@@ -391,6 +408,16 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
 
   const waits: ReplayWait[] = [];
   const minutes: ReplayMinute[] = [];
+  const pools: ReplayPools[] = [];
+  const unstarted = new Set<Entry>();
+  /** This function adds the time of the last step to the part of each wait. */
+  const splitWaits = (from: number, to: number): void => {
+    for (const entry of unstarted) entry.split[entry.part] += Math.max(0, to - Math.max(from, entry.lease.requestedAt));
+  };
+  const waitOf = (entry: Entry, until: number, granted: boolean, capHoldMs: number): ReplayWait => {
+    const { memory: memoryMs, first: firstMs, cap: capMs, other: otherMs } = entry.split;
+    return { id: entry.lease.id, fold: entry.fold, hour: hourOf(entry.lease.requestedAt), waitMs: until - entry.lease.requestedAt, granted, split: { memoryMs, firstMs, capMs, otherMs }, capHoldMs };
+  };
   const hourOf = (at: number): number => Math.floor((at - start) / HOUR_MS);
   let next = 0;
   let waiting = 0;
@@ -439,7 +466,9 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
     const standAt = Math.min(Number.POSITIVE_INFINITY, ...standingEvents.filter((each) => each > now));
     const at = Math.min(arrival, endAt, sampleAt, standAt, now + tickMs);
     if (at >= drainEnd || (at >= stop && waiting === 0 && granted.size === 0)) break;
+    splitWaits(now, at);
     now = at;
+    cap?.moveTo(now);
     while (next < arrivals.length && (arrivals[next]?.requestedAt ?? 0) <= now) {
       const lease = arrivals[next++] as PoolLease;
       const fold = foldOf(folds, lease.requestedAt);
@@ -453,21 +482,27 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
         grantedAt: null,
         endAt: Number.POSITIVE_INFINITY,
         done: false,
+        part: "other",
+        split: { memory: 0, first: 0, cap: 0, other: 0 },
       };
+      unstarted.add(entry);
       entries.set(lease.id, entry);
       byPid.set(entry.pid, entry);
       requestId = lease.id;
-      broker.request({
-        holder: "replay",
-        job: lease.job,
-        amounts: { [MEMORY]: lease.amountMb },
-        priority: lease.priority,
-        pid: entry.pid,
-        ttlMs: Number.MAX_SAFE_INTEGER,
-        ...(lease.loanMs === null ? {} : { loanMs: lease.loanMs }),
-        ...(lease.parent === undefined ? {} : { parent: lease.parent }),
-        ...(lease.runKind === undefined ? {} : { kind: lease.runKind }),
-      });
+      broker.request(
+        {
+          holder: "replay",
+          job: lease.job,
+          amounts: { [MEMORY]: lease.amountMb },
+          priority: lease.priority,
+          pid: entry.pid,
+          ttlMs: Number.MAX_SAFE_INTEGER,
+          ...(lease.loanMs === null ? {} : { loanMs: lease.loanMs }),
+          ...(lease.parent === undefined ? {} : { parent: lease.parent }),
+          ...(lease.runKind === undefined ? {} : { kind: lease.runKind }),
+        },
+        cap?.spawnOf(lease.id),
+      );
       waiting += 1;
     }
     while (sample + 1 < samples.length && (samples[sample + 1]?.at ?? 0) <= now) sample += 1;
@@ -477,17 +512,22 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
     for (const changed of broker.tick(room)) {
       const entry = entries.get(changed.id);
       if (entry === undefined || entry.done) continue;
+      entry.part = waitPart(changed.reason);
+      const first = entry.grantedAt === null;
+      const runEnd = now + (entry.lease.endedAt - entry.lease.grantedAt);
+      const capHoldMs = cap !== null && first ? cap.changed(changed, runEnd) : 0;
+      if (changed.state !== "waiting") unstarted.delete(entry);
       if (changed.state === "granted" && entry.grantedAt === null) {
         entry.grantedAt = now;
-        entry.endAt = now + (entry.lease.endedAt - entry.lease.grantedAt);
+        entry.endAt = runEnd;
         granted.add(entry);
         waiting -= 1;
-        waits.push({ id: entry.lease.id, fold: entry.fold, hour: hourOf(entry.lease.requestedAt), waitMs: now - entry.lease.requestedAt, granted: true });
+        waits.push(waitOf(entry, now, true, capHoldMs));
       } else if (changed.state !== "granted" && changed.state !== "waiting") {
         entry.done = true;
         if (entry.grantedAt === null) {
           waiting -= 1;
-          waits.push({ id: entry.lease.id, fold: entry.fold, hour: hourOf(entry.lease.requestedAt), waitMs: now - entry.lease.requestedAt, granted: false });
+          waits.push(waitOf(entry, now, false, capHoldMs));
         }
         granted.delete(entry);
         entries.delete(entry.lease.id);
@@ -500,11 +540,14 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
       let usedMb = 0;
       for (const entry of granted) usedMb += useOf(entry);
       minutes.push({ at: now, fold: foldOf(folds, now), hour: hourOf(now), usedMb, roomMb: current.totalMb - (loads[sample] ?? 0) });
+      const kernel = cap?.pools() ?? null;
+      if (kernel !== null) pools.push(kernel);
     }
   }
   for (const entry of entries.values()) {
     if (entry.grantedAt !== null || entry.done) continue;
-    waits.push({ id: entry.lease.id, fold: entry.fold, hour: hourOf(entry.lease.requestedAt), waitMs: drainEnd - entry.lease.requestedAt, granted: false });
+    entry.split[entry.part] += Math.max(0, drainEnd - now);
+    waits.push(waitOf(entry, drainEnd, false, cap === null || cap.openHoldMs(entry.lease.id) === 0 ? 0 : cap.openHoldMs(entry.lease.id) + drainEnd - now));
   }
   return {
     policy: options.policy,
@@ -517,6 +560,7 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
     trained: models.map((model) => model.all !== null),
     leastAvailableMb,
     backfills: broker.head().backfills,
+    pools,
   };
 }
 

@@ -37,7 +37,7 @@ import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
 import type { StartMisses } from "./start-misses.ts";
 import type { EndedWait } from "./wait-causes.ts";
-import { NO_STARTS, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
+import { largestStartSource, NO_STARTS, poolForecastError, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type PoolForecastError, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
 import { forecastCap, jobsOverBudget, machineStartRate, NO_START_BUDGET, startBudget, startPaceOf, startSlowOf, statedStartBudget, type StartBudget, type StartPaceRule, type StartSlow } from "./start-budget.ts";
 import {
   capAt,
@@ -47,13 +47,14 @@ import {
   START_CAP_NOTICE_EVERY_MS,
   START_CAP_PASS_GAP_MS,
   START_CAP_PROGRESS_MS,
+  START_CAP_RATE_RULE,
   START_CAP_SHORT_WAIT_REASON,
   START_CAP_WAIT_START,
   expectedRate,
   startCapConflict,
   startCapForecast,
   startCapNoticeText,
-  startCapPass,
+  StartCapPasses,
   startCapSources,
   startCapSum,
   type StartCap,
@@ -994,13 +995,9 @@ export class Engine {
   readonly #capHolds = new Map<string, { readonly since: number; readonly reason: string }>();
   /** H294: the leases that waited for the start cap at the start of the daemon. They keep their wait until a read of the starts. */
   readonly #capRestored = new Set<string>();
-  /**
-   * H294: the lease with the pass of the start cap and the time of the pass. The pass stays with the lease while it waits
-   * for the cap. Thus all the reads in one tick give the same pass, also on a clock that moves in the tick.
-   */
-  #capPass: { readonly at: number; readonly id: string } | null = null;
-  /** H294: the time of the last pass, and the counts of the grants with a pass and of the notices since the start. */
-  #capPassAt: number | null = null;
+  /** H294: the pass of the start cap. All the reads in one tick give the same pass, also on a clock that moves in the tick. */
+  readonly #capPass = new StartCapPasses();
+  /** H294: the counts of the grants with a pass and of the notices since the start. */
   #capPasses = 0;
   #capNotices = 0;
   /** The time of the last notice about each lease that uses more memory than it states, by lease id. */
@@ -1015,6 +1012,10 @@ export class Engine {
   readonly #waitListeners = new Set<(wait: EndedWait) => void>();
   /** The expected start rate of a job with no runs and the time of its read (H197). The engine reads it again after 10 minutes. */
   #firstRuns: { readonly at: number; readonly rate: number | null } | null = null;
+  /** The cost of a start in the last window that the forecast of the kernel pools can use, with the end of that window. */
+  #poolForecast: { readonly at: number; readonly cost: StartCost } | null = null;
+  /** The listeners of the errors of the forecast of the kernel pools, one error for each hour. */
+  readonly #poolForecastListeners = new Set<(error: PoolForecastError) => void>();
   /**
    * The points of the last hour of each instance with a fit forecast (H32), one for each sample of the store, the oldest
    * first. A start of the daemon reads them from the store. A wake empties them, because a fit does not span a sleep.
@@ -2004,9 +2005,9 @@ export class Engine {
    * `suggest`: the 90th percentile of the last 20 runs, the runs of the same holder first. `override` is the option of the run.
    */
   spawnClass(job: string, holder?: string, override?: boolean): SpawnClass {
-    const own = holder === undefined ? [] : this.#store.startPeaksOf(job, holder);
-    const peaks = own.length > 0 ? own : this.#store.startPeaksOf(job);
-    return learnSpawn(peaks, this.#store.config().spawnHeavy, override);
+    const own = holder === undefined ? [] : this.#store.runStartsOf(job, holder);
+    const runs = own.length > 0 ? own : this.#store.runStartsOf(job);
+    return learnSpawn(runs.map((run) => run.peak), this.#store.config().spawnHeavy, override, runs.map((run) => run.window));
   }
 
   /** This function finds the jobs of a query in the store, the newest first (H26). Without `all`, it gives at most one job. */
@@ -3167,14 +3168,33 @@ export class Engine {
       id,
       now: facts.now,
       waits: waits.map(({ lease, since }) => ({ id: lease.id, since, requestedAt: lease.requestedAt })),
-      rates: new Map(waits.map(({ lease }) => [lease.id, expectedRate(lease, facts.prior, facts.heavyLimit)])),
+      rates: new Map(waits.map(({ lease }) => [lease.id, expectedRate(lease, facts.prior, facts.heavyLimit, facts.rateRule)])),
       sum: startCapSum(own.lease, granted, facts),
-      lastPassAt: this.#capPassAt,
+      lastPassAt: this.#capPass.lastAt,
       forecast: facts.forecast ?? null,
       boundMs: START_CAP_BOUND_MS,
       gapMs: START_CAP_PASS_GAP_MS,
       windowMs: facts.windowMs,
     });
+  }
+
+  /**
+   * This function gives the starts in one minute that the start cap expects of a lease at this time (H197). The metrics
+   * compare it with the real rate of the run.
+   */
+  expectedStartRate(lease: Pick<Lease, "spawn">): number {
+    const { spawnHeavy } = this.#store.config();
+    return expectedRate(lease, this.#firstRunRate(this.#now()) ?? spawnHeavy, spawnHeavy, START_CAP_RATE_RULE);
+  }
+
+  /**
+   * This function calls the listener one time in each hour with the error of the forecast of the kernel pools. The error
+   * compares the cost of a start in one hour with the growth of the pools in the next hour. It gives a function that
+   * removes the listener.
+   */
+  onPoolForecast(listener: (error: PoolForecastError) => void): () => void {
+    this.#poolForecastListeners.add(listener);
+    return () => this.#poolForecastListeners.delete(listener);
   }
 
   /** This function gives the start cap at this time (H197), with its pass and the sources of the starts (H294). */
@@ -3407,6 +3427,7 @@ export class Engine {
       const growthMb = this.#memory.kernelNonpagedMb + this.#memory.kernelPagedMb - first.kernelNonpagedMb - first.kernelPagedMb;
       if (starts !== null) this.#startCost = startCost((now - first.at) / 60_000, growthMb, starts);
     }
+    this.#checkPoolForecast(now, first?.at ?? now);
     const disks: DiskInput[] = this.#disks.map((disk) => {
       const { droppedMb, windowMinutes, trend, swing } = this.#driveHistory(disk.mount, now);
       return { ...disk, droppedMb, windowMinutes, trend, swing };
@@ -3987,6 +4008,7 @@ export class Engine {
       progressMs: START_CAP_PROGRESS_MS,
       forecast,
       pass: pass ? this.#capPassOf(facts.now, forecast) : null,
+      rateRule: START_CAP_RATE_RULE,
       boundMs: START_CAP_BOUND_MS,
       // After the first window, a failed read of the starts does not hold the restored leases.
       restored: facts.now - this.#startedAt < RECENT_STARTS_MS ? this.#capRestored : undefined,
@@ -4001,22 +4023,25 @@ export class Engine {
       .map((lease) => ({ lease, since: this.#capHolds.get(lease.id)?.since ?? lease.requestedAt }));
   }
 
-  /**
-   * This function gives the id of the lease with the pass of the start cap, or `null` (H294). The pass stays with its lease
-   * while the lease waits for the cap. A new pass starts the gap at once. Thus a tick gives at most one pass, also when
-   * the lease with the pass starts in the same tick. No pass applies while the kernel pools are at the level of the drain.
-   */
+  /** This function gives the id of the lease with the pass of the start cap, or `null` (H294). `StartCapPasses` has the rule. */
   #capPassOf(now: number, forecast: number | null): string | null {
-    if (forecast !== null && forecast <= 0) return null;
-    const waits = this.#capWaits().map(({ lease, since }) => ({ id: lease.id, since, requestedAt: lease.requestedAt }));
-    const held = this.#capPass?.id;
-    if (held !== undefined && waits.some((each) => each.id === held)) return held;
-    const id = startCapPass({ now, waits, lastPassAt: this.#capPassAt, forecast, boundMs: START_CAP_BOUND_MS, gapMs: START_CAP_PASS_GAP_MS });
-    if (id !== null) {
-      this.#capPass = { at: now, id };
-      this.#capPassAt = now;
-    }
-    return id;
+    return this.#capPass.at(now, forecast, this.#capWaits().map(({ lease, since }) => ({ id: lease.id, since, requestedAt: lease.requestedAt })));
+  }
+
+  /**
+   * This function compares the forecast of the kernel pools with their change one time in each hour. `from` is the start
+   * of the window of the cost of this read. It starts again when the window before ended more than 5 minutes off `from`,
+   * for example after a boot or a sleep.
+   */
+  #checkPoolForecast(now: number, from: number): void {
+    const cost = this.#startCost;
+    if (cost === null) return;
+    const before = this.#poolForecast;
+    if (before !== null && now > before.at && from - before.at < -RATE_STEP_MAX_MS) return;
+    this.#poolForecast = { at: now, cost };
+    if (before === null || Math.abs(from - before.at) > RATE_STEP_MAX_MS) return;
+    const error = poolForecastError(before.cost, cost);
+    if (error !== null) for (const listener of this.#poolForecastListeners) listener(error);
   }
 
   /**
@@ -4033,7 +4058,7 @@ export class Engine {
         this.#store.closeCapHold(hold.leaseId, this.#startedAt, "restart");
       }
     }
-    this.#capPassAt = this.#store.lastCapPassAt();
+    this.#capPass.restore(this.#store.lastCapPassAt());
   }
 
   /**
@@ -4053,13 +4078,12 @@ export class Engine {
       }
       if (open === undefined) continue;
       this.#capHolds.delete(lease.id);
-      const holds = this.#capPass?.id === lease.id;
-      if (holds) this.#capPass = null;
-      const passed = holds && lease.state === "granted";
+      const passed = this.#capPass.take(lease.id) && lease.state === "granted";
       if (passed) this.#capPasses += 1;
       const outcome: StartCapHoldOutcome = passed ? "passed" : lease.state === "granted" ? "granted" : lease.reason === START_CAP_SHORT_WAIT_REASON ? "refused" : "ended";
       this.#store.closeCapHold(lease.id, now, outcome);
-      const hold: StartCapHold = { leaseId: lease.id, job: lease.job, holder: lease.holder, since: open.since, until: now, outcome, reason: open.reason };
+      const source = largestStartSource(this.#starts);
+      const hold: StartCapHold = { leaseId: lease.id, job: lease.job, holder: lease.holder, since: open.since, until: now, outcome, reason: open.reason, ...(source === null ? {} : { source }) };
       for (const listener of this.#capListeners) listener(hold);
     }
   }
@@ -4073,13 +4097,13 @@ export class Engine {
   }
 
   /**
-   * This function gives the expected start rate of a job with no runs (H197). It is the 90th percentile of the real peaks
-   * of the last first runs. It reads the store again after 10 minutes, or after a clock that went back. It gives `null` with no
-   * first runs.
+   * This function gives the expected start rate of a job with no runs (H197). It is the 90th percentile of the real rates
+   * of the last first runs, by the rule of the cap. It reads the store again after 10 minutes, or after a clock that went
+   * back. It gives `null` with no first runs.
    */
   #firstRunRate(now: number): number | null {
     const last = this.#firstRuns;
-    if (last === null || now - last.at >= FIRST_RUNS_READ_MS || now < last.at) this.#firstRuns = { at: now, rate: percentile90(this.#store.firstRunPeaks()) };
+    if (last === null || now - last.at >= FIRST_RUNS_READ_MS || now < last.at) this.#firstRuns = { at: now, rate: percentile90(this.#store.firstRunStarts().map((run) => (START_CAP_RATE_RULE === "window" ? run.window : run.peak))) };
     return this.#firstRuns?.rate ?? null;
   }
 
@@ -4095,7 +4119,7 @@ export class Engine {
       boundMs: START_CAP_BOUND_MS,
       gapMs: START_CAP_PASS_GAP_MS,
       oldestMs: oldest,
-      lastPassAt: this.#capPassAt,
+      lastPassAt: this.#capPass.lastAt,
       passes: this.#capPasses,
       notices: this.#capNotices,
       sources: cap === null ? [] : startCapSources(this.#starts.owners, cap),

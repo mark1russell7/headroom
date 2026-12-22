@@ -14,6 +14,7 @@ import {
   startCapNoticeText,
   startCapPass,
   startCapPassLine,
+  StartCapPasses,
   startCapSources,
   type StartCapPassFacts,
   type StartCapWait,
@@ -58,6 +59,31 @@ describe("the pass of the start cap (H294)", () => {
     expect(startCapPass(passFacts({ waits, forecast: 0 }))).toBeNull();
     expect(startCapPass(passFacts({ waits, forecast: -40 }))).toBeNull();
     expect(startCapPass(passFacts({ waits, forecast: 1 }))).toBe("old");
+  });
+});
+
+describe("the pass of the start cap over time, for the engine and for the replay", () => {
+  const now = 60 * MINUTE;
+
+  it("keeps the pass with its lease until the lease takes it, and then holds the gap", () => {
+    const passes = new StartCapPasses();
+    const waits = [wait("a", now - 2 * BOUND), wait("b", now - BOUND)];
+    expect(passes.at(now, null, waits)).toBe("a");
+    expect(passes.at(now + 1, null, waits)).toBe("a");
+    expect(passes.lastAt).toBe(now);
+    expect(passes.take("b")).toBe(false);
+    expect(passes.take("a")).toBe(true);
+    expect(passes.at(now + GAP - 1, null, [waits[1]!])).toBeNull();
+    expect(passes.at(now + GAP, null, [waits[1]!])).toBe("b");
+  });
+
+  it("gives no pass at the level of the drain, and keeps the gap after a restart", () => {
+    const passes = new StartCapPasses();
+    const waits = [wait("a", now - 2 * BOUND)];
+    expect(passes.at(now, 0, waits)).toBeNull();
+    passes.restore(now - MINUTE);
+    expect(passes.at(now, null, waits)).toBeNull();
+    expect(passes.at(now + MINUTE, null, waits)).toBe("a");
   });
 });
 
@@ -288,6 +314,68 @@ describe("the pass of the start cap in the engine (H294)", () => {
       for (const each of open.reverse()) each.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the telemetry of the start cap in the engine", () => {
+  it("names the largest source of the starts at the end of a hold, with no name of the session", () => {
+    const sessions = mkdtempSync(join(tmpdir(), "headroom-sessions-"));
+    try {
+      writeFileSync(join(sessions, "100.json"), JSON.stringify({ pid: 100, name: "shop", sessionId: "s-shop" }));
+      const { engine, clock } = setup(":memory:", sessions);
+      const sources: unknown[] = [];
+      engine.onCapHold((hold) => sources.push(hold.source));
+      clock.own(20);
+      clock.reads(engine, 12, 200);
+      engine.request({ holder: "kestrel", job: "pnpm e2e", amounts: {}, ...ttl });
+      clock.reads(engine, 31, 200);
+      expect(sources).toEqual([{ kind: "session" }]);
+      engine.close();
+    } finally {
+      rmSync(sessions, { recursive: true, force: true });
+    }
+  });
+
+  it("gives the error of the forecast of the kernel pools one time in each hour", () => {
+    let now = 50_000_000_000;
+    let sequence = 0;
+    let pagedMb = 900;
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 20_000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: pagedMb, kernelNonpagedMb: 1000 }),
+      processes: () => [],
+      processSequence: () => sequence,
+      close: () => undefined,
+    };
+    const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere" });
+    const errors: { forecastMb: number; realMb: number; errorMb: number }[] = [];
+    const off = engine.onPoolForecast((error) => errors.push(error));
+    /** Reads of one minute with 100 starts each. The pools grow by `mb` in each minute. */
+    const minutes = (count: number, mb: number): void => {
+      for (let read = 0; read < count; read += 1) {
+        now += MINUTE;
+        sequence += 100;
+        pagedMb += mb;
+        engine.tick();
+      }
+    };
+    minutes(62, 4);
+    expect(errors).toEqual([]);
+    // The second hour grows half as much with the same starts, so the forecast is about 2 times the real growth.
+    minutes(62, 2);
+    expect(errors.length).toBe(1);
+    expect(errors[0]?.errorMb).toBeGreaterThan(80);
+    expect((errors[0]?.forecastMb ?? 0) - (errors[0]?.realMb ?? 0)).toBeCloseTo(errors[0]?.errorMb ?? 0, 6);
+    minutes(62, 2);
+    expect(errors.length).toBe(2);
+    // The window of the first cost has some minutes of each growth, so the second error is smaller, and the third is 0.
+    expect(errors[1]?.errorMb).toBeLessThan((errors[0]?.errorMb ?? 0) / 2);
+    minutes(62, 2);
+    expect(errors.length).toBe(3);
+    expect(Math.abs(errors[2]?.errorMb ?? Number.NaN)).toBeLessThan(5);
+    off();
+    minutes(62, 2);
+    expect(errors.length).toBe(3);
+    engine.close();
   });
 });
 

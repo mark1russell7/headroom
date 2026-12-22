@@ -28,15 +28,17 @@ import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
 import { KIND_PEAKS_KEPT, KIND_RUN_MIN_MS, runKind } from "./young-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
+import type { CapHistory } from "./cap-replay.ts";
 import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
 import type { GrantNumber } from "./grant-number.ts";
 import type { FloorRefusal } from "./floor-week.ts";
 import { redactCommand } from "./redact.ts";
-import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, type SpawnClass } from "./spawn.ts";
+import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, windowStartRate, type RunStarts, type SpawnClass } from "./spawn.ts";
 import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
 import { isWaitCause, type LeaseWait, type WaitCause } from "./wait-causes.ts";
+import type { RatePoint } from "./starts.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
 import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource, type SizedPeak } from "./predict.ts";
 import { MEMORY, type Amounts, type McpServerSpec, type OwnerKind, type OwnerUsage, type PoolTag, type SessionLoad, type SystemMemory } from "./types.ts";
@@ -1569,16 +1571,20 @@ export class Store {
    * holder, only the runs of that holder. A run with no peak, from before H47, gives its average: a lower bound.
    */
   startPeaksOf(job: string, holder?: string, limit: number = SPAWN_RUNS): number[] {
+    return this.runStartsOf(job, holder, limit).map((run) => run.peak);
+  }
+
+  /**
+   * This function reads the start rates of the last runs of a job, the newest first, as `startPeaksOf`. Each run has its
+   * peak and its rate over the window of the start cap.
+   */
+  runStartsOf(job: string, holder?: string, limit: number = SPAWN_RUNS): RunStarts[] {
     const columns = "SELECT peak_starts_per_min, processes, granted_at, ended_at FROM leases";
     const ran = "ended_at IS NOT NULL AND granted_at IS NOT NULL AND (peak_starts_per_min IS NOT NULL OR processes IS NOT NULL)";
     const rows = holder === undefined
       ? this.#db.prepare(`${columns} WHERE job = ? AND ${ran} ORDER BY ended_at DESC LIMIT ?`).all(job, limit)
       : this.#db.prepare(`${columns} WHERE job = ? AND holder = ? AND ${ran} ORDER BY ended_at DESC LIMIT ?`).all(job, holder, limit);
-    return rows.map((row) =>
-      row["peak_starts_per_min"] === null || row["peak_starts_per_min"] === undefined
-        ? averageRate(Number(row["processes"]), Number(row["ended_at"]) - Number(row["granted_at"]))
-        : Number(row["peak_starts_per_min"]),
-    );
+    return rows.map(runStarts);
   }
 
   /**
@@ -1587,6 +1593,14 @@ export class Store {
    * end, and it counts too. A run with no peak gives its average rate.
    */
   firstRunPeaks(limit: number = FIRST_RUNS): number[] {
+    return this.firstRunStarts(limit).map((run) => run.peak);
+  }
+
+  /**
+   * This function gives the start rates of the last first runs, as `firstRunPeaks`. Each run has its peak and its rate
+   * over the window of the start cap.
+   */
+  firstRunStarts(limit: number = FIRST_RUNS): RunStarts[] {
     const rows = this.#db
       .prepare(
         `SELECT peak_starts_per_min, processes, granted_at, ended_at FROM leases
@@ -1595,11 +1609,7 @@ export class Store {
          ORDER BY ended_at DESC LIMIT ?`,
       )
       .all(limit);
-    return rows.map((row) =>
-      row["peak_starts_per_min"] === null || row["peak_starts_per_min"] === undefined
-        ? averageRate(Number(row["processes"]), Number(row["ended_at"]) - Number(row["granted_at"]))
-        : Number(row["peak_starts_per_min"]),
-    );
+    return rows.map(runStarts);
   }
 
   /** This function reads the capacity of each configured pool. */
@@ -2254,6 +2264,14 @@ export class Store {
 
 const CAP_HOLD_OUTCOMES: readonly StartCapHoldOutcome[] = ["granted", "passed", "ended", "restart", "refused"];
 
+/** This function gives the start rates of the run of one row of the table of the leases. A run with no peak has its average rate. */
+function runStarts(row: Record<string, unknown>): RunStarts {
+  const processes = row["processes"] === null || row["processes"] === undefined ? null : Number(row["processes"]);
+  const stored = row["peak_starts_per_min"];
+  const peak = stored === null || stored === undefined ? averageRate(processes ?? 0, Number(row["ended_at"]) - Number(row["granted_at"])) : Number(stored);
+  return { peak, window: windowStartRate(peak, processes) };
+}
+
 /** This function gives the hold of one row of the table of the holds of the start cap (H294). */
 function capHold(row: Record<string, unknown>): StartCapHold {
   const outcome = CAP_HOLD_OUTCOMES.find((each) => each === row["outcome"]) ?? null;
@@ -2406,6 +2424,48 @@ export function readPoolHistory(path: string, until: number): { readonly history
     const row = db.prepare("SELECT value FROM settings WHERE name = 'memoryReserveMb'").get();
     const stored = row === undefined ? Number.NaN : Number(row["value"]);
     return { history: poolHistory(db, 0, until), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * This function reads the records of the start cap up to `until` from a store file, for the replay of the cap
+ * (`cap-replay.ts`). It opens the file read-only, so `headroom report cap` needs no daemon.
+ */
+export function readCapHistory(path: string, until: number): CapHistory {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    const number = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+    const settings = new Map(db.prepare("SELECT name, value FROM settings").all().map((row) => [String(row["name"]), String(row["value"])]));
+    const leases = db
+      .prepare(
+        `SELECT id, job, holder, requested_at, granted_at, ended_at, processes, peak_starts_per_min, spawn FROM leases
+         WHERE requested_at < ? AND granted_at IS NOT NULL AND ended_at IS NOT NULL ORDER BY requested_at, id`,
+      )
+      .all(until)
+      .map((row) => ({
+        id: String(row["id"]),
+        job: String(row["job"]),
+        holder: String(row["holder"]),
+        requestedAt: Number(row["requested_at"]),
+        grantedAt: Number(row["granted_at"]),
+        endedAt: Number(row["ended_at"]),
+        processes: number(row["processes"]),
+        peakStartsPerMin: number(row["peak_starts_per_min"]),
+        spawn: row["spawn"] === null || row["spawn"] === undefined ? null : (JSON.parse(String(row["spawn"])) as SpawnClass),
+      }));
+    const pools = db
+      .prepare("SELECT at, kernel_paged_mb, kernel_nonpaged_mb FROM memory WHERE at < ? ORDER BY at")
+      .all(until)
+      .map((row) => ({ at: Number(row["at"]), pagedMb: Number(row["kernel_paged_mb"]), nonpagedMb: Number(row["kernel_nonpaged_mb"]) }));
+    const rates = db
+      .prepare("SELECT at, used FROM resource_samples WHERE id = 'procs' AND at < ? ORDER BY at")
+      .all(until)
+      .map((row): RatePoint => [Number(row["at"]), number(row["used"])]);
+    const hasHolds = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'start_cap_holds'").get() !== undefined;
+    const holds = hasHolds ? db.prepare(`SELECT * FROM start_cap_holds WHERE since < ? ORDER BY ${CAP_HOLD_ORDER}`).all(until).map(capHold) : [];
+    return { leases, pools, rates, holds, cap: startCapOf(settings.get("startCap")), levelMb: autoDrainOf(settings.get("autoDrainMb")), heavyLimit: spawnLimitOf(settings.get("spawnHeavy")) };
   } finally {
     db.close();
   }

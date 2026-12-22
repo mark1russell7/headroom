@@ -1601,6 +1601,38 @@ When the forecast is longer than `--wait`, the run gives up its place and ends w
 
 **The gate.** `start-cap-pass.test.ts` is a model of the broker on the real engine. The sessions start 1,140 to 1,920 processes a minute, above the cap of 1,000, and 2 to 7 jobs arrive. Each job must start within 5 + 2 (k - 1) minutes plus one read. Without the pass, each job waits to the end of the model.
 
+### The accuracy of the start cap, and its replay
+
+A push can wait for many causes. The table `start_cap_holds` tells that a lease waited for the cap, but not what the wait was without the cap. Also, the forecast of the cap can be too high. Then a lease waits with no gain in safety.
+
+**The two rates of a run.** The learned peak of a job is its rate over 30 seconds, but the cap measures the computer over 2 minutes. A job of 10 seconds with 100 starts has a peak of 200 a minute. It adds only 50 a minute to the window of the cap. Thus the peak is at most 4 times too high for a short job. The store has the processes and the peak of each run. They give a safe upper limit of the rate over the window: the smaller of the peak and half of the processes.
+
+**The rule of the rate.** `START_CAP_RATE_RULE` in `start-cap.ts` sets the rate that the cap expects of a lease:
+
+- `peak` is the default. It is the rule of H197.
+- `window` uses the rate over the window of the cap, for the learned jobs and for the first runs.
+
+The cap is a safety guard, so the default stays `peak`. Change it only after the two gates of the report pass on the store of the computer. The value of the cap does not change with the rule.
+
+**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
+
+- **The split.** Each wait has four parts: the memory, the first request, the cap and other reasons. `--kind` counts only the jobs of one kind. The replay always has all the jobs.
+- **The gate of the cap share.** The share is the part of the waits under a hold of the cap. The share of the replay must be within 10 % of the real share. When each wait is a wait for the cap, the share is 1 for each cap. Thus compare the minutes of the report too.
+- **The gate of the kernel pools.** The report replays the same days with the rule `window`. The gate fails when the pools pass the level of the automatic drain in an hour that stayed under it.
+- **The errors of the rates.** For each rule, the report compares the expected rate with the rate of the run. It gives all the jobs and the jobs with no past run.
+- **The error of the pool forecast.** For each hour, the report compares the cost of the starts with the real growth of the kernel pools.
+
+A gate with no data gives `no read`, not a pass. The store keeps its samples for 7 days, so start the report in that time.
+
+**The limits of the replay.** The store has the starts of each run, not the time of each start. The replay spreads them evenly over the run. The start rate of the computer is an average over 10 minutes, so a short peak does not show.
+
+**The metrics.** `headroom.start_cap.hold.duration` also has the largest source of the starts at the end of the hold. The attribute `headroom.start_cap.source` is `jobs` or the kind of an owner. The attribute `headroom.start_cap.source.programs` is a pair of programs, for example `bash.exe > git.exe`. Two histograms give the errors of the forecast:
+
+- `headroom.start_cap.rate.error` is the error of the expected rate of each lease, in processes a minute.
+- `headroom.start_cap.pool_forecast.error` is the error of the forecast of the kernel pools in one hour, in MB.
+
+A histogram takes no negative value. The attribute `headroom.start_cap.error.side` is `over` for a forecast that was too high, and `under` for one that was too low.
+
 ### H36: the GPU of each process
 
 H36 shipped in one change. These parts are as built:
