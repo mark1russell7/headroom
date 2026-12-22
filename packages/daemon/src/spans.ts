@@ -4,7 +4,7 @@
  * Only a new decision of the safe stop starts one (`safe-stop-telemetry.ts`). This module loads
  * only the API of OpenTelemetry, so a client can import it.
  */
-import { grantNumberText, Store, type Lease } from "@headroom/core";
+import { grantNumberText, PERSON_PRIORITY, Store, type Lease } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
 
@@ -42,6 +42,9 @@ export function leaseAttributes(lease: Lease): Attributes {
   if (lease.parent !== undefined) attributes["headroom.lease.parent"] = lease.parent;
   // h305: the claim of the lease in MB, the room that it holds for itself and its inner jobs.
   if (lease.claim !== undefined) attributes["headroom.lease.claim"] = lease.claim;
+  // The class of the lease in the queue, so a trace tells why the lease went before the other leases.
+  if (lease.priority >= PERSON_PRIORITY) attributes["headroom.lease.person"] = true;
+  if (lease.conditions?.force === true) attributes["headroom.lease.force"] = true;
   // The number of the last decision on the lease, for example 3.17: a box refuses a message with an older number.
   if (lease.number !== undefined) attributes[GRANT_NUMBER_ATTRIBUTE] = grantNumberText(lease.number);
   return attributes;

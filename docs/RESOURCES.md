@@ -330,6 +330,9 @@ The broker then has one rule for each id, with no name of a kind in it:
 - `Broker.cancel(id, by)` sets the state `cancelled`, the reason `cancelled by <by> (headroom cancel)` and the field `cancelledBy`. The store keeps it in the column `cancelled_by`. A lease that does not wait does not change.
 - `Engine.raise()` gives a waiting lease a higher priority. The time of the request does not change, so the lease keeps its wait. The procedure is `resources.raise`.
 - The priority 100 (`PERSON_PRIORITY`) is for a lease that a person waits on. It goes before each other lease with no parent, and it holds its place from its first tick.
+- A request of a person holder with no stated priority gets `PERSON_PRIORITY`. The setting `personHolders` gives the names. `null` is the default: the user name of the daemon. An empty list turns the rule off, and a broken value in the store reads as an empty list.
+- The memory reserve holds for each lease. The field `force` of a request is the one exception: the lease can use the memory of the reserve. Only a person holder can state it. The daemon gives the error `FORCE_REFUSED` to each other holder, and it keeps no lease.
+- The span of the request has the attributes `headroom.lease.person` and `headroom.lease.force`. The conditions of the lease show `--force` in `headroom status`.
 - `Engine.cancel()` finds the active leases by an id, a prefix of 8 or more characters, or a job, with an optional holder. More than one waiting match cancels none, unless `all` is true. The procedure is `resources.cancel`.
 - The wait of the client ends at the change. The client of `headroom run` then exits with code 75 and names who cancelled.
 - A lease with a process ends at the next tick after its process exits. The client of `headroom run` gives its process ID, so its lease ends within 2 seconds of its stop.

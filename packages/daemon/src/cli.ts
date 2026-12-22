@@ -138,7 +138,7 @@ import {
 import { createPrinter } from "@mark1russell7/text/print";
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
-import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, jobTraceEnv, waitForGrant, type Connection } from "./client.ts";
+import { answers, connect, connectTo, isNetworkError, isRequestRefusal, isRestartError, jobTraceEnv, waitForGrant, type Connection } from "./client.ts";
 import { DEFAULT_PORT, fileLog, serve } from "./daemon.ts";
 import { stableCli } from "./deploy.ts";
 import { DEPLOY_USAGE, deployCommand } from "./deploy-cli.ts";
@@ -155,6 +155,7 @@ import { PEAKS_USAGE, peaksCommand } from "./peaks-cli.ts";
 import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.ts";
 import { RAISE_USAGE, raiseCommand } from "./raise-cli.ts";
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
+import { personHoldersChange, personHoldersUsage, printPersonHolders } from "./person-cli.ts";
 import { printSafeStop, printSafeStopConfig, safeStopChange, safeStopUsage } from "./safe-stop-cli.ts";
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
@@ -197,10 +198,12 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom mcp warm [name...] [--timeout 120s]   (start the MCP servers before the sessions)
   headroom status [--json]
   headroom run [--mem 2g|auto] [--cpu 2|auto] [--disk 5g|D:=5g]... [--slot docker]... [--holder name] [--job name]
-               [--priority 0] [--wait 30m] [--limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
+               [--priority 0] [--force] [--wait 30m] [--limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
                [--battery-ok] [--during-drain] [--ignore-presence] [--below-peak reason] [--loan 60s]
                [--starts N] [--claim 3g] [--detach] -- <command> [args...]
+               The queue: a job of a person (headroom config person-holders) goes before each job of a session.
+               --priority 0 keeps the usual place. --force: the job of a person can also use the memory reserve.
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
@@ -289,6 +292,8 @@ const HELP = `headroom: the memory and job broker of this computer
                is almost full. The default: SystemSettings.exe. off: headroom stops no program.
   headroom config safe-stop-dry-run [on | off | --clear]
                on: the safe stop writes a record and stops no process. off is the default.
+  headroom config person-holders [<name>[,<name>] | off | --clear]
+               The holders that are persons. Their jobs go to the front of the queue. The default: the user of the daemon.
   headroom config start-cap [<steps> | off | --clear]
                The cap on the process starts of the computer at the grant of a lease. A step is
                <perMinute>@<time after the boot>, for example 1822@0,3500@60m (the default). off: no cap.
@@ -1145,6 +1150,7 @@ async function run(argv: string[]): Promise<number> {
     ...(batteryOk ? { batteryOk } : {}),
     ...(duringDrain ? { duringDrain } : {}),
     ...(ignorePresence ? { ignorePresence } : {}),
+    ...(values.force === true ? { force: true } : {}),
     // H23: the status names the capped jobs. The job object of this process holds the cap.
     ...(limit && leaseCores !== null && !keep ? { cpuCap: leaseCores } : {}),
     ...(key === null ? {} : { key }),
@@ -1168,7 +1174,7 @@ async function run(argv: string[]): Promise<number> {
       .call<Lease>(["resources", "defer"], { ...withoutProcess, log, start: { args, cwd: process.cwd(), env, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT) } })
       .catch((error: unknown) => {
         // H215: a refusal of the floor ends the run here. A detached client gets the same refusal, so it does not start.
-        if (isPeakFloorRefusal(error)) return error;
+        if (isRequestRefusal(error)) return error;
         appendFileSync(log, `headroom: the daemon did not take the queue of this job, so its client waits: ${error instanceof Error ? error.message : String(error)}\n`);
         return null;
       });
@@ -1184,7 +1190,7 @@ async function run(argv: string[]): Promise<number> {
   try {
     first = await askLease(connection);
   } catch (error) {
-    if (isPeakFloorRefusal(error)) return floorRefused(error);
+    if (isRequestRefusal(error)) return floorRefused(error);
     if (!isRestartError(error)) throw error;
     // The daemon can stop for a planned restart between the discovery and the request.
     const next = (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait));
@@ -1569,6 +1575,7 @@ function printConfig(config: Config): void {
     );
   }
   printSafeStopConfig(printer, config);
+  printPersonHolders(printer, config);
   // H188: a daemon of an older version has no setting startTrace.
   if (Array.isArray(config.startTrace)) {
     const byDefault = config.startTrace.length === TRACED_KINDS.length && TRACED_KINDS.every((kind) => config.startTrace.includes(kind)) ? " (the default)" : "";
@@ -1908,13 +1915,19 @@ async function configCommand(argv: string[]): Promise<number> {
     printConfig(await connection.call<Config>(["config", "set"], change));
     return 0;
   }
+  if (name === "person-holders") {
+    const change = personHoldersChange(value, values.clear === true, positionals.length > 2);
+    if (change === undefined) return personHoldersUsage(printer);
+    printConfig(await connection.call<Config>(["config", "set"], change));
+    return 0;
+  }
   if (name === "start-trace" || name === "startTrace") return startTraceConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "start-trace-hold" || name === "startTraceHold") return startTraceHoldConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "start-cap" || name === "startCap") return startCapConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "grant-policy" || name === "grantPolicy") return grantPolicyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     console.error(
-      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
+      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
     );
     return 2;
   }

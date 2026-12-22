@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, JOB_KINDS, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, JOB_KINDS, MIN_ID_PREFIX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
@@ -40,7 +40,7 @@ const LeaseInput = z.object({
   holder: z.string().min(1).max(200).describe("The holder: a session or a role, for example shop"),
   job: z.string().min(1).max(500).describe("The name of the job, for example pnpm test"),
   amounts: Amounts,
-  priority: z.number().int().min(-100).max(100).optional().describe("A higher priority goes first (default: 0)"),
+  priority: z.number().int().min(-100).max(100).optional().describe("A higher priority goes first (default: 100 for a holder of personHolders, else 0)"),
   pid: z.number().int().positive().optional().describe("The process that holds the lease. The lease ends when it exits."),
   ttlMs: z.number().int().positive().max(86_400_000).optional().describe("Without a pid: the heartbeat limit in ms (default: 300000)"),
   log: z.string().min(1).max(1000).optional().describe("The absolute path of the log file of the job"),
@@ -60,6 +60,7 @@ const LeaseInput = z.object({
     .boolean()
     .optional()
     .describe("True: a heavy job does not wait while Mark is busy, and gets no efficiency mode while Mark is at the laptop (H33)"),
+  force: z.boolean().optional().describe("True: the lease can use the memory reserve. Only a holder of personHolders can ask for it. The lease still waits for free memory."),
   cpuCap: z
     .number()
     .positive()
@@ -112,7 +113,7 @@ const LeaseInput = z.object({
 });
 type LeaseInput = z.infer<typeof LeaseInput>;
 
-const FitsInput = LeaseInput.pick({ amounts: true, priority: true, spawnHeavy: true, when: true, timing: true, batteryOk: true, duringDrain: true, ignorePresence: true, loanMs: true, parent: true, claim: true }).extend({
+const FitsInput = LeaseInput.pick({ amounts: true, priority: true, spawnHeavy: true, when: true, timing: true, batteryOk: true, duringDrain: true, ignorePresence: true, force: true, loanMs: true, parent: true, claim: true }).extend({
   holder: LeaseInput.shape.holder.optional().describe(`The holder of the lease to test (default: ${FITS_DEFAULT})`),
   job: LeaseInput.shape.job.optional().describe(`The job of the lease to test. Its past runs give its expected run time (default: ${FITS_DEFAULT}, with no runs).`),
 });
@@ -324,6 +325,14 @@ const ConfigSetInput = z.object({
     .optional()
     .describe(
       "The images that the safe stop can stop, for example [\"SystemSettings.exe\"]. headroom stops such a process when it holds more than 2,000,000 handles and 10 % or less of the commit is free. Add an image only with a decision of the owner of the computer, because a stop loses unsaved work. [] turns the safe stop off. null gives the default: SystemSettings.exe.",
+    ),
+  personHolders: z
+    .array(z.string().min(1).max(200))
+    .max(PERSON_HOLDERS_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "The holders that are persons, for example [\"ana\"]. A lease of such a holder goes to the front of the queue, and only such a holder can use force. [] turns the class off. null gives the default: the user of the daemon.",
     ),
   safeStopDryRun: z
     .boolean()
@@ -555,6 +564,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           batteryOk: input.batteryOk,
           duringDrain: input.duringDrain,
           ignorePresence: input.ignorePresence,
+          force: input.force,
           cpuCap: input.cpuCap,
           key: input.key,
           folder: input.folder,
@@ -594,6 +604,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
         batteryOk: input.batteryOk,
         duringDrain: input.duringDrain,
         ignorePresence: input.ignorePresence,
+        force: input.force,
         loanMs: input.loanMs,
         parent: input.parent,
         claim: input.claim,
@@ -960,7 +971,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Config>())
     .meta({
       description:
-        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops no process in this version (H183). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
+        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops no process in this version (H183). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. personHolders: the holders whose leases go to the front of the queue. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
@@ -987,6 +998,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           reapAuto: input.reapAuto,
           safeStopImages: input.safeStopImages,
           safeStopDryRun: input.safeStopDryRun,
+          personHolders: input.personHolders,
           startTrace: input.startTrace,
           startTraceHold: input.startTraceHold,
           startCap: input.startCap,

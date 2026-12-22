@@ -2,7 +2,7 @@
  * The client of the daemon: it finds the daemon through its discovery file and calls its procedures.
  */
 
-import { PEAK_FLOOR_CODE, processIsAlive, type Lease } from "@headroom/core";
+import { FORCE_REFUSED_CODE, PEAK_FLOOR_CODE, processIsAlive, type Lease } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
@@ -119,6 +119,14 @@ export function isNetworkError(error: unknown): boolean {
 /** This function tells if an error is a refusal of the floor of a command (H215). The floor is the peak of its last run times 1.1. */
 export function isPeakFloorRefusal(error: unknown): error is Error {
   return error instanceof Error && (error as { code?: unknown }).code === PEAK_FLOOR_CODE;
+}
+
+/**
+ * This function tells if an error is a refusal of the request itself. The two refusals are the floor of a command, and
+ * `--force` of a holder that is not a person. A second try gives the same answer, so the job does not start.
+ */
+export function isRequestRefusal(error: unknown): error is Error {
+  return isPeakFloorRefusal(error) || (error instanceof Error && (error as { code?: unknown }).code === FORCE_REFUSED_CODE);
 }
 
 const RESTART_CODES = new Set(["NETWORK_ERROR", "UNAUTHORIZED", "UNAVAILABLE", "SERVICE_UNAVAILABLE"]);

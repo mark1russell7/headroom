@@ -108,6 +108,8 @@ export interface LeaseConditions {
   readonly duringDrain?: boolean | undefined;
   /** `--ignore-presence` (H33): a heavy job does not wait while Mark is busy, and gets no efficiency mode for Mark. */
   readonly ignorePresence?: boolean | undefined;
+  /** `--force`: the lease of a person can use the memory reserve. */
+  readonly force?: boolean | undefined;
 }
 
 /** The record of a granted lease that runs without one of its conditions (H31). */
@@ -341,15 +343,17 @@ export function leaseConditions(
   batteryOk: boolean | undefined,
   duringDrain?: boolean | undefined,
   ignorePresence?: boolean | undefined,
+  force?: boolean | undefined,
 ): LeaseConditions | undefined {
   const specs = parseWhen(when ?? []);
-  if (specs.length === 0 && timing !== true && batteryOk !== true && duringDrain !== true && ignorePresence !== true) return undefined;
+  if (specs.length === 0 && timing !== true && batteryOk !== true && duringDrain !== true && ignorePresence !== true && force !== true) return undefined;
   return {
     when: specs.map((spec) => spec.text),
     ...(timing === true ? { timing: true } : {}),
     ...(batteryOk === true ? { batteryOk: true } : {}),
     ...(duringDrain === true ? { duringDrain: true } : {}),
     ...(ignorePresence === true ? { ignorePresence: true } : {}),
+    ...(force === true ? { force: true } : {}),
   };
 }
 
@@ -472,6 +476,7 @@ export function conditionsText(conditions: LeaseConditions | undefined | null): 
     ...(conditions.batteryOk === true ? ["--battery-ok"] : []),
     ...(conditions.duringDrain === true ? ["--during-drain"] : []),
     ...(conditions.ignorePresence === true ? ["--ignore-presence"] : []),
+    ...(conditions.force === true ? ["--force"] : []),
   ];
   return parts.length === 0 ? null : `when ${parts.join(", ")}`;
 }

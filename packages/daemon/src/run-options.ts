@@ -29,6 +29,8 @@ export const RUN_OPTIONS = {
   "battery-ok": { type: "boolean" },
   "during-drain": { type: "boolean" },
   "ignore-presence": { type: "boolean" },
+  // The lease of a person can use the memory reserve.
+  force: { type: "boolean" },
   detach: { type: "boolean" },
   "detached-client": { type: "boolean" },
   adopt: { type: "string" },

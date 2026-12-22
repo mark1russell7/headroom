@@ -46,6 +46,10 @@ headroom run --slot docker --mem 1g -- docker compose up -d mongo
 
 - A person waits on a lease with `--priority 100`. That lease goes before each other lease, also before a lease that waited for hours. It keeps its place from its first tick, not after 1 minute.
 - `headroom raise <id>` gives a waiting lease the priority 100. The lease keeps its wait.
+- A command of a person needs no option. A lease whose holder is a person gets the priority 100, unless the command states `--priority`.
+- The person is the user of the daemon by default. `headroom config person-holders ana,ben` sets other names, `off` turns the rule off, and `--clear` sets the default again.
+- The memory reserve holds for a person too. `headroom run --force` lets the lease of a person use the memory of the reserve. The lease still waits for free memory. The daemon refuses `--force` of another holder.
+- The holder of a lease is the name that its command states. The rule sets an order, and it is not an access control.
 - The wait was 10 minutes until h316. A replay of one hour of real leases (85 leases, 8 pushes) measured the two values. With 1 minute, the 8 pushes waited 51.4 minutes in sum, against 140.3. The longest wait of a lease went from 40.0 to 25.9 minutes. The largest lease (3000 MB) waited 13.0 minutes, against 12.7.
 - A lease can run past its expected run. Then the start of the first lease moves later. The broker does not stop a lease that went first.
 - A job with no known run keeps the old head wait of 10 minutes. The rule cannot tell when that job ends.
@@ -949,6 +953,7 @@ headroom fits --mem auto --cpu 1 --priority 31 --job site-install -- node instal
 - The answer is a dry tick. The broker copies its leases, adds the request to the copy and ticks the copy with the capacity of this time. Then it reads the state of the request and drops the copy. No lease changes, and no id is taken.
 - Thus the answer counts each rule of a real tick. These are the free room, the rank in the queue, the conflicts of slots and spawns, the loans of H219 and the hold of H178.
 - `--job` and `--holder` give the past use of the job, and with it its expected time. Without them, the request has the holder and the job `headroom fits`, with no past use.
+- With `--holder` and no `--priority`, the answer has the priority that a run of this holder gets.
 - The exit code is 0 when the lease starts at the next tick, and 1 when it waits or cannot start at any time. Then the line on stderr gives the reason of the broker.
 - The exit code is 3 when there is no read: the daemon does not answer, or it is older than H220. A gate must not pass on exit 3. The exit code is 2 for a wrong use.
 - The answer is true only at its time. The next tick can see less free memory, or a new request of a higher rank. The procedure is `resources.fits`.

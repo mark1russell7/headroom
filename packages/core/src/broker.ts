@@ -53,6 +53,11 @@ export interface LeaseRequest {
   readonly duringDrain?: boolean | undefined;
   /** `--ignore-presence` (H33): a heavy job does not wait while Mark is busy, and gets no efficiency mode for Mark. */
   readonly ignorePresence?: boolean | undefined;
+  /**
+   * `--force`: the lease can use the memory reserve. It still waits for free memory. The engine takes it only from a
+   * person holder (`person.ts`).
+   */
+  readonly force?: boolean | undefined;
   /** The hard cap of the job in cores, with `--cpu N --limit` (H23). The client of `headroom run` sets it on the job object. */
   readonly cpuCap?: number | undefined;
   /** The full path of the folder of the job, from the client of `headroom run` (H62). The rules of the containers read it. */
@@ -151,6 +156,11 @@ export const PERSON_PRIORITY = 100;
 /** This function tells if a person waits on a lease. */
 function forPerson(lease: Lease): boolean {
   return lease.priority >= PERSON_PRIORITY;
+}
+
+/** This function tells if a lease can use the memory reserve (`--force`). */
+function usesReserve(lease: Lease): boolean {
+  return lease.conditions?.force === true;
 }
 
 /**
@@ -830,7 +840,7 @@ export class Broker {
     if (request.loanMs !== undefined && !(Number.isFinite(request.loanMs) && request.loanMs > 0)) throw new RangeError("The time limit of a loan must be a number above 0");
     if (request.startBudget !== undefined && !(Number.isInteger(request.startBudget) && request.startBudget > 0)) throw new RangeError("The start budget must be a whole number above 0");
     if (request.claim !== undefined && !(Number.isFinite(request.claim) && request.claim > 0)) throw new RangeError("The claim must be a number of MB above 0");
-    const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence);
+    const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence, request.force);
     const now = this.#now();
     const lease: Lease = {
       id: this.#newId(),
@@ -1422,7 +1432,9 @@ export class Broker {
       const index = inner ? -1 : place;
       if (!inner) place += 1;
       // h243: a lease with no parent gets the free room less the room that the inner leases that wait keep.
-      const open: Record<string, number> = { ...free };
+      // A lease with `force` can also use the memory reserve, so its free room is larger by the reserve.
+      const usable: Record<string, number> = usesReserve(lease) ? { ...free, [MEMORY]: (free[MEMORY] ?? 0) + this.#room(MEMORY, capacity).reserve } : free;
+      const open: Record<string, number> = { ...usable };
       for (const [id, part] of Object.entries(kept)) open[id] = (open[id] ?? 0) - part;
       const others = inner ? granted.filter((each) => !ancestors.includes(each)) : granted;
       const pair = (): string | null => this.#pairConflictOf(lease, others, inner ? [] : before);
@@ -1432,8 +1444,8 @@ export class Broker {
       // h296: under the pooled policy, a lease in the pool needs the growth of the margin, not its amount.
       const { needs, pool: grown } = this.#needsOf(lease, pool, capacity, now);
       // h305, h243: an inner lease gets the unused hold of its chain, the free room above 0 and the idle holds of other trees.
-      const draws = inner ? this.#drawsOf(lease, needs, ancestors, free, capacity, now) : null;
-      const room: Record<string, number> = draws === null ? open : { ...free };
+      const draws = inner ? this.#drawsOf(lease, needs, ancestors, usable, capacity, now) : null;
+      const room: Record<string, number> = draws === null ? open : { ...usable };
       const loanRoom: Record<string, number> = { ...room };
       for (const [id, draw] of Object.entries(draws ?? {})) {
         room[id] = draw.room;
@@ -1442,7 +1454,7 @@ export class Broker {
       }
       const tight = this.#shortOf(needs, room);
       // h243: a lease with no parent that fits in the free room, but not beside the inner leases that wait, waits for them.
-      const keeps = tight !== null && keeper !== null && !inner && this.#shortOf(needs, free) === null ? `waits for the inner job (${keeper.job}) that keeps the free room` : null;
+      const keeps = tight !== null && keeper !== null && !inner && this.#shortOf(needs, usable) === null ? `waits for the inner job (${keeper.job}) that keeps the free room` : null;
       const blocked = keeps ?? tight ?? pair();
       const grouped = blocked === null ? group() : null;
       const short = blocked ?? grouped ?? delays();
@@ -1602,7 +1614,8 @@ export class Broker {
     for (const [name, amount] of Object.entries(heldAmounts(lease))) {
       const room = this.#room(name, capacity);
       // H33: a reserve that is larger while Mark works does not cancel a lease. The lease waits until Mark is away.
-      const limit = room.capacity - Math.min(room.reserve, room.lowestReserve ?? room.reserve);
+      const reserve = name === MEMORY && usesReserve(lease) ? 0 : Math.min(room.reserve, room.lowestReserve ?? room.reserve);
+      const limit = room.capacity - reserve;
       if (amount > limit) return `${name}: ${amount} is more than the capacity of ${limit}`;
     }
     return null;

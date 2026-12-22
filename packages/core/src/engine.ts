@@ -4,7 +4,7 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, isActive, type Capacity, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
+import { Broker, isActive, PERSON_PRIORITY, type Capacity, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
 import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-share.ts";
 import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
@@ -55,7 +55,7 @@ import {
 } from "./start-cap.ts";
 import { largeFileDirs, largeFiles, type LargeFile } from "./disks.ts";
 import { findJobs, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
-import { availableParallelism, homedir } from "node:os";
+import { availableParallelism, homedir, userInfo } from "node:os";
 import { listeningPorts, tcpSummary, type TcpPorts, type TcpSummary } from "./network.ts";
 import { attribute, isOrphan, liveSessions, processKey, readSessions, sameStart, sessionsDir, treeMb, unattributedMb, type SessionRef } from "./owners.ts";
 import { OwnerRecords } from "./orphans.ts";
@@ -161,6 +161,7 @@ import {
   type WindowsReboot,
 } from "./reboot.ts";
 import { decideFloor, peakFloor, PeakFloorError, type PeakFloor } from "./peak-floor.ts";
+import { checkPersonHolders, ForceRefusedError, isPersonHolder } from "./person.ts";
 import { redactCommand, redactKey } from "./redact.ts";
 import { MB, type Sampler } from "./sampler.ts";
 import type { OwnStarts } from "./own-starts.ts";
@@ -202,6 +203,8 @@ export interface EngineOptions {
   readonly reserveMb?: number | undefined;
   /** The count of logical processors: the capacity of `cpu`. The default is `os.availableParallelism()`. */
   readonly processors?: number | undefined;
+  /** The user of the daemon: the person holder without the setting `personHolders`. The default is the user of the process, and `null` is none. */
+  readonly userName?: string | null | undefined;
   /** The base limits of the alerts. The default is `DEFAULT_ALERT_RULES`. The setting `alerts` changes them (H179). */
   readonly alertRules?: AlertRules | undefined;
   /** The time between two reads of the process list. The default is 10 seconds. */
@@ -392,6 +395,15 @@ export interface Status {
   readonly syncs: StoreSyncs;
 }
 
+/** This function gives the user of this process, or `null` when the system has no name for it. */
+function ownUser(): string | null {
+  try {
+    return userInfo().username || null;
+  } catch {
+    return null;
+  }
+}
+
 /** A change of the settings. A field that is absent stays as it is, and `null` removes the setting. */
 export interface ConfigChange {
   readonly jobTemp?: string | null | undefined;
@@ -431,6 +443,11 @@ export interface ConfigChange {
    * `null` gives the default.
    */
   readonly safeStopImages?: readonly string[] | null | undefined;
+  /**
+   * The holders that are persons (`person.ts`). An empty list turns the person class off, and `null` gives the default: the
+   * user of the daemon.
+   */
+  readonly personHolders?: readonly string[] | null | undefined;
   /** The dry run of the safe stop: true writes the records and stops no process. `null` gives the default: false. */
   readonly safeStopDryRun?: boolean | null | undefined;
   /**
@@ -715,6 +732,7 @@ export class Engine {
   /** The processes of the read before the last read. */
   #previous: readonly ProcessInfo[] = [];
   readonly #processors: number;
+  readonly #userName: string | null;
   /** The reads of the last call of `capacity()`. The admit parts read them. */
   #readings: Readings | null = null;
   /** The measurements of the last call of `capacity()`. */
@@ -918,6 +936,7 @@ export class Engine {
     this.#now = options.now ?? Date.now;
     this.#reserveMb = options.reserveMb ?? this.#store.config().memoryReserveMb;
     this.#processors = options.processors ?? availableParallelism();
+    this.#userName = options.userName === undefined ? ownUser() : options.userName;
     this.#processEveryMs = options.processEveryMs ?? 10_000;
     this.#recordEveryMs = options.recordEveryMs ?? 60_000;
     this.#retentionMs = options.retentionMs ?? 7 * 24 * 3_600_000;
@@ -1287,7 +1306,7 @@ export class Engine {
    * and the key row keeps the reason.
    */
   request(input: LeaseRequest): Lease {
-    const request = redactRequest(input);
+    const request = this.#classed(redactRequest(input));
     const key = request.key === undefined || request.key === null ? null : request.key;
     const decision = decideFloor(request.amounts["memory"], key === null ? null : this.floorOf(key), request.belowPeak);
     if (decision.kind === "refuse") throw new PeakFloorError(decision.statedMb, decision.floor);
@@ -1306,9 +1325,25 @@ export class Engine {
    * The job and the holder also give its expected run time, so the hold of a long first request counts it (H178).
    */
   fits(input: LeaseRequest): Fits {
-    const request = redactRequest(input);
+    const request = this.#classed(redactRequest(input));
     this.#readPresence(this.#clock());
     return this.#broker.fits(request, this.capacity(), this.spawnClass(request.job, request.holder, request.spawnHeavy));
+  }
+
+  /** This function gives the holders that are persons: the setting `personHolders`, or the user of the daemon without it. */
+  personHolders(): readonly string[] {
+    return this.#store.config().personHolders ?? (this.#userName === null ? [] : [this.#userName]);
+  }
+
+  /**
+   * This function gives a request the person class (`person.ts`). A request of a person holder with no stated priority gets
+   * `PERSON_PRIORITY`. A request with `force` from another holder gets a `ForceRefusedError`.
+   */
+  #classed(request: LeaseRequest): LeaseRequest {
+    if (request.force !== true && request.priority !== undefined) return request;
+    const person = isPersonHolder(request.holder, this.personHolders());
+    if (request.force === true && !person) throw new ForceRefusedError(request.holder);
+    return person && request.priority === undefined ? { ...request, priority: PERSON_PRIORITY } : request;
   }
 
   /**
@@ -1325,7 +1360,7 @@ export class Engine {
     if (this.#lately?.minute !== minute) {
       this.#lately = { minute, availableMb: this.#store.memorySince(now - FIT_SHARE_WINDOW_MS).map((row) => row.availableMb) };
     }
-    const share = fitShare(this.#lately.availableMb, memoryMb, this.#reserveMb);
+    const share = fitShare(this.#lately.availableMb, memoryMb, lease.conditions?.force === true ? 0 : this.#reserveMb);
     return share !== null && isLowShare(share) ? share : null;
   }
 
@@ -2134,7 +2169,9 @@ export class Engine {
     if (grantPolicy !== undefined && grantPolicy !== null && !isGrantPolicy(grantPolicy)) {
       throw new RangeError("The grant policy must be the holds, or pooled with a level above 0.5 and below 1");
     }
+    const personHolders = change.personHolders === undefined || change.personHolders === null ? change.personHolders : checkPersonHolders(change.personHolders);
     if (jobTemp !== undefined) this.#store.setConfig("jobTemp", jobTemp);
+    if (personHolders !== undefined) this.#store.setConfig("personHolders", personHolders === null ? null : JSON.stringify(personHolders));
     if (health !== undefined) this.#store.setConfig("health", health);
     if (expiry !== undefined) this.#store.setConfig("expiry", expiry);
     if (limit !== undefined) this.#store.setConfig("spawnHeavy", limit === null ? null : String(limit));

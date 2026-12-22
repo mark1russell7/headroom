@@ -21,6 +21,7 @@ import { BATTERY_FLOOR_DEFAULT, type LeaseConditions, type UnmetCondition } from
 import { CPU_RESERVE_DEFAULT } from "./cpu.ts";
 import { AWAY_AFTER_DEFAULT_MS, BUSY_WAIT_DEFAULT_MS, PRESENT_RESERVE_DEFAULT } from "./presence.ts";
 import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.ts";
+import { personHoldersOf } from "./person.ts";
 import { safeStopImagesOf, type SafeStopOutcome, type SafeStopRecord } from "./safe-stop.ts";
 import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "./reap.ts";
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
@@ -673,6 +674,11 @@ export interface Config {
   /** The dry run of the safe stop: false by default. True: the safe stop writes its records and stops no process. */
   readonly safeStopDryRun: boolean;
   /**
+   * The holders that are persons (`person.ts`). A request of a person goes to the front of the queue. `null` is the
+   * default: the user of the daemon. An empty list turns the person class off.
+   */
+  readonly personHolders: readonly string[] | null;
+  /**
    * The owner kinds of the start trace (H188). The daemon puts their processes in job objects, and also the processes of
    * the granted leases. Then it names each start in their trees. The default is `session`, `mcp`, `service` and `docker`. An
    * empty list turns the trace off.
@@ -1041,6 +1047,7 @@ export class Store {
       reapAuto: values.get("reapAuto") === "on",
       safeStopImages: safeStopImagesOf(values.get("safeStopImages")),
       safeStopDryRun: values.get("safeStopDryRun") === "on",
+      personHolders: personHoldersOf(values.get("personHolders")),
       startTrace: traceKindsOf(values.get("startTrace")),
       startTraceHold: traceKindsOf(values.get("startTraceHold"), TRACE_HOLD_KINDS),
       startCap: startCapOf(values.get("startCap")),
@@ -1051,7 +1058,7 @@ export class Store {
 
   /**
    * This function sets one setting. `null` removes it. The value of `health`, `expiry`, `alerts`, `startCap`,
-   * `safeStopImages` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * `safeStopImages`, `personHolders` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {

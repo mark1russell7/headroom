@@ -17,7 +17,7 @@ import { loanOption } from "./loan.ts";
 import { AUTO_DEFAULT_MB } from "./lease-report.ts";
 import { claimOption, memOption } from "./run-options.ts";
 
-export const FITS_USAGE = "headroom fits --mem <amount|auto> [--cpu <n|auto>] [--priority <n>] [--job <name>] [--holder <h>] [--loan 60s] [--claim 3g] [--json] [-- <command>]";
+export const FITS_USAGE = "headroom fits --mem <amount|auto> [--cpu <n|auto>] [--priority <n>] [--job <name>] [--holder <h>] [--loan 60s] [--claim 3g] [--force] [--json] [-- <command>]";
 
 /** The exit code of `headroom fits` when the lease waits at the next tick, or cannot start at any time. */
 export const DOES_NOT_FIT = 1;
@@ -43,9 +43,12 @@ export function amountsText(amounts: Readonly<Record<string, number>>): string {
     .join(", ");
 }
 
-/** This function gives the line of an answer of `resources.fits`. */
-export function fitsLine(answer: Fits, amounts: Readonly<Record<string, number>>, priority: number): string {
-  const what = `A lease of ${amountsText(amounts)} at priority ${priority}`;
+/**
+ * This function gives the line of an answer of `resources.fits`. With no priority, the daemon gives the priority of the
+ * holder, so the line names none.
+ */
+export function fitsLine(answer: Fits, amounts: Readonly<Record<string, number>>, priority: number | null): string {
+  const what = `A lease of ${amountsText(amounts)}${priority === null ? "" : ` at priority ${priority}`}`;
   if (answer.fits) return `${what} starts at the next tick${answer.loan ? ", on a loan of the unused hold of a long lease (H219)" : ""}.`;
   if (answer.state === "cancelled") return `${what} cannot start at any time: ${answer.reason ?? "no reason"}.`;
   return `${what} waits: ${answer.reason ?? "no reason"}.`;
@@ -68,7 +71,7 @@ export async function fitsCommand(argv: readonly string[], connection: Connectio
     io.err("headroom does not run, so no read tells if the lease fits. Start it with: headroom service install");
     return NO_READ;
   }
-  const { priority, job, holder, json, command, loanMs, claim } = parsed;
+  const { priority, job, holder, json, command, loanMs, claim, force } = parsed;
   const amounts: Record<string, number> = { ...parsed.amounts };
   try {
     if (parsed.memAuto || parsed.cpuAuto) {
@@ -77,7 +80,7 @@ export async function fitsCommand(argv: readonly string[], connection: Connectio
       if (parsed.memAuto) amounts["memory"] = suggestion.memoryMb ?? AUTO_DEFAULT_MB;
       if (parsed.cpuAuto) amounts["cpu"] = typeof suggestion.cores === "number" ? suggestion.cores : CPU_AUTO_DEFAULT;
     }
-    const answer = await connection.call<Fits>(["resources", "fits"], { amounts, priority, ...(job === undefined ? {} : { job }), ...(holder === undefined ? {} : { holder }), ...(loanMs === null ? {} : { loanMs }), ...(claim === null ? {} : { claim }), ...(io.parent === undefined ? {} : { parent: io.parent }) });
+    const answer = await connection.call<Fits>(["resources", "fits"], { amounts, ...(priority === null ? {} : { priority }), ...(force ? { force } : {}), ...(job === undefined ? {} : { job }), ...(holder === undefined ? {} : { holder }), ...(loanMs === null ? {} : { loanMs }), ...(claim === null ? {} : { claim }), ...(io.parent === undefined ? {} : { parent: io.parent }) });
     if (json) io.out(JSON.stringify({ ...answer, amounts }, null, 2));
     else (answer.fits ? io.out : io.err)(fitsLine(answer, amounts, priority));
     return answer.fits ? 0 : DOES_NOT_FIT;
@@ -92,7 +95,9 @@ interface Parsed {
   readonly amounts: Record<string, number>;
   readonly memAuto: boolean;
   readonly cpuAuto: boolean;
-  readonly priority: number;
+  /** The stated priority. `null`: the daemon gives the priority of the holder. */
+  readonly priority: number | null;
+  readonly force: boolean;
   readonly job?: string;
   readonly holder?: string;
   readonly json: boolean;
@@ -109,7 +114,7 @@ function parse(argv: readonly string[]): Parsed {
   const { values, positionals } = parseArgs({
     args: [...flags],
     allowPositionals: true,
-    options: { mem: { type: "string" }, cpu: { type: "string" }, priority: { type: "string" }, job: { type: "string" }, holder: { type: "string" }, loan: { type: "string" }, claim: { type: "string" }, json: { type: "boolean" } },
+    options: { mem: { type: "string" }, cpu: { type: "string" }, priority: { type: "string" }, job: { type: "string" }, holder: { type: "string" }, loan: { type: "string" }, claim: { type: "string" }, force: { type: "boolean" }, json: { type: "boolean" } },
   });
   if (positionals.length > 0) throw new Error(`put the command after --: ${positionals.join(" ")}`);
   const amounts: Record<string, number> = {};
@@ -128,13 +133,15 @@ function parse(argv: readonly string[]): Parsed {
   // h305: the dry tick tests the claim of the lease, as the grant does.
   const claim = claimOption(values.claim);
   if (claim !== null && typeof claim === "object") throw new Error(claim.error);
-  const priority = values.priority === undefined ? 0 : Number(values.priority);
-  if (!Number.isInteger(priority) || priority < -100 || priority > 100) throw new Error(`Not a priority from -100 to 100: ${values.priority ?? ""}`);
+  // The priority of a holder can come from its person class. Without a holder, the lease to test has the priority 0.
+  const priority = values.priority !== undefined ? Number(values.priority) : values.holder === undefined ? 0 : null;
+  if (priority !== null && (!Number.isInteger(priority) || priority < -100 || priority > 100)) throw new Error(`Not a priority from -100 to 100: ${values.priority ?? ""}`);
   return {
     amounts,
     memAuto,
     cpuAuto,
     priority,
+    force: values.force === true,
     json: values.json === true,
     command,
     loanMs: loan,
