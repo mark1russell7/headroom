@@ -12,6 +12,7 @@
  *   in 7 days. It keeps each source file. It skips an orphan that the command line of a running process names.
  * - `headroom worktree remove <path>` removes one tree. A session starts it after its merge. Changes and commits on no remote
  *   go to a backup ref at the remote first (`refs/backup/wt-removal/<job>/<stamp>`). When the backup fails, the tree stays.
+ *   It acts on the trees under the default root, and on those of the registered repositories (`worktree-roots.ts`).
  * - `list`, `clean` and `clean --orphans` walk many folders, so each one takes the guard of `walk-guard.ts` itself (h245).
  *   The guard waits while a memory hold is on. It holds the slot `files` of the daemon during the walk.
  *
@@ -69,6 +70,7 @@ import { gitRootOf } from "./disk-report.ts";
 import { walk } from "./disk-walk.ts";
 import { parseMemory, parseTime } from "./parse.ts";
 import { headroomHome, worktreeLogPath, worktreePlanPath, worktreeRemovalsPath, worktreeSummaryPath } from "./paths.ts";
+import { registeredRepositories, repositoryRoots } from "./worktree-roots.ts";
 import { takeWalkGuard, WALK_WAIT_MS, WalkHeldError } from "./walk-guard.ts";
 
 export const WORKTREE_USAGE =
@@ -614,7 +616,9 @@ async function removeCommand(argv: readonly string[], deps: WorktreeDeps): Promi
   const { values, positionals } = parseArgs({ args: [...argv], options: { root: SCAN_OPTIONS.root }, allowPositionals: true });
   const [given] = positionals;
   if (given === undefined || positionals.length > 1) return (output.err(`Usage: ${WORKTREE_USAGE}`), 2);
-  const args = scanArgs(values);
+  // With no --root, the registered repositories add their roots to the default root.
+  const own = values.root === undefined ? repositoryRoots((deps.repositories ?? registeredRepositories)()) : { mains: [], roots: [] };
+  const args = scanArgs({ root: own.roots.length === 0 ? values.root : [...defaultRoots(), ...own.roots] });
   if (typeof args === "string") return (output.err(`headroom worktree remove: ${args}`), 2);
   const path = realOrAbsolute(given);
   const here = realOrAbsolute(cwd);
@@ -629,7 +633,7 @@ async function removeCommand(argv: readonly string[], deps: WorktreeDeps): Promi
     return 1;
   }
   const before = freeSpace(args.roots, runner);
-  const mains = [...findMains(args.roots, runner), main];
+  const mains = [...findMains(args.roots, runner), ...own.mains, main];
   const hooks = hooksFor(args.roots, runner, mains);
   const result = await removeWorktree(path, { roots: args.roots, mains, runner, main, record, hooks, holders: deps.treeProcesses ?? systemTreeProcesses });
   // H257: each outcome of a removal has a line in the worktree log, also with --root outside the default roots. The
@@ -671,6 +675,8 @@ export interface WorktreeDeps {
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
   /** This function gives the live processes that use a tree (H262). The default is {@link systemTreeProcesses}. */
   readonly treeProcesses?: ((path: string) => Promise<readonly TreeProcess[] | null>) | undefined;
+  /** This function gives the main checkouts of the registered repositories. The default reads the role registry. */
+  readonly repositories?: (() => readonly string[]) | undefined;
 }
 
 /** This function gives the parts of this computer. */

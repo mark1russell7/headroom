@@ -596,6 +596,7 @@ The rules of safety, with a test for each:
 
 `headroom worktree remove <path>` is the command for a session after its merge. Use it in place of `rm -rf` or `git worktree remove --force`.
 
+- It acts on the trees under the default root and on the trees of each registered repository. The role registry (`headroom config roles-file`) names the repositories in the field `repos`. A repository gives two roots: its main checkout, and the folder `<main checkout>-wt` next to it. `--root <folder>` replaces all of them. A path outside each root gets a refusal.
 - A tree with changes or with commits that are not on a remote gets a backup at its remote first. When the backup fails, the command refuses with exit code 1, and the tree stays.
 - It refuses with exit code 1 a tree with a lock. Then it changes nothing.
 - It does not wait for the idle time.
