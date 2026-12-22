@@ -3,6 +3,8 @@
  * It uses no package of the client, so other programs can embed it.
  */
 
+export { CANARY_EVERY_MS, CANARY_FIND_MS, CANARY_HOLDER, CANARY_JOB, CANARY_MB, CANARY_QUIET_MS, CANARY_STEPS, CANARY_TARGETS_MS, CANARY_TTL_MS, slowSteps, unheldLeases } from "./canary.ts";
+export type { CanaryOutcome, CanaryStep, MachineFacts, UnheldCause, UnheldLease } from "./canary.ts";
 export { alertRulesOf, changeAlertRules, DEFAULT_ALERT_RULES, detect, diskLevel, diskSize } from "./alerts.ts";
 export type { Alert, AlertInput, AlertKind, AlertRules, AlertRulesChange, AlertSeverity, DiskInput } from "./alerts.ts";
 export { counterDelta, CounterTracker, TRAIL_MS } from "./counters.ts";

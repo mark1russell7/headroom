@@ -121,7 +121,8 @@ export type AlertKind =
   | "expiry"
   | "wait-cycle"
   | "job-stopped"
-  | "no-run";
+  | "no-run"
+  | "canary";
 
 /** The level of an alert. Only some kinds set it. */
 export type AlertSeverity = "warning" | "critical";

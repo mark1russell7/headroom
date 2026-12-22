@@ -1437,6 +1437,16 @@ A lost message is not a fault, because each report gets the last order again. `r
 
 Each order, report and change is a span. The counts `headroom.room.messages` and `headroom.room.changes` have the verdict of each one. The gauges `headroom.room.limit`, `headroom.room.box.memory`, `headroom.room.free` and `headroom.room.move.age` give the state. A refusal gives a log record `headroom.room.refused`, and an ended move gives `headroom.room.moved`.
 
+### The canary lease
+
+Each minute, the daemon sends a small lease through the broker, as a job does. The lease has 16 MB and the holder `headroom:canary`. The daemon calls its own HTTP face: the claim, the wait for the grant, the first heartbeat and the release.
+
+- **The targets.** The claim, the heartbeat and the release have a target of 1 second each. The grant has 10 seconds. A step above its target makes the round `slow`. A full queue makes it `waiting`, and the canary takes its request back.
+- **No answer.** A call with no answer in 5 seconds makes the round `held`. The 16 MB count as held until a later round goes through.
+- **The leases with no holder.** After each round, the canary compares the book with the computer. It names a lease whose process ended, and a lease with no process and no heartbeat for 5 minutes. It finds each one in 7 minutes. It does not end the lease: the broker does that at the heartbeat limit.
+- **The readings.** The procedure `resources.canary` gives the last round. The metrics are `headroom.canary.step.duration`, `headroom.canary.rounds`, `headroom.canary.held` and `headroom.canary.unheld`. Each round has a trace. The dashboard shows an alert for a held level and for a lease with no holder.
+- **The settings.** `headroom serve --canary 5m` changes the interval, and `--canary off` stops the canary. The reports of the history leave out its leases.
+
 ### The read-only daemon of a hypervisor node
 
 `headroom serve --read-only` gives the readings of a computer. It changes nothing on the computer, apart from its own folder: it writes only the samples in `headroom.db`, `daemon.json` and `daemon.log` there. It is for a computer whose jobs headroom does not control, for example a Proxmox node.

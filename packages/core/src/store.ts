@@ -13,6 +13,7 @@ import { addMissingColumns, migrate, openDatabase, syncedTransaction, transactio
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
 import { isActive, type GivenBack, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord, type ProgramStarts } from "./broker.ts";
+import { CANARY_HOLDER } from "./canary.ts";
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
 import type { MemoryPeak, PeakKind, PeakPoint, PeakSummary } from "./memory-peaks.ts";
@@ -799,7 +800,7 @@ export interface PoolLeasesOptions {
 /**
  * This function reads the leases of a history of the grant policy (h296), the oldest request first. Each lease has no
  * parent and a memory amount. It was requested in the window, then granted and ended. With `queue`, the list is the
- * whole queue of the window (h318).
+ * whole queue of the window (h318). The canary leases are not in the list, because they are not work.
  */
 export function poolLeases(db: DatabaseSync, since: number, until: number, options: PoolLeasesOptions = {}): PoolLease[] {
   const queue = options.queue === true;
@@ -812,10 +813,10 @@ export function poolLeases(db: DatabaseSync, since: number, until: number, optio
       `SELECT l.id, l.job, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, l.priority, l.loan_ms, l.requested_at, l.granted_at,
          l.ended_at, l.parent, ${kind} FROM leases l ${join}
        WHERE l.requested_at >= ? AND l.requested_at < ? AND l.granted_at IS NOT NULL ${queue ? "" : "AND l.ended_at IS NOT NULL AND l.parent IS NULL"}
-         AND json_extract(l.amounts, '$.memory') > 0
+         AND json_extract(l.amounts, '$.memory') > 0 AND l.holder <> ?
        ORDER BY l.requested_at, l.id`,
     )
-    .all(since, until)
+    .all(since, until, CANARY_HOLDER)
     .map((row) => ({
       id: String(row["id"]),
       job: String(row["job"]),

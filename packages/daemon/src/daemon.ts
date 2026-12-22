@@ -7,12 +7,13 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
-import { autoReapText, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
+import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, processIsAlive, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
 import { withConnection } from "./caller.ts";
-import { answers } from "./client.ts";
+import { Canary, canaryProcedure } from "./canary.ts";
+import { answers, connectTo } from "./client.ts";
 import { CLIENT_TITLE, DeferredStarts, launchClient } from "./deferred.ts";
 import { DeferredFiles } from "./deferred-files.ts";
 import { dashboardFace } from "./dashboard.ts";
@@ -130,6 +131,8 @@ export interface ServeOptions {
   /** `foreground` in a terminal: a second Ctrl-C exits at once. `background` for a service. */
   readonly mode?: "foreground" | "background" | undefined;
   readonly log?: ((line: string) => void) | undefined;
+  /** The time between two rounds of the canary lease, in ms. The default is `CANARY_EVERY_MS`, and 0 turns the canary off. */
+  readonly canaryMs?: number | undefined;
 }
 
 /** The pause between the answer of `service.stop` and the start of the clean stop, in milliseconds (h291). */
@@ -280,6 +283,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     counts: (from, to) => engine.nativeRefusalCounts(from, to),
     checks: (from, to) => engine.nativeCheckCounts(from, to),
   };
+  let canary: Canary | null = null;
   const registry = daemonRegistry([
     ...resourceProcedures(engine, () => idle.pending(), deferred),
     ...nativeProcedures(nativeImages, refusalLog),
@@ -295,6 +299,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ...githubProcedures(github, (from) => ghStartsOf(startLogPath(), from)),
     // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
     readingsProcedure(() => readingsOf(engine.status(), computer)),
+    // H336: the last round of the canary lease. The canary starts after the start of the telemetry.
+    canaryProcedure(() => canary?.readings() ?? []),
     // The count of the starts of a command line reads the start log in a worker thread.
     ...startsProcedures(startLogPath()),
     ...reportProcedures({ path: databasePath }),
@@ -465,7 +471,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   });
   // The wait of each lease, and the count of the jobs that end with no run, by cause.
   const queueWaitMetrics = queueMetrics(Date.now());
-  engine.onChange((changed) => queueWaitMetrics.changed(changed));
+  // A canary lease is not work, so its wait is not in the waits of the jobs. The canary has its own metrics.
+  engine.onChange((changed) => queueWaitMetrics.changed(changed.filter((lease) => lease.holder !== CANARY_HOLDER)));
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
   const offFault = engine.onFault(engineFaults());
   const unread = unreadMetric(() => engine.unreadProcesses());
@@ -590,11 +597,20 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     }
   }, WORKTREE_CHECK_MS);
   monitor.start();
+  // H336: the canary lease calls this daemon over HTTP, as each job does. A parent of this broker is one more hop when a
+  // daemon can reach it.
+  const canaryMs = options.canaryMs ?? CANARY_EVERY_MS;
+  if (canaryMs > 0) {
+    const own = connectTo({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: "" });
+    canary = new Canary({ hops: [{ name: "local", connect: () => own, isAlive: processIsAlive }], log, note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id) });
+    canary.start(canaryMs);
+  }
 
   let stopped = false;
   stopWork = () => {
     if (stopped) return;
     stopped = true;
+    canary?.stop();
     offCapHold();
     offCapChange();
     offPoolForecast();

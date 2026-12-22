@@ -227,7 +227,7 @@ import * as service from "./service.ts";
 
 const HELP = `headroom: the memory and job broker of this computer
 
-  headroom serve [--port ${DEFAULT_PORT}] [--reserve 1024] [--background] [--log file]
+  headroom serve [--port ${DEFAULT_PORT}] [--reserve 1024] [--background] [--log file] [--canary 60s | --canary off]
   headroom serve --read-only [--port ${DEFAULT_PORT}] [--background] [--log file]
   headroom service install [--port ${DEFAULT_PORT}] [--reserve 1024]
   headroom service restart [--now] [--wait 60m] | stop | start | uninstall | status
@@ -2314,7 +2314,7 @@ async function main(argv: string[]): Promise<number> {
     case "serve": {
       const { values } = parseArgs({
         args: rest,
-        options: { port: { type: "string" }, reserve: { type: "string" }, background: { type: "boolean" }, log: { type: "string" }, "read-only": { type: "boolean" } },
+        options: { port: { type: "string" }, reserve: { type: "string" }, background: { type: "boolean" }, log: { type: "string" }, "read-only": { type: "boolean" }, canary: { type: "string" } },
       });
       if (values["read-only"]) {
         if (values.reserve !== undefined) throw new Error("--reserve has no use with --read-only: the read-only daemon grants nothing.");
@@ -2329,6 +2329,7 @@ async function main(argv: string[]): Promise<number> {
         reserveMb: values.reserve ? parseMemory(values.reserve) : undefined,
         mode: values.background ? "background" : "foreground",
         log: values.log ? fileLog(values.log) : undefined,
+        canaryMs: values.canary === undefined ? undefined : values.canary === "off" ? 0 : parseTime(values.canary),
       });
     }
     case "deploy":
