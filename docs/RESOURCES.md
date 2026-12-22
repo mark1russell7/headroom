@@ -925,7 +925,9 @@ The longest lag of the live log of H193 was 2,327 ms, and its longest commit too
 - The store has no sample of the disk I/O. Thus a slow disk shows only as a slow commit with a normal state of the memory and of the processors.
 - When the store cannot be read, the command gives the causes and says that the state of the system is not known.
 
-**Part 2.** After the deploy, the p99 of the lag over 24 hours decides the next step. If it is above 250 ms, a change brings it below that value, and a gate holds it. The prediction goes in the log before the read.
+**The gate.** `headroom starts --slow --gate` examines the p99 lag of the last 24 hours against 250 ms (`START_LOG_LAG_P99_MS`). The exit code is 0 only when the p99 is 250 ms or less. The histograms must cover 90 % of the span. Else the gate is `not-measured`, and the exit code is 1.
+
+**Part 2.** After the deploy, the p99 of the lag over 24 hours decides the next step. If it is above 250 ms, a change brings it below that value. The prediction goes in the log before the read.
 
 ### H30: battery and power
 

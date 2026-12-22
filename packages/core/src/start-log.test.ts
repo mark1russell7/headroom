@@ -240,7 +240,7 @@ describe("the slow steps of the writer (H199)", () => {
     const db = new DatabaseSync(path);
     db.exec("CREATE TABLE starts (at INTEGER NOT NULL)");
     expect(slowStepsBetween(db, 0, Number.MAX_SAFE_INTEGER)).toEqual([]);
-    expect(startLogSpreads(db, 0, Number.MAX_SAFE_INTEGER)).toEqual({ from: null, to: null, lag: null, write: null });
+    expect(startLogSpreads(db, 0, Number.MAX_SAFE_INTEGER)).toEqual({ from: null, to: null, coveredMs: 0, lag: null, write: null });
     db.close();
   });
 
