@@ -192,8 +192,10 @@ export {
 export type { LongHoldInput, LongHoldRule } from "./long-hold.ts";
 export { addGrowth, EMPTY_POOL, grantPolicyOf, growthOf, HOLDS_POLICY, isGrantPolicy, parseGrantPolicy, POOL_MIN_RUNS, poolMargin, POOLED_LEVEL, POOLED_POLICY, policyText, ratioTable } from "./pool.ts";
 export type { GrantPolicy, Growth, HoldsPolicy, PooledPolicy, PoolSums, RatioTable } from "./pool.ts";
+export { comparePicks, recordedPicks, replayPicks } from "./pick-replay.ts";
+export type { LeasePick, PickComparison, PickDifference, PickWaits } from "./pick-replay.ts";
 export { curveAt, measuredShare, poolGate, poolReplay, poolRunMeasures, poolTables, REPLAY_DRAIN_MS, REPLAY_TICK_MS, RISK_MARGIN, tableOf, useAt } from "./pool-replay.ts";
-export type { PoolGate, PoolGateOptions, PoolLease, PoolMemorySample, PoolReplayOptions, PoolReplayRun, PoolRunMeasures, PoolTables, PoolTablesOptions, ReplayBrokerOptions, ReplayMinute, ReplayWait, StandingLease } from "./pool-replay.ts";
+export type { PoolGate, PoolGateOptions, PoolLease, PoolMemorySample, PoolReplayOptions, PoolReplayRun, PoolRunMeasures, PoolTables, PoolTablesOptions, ReplayBroker, ReplayBrokerOptions, ReplayMinute, ReplayWait, StandingLease } from "./pool-replay.ts";
 export {
   averageRate,
   BROWSER_SLOT,

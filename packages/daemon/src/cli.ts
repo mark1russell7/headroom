@@ -39,6 +39,7 @@
  * - `headroom report crashes --crash <UTC time> [--days 7] [--db <file>] [--json]`: the rank of the start rate at each crash of the computer (H197).
  * - `headroom report leases [--days 7] [--json]`: how well the leases ask for the memory of their jobs, with a walk-forward replay of the rule (H78).
  * - `headroom report pool [--days 7] [--level 0.99] [--zone Europe/Zurich] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
+ * - `headroom report picks [--days 7] [--json]`: the real picks of the queue beside the picks of a replay of the same leases.
  * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
  * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <name|id>`, `headroom resume-plan`.
@@ -196,6 +197,7 @@ import { learnedLimitLine, learnedLimitMb, limitReachedLine, measuredPeak, memor
 import { ScopeSteps } from "./scope-steps.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
 import { MEMORY_LIMIT_CODE, memoryStopLine, memoryStopReason } from "./memory-stop.ts";
+import { PICK_REPORT_USAGE, pickReportCommand } from "./pick-report.ts";
 import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
@@ -2352,6 +2354,7 @@ async function main(argv: string[]): Promise<number> {
       return showThermal(values.json === true);
     }
     case "report": {
+      if (rest[0] === "picks") return pickReportCommand(rest.slice(1), printer, databasePath());
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { days: { type: "string" }, level: { type: "string" }, zone: { type: "string" }, crash: { type: "string", multiple: true }, db: { type: "string" }, json: { type: "boolean" } } });
       const days = Number(values.days ?? 7);
       // The rank test of H197, with the crash times of the dumps.
@@ -2372,7 +2375,7 @@ async function main(argv: string[]): Promise<number> {
         console.log(values.json === true ? JSON.stringify(pool, null, 2) : poolReportLines(pool).join("\n"));
         return 0;
       }
-      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (console.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${CRASH_REPORT_USAGE}`), 2);
+      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (console.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${PICK_REPORT_USAGE}\n       ${CRASH_REPORT_USAGE}`), 2);
       const report = readLeaseReport(databasePath(), days, Date.now());
       console.log(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
       return 0;

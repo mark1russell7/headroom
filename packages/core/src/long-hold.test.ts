@@ -133,12 +133,12 @@ describe("the hold of a long lease in the broker (h308)", () => {
     // `headroom run --mem 1g --claim 3g`: the lease takes its claim of 3072 MB at its grant.
     broker.request({ holder: "worker", job: "suite", amounts: { memory: 1024 }, claim: 3072, pid: 5 });
     broker.tick(cap(12_000));
-    expect(broker.holds()).toEqual({ statedMb: 3072, heldMb: 3072, lowered: 0, margin: LONG_HOLD_MARGIN });
+    expect(broker.holds()).toEqual({ statedMb: 3072, heldMb: 3072, lowered: 0, shortWindows: 0, margin: LONG_HOLD_MARGIN });
     // A long lease keeps its claim, and a worker beside it holds less than its stated amount.
     broker.request({ holder: "worker", job: "worker-22", amounts: { memory: 2400 }, pid: 6 });
     run(broker, clock, 32, 12_000);
     const view = broker.holds();
-    expect(view).toEqual({ statedMb: 3072 + 2400, heldMb: 3072 + 453 * LONG_HOLD_MARGIN, lowered: 1, margin: LONG_HOLD_MARGIN });
+    expect(view).toEqual({ statedMb: 3072 + 2400, heldMb: 3072 + 453 * LONG_HOLD_MARGIN, lowered: 1, shortWindows: 0, margin: LONG_HOLD_MARGIN });
     expect(view.heldMb).toBeLessThanOrEqual(view.statedMb);
   });
 
@@ -148,7 +148,7 @@ describe("the hold of a long lease in the broker (h308)", () => {
     broker.request({ holder: "worker", job: "lint", amounts: { cpu: 1 }, pid: 6 });
     broker.tick({ ...cap(12_000), pools: { cpu: 8 } });
     expect(broker.leases().filter((lease) => lease.state === "granted")).toHaveLength(2);
-    expect(broker.holds()).toEqual({ statedMb: 3072, heldMb: 3072, lowered: 0, margin: LONG_HOLD_MARGIN });
+    expect(broker.holds()).toEqual({ statedMb: 3072, heldMb: 3072, lowered: 0, shortWindows: 0, margin: LONG_HOLD_MARGIN });
   });
 
   it("caps the hold at the stated amount, and the old rule holds more", () => {

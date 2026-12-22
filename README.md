@@ -1394,6 +1394,17 @@ The guest names are in the answer. The reader of the tailnet needs the token, an
 
 The settings files `otel.env`, `tailnet.json` and `book.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
 
+### The comparison of the picks of two queues
+
+A pick is the grant of one lease at one time. Before a new engine takes the picks of the broker, the two queues get the same history. The comparison then tells where their picks differ.
+
+- `headroom report picks [--days 7] [--json]` opens the store read-only. It compares the real grants of the window with a replay of the same leases on the broker. It also compares the replay with itself on a second grid of ticks: that difference is the noise.
+- The replay has the memory only. Thus a wait for the start cap, a slot, a conflict or a drain is a difference in the report.
+- The report gives the same, the earlier, the later, the lost and the gained picks. It also gives the waits of each side and the first difference.
+- The gate fails when a lease that started before does not start after: a deadlock or starvation. When no lease waited, the history tests no pick, and the gate gives no read.
+- `comparePicks` of the core compares two lists of picks. The option `makeBroker` of `poolReplay` replays the history on another queue.
+- The report is the procedure `report.picks`. Its span is `pick replay`, with the counts and the gate as attributes.
+
 ### A deploy beside the release that runs (H234)
 
 Before H234, a deploy was `git pull`, then `pnpm install`, then a restart, all in the checkout that the CLI and the daemon run from. On 2026-11-15 and on 2026-11-28, the pull brought the import of a new package. Each `headroom` command failed until the install ended.
