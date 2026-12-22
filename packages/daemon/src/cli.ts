@@ -203,7 +203,7 @@ import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
 import { SELF_MEMORY_USAGE, selfMemoryCommand } from "./self-memory.ts";
-import { drawText, driveChange, kernelPoolsLine, itemsFileLine, leaseRow, leaseUseText, memoryLimitText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
+import { drawText, driveChange, kernelPoolsLine, itemsFileLine, leaselessLine, leaseRow, leaseUseText, memoryLimitText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
 import * as service from "./service.ts";
 
 /** The printer of the output for a person. The new output of the CLI goes through it, not through `console`. */
@@ -606,6 +606,8 @@ function printStatus(status: DaemonStatus): void {
     const use = parts.filter((part) => part !== null).join("  ");
     console.log(treeRow(leaseRow(lease, amounts, leaseGpuText(lease, status.gpu), use === "" ? null : use), depth));
   }
+  const leaseless = leaselessLine(status.leaseless);
+  if (leaseless !== null) console.log(`\n${leaseless}`);
   console.log("\nMemory by owner (private, then in RAM now):");
   for (const owner of status.owners.slice(0, 14)) {
     console.log(`  ${owner.owner.slice(0, 32).padEnd(32)} ${mb(owner.privateMb).padStart(9)} ${mb(owner.workingMb).padStart(9)}  ${owner.processes} processes`);

@@ -361,7 +361,9 @@ export type { Book, BookDifference, BookDifferenceKind, BookGuest, BookPool } fr
 export { NODE_PVE_FILES, parseArcMax, parseGuestConfig, readHypervisor } from "./proxmox.ts";
 export type { Guest, GuestConfig, GuestKind, Hypervisor, HypervisorRead, HypervisorRoots, PveFiles } from "./proxmox.ts";
 export { Engine, HISTORY_PARTS, ReadOnlyError } from "./engine.ts";
-export { isChildOf, stopTree, TREE_STOP_READS, treeOrder } from "./stop-tree.ts";
+export { LEASELESS_GRACE_MS, LeaselessProcesses, NO_LEASELESS } from "./leaseless.ts";
+export type { Leaseless, LeaselessJob } from "./leaseless.ts";
+export { isChildOf, KEPT_REASON, stopTree, TREE_STOP_READS, treeOrder } from "./stop-tree.ts";
 export type { TreeStop, TreeStopMiss, TreeStopParts } from "./stop-tree.ts";
 export { gb } from "./units.ts";
 export type {
@@ -380,6 +382,8 @@ export type {
   EngineOptions,
   History,
   HistoryPart,
+  InnerStop,
+  InnerStopOutcome,
   LeaseTreeRow,
   PoolTagLine,
   PoolTagRow,

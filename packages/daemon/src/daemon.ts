@@ -45,6 +45,7 @@ import { restoreLine, restoreMetrics } from "./restore-metrics.ts";
 import { waitCauseMetrics } from "./wait-cause-metrics.ts";
 import { reapTelemetry } from "./reap-telemetry.ts";
 import { removalTelemetry } from "./removal-telemetry.ts";
+import { innerStopTelemetry, innerStopText } from "./inner-stop-telemetry.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
@@ -409,6 +410,14 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const readingsMetrics = readingMetrics(() => readingsOf(engine.status(), computer));
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
+  // The end of an outer lease stops the jobs of its inner leases: a span, the counts and a line in the log for each stop. The
+  // gauges give the job processes that run with no lease.
+  const innerStops = innerStopTelemetry(() => engine.leaseless());
+  const offInnerStop = engine.onInnerStop((event) => {
+    innerStops.record(event);
+    const line = innerStopText(event);
+    if (line !== null) log(line);
+  });
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
   const offFault = engine.onFault(engineFaults());
   const unread = unreadMetric(() => engine.unreadProcesses());
@@ -559,6 +568,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     offInnerChange();
     leaseInnerMetrics.stop();
     readingsMetrics.stop();
+    offInnerStop();
+    innerStops.stop();
     unwatch?.();
     clearInterval(timer);
     clearInterval(sweeper);

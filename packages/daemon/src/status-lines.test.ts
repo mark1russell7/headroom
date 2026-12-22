@@ -1,6 +1,6 @@
 import { Engine, NO_USAGE_FILE_WAIT, Store, type Sampler } from "@headroom/core";
 import { describe, expect, it } from "vitest";
-import { diskDropText, drawText, driveChange, kernelPoolsLine, leaseRow, leaseUseText, memoryLimitText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
+import { diskDropText, drawText, driveChange, kernelPoolsLine, leaselessLine, leaseRow, leaseUseText, memoryLimitText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
 
 describe("the loss of a drive in `headroom status`", () => {
   it("gives a rate only with its spread, and only when each part of the hour lost space", () => {
@@ -165,5 +165,24 @@ describe("the change of a drive in `headroom status`", () => {
     expect(driveChange({ trend: { ...trend, clear: false }, droppedMb: 15_872, windowMinutes: 30 })).toBe(" (15.5 GB less than 30 minutes ago)");
     expect(driveChange({ trend: null, droppedMb: 500, windowMinutes: 60 })).toBe("");
     expect(driveChange({})).toBe("");
+  });
+});
+
+describe("the line of the job processes with no lease", () => {
+  const job = (name: string, processes: number, mb: number) => ({ lease: `${name}-4a4fb407`, job: name, holder: "worker-24", processes, mb });
+
+  it("is absent with no such process, and for a daemon of an older version", () => {
+    expect(leaselessLine(undefined)).toBeNull();
+    expect(leaselessLine({ processes: 0, mb: 0, jobs: [] })).toBeNull();
+  });
+
+  it("gives the count, the memory and the largest jobs", () => {
+    expect(leaselessLine({ processes: 1, mb: 40, jobs: [{ ...job("serve", 1, 40), lease: "4a4fb407-aaaa" }] })).toBe(
+      "No lease: 1 job process uses 40 MB after the end of the lease: serve of worker-24 (4a4fb407, 1 process, 40 MB).",
+    );
+    const jobs = [job("aaaaaaaa", 2, 1536), job("bbbbbbbb", 1, 30), job("cccccccc", 1, 20), job("dddddddd", 1, 10)];
+    expect(leaselessLine({ processes: 5, mb: 1596, jobs })).toBe(
+      "No lease: 5 job processes use 1.6 GB after the end of their leases: aaaaaaaa of worker-24 (aaaaaaaa, 2 processes, 1.5 GB), bbbbbbbb of worker-24 (bbbbbbbb, 1 process, 30 MB), cccccccc of worker-24 (cccccccc, 1 process, 20 MB), and 1 more.",
+    );
   });
 });

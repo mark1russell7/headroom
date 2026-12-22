@@ -821,6 +821,8 @@ export class Broker {
   readonly #epoch: number;
   /** The number of the last decision, or the newest restored number. The next decision gets a newer number. */
   #lastNumber: GrantNumber | null = null;
+  /** The granted inner leases that ended with their outer lease since the last `takeInnerEnds()`, each outer lease first. */
+  readonly #innerEnds: string[] = [];
 
   constructor(options: BrokerOptions = {}) {
     this.#options = options;
@@ -1081,6 +1083,21 @@ export class Broker {
     return this.#cycleBreaks.splice(0);
   }
 
+  /**
+   * This function gives the granted inner leases that ended with their outer lease since its last call, and clears them.
+   * The deepest lease is first. A waiting inner lease is not in the list: its job did not start, and its client ends.
+   */
+  takeInnerEnds(): Lease[] {
+    return this.#innerEnds.splice(0).reverse().flatMap((id) => this.#leases.get(id) ?? []);
+  }
+
+  /** This function adds a note to the reason of an ended lease, for example what the stop of its job did. */
+  noteEnd(id: string, note: string): Lease | undefined {
+    const lease = this.#leases.get(id);
+    if (!lease || isActive(lease)) return lease;
+    return this.#set({ ...lease, reason: lease.reason === null ? note : `${lease.reason}: ${note}` });
+  }
+
   /** This function gives an active lease its process (H64). The daemon started the client of a lease that had no process. */
   adopt(id: string, pid: number): Lease | undefined {
     const lease = this.#leases.get(id);
@@ -1276,8 +1293,8 @@ export class Broker {
    * This function ends the inner leases of the ended outer leases (h321). A waiting or granted inner lease ends as
    * cancelled, and its reason names its outer lease. The end goes down the tree. A detached job stays, because its client
    * runs outside the job of its outer lease. A lease whose request came after the end of its outer lease also stays. The
-   * end of the lease does not stop a process. The job object of the outer job stops the processes of its inner
-   * jobs. The function gives the ended leases.
+   * broker stops no process: `takeInnerEnds()` gives the ended leases that had a grant, and the engine stops their jobs.
+   * The function gives the ended leases.
    */
   #endInner(now: number): Lease[] {
     const ended: Lease[] = [];
@@ -1288,6 +1305,7 @@ export class Broker {
         if (outer === null) continue;
         this.#held.delete(lease.id);
         ended.push(this.#set({ ...lease, state: "cancelled", endedAt: now, reason: innerEndReason(outer) }));
+        if (lease.state === "granted") this.#innerEnds.push(lease.id);
         this.#parentEnds += 1;
         more = true;
       }
