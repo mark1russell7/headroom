@@ -1520,6 +1520,16 @@ H36 shipped in one change. These parts are as built:
 
 Thus "GPU memory counts against memory" was already true. The free part of `memory` is the available memory, which already holds the shared GPU memory. The daemon only gives the GPU memory to its owners. A subtraction in `memory` counts the shared memory two times, so the memory resource stays as it is.
 
+### The bytes and the open files of a holder
+
+- The owner `other` held most of the bytes in the lists `Status.writes` and `Status.reads`. Two facts give a better owner:
+  - A process of a job tree under a granted lease goes to the holder of the lease, for example a detached job.
+  - A child of `services.exe` goes to `service:<program>`, with the kind `system`. The alert of the readers still examines it.
+- The owners of the memory do not change. The owners of the processor time use the same two facts.
+- `Status.unownedIo` gives the part of the bytes of the last hour that stays with `other`. The target is less than 10 %. The metric `headroom.io.unowned_ratio` has the same value.
+- Each 5 minutes, the table `open_files` gets the 20 processes with the most open files, with their owner and the holder of their lease. The count is the handles on Windows and the file descriptors on Linux. The procedure `resources.openFiles` gives the samples.
+- An ETW trace of the distinct paths is not in this version. It waits for the proof that the pools do not give the memory of closed files back.
+
 ### H48: handles and orphans
 
 **The incident.** On 2026-10-25 at 04:56, a subagent of the server-stack session started `find / -name "WIRE-PROTOCOL.md" -path "*procedures*" 2>/dev/null | head -3` in Git Bash.

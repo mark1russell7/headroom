@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
@@ -388,6 +388,12 @@ const PeaksInput = z.object({
 });
 type PeaksInput = z.infer<typeof PeaksInput>;
 
+const OpenFilesInput = z.object({
+  minutes: z.number().int().positive().max(20_160).default(60).describe("The length of the window in minutes (default: 60)"),
+  limit: z.number().int().positive().max(2000).default(240).describe("The most rows in the answer (default: 240, the samples of one hour)"),
+});
+type OpenFilesInput = z.infer<typeof OpenFilesInput>;
+
 const PoolInput = z.object({
   name: z.string().min(1).max(64).refine((name) => name !== "memory", "The memory is measured, not configured").describe("The name of the pool"),
   capacity: z.number().describe("The capacity. A capacity below 0 removes the pool, and then its capacity is 1."),
@@ -728,6 +734,19 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     )
     .build() as AnyProcedure;
 
+  const openFiles = createProcedure()
+    .path(["resources", "openFiles"])
+    .input(zodAdapter<OpenFilesInput>(OpenFilesInput))
+    .output(anything<OpenFilesRow[]>())
+    .meta({
+      description: "Give the 20 processes with the most open files at each 5 minutes, the newest sample first, with the owner and the holder of the lease of each one",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: OpenFilesInput): Promise<OpenFilesRow[]> => engine.openFiles(Date.now() - input.minutes * 60_000, input.limit))
+    .build() as AnyProcedure;
+
   const pool = createProcedure()
     .path(["resources", "pool"])
     .input(zodAdapter<PoolInput>(PoolInput))
@@ -1019,7 +1038,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
+  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
 }
 
 const RestartWhenIdleInput = z.object({

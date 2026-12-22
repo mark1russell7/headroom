@@ -78,6 +78,8 @@ import {
   type ShadowView,
 } from "./reap.ts";
 import { HandleTracker, handleStatus, type HandleStatus } from "./handles.ts";
+import { ioOwners, unownedShare, type UnownedIo } from "./io-owners.ts";
+import { OPEN_FILES_EVERY_MS, topOpenFiles, type OpenFilesRow } from "./open-files.ts";
 import {
   checkSafeStopImages,
   decide,
@@ -310,6 +312,8 @@ export interface Status {
   readonly writes: readonly OwnerWrites[];
   /** The 10 owners that read most in the last hour (H66). The count includes the reads from the file cache and from pipes. */
   readonly reads: readonly OwnerReads[];
+  /** The part of the bytes of the last hour that belongs to the owner `other`, from 0 to 1. A daemon of an older version gives none. */
+  readonly unownedIo?: UnownedIo;
   /** The TCP connections of the last read of the processes (H24), or `null` on a platform with no TCP read. */
   readonly tcp: TcpSummary | null;
   /**
@@ -846,6 +850,8 @@ export class Engine {
   readonly #records = new OwnerRecords();
   /** The handles of each process with many handles over the last 7 minutes (H48). */
   readonly #handles = new HandleTracker();
+  /** The time of the last sample of the open files. */
+  #openFilesAt = Number.NEGATIVE_INFINITY;
   /** The tracker of the shadow log of the automatic reap rule (H183). */
   readonly #shadow = new ShadowTracker();
   /** The ids of the active alerts of reap requests, with the key of their process (H183). The alert ends when its process ends. */
@@ -1177,7 +1183,10 @@ export class Engine {
       };
       // H23: the tracker keeps the processor time of each leased job and of each process tree.
       this.#groups = cpuGroups(this.#processes, this.#ownership);
-      this.#counters.read(now, this.#processes, ownerOf, this.#ownership.kindOf, this.#groups);
+      // A detached job and a system service have no session above them, so their bytes go to the lease or to the service.
+      const io = ioOwners(this.#processes, this.#ownership, this.#broker.leases());
+      this.#counters.read(now, this.#processes, io.ownerOf, io.kindOf, this.#groups);
+      this.#readOpenFiles(now, io.ownerOf);
       this.#writes = this.#counters.writes(now);
       this.#reads = this.#counters.reads(now);
       const cores = this.#counters.cores(now);
@@ -2234,6 +2243,7 @@ export class Engine {
       resources: withKinds(this.#measurements, attribution, forecasts),
       writes: this.#writes,
       reads: this.#reads,
+      unownedIo: this.unownedIo(),
       tcp: this.#tcp === undefined ? null : tcpSummary(this.#tcp),
       starts: this.#starts,
       startCap: this.#startCapStatus(),
@@ -2654,6 +2664,26 @@ export class Engine {
     const cores = Math.round((cpuMs / ranMs) * 100) / 100;
     if (cores <= (lease.peakCores ?? 0)) return lease;
     return this.#broker.update(lease.id, { peakCores: cores }) ?? lease;
+  }
+
+  /** This function writes the processes with the most open files to the store, one time in 5 minutes. */
+  #readOpenFiles(now: number, ownerOf: ReadonlyMap<number, string>): void {
+    if (now - this.#openFilesAt < OPEN_FILES_EVERY_MS) return;
+    this.#openFilesAt = now;
+    const holders = new Map(this.#broker.leases().map((lease) => [lease.id, lease.holder]));
+    const countOf = (info: ProcessInfo): number | undefined => info.handles ?? this.#sampler.openFiles?.(info.pid);
+    this.#store.saveOpenFiles(topOpenFiles(now, this.#processes, countOf, ownerOf, (pid) => holders.get(this.#ownership.leaseOf.get(pid) ?? "")));
+  }
+
+  /** This function gives the samples of the processes with the most open files at or after a time, the newest first. */
+  openFiles(since: number, limit: number): OpenFilesRow[] {
+    return this.#store.openFilesSince(since, limit);
+  }
+
+  /** This function gives the part of the bytes of the last hour with no owner. */
+  unownedIo(): UnownedIo {
+    const now = this.#now();
+    return { read: unownedShare(this.#counters.hour("readBytes", now)), write: unownedShare(this.#counters.hour("writeBytes", now)) };
   }
 
   /** This function closes the minute of the counter tracker. It gives the MB that each owner wrote and read in the minute, for the store. */

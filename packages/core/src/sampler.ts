@@ -57,6 +57,11 @@ export interface Sampler {
   poolTags?(): PoolTag[];
   /** This function reads the USER and GDI objects of all the processes of the session. Only Windows has them. */
   gui?(): { readonly userObjects: number; readonly gdiObjects: number };
+  /**
+   * This function counts the open file descriptors of a process, or gives `undefined` for a process of another user. Only
+   * Linux has it. On Windows, each process of the read has its count of handles.
+   */
+  openFiles?(pid: number): number | undefined;
   /** This function reads the free space of the fixed drives. It does not read a network drive or a removable drive, because they can stop the read. */
   disks?(): DiskSpace[];
   /** This function reads the byte counters of the physical adapters and the Wi-Fi adapters (H24). */

@@ -25,6 +25,7 @@ import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
+import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
 import type { GrantNumber } from "./grant-number.ts";
@@ -215,7 +216,19 @@ const MIGRATIONS: readonly Migration[] = [
     addMissingColumns(db, "leases", { number_epoch: "INTEGER", number_seq: "INTEGER" });
     db.exec(GRANT_NUMBERS_SCHEMA);
   },
+  // The processes with the most open files at each 5 minutes.
+  (db) => {
+    db.exec(OPEN_FILES_SCHEMA);
+  },
 ];
+
+/** The table of the processes with the most open files (`open-files.ts`). Each sample has at most 20 rows. */
+const OPEN_FILES_SCHEMA = `
+CREATE TABLE IF NOT EXISTS open_files (
+  at INTEGER NOT NULL, pid INTEGER NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, files INTEGER NOT NULL,
+  owner TEXT NOT NULL, holder TEXT, PRIMARY KEY (at, pid)
+);
+`;
 
 /**
  * The tables of the numbers of the decisions. `grant_epoch` has one row: the epoch of the last start of the broker.
@@ -1599,6 +1612,31 @@ export class Store {
       .map(reapEntry);
   }
 
+  /** This function writes one sample of the processes with the most open files. */
+  saveOpenFiles(rows: readonly OpenFilesRow[]): void {
+    if (rows.length === 0) return;
+    const insert = this.#db.prepare("INSERT OR REPLACE INTO open_files (at, pid, name, created, files, owner, holder) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    transaction(this.#db, () => {
+      for (const row of rows) insert.run(row.at, row.pid, row.name, row.created, row.files, row.owner, row.holder);
+    });
+  }
+
+  /** This function reads the samples of the open files at or after a time, the newest first. In a sample, the most files come first. */
+  openFilesSince(since: number, limit: number): OpenFilesRow[] {
+    return this.#db
+      .prepare("SELECT * FROM open_files WHERE at >= ? ORDER BY at DESC, files DESC LIMIT ?")
+      .all(since, limit)
+      .map((row) => ({
+        at: Number(row["at"]),
+        pid: Number(row["pid"]),
+        name: String(row["name"]),
+        created: Number(row["created"]),
+        files: Number(row["files"]),
+        owner: String(row["owner"]),
+        holder: row["holder"] === null ? null : String(row["holder"]),
+      }));
+  }
+
   /** This function writes one record of the safe stop. */
   saveSafeStop(record: SafeStopRecord): void {
     this.#db
@@ -1756,6 +1794,7 @@ export class Store {
     this.#db.prepare("DELETE FROM owners WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM readers WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM pool_tags WHERE at < ?").run(before);
+    this.#db.prepare("DELETE FROM open_files WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM resource_samples WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM memory_peaks WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM peak_holders WHERE last_at < ?").run(before);

@@ -29,6 +29,7 @@ import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
+import { ioMetrics } from "./io-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
@@ -314,6 +315,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const longHoldMetrics = holdMetrics(() => engine.holdView());
   // h316: the head wait in force, the first request that keeps its place and the backfill starts ahead of it.
   const queueHeadMetrics = headMetrics(() => engine.headView());
+  // The part of the read and written bytes with no owner.
+  const unownedMetrics = ioMetrics(() => engine.unownedIo());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
@@ -421,6 +424,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     poolMetrics.stop();
     longHoldMetrics.stop();
     queueHeadMetrics.stop();
+    unownedMetrics.stop();
     numberMetrics.stop();
     offInnerChange();
     leaseInnerMetrics.stop();

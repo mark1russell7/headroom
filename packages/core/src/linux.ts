@@ -427,6 +427,16 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     }
   }
 
+  /** This function counts the links of `/proc/<pid>/fd`: the open files, sockets and pipes of a process. */
+  function openFiles(pid: number): number | undefined {
+    try {
+      return readdirSync(`${root}/${pid}/fd`).length;
+    } catch {
+      // The process ended, or it belongs to another user.
+      return undefined;
+    }
+  }
+
   /** This function reads the rows of one connection with their processes, for `resources.peer` (H272). */
   function tcpEndpoints(localPort: number, remotePort: number): TcpEndpoints[] {
     return linuxTcpEndpoints(localPort, remotePort, root);
@@ -437,7 +447,7 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     return linuxProgramPath(pid, root);
   }
 
-  return { memory, processes, processTree, commandLine, processStart, programPath, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
+  return { memory, processes, processTree, commandLine, processStart, programPath, stdoutKind, openFiles, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
 }
 
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */

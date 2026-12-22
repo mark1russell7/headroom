@@ -147,6 +147,7 @@ import { GPU_USAGE, gpuCommand } from "./gpu-cli.ts";
 import { SLOW_SAMPLE_IDS, STARTS_USAGE, startsCommand } from "./starts-cli.ts";
 import { HISTORY_USAGE, historyWindow, MEMORY_USAGE, memoryCommand, WINDOW_OPTIONS } from "./history-cli.ts";
 import { DOCKER_USAGE, dockerCommand } from "./docker-cli.ts";
+import { unownedText } from "./io-metrics.ts";
 import { PEAKS_USAGE, peaksCommand } from "./peaks-cli.ts";
 import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.ts";
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
@@ -465,12 +466,12 @@ function printStatus(status: DaemonStatus): void {
   // A daemon of an older version gives no writes and no owners of the resources.
   if (status.writes !== undefined) {
     const writers = status.writes.filter((each) => each.mbLastHour >= 10).slice(0, 5);
-    console.log(`Writes (last hour): ${writers.length === 0 ? "none above 10 MB" : writers.map((each) => `${each.owner} ${diskSize(each.mbLastHour)}`).join(", ")}.`);
+    console.log(`Writes (last hour): ${writers.length === 0 ? "none above 10 MB" : writers.map((each) => `${each.owner} ${diskSize(each.mbLastHour)}`).join(", ")}.${unownedText(status.unownedIo?.write)}`);
   }
   // H66: the owners that read most. A daemon of an older version gives no reads.
   if (status.reads !== undefined) {
     const readers = status.reads.filter((each) => each.mbLastHour >= 10).slice(0, 5);
-    console.log(`Reads (last hour): ${readers.length === 0 ? "none above 10 MB" : readers.map((each) => `${each.owner} ${diskSize(each.mbLastHour)}`).join(", ")}.`);
+    console.log(`Reads (last hour): ${readers.length === 0 ? "none above 10 MB" : readers.map((each) => `${each.owner} ${diskSize(each.mbLastHour)}`).join(", ")}.${unownedText(status.unownedIo?.read)}`);
   }
   // H23: the reserve for Mark and the capped jobs. A daemon of an older version gives no reserve.
   const cpu = cpuLine((status.resources ?? []).find((each) => each.id === "cpu"), status.cpuReserve, status.leases);

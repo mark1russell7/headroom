@@ -19,13 +19,14 @@ Mark approved the plan on 2026-10-19. The plan follows the design rule of Mark: 
 - Requests wait in a queue in the order of their priority, then of their time. A long wait raises the priority, so no request waits forever.
 - A job inside a granted lease takes the unused room of that lease first, and the queue does not hold it (H290).
 - A tree of leases holds one room. A waiting tree lends its idle hold to an inner job of another tree, and a cycle of waits ends after 10 minutes (H243b). The end of an outer lease ends its inner leases, and `headroom status` shows the tree.
-- A waiting job whose size fitted in less than 10 % of the memory samples of the last 6 hours gets one line with its size and that share.
+- A waiting job can have a size that fitted in less than 10 % of the memory samples of the last 6 hours. Its owner gets one line with the size and that share.
 - A lease can name a process. headroom releases the lease when that process exits. A lease without a process expires when its heartbeat stops. Thus a crash cannot hold a lease forever.
 
 ### The observations
 
 - The sampler reads the available memory, the commit charge, the kernel pools and the memory of each process.
 - It gives each process tree to an owner: a Claude Code session (from `claude agents --json`), Docker, the browser or other.
+- The bytes of a detached job go to the holder of its lease, and the bytes of a Windows service go to the service. The store keeps the 20 processes with the most open files at each 5 minutes.
 - An orphan keeps the owner that it had while its parent was alive (H48). The store keeps these owner records over a restart of the daemon.
 - The database keeps the samples in a ring buffer, with a coarser history for the older samples.
 
