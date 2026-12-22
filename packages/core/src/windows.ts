@@ -31,6 +31,7 @@ import { execFileSync } from "node:child_process";
 import { statfsSync } from "node:fs";
 import koffi from "koffi";
 import { DEFAULT_DYNAMIC_PORTS, parseDynamicPorts, parseIfTable, parseTcpEndpoints, parseTcpTable } from "./network.ts";
+import type { HeldProcess } from "./process-stop.ts";
 import { fileTimeMs, programName, titleOf } from "./owners.ts";
 import type { KeyState } from "./reboot.ts";
 import { MB, type Sampler } from "./sampler.ts";
@@ -45,6 +46,9 @@ import { servicePrograms, servicesOfProcess } from "./windows-services.ts";
 
 const TH32CS_SNAPPROCESS = 0x2;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const PROCESS_TERMINATE = 0x0001;
+/** The error of `OpenProcess` for a process ID that no process has. */
+const ERROR_INVALID_PARAMETER = 87;
 
 const kernel32 = koffi.load("kernel32.dll");
 const ntdll = koffi.load("ntdll.dll");
@@ -87,6 +91,8 @@ const processFirst = kernel32.func("int __stdcall Process32FirstW(intptr_t snaps
 const processNext = kernel32.func("int __stdcall Process32NextW(intptr_t snapshot, _Inout_ PROCESSENTRY32W *entry)");
 const openProcess = kernel32.func("intptr_t __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)");
 const closeHandle = kernel32.func("int __stdcall CloseHandle(intptr_t handle)");
+const terminateProcess = kernel32.func("int __stdcall TerminateProcess(intptr_t process, uint32_t exitCode)");
+const getLastError = kernel32.func("uint32_t __stdcall GetLastError()");
 
 const performanceSize = koffi.sizeof(PERFORMANCE_INFORMATION);
 const entrySize = koffi.sizeof(PROCESSENTRY32W);
@@ -484,12 +490,41 @@ function processStart(pid: number): number | undefined {
   const handle = Number(openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
   if (handle === 0) return undefined;
   try {
-    if (getProcessTimes(handle, creationTime, exitTime, kernelTime, userTime) === 0) return undefined;
-    if (exitTime.readBigUInt64LE(0) !== 0n) return undefined;
-    return fileTimeMs(creationTime.readBigInt64LE(0));
+    return startOfHandle(handle);
   } finally {
     closeHandle(handle);
   }
+}
+
+/** This function gives the start of the process of a handle, or `undefined` when the process ended. */
+function startOfHandle(handle: number): number | undefined {
+  if (getProcessTimes(handle, creationTime, exitTime, kernelTime, userTime) === 0) return undefined;
+  return exitTime.readBigUInt64LE(0) !== 0n ? undefined : fileTimeMs(creationTime.readBigInt64LE(0));
+}
+
+/**
+ * This function opens a handle to a process for a stop, or gives `undefined` when no process has the ID. The read of the
+ * start and the stop use the same handle, so a new process with the same ID gets no stop.
+ */
+function holdProcess(pid: number): HeldProcess | undefined {
+  if (pid === 0) return undefined;
+  const handle = Number(openProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, pid));
+  if (handle === 0) {
+    const error = Number(getLastError());
+    if (error === ERROR_INVALID_PARAMETER) return undefined;
+    throw new Error(`OpenProcess gave the error ${error}`);
+  }
+  return {
+    start: () => startOfHandle(handle),
+    stop: () => {
+      if (terminateProcess(handle, 1) !== 0) return true;
+      const error = Number(getLastError());
+      // Windows refuses a stop of a process that ended. The exit time shows it.
+      if (startOfHandle(handle) === undefined) return false;
+      throw new Error(`TerminateProcess gave the error ${error}`);
+    },
+    close: () => void closeHandle(handle),
+  };
 }
 
 /** This function gives the full path of the program of a live process, or `undefined` when Windows refuses or it ended. */
@@ -544,6 +579,7 @@ export function windowsSampler(): Sampler {
     tcpEndpoints,
     processTree,
     processStart,
+    holdProcess,
     programPath,
     servicesOfProcess,
     servicePrograms,

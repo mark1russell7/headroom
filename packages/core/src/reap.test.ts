@@ -420,6 +420,43 @@ describe("Engine reap (H183)", () => {
     expect(engine.reapLog()).toMatchObject([{ pid: 27308, action: "stopped", by: "kestrel", result: "ok" }]);
   });
 
+  it("stops the process through one handle: a start that changes after the check gives no stop", () => {
+    const steps: string[] = [];
+    let heldStart: number | undefined = T0 - 3.5 * HOUR;
+    let ends = false;
+    const holdProcess = (pid: number) => {
+      steps.push(`open ${pid}`);
+      return {
+        start: () => (steps.push("start"), heldStart),
+        stop: () => (steps.push("stop"), !ends),
+        close: () => void steps.push("close"),
+      };
+    };
+    engine.close();
+    now = T0;
+    shell = true;
+    // No fake of the stop: the engine uses the handle of the sampler.
+    engine = new Engine({ sampler: { ...makeSampler(), holdProcess }, store: new Store(":memory:"), now: () => now, sessionsDir: sessions });
+    engine.tick();
+    shell = false;
+    now += 10_000;
+    engine.tick();
+    // The first check sees the start of the orphan. Then the orphan ends, and a new process gets its ID.
+    heldStart = T0 + 15_000;
+    expect(engine.reap(27308, KESTREL)).toMatchObject({ outcome: "ended" });
+    heldStart = undefined;
+    expect(engine.reap(27308, KESTREL)).toMatchObject({ outcome: "ended" });
+    expect(steps).toEqual(["open 27308", "start", "close", "open 27308", "start", "close"]);
+    heldStart = T0 - 3.5 * HOUR;
+    ends = true;
+    expect(engine.reap(27308, KESTREL)).toMatchObject({ outcome: "ended" });
+    expect(engine.reapLog()).toEqual([]);
+    ends = false;
+    steps.length = 0;
+    expect(engine.reap(27308, KESTREL)).toMatchObject({ outcome: "stopped" });
+    expect(steps).toEqual(["open 27308", "start", "stop", "close"]);
+  });
+
   describe("a request over TCP", () => {
     const CONNECTION = { localPort: 4310, remotePort: 50_100 };
 

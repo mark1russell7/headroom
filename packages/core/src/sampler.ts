@@ -6,6 +6,7 @@ import { platformOf } from "./platform.ts";
 import type { GpuSample } from "./gpu.ts";
 import type { PowerEvent } from "./power.ts";
 import type { CallRead, PresenceRead } from "./presence.ts";
+import type { HeldProcess } from "./process-stop.ts";
 import type { KeyState } from "./reboot.ts";
 import type { StdoutKind } from "./reap.ts";
 import type { ThermalRead } from "./thermal.ts";
@@ -72,6 +73,11 @@ export interface Sampler {
   processTree?(): ProcessLink[];
   /** This function gives the start of a live process, or `undefined` when the process ended or is protected (H46). */
   processStart?(pid: number): number | undefined;
+  /**
+   * This function opens a handle to a process for a stop, or gives `undefined` when no process has the ID. The engine reads
+   * the start and stops the process on this one handle (`process-stop.ts`).
+   */
+  holdProcess?(pid: number): HeldProcess | undefined;
   /**
    * This function gives the path of the program of a live process, or `undefined` when the read fails (H274). Only Linux
    * has it: the target of the link `/proc/<pid>/exe`.

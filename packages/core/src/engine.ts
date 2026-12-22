@@ -102,6 +102,7 @@ import {
   type SafeStopSnapshot,
   type SafeStopStatus,
 } from "./safe-stop.ts";
+import { stopStarted } from "./process-stop.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
@@ -253,7 +254,8 @@ export interface EngineOptions {
   readonly resumePlan?: (() => ResumePlanFile | null) | undefined;
   /**
    * This function stops one process for `headroom reap <pid>` (H183), for a cancel of a job and for the safe stop. The
-   * default is `process.kill(pid)`. It starts no process, so it also works when the memory is full. The tests give a fake.
+   * default stops the process on one handle of the sampler, after a check of its start. It starts no process, so it also works
+   * when the memory is full. The tests give a fake.
    */
   readonly stopProcess?: ((pid: number) => void) | undefined;
   /**
@@ -887,7 +889,7 @@ export class Engine {
   #safeStopsUnsaved: readonly SafeStopRecord[] = [];
   readonly #safeStopListeners = new Set<(event: SafeStopEvent) => void>();
   /** The stop of one process for `headroom reap <pid>` (H183), for a cancel of a job and for the safe stop. */
-  readonly #stopProcess: (pid: number) => void;
+  readonly #stopProcess: ((pid: number) => void) | undefined;
   /** The role registry: `resources.peer` (H46) and the owners of the containers (H38) read it. */
   readonly #roles: RoleBook;
   /** The source of the reads of the Docker engine (H38), the owners of the containers, and the last read with its owners. */
@@ -925,7 +927,7 @@ export class Engine {
     this.#roles = new RoleBook(options.rolesFile ?? this.#store.config().rolesFile);
     this.#peers = this.#peerResolver(this.#roles);
     this.#dockerSource = options.docker ?? (() => undefined);
-    this.#stopProcess = options.stopProcess ?? ((pid) => process.kill(pid));
+    this.#stopProcess = options.stopProcess;
     this.#safeStop = this.#safeStopConfig();
     this.#readSafeStops();
     this.#usage = new UsageReader(options.readUsage);
@@ -1644,7 +1646,7 @@ export class Engine {
       const stop =
         lease.pid === null
           ? { stopped: [], missed: [], clientFound: false }
-          : stopTree(lease.pid, { read: () => this.#sampler.processTree?.() ?? this.#processes, start: this.#sampler.processStart?.bind(this.#sampler), stop: this.#stopProcess, keep });
+          : stopTree(lease.pid, { read: () => this.#sampler.processTree?.() ?? this.#processes, start: this.#sampler.processStart?.bind(this.#sampler), stop: (pid, startedAt) => this.#stop(pid, startedAt), keep });
       const count = stop.stopped.length === 1 ? "1 process" : `${stop.stopped.length} processes`;
       const what = stop.clientFound ? `stopped ${count}` : "its client did not run";
       const missed = stop.missed.length === 0 ? "" : `, ${stop.missed.length} not stopped`;
@@ -1857,7 +1859,9 @@ export class Engine {
         return { pid, outcome: "ended", process: target, message: `${info.name} (pid ${pid}) ended before the stop. Nothing was stopped.`, notice: null };
       }
       try {
-        this.#stopProcess(pid);
+        if (!this.#stop(pid, start)) {
+          return { pid, outcome: "ended", process: target, message: `${info.name} (pid ${pid}) ended before the stop. Nothing was stopped.`, notice: null };
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         this.#store.saveReap({ ...entry, action: "stopped", result: `failed: ${reason}` });
@@ -1894,6 +1898,23 @@ export class Engine {
       return { pid, outcome: "wrong-caller", process: null, message: `The request names the session ${claim.name}, but the session ${proof.session.name} sent it. Nothing was stopped.`, notice: null };
     }
     return this.reap(pid, proof.session);
+  }
+
+  /**
+   * This function stops one process whose start the engine knows. It gives `false` when the process ended before the stop,
+   * or a new process has its ID. One handle of the sampler holds the process from the check of the start to the stop.
+   *
+   * The stop by process ID stays only for a sampler with no handle, and for a process with no start.
+   */
+  #stop(pid: number, startedAt: number | undefined): boolean {
+    if (this.#stopProcess !== undefined) {
+      this.#stopProcess(pid);
+      return true;
+    }
+    const hold = this.#sampler.holdProcess?.bind(this.#sampler);
+    if (hold !== undefined && startedAt !== undefined) return stopStarted(hold, pid, startedAt) === "stopped";
+    process.kill(pid);
+    return true;
   }
 
   /** This function finds the session of the process at the other end of a connection, or the reason why it finds none. */
@@ -2011,7 +2032,10 @@ export class Engine {
     } else if (!this.#safeStop.dryRun) {
       const from = this.#now();
       try {
-        this.#stopProcess(info.pid);
+        if (!this.#stop(info.pid, info.startedAt)) {
+          outcome = "kept";
+          cause = ", but it ended before the stop";
+        }
       } catch (error) {
         outcome = "failed";
         cause = `, but the stop failed: ${error instanceof Error ? error.message : String(error)}`;

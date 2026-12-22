@@ -50,6 +50,7 @@ export const PLATFORM_PARTS: readonly PlatformPart[] = [
   { area: "sampler", part: "tcpEndpoints", windows: "GetExtendedTcpTable (the owner of each row)", file: W, linux: "the socket inodes of /proc/<pid>/fd (H272)", state: "done" },
   { area: "sampler", part: "processTree", windows: "CreateToolhelp32Snapshot, Process32FirstW and Process32NextW", file: W, linux: "the parent, the name and the start time in /proc/<pid>/stat", state: "done" },
   { area: "sampler", part: "processStart", windows: "GetProcessTimes", file: W, linux: "field 22 of /proc/<pid>/stat", state: "done" },
+  { area: "sampler", part: "holdProcess", windows: "OpenProcess, GetProcessTimes and TerminateProcess on one handle", file: W, linux: "pidfd_open and pidfd_send_signal (linux-pidfd.ts)", state: "done" },
   { area: "sampler", part: "programPath", windows: "QueryFullProcessImageNameW", file: "core/src/windows-process-facts.ts", linux: "/proc/<pid>/exe (H274)", state: "done" },
   { area: "sampler", part: "servicesOfProcess", windows: "OpenSCManagerW, EnumServicesStatusExW and QueryServiceConfigW", file: "core/src/windows-services.ts", linux: "the systemd unit in /proc/<pid>/cgroup", state: "gap", item: "H284" },
   { area: "sampler", part: "servicePrograms", windows: "EnumServicesStatusExW and QueryServiceConfigW", file: "core/src/windows-services.ts", linux: "the parent of a service is systemd, which lives, so a service is no orphan", state: "not needed" },
