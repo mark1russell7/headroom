@@ -94,8 +94,8 @@ describe("the readings of the computer", () => {
       pressure: { someAvg10: 1.5, someAvg60: 0.75, fullAvg10: 0.25, fullAvg60: 0.125 },
       starts: { perMinute: 42, exact: false },
       disks: [
-        { mount: "/", freeMb: 50_000, totalMb: 200_000, dropMbPerHour: 12, ...FLAT },
-        { mount: "/data", freeMb: 900_000, totalMb: 1_000_000, dropMbPerHour: 0, ...FLAT },
+        { mount: "/", freeMb: 50_000, totalMb: 200_000, dropMbPerHour: 12 },
+        { mount: "/data", freeMb: 900_000, totalMb: 1_000_000, dropMbPerHour: 0 },
       ],
       // The lease that waits for a condition is not in the waits for room, so its long wait is not the oldest wait.
       leases: { granted: 1, waiting: 2, waitingForCondition: 1 },
