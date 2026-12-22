@@ -11,6 +11,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import type { Lease } from "./broker.ts";
+import { utcClock } from "./clock-text.ts";
 import type { PresenceState } from "./presence.ts";
 import { BROWSER_SLOT, isSpawnHeavy } from "./spawn.ts";
 import { countText } from "./starts.ts";
@@ -156,12 +157,6 @@ export const NO_USAGE_FILE = "no usage file is set";
 /** The reason of a lease that waits for `usage<N` with no usage file. It gives the command that sets the file. */
 export const NO_USAGE_FILE_WAIT: string = `waits for the usage data: ${NO_USAGE_FILE}. Set it with: headroom config usage-file <path>`;
 
-/** This function writes a time as the local clock: "02:10". */
-export function localClock(at: number): string {
-  const date = new Date(at);
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-}
-
 const percentText = (ratio: number): string => `${Math.round(ratio * 100)}%`;
 
 /** This function writes the state of Mark for a reason: "at the laptop", "busy at the laptop" or "away". */
@@ -177,7 +172,7 @@ function presenceText(state: PresenceState | null): string {
 function coolReason(thermal: ThermalState | null | undefined): string {
   if (thermal == null) return "waits until the CPU runs at full speed";
   if (thermal.limited) return `waits until the CPU runs at full speed (now ${Math.round(thermal.speed ?? 100)}%, ${thermal.cause ?? "a power or heat limit"})`;
-  const last = thermal.lastThrottledAt === null ? "" : ` (the last throttle was at ${localClock(thermal.lastThrottledAt)})`;
+  const last = thermal.lastThrottledAt === null ? "" : ` (the last throttle was at ${utcClock(thermal.lastThrottledAt)})`;
   return `waits until the CPU runs at full speed for ${Math.round(COOL_MS / 60_000)} minutes${last}`;
 }
 
@@ -185,7 +180,7 @@ function coolReason(thermal: ThermalState | null | undefined): string {
 function coolState(thermal: ThermalState | null | undefined): string {
   if (thermal == null) return "no read of the CPU speed";
   if (thermal.limited) return `the CPU at ${Math.round(thermal.speed ?? 100)}% of its speed: ${thermal.cause ?? "a power or heat limit"}`;
-  return thermal.lastThrottledAt === null ? "a throttle of the CPU" : `a throttle of the CPU at ${localClock(thermal.lastThrottledAt)}`;
+  return thermal.lastThrottledAt === null ? "a throttle of the CPU" : `a throttle of the CPU at ${utcClock(thermal.lastThrottledAt)}`;
 }
 
 /** This function tells why the usage data does not give a ratio, or gives `null` when it is fresh. */
@@ -229,7 +224,7 @@ export const CONDITIONS: readonly Condition[] = [
     reason: (facts, value) => {
       const problem = usageProblem(facts);
       if (problem !== null || facts.usage.state !== "ok") return problem ?? "waits for the usage data";
-      const resets = facts.usage.resetsAt === null ? "" : `, resets at ${localClock(facts.usage.resetsAt)}`;
+      const resets = facts.usage.resetsAt === null ? "" : `, resets at ${utcClock(facts.usage.resetsAt)}`;
       return `waits until the five-hour usage window is under ${value ?? 0}% (now ${percentText(facts.usage.ratio)}${resets})`;
     },
     state: (facts) => {
@@ -478,9 +473,9 @@ export function conditionsText(conditions: LeaseConditions | undefined | null): 
 
 /**
  * This function writes the record of a lease that runs without a condition: "runs without its condition: on battery since
- * 01:20". A closed record gives "ran without its condition ac: on battery from 01:20 to 01:35". `clock` writes a time.
+ * 01:20 UTC". A closed record gives "ran without its condition ac: on battery from 01:20 UTC to 01:35 UTC". `clock` writes a time.
  */
-export function unmetText(unmet: UnmetCondition | undefined | null, clock: (at: number) => string = localClock): string | null {
+export function unmetText(unmet: UnmetCondition | undefined | null, clock: (at: number) => string = utcClock): string | null {
   if (unmet === undefined || unmet === null) return null;
   if (unmet.until === null) return `runs without its condition: ${unmet.state} since ${clock(unmet.since)}`;
   return `ran without its condition ${unmet.condition}: ${unmet.state} from ${clock(unmet.since)} to ${clock(unmet.until)}`;

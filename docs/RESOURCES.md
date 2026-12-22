@@ -995,7 +995,7 @@ export interface Condition {
 |---|---|---|
 | `ac` | The power source is not the battery. No battery read counts as AC power. | `waits until the laptop is plugged in` |
 | `battery>=N` | AC power, no battery, or a charge of N% or more. N is 0 to 100. | `waits until the battery is at 50% or more, or plugged in (now 41%)` |
-| `usage<N` | Fresh usage data, and the five-hour window is under N%. N is 1 to 100. | `waits until the five-hour usage window is under 80% (now 91%, resets at 02:10)` |
+| `usage<N` | Fresh usage data, and the five-hour window is under N%. N is 1 to 100. | `waits until the five-hour usage window is under 80% (now 91%, resets at 02:10 UTC)` |
 | `starts<N` | The computer starts fewer than N processes in one minute, over the last 2 minutes. N is 1 to 100,000. | `waits until the computer starts fewer than 700 processes a minute (now 1,108)` |
 | `away` | Mark is away from the laptop (H33). No read of the presence counts as away. | `waits until Mark is away from the laptop (now at the laptop)` |
 | `cool` | No throttle of the CPU in the last 2 minutes (H35). No read of the speed counters counts as cool. | `waits until the CPU runs at full speed (now 62%, a power or heat limit)` |
@@ -1044,7 +1044,7 @@ The first check that does not hold gives the reason. Each reason starts with "wa
 
 - A condition that stops starts the record `unmet`: `{ condition, state, since, until: null }`.
 - A condition that holds again closes the record with `until`. A later stop starts a new record.
-- `headroom status` gives `runs without its condition: on battery since 01:20`. `headroom job` gives an open or a closed record.
+- `headroom status` gives `runs without its condition: on battery since 01:20 UTC`. `headroom job` gives an open or a closed record.
 
 **Status.** `headroom status` gives the conditions of each lease, for example `[when ac, --timing]`, and the reason of each waiting lease. `headroom run` gives `queued until the laptop is plugged in`. The JSON of `headroom job` gives `conditions` and `unmet`. The timeline of the dashboard draws the wait for a condition as a dashed line, up to `conditionsMetAt`. It draws the time without a condition as a red line on the run.
 
@@ -1138,7 +1138,7 @@ Mark approved the item on 2026-10-24. While Mark works at the laptop or is on a 
 **Admit.**
 
 - The condition `away` of H31 holds while the state is `away`. A computer with no read of the presence counts as away, as a computer with no battery counts as plugged in. `away` is no longer a planned name.
-- While Mark is `busy`, `presenceWait()` holds a new heavy lease. The reason is `waits while Mark is on a call (at most until 10:22, then in eco mode)`, or `presents`, or `uses a full-screen app`.
+- While Mark is `busy`, `presenceWait()` holds a new heavy lease. The reason is `waits while Mark is on a call (at most until 10:22 UTC, then in eco mode)`, or `presents`, or `uses a full-screen app`.
 - The wait ends `busyWaitMs` (20 minutes) after the request. Then the lease starts, and the job runs in efficiency mode.
 - A heavy lease is a lease of `heavyWhy()` of H31: 2 GB of memory or more, the slot `browser`, or spawn-heavy (H47). With `--ignore-presence`, the lease does not wait, and its job keeps its full speed.
 - The wait is a condition wait: its reason starts with `waits while`. The hook of the plugin and a restart for an idle queue do not count it. A running lease continues.
@@ -1152,7 +1152,7 @@ Mark approved the item on 2026-10-24. While Mark works at the laptop or is on a 
 - The room `cpu` has `lowestReserve: 0`. Thus a lease above the reserve of this time waits for Mark to leave, and the broker does not cancel it.
 - **Presence off.** `headroom config presence off` keeps the measure. The state then changes no admission, no efficiency mode and no reserve. The condition `away` still reads the state, because the job asks for it.
 
-**Status.** `Status.presence` gives the state, its start, its reason and the seconds since the last input. It also gives the kind of busy state, the devices of a call, `eco` and the history. `headroom status` gives one line, for example `You: on a call since 10:02. 2 heavy jobs wait.` `headroom presence [--json]` gives the state and the history.
+**Status.** `Status.presence` gives the state, its start, its reason and the seconds since the last input. It also gives the kind of busy state, the devices of a call, `eco` and the history. `headroom status` gives one line, for example `You: on a call since 10:02 UTC. 2 heavy jobs wait.` `headroom presence [--json]` gives the state and the history.
 
 **Settings.** `presence` (on), `awayAfterMs` (5 minutes, from 30 seconds to one day), `busyWaitMs` (20 minutes, from 0 to one day) and `presentReserve` (2 cores). `headroom config presence|away-after|busy-wait|present-reserve` changes them.
 
@@ -1273,7 +1273,7 @@ Mark approved this item on 2026-10-24. When heat or a power limit slows the CPU,
 **Admit.** The condition `cool` of H31 holds when no read of the last 2 minutes was a throttle (`COOL_MS`). `--timing` waits for `ac` and `cool`. A computer with no read counts as cool.
 
 - A wait while the CPU is limited gives `waits until the CPU runs at full speed (now 62%, a power or heat limit)`.
-- A wait after a throttle gives `waits until the CPU runs at full speed for 2 minutes (the last throttle was at 14:05)`.
+- A wait after a throttle gives `waits until the CPU runs at full speed for 2 minutes (the last throttle was at 14:05 UTC)`.
 - A granted lease with `cool` gets the record `unmet`, for example `the CPU at 62% of its speed: a power or heat limit`.
 - Each read sets new facts, so the admission of the same tick tests `cool` on the new read.
 

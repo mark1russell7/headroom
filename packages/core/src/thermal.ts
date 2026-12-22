@@ -12,7 +12,8 @@
  */
 
 import type { Lease } from "./broker.ts";
-import { COOL_MS, localClock } from "./conditions.ts";
+import { utcClock } from "./clock-text.ts";
+import { COOL_MS } from "./conditions.ts";
 import type { OwnerCores } from "./counters.ts";
 import { minutesText, powerOwners, wattsText } from "./power.ts";
 import type { OwnerKind } from "./types.ts";
@@ -333,7 +334,7 @@ export function heatMessage(state: ThermalState, owners: readonly HeatOwner[], n
   const most = owners.length === 0 ? "" : ` Most CPU: ${heatOwnersText(owners)}.${owners.some((each) => each.watts !== null) ? " The power is an estimate." : ""}`;
   const zone = state.hottest?.celsius == null ? "" : ` The zone ${state.hottest.name} is at ${celsiusText(state.hottest.celsius)}.`;
   if (!state.throttled) {
-    const at = state.lastThrottledAt === null ? "" : ` at ${localClock(state.lastThrottledAt)}`;
+    const at = state.lastThrottledAt === null ? "" : ` at ${utcClock(state.lastThrottledAt)}`;
     return `The throttle of the CPU stopped${at}. The alert ends after ${minutesText(limits.heatClearMs / 60_000)} with no throttle.`;
   }
   const minutes = state.since === null ? "" : ` for ${minutesText((now - state.since) / 60_000)}`;
@@ -342,9 +343,9 @@ export function heatMessage(state: ThermalState, owners: readonly HeatOwner[], n
 
 /**
  * This function gives the line of `headroom status`, or `null` when the CPU is not throttled and not hot. Examples:
- * "Heat: the CPU runs at 62% of its speed since 14:02: a power or heat limit." and "Heat: 98.4 °C in the zone \_TZ.THM0."
+ * "Heat: the CPU runs at 62% of its speed since 14:02 UTC: a power or heat limit." and "Heat: 98.4 °C in the zone \_TZ.THM0."
  */
-export function thermalLine(thermal: ThermalStatus | null | undefined, clock: (at: number) => string = localClock): string | null {
+export function thermalLine(thermal: ThermalStatus | null | undefined, clock: (at: number) => string = utcClock): string | null {
   if (thermal == null || (!thermal.throttled && !thermal.hot)) return null;
   const zone = thermal.hottest;
   const heat = zone?.celsius == null ? "" : ` ${celsiusText(zone.celsius)} in the zone ${zone.name}.`;
@@ -362,7 +363,7 @@ export function thermalLine(thermal: ThermalStatus | null | undefined, clock: (a
 const percentRead = (value: number | null): string => (value === null ? "no counter" : `${value}% of the nominal speed`);
 
 /** This function gives the lines of `headroom thermal`: the reads, the state, the condition `cool` and the owners. */
-export function thermalLines(thermal: ThermalStatus | null | undefined, clock: (at: number) => string = localClock): string[] {
+export function thermalLines(thermal: ThermalStatus | null | undefined, clock: (at: number) => string = utcClock): string[] {
   if (thermal == null) return ["No counter of the speed or the heat of the CPU on this computer, or no read in the last minute."];
   const lines = [`Read at ${clock(thermal.at)}.`];
   const limit = thermal.performanceLimit;

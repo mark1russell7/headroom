@@ -21,7 +21,8 @@
 
 import type { Alert, AlertRules } from "./alerts.ts";
 import type { Lease } from "./broker.ts";
-import { heavyWhy, localClock } from "./conditions.ts";
+import { utcClock, utcDayClock } from "./clock-text.ts";
+import { heavyWhy } from "./conditions.ts";
 import { coresText } from "./cpu.ts";
 import { spanText, type Forecast, type ResourcePoint } from "./forecast.ts";
 import { jobOverBudgetText, machineStartRate, machineStartRateText, type JobOverBudget, type MachineStartRate } from "./start-budget.ts";
@@ -114,7 +115,7 @@ export interface RebootAdvice {
   readonly by: number | null;
   /**
    * The recommendation for a person, for example "Reboot within 6 hours: the kernel pools reach the level of the automatic
-   * drain (13.0 GB) at 07:40."
+   * drain (13.0 GB) at 07:40 UTC."
    */
   readonly text: string;
 }
@@ -144,7 +145,7 @@ export interface AutoDrainBudget {
 export interface AdviceOptions {
   /** The horizon of the level `soon`, in minutes. The default is `REBOOT_HORIZON_MINUTES`. */
   readonly horizonMinutes?: number | undefined;
-  /** This function writes a time for a person. The default writes the local clock: "07:40". */
+  /** This function writes a time for a person. The default writes the UTC clock: "07:40 UTC". */
   readonly clock?: ((at: number) => string) | undefined;
   /** The automatic drain. Its level is the limit of the levels `overdue` and `soon`. */
   readonly auto?: AutoDrainBudget | null | undefined;
@@ -285,7 +286,7 @@ function withinText(minutes: number): string {
  * `poolEffects()`, the rule of the pool alerts too (H279).
  */
 export function rebootAdvice(pools: readonly PoolBudget[], windows: WindowsReboot | null, options: AdviceOptions = {}): RebootAdvice {
-  const clock = options.clock ?? localClock;
+  const clock = options.clock ?? utcClock;
   const horizon = options.horizonMinutes ?? REBOOT_HORIZON_MINUTES;
   const found = poolEffects({ pools, auto: options.auto, failedStartsPerMinute: options.failedStartsPerMinute });
   const { auto, over } = found;
@@ -365,8 +366,8 @@ export function parseDrain(text: string | null | undefined): Drain | null {
   }
 }
 
-/** This function gives the name of a drain in a sentence: "the drain for the reboot at 02:30", or "the automatic drain of 14:05". */
-export function drainName(drain: Drain, clock: (at: number) => string = localClock): string {
+/** This function gives the name of a drain in a sentence: "the drain for the reboot at 02:30 UTC", or "the automatic drain of 14:05 UTC". */
+export function drainName(drain: Drain, clock: (at: number) => string = utcClock): string {
   return drain.auto ? `the automatic drain of ${clock(drain.at)}` : `the drain for the reboot at ${clock(drain.at)}`;
 }
 
@@ -415,12 +416,12 @@ export function isDrainActive(drain: Drain | null, now: number): drain is Drain 
 }
 
 /**
- * This function gives the waiting reason of a lease in a drain: "waits for the planned reboot at 02:30 (headroom drain)".
+ * This function gives the waiting reason of a lease in a drain: "waits for the planned reboot at 02:30 UTC (headroom drain)".
  * The reason does not start with "waits for memory", because the hook of the plugin counts only memory waits. An automatic
  * drain gives "waits for a reboot: the kernel pools are at 6.1 GB (headroom drain, automatic: heavy jobs wait)", with
  * `poolsMb` when known. `why` tells why the job is heavy, for example "it runs browser tests".
  */
-export function drainReason(drain: Drain, clock: (at: number) => string = localClock, poolsMb: number | null = null, why: string | null = null): string {
+export function drainReason(drain: Drain, clock: (at: number) => string = utcClock, poolsMb: number | null = null, why: string | null = null): string {
   if (drain.auto) {
     const heavy = why === null ? "" : `, and this job is heavy: ${why}`;
     return `${AUTO_DRAIN_WAIT} the kernel pools are at ${gb(poolsMb ?? drain.auto.poolsMb)}${heavy} (headroom drain, ${AUTO_DRAIN_HOLDS})`;
@@ -436,7 +437,7 @@ export function drainWait(
   lease: Pick<Lease, "conditions" | "amounts" | "spawn">,
   drain: Drain | null,
   now: number,
-  clock: (at: number) => string = localClock,
+  clock: (at: number) => string = utcClock,
   poolsMb: number | null = null,
 ): string | null {
   if (!isDrainActive(drain, now) || !drainHolds(lease, drain)) return null;
@@ -479,9 +480,9 @@ const HEAVY_TEXT = `A heavy job asks for 2 GB of memory or more, ${DRAIN_HEAVY_C
 
 /**
  * This function gives the drain line of `headroom status`, or `null` without a drain. An example is "Drain for the reboot
- * at 02:30: 2 jobs still run." The line of an automatic drain tells that only heavy jobs wait.
+ * at 02:30 UTC: 2 jobs still run." The line of an automatic drain tells that only heavy jobs wait.
  */
-export function drainLine(drain: DrainStatus | null, clock: (at: number) => string = localClock): string | null {
+export function drainLine(drain: DrainStatus | null, clock: (at: number) => string = utcClock): string | null {
   if (drain === null) return null;
   const when = clock(drain.at);
   const until = drain.until === null ? "" : ` The drain ends at ${clock(drain.until)} if no reboot comes.`;
@@ -502,7 +503,7 @@ export function drainLine(drain: DrainStatus | null, clock: (at: number) => stri
  * holders. The alert `drain:ready` starts when no job runs. The operator reads the alerts. The alert `drain`
  * of an automatic drain also tells why it started and what ends it.
  */
-export function drainAlerts(drain: DrainStatus | null, clock: (at: number) => string = localClock): Omit<Alert, "since">[] {
+export function drainAlerts(drain: DrainStatus | null, clock: (at: number) => string = utcClock): Omit<Alert, "since">[] {
   if (drain === null || drain.state !== "active") return [];
   const when = clock(drain.at);
   const auto = drain.auto ?? null;
@@ -612,14 +613,6 @@ export function rebootBudget(input: BudgetInput): RebootBudget {
   };
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** This function writes a date and a local clock: "22 Oct 21:10". */
-function dayText(at: number, clock: (at: number) => string): string {
-  const date = new Date(at);
-  return `${date.getDate()} ${MONTHS[date.getMonth()] ?? ""} ${clock(at)}`;
-}
-
 /** This function writes one pool for `headroom reboot-plan`: "non-paged 4.6 GB (warning level 3.0 GB, +120 MB in the last hour)". */
 function poolText(pool: PoolBudget): string {
   const parts = [`warning level ${gb(pool.alertMb)}`];
@@ -630,18 +623,18 @@ function poolText(pool: PoolBudget): string {
 
 /**
  * This function writes the automatic drain for `headroom reboot-plan`, for example "Automatic drain: at 6.0 GB of the kernel
- * pools together, now 5.2 GB. The forecast reaches it at 25 Oct 21:40, in 3 h 10 min."
+ * pools together, now 5.2 GB. The forecast reaches it at 25 Oct 21:40 UTC, in 3 h 10 min."
  */
 function autoDrainText(auto: AutoDrainBudget, clock: (at: number) => string): string {
   if (auto.levelMb <= 0) return "Automatic drain: off. `headroom config auto-drain 6GB` turns it on.";
   const head = `Automatic drain: at ${gb(auto.levelMb)} of the kernel pools together, now ${gb(auto.poolsMb)}.`;
   if (auto.poolsMb >= auto.levelMb) return `${head} After 2 minutes at or above the level, new jobs wait for a reboot.`;
   if (auto.forecast === null) return `${head} No forecast: the pools show no clear trend.`;
-  return `${head} The forecast reaches it at ${dayText(auto.forecast.at, clock)}, in ${spanText(auto.forecast.minutes)}.`;
+  return `${head} The forecast reaches it at ${utcDayClock(auto.forecast.at, clock)}, in ${spanText(auto.forecast.minutes)}.`;
 }
 
 /** This function gives the lines of `headroom reboot-plan` for a person. */
-export function rebootLines(budget: RebootBudget, clock: (at: number) => string = localClock): string[] {
+export function rebootLines(budget: RebootBudget, clock: (at: number) => string = utcClock): string[] {
   const lines = [`Reboot: ${budget.advice.text}`, `Kernel pools: ${budget.pools.map(poolText).join(", ")}.`];
   // A daemon of an older version gives no automatic drain.
   const auto = budget.autoDrain ?? null;
@@ -657,13 +650,13 @@ export function rebootLines(budget: RebootBudget, clock: (at: number) => string 
         ? `Windows: an update waits for a reboot (${windows.sources.join(", ")}).`
         : "Windows: no update waits for a reboot.",
   );
-  if (budget.bootedAt !== null && budget.uptimeMinutes !== null) lines.push(`Uptime: ${spanText(budget.uptimeMinutes)}, since ${dayText(budget.bootedAt, clock)}.`);
+  if (budget.bootedAt !== null && budget.uptimeMinutes !== null) lines.push(`Uptime: ${spanText(budget.uptimeMinutes)}, since ${utcDayClock(budget.bootedAt, clock)}.`);
   lines.push(budget.drain === null ? "Drain: none. `headroom drain --at 02:30` plans one." : `Drain: ${drainLine(budget.drain, clock) ?? ""}`);
   const plan = budget.resumePlan;
   lines.push(
     plan === null
       ? "Resume plan: none yet. `headroom resume-plan` writes it, and a drain writes it at its start."
-      : `Resume plan: ${plan.path}, written ${spanText(Math.max(0, Math.round((budget.at - plan.at) / 60_000)))} ago (${dayText(plan.at, clock)}). A drain writes it again at its start.`,
+      : `Resume plan: ${plan.path}, written ${spanText(Math.max(0, Math.round((budget.at - plan.at) / 60_000)))} ago (${utcDayClock(plan.at, clock)}). A drain writes it again at its start.`,
   );
   return lines;
 }

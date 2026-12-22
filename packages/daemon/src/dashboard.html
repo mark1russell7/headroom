@@ -360,9 +360,10 @@ function s(tag, attrs, ...children) {
 }
 const mb = (v) => (v >= 1024 ? `${(v / 1024).toFixed(1)} GB` : `${Math.round(v)} MB`);
 const diskSize = (v) => (v < 1024 ? `${Math.round(v)} MB` : v < 102400 ? `${Number((v / 1024).toFixed(1))} GB` : `${Math.round(v / 1024)} GB`);
-const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-const clockS = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-const dayClock = (t) => new Date(t).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+// Each time is in UTC and names its zone, as each text of the daemon does.
+const clock = (t) => `${new Date(t).toISOString().slice(11, 16)} UTC`;
+const clockS = (t) => `${new Date(t).toISOString().slice(11, 19)} UTC`;
+const dayClock = (t) => `${new Date(t).toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" })} ${clock(t)}`;
 function dur(ms) {
   const sec = Math.max(0, Math.round(ms / 1000));
   if (sec < 60) return `${sec} s`;

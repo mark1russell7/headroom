@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
-import { processIsAlive, startOutsideJob, waitsForRoom, type Lease, type Status } from "@headroom/core";
+import { processIsAlive, startOutsideJob, utcClock, waitsForRoom, type Lease, type Status } from "@headroom/core";
 import { answers, connect, connectTo, isNetworkError, type Connection } from "./client.ts";
 import { killTree } from "./gateway.ts";
 import { headroomHome, logPath, readDiscovery, takePlannedStop, writePlannedStop } from "./paths.ts";
@@ -321,13 +321,10 @@ export interface RestartWhenIdleOptions {
   readonly boundMs?: number | undefined;
 }
 
-/** This function gives the hours and the minutes of a time in UTC, for example `21:05`. */
-const utcMinutes = (at: number): string => new Date(at).toISOString().slice(11, 16);
-
 /** This function writes the line of a restart that waits for an idle queue. */
 export function pendingLine(pending: PendingRestart): string {
-  const bound = pending.boundAt === undefined ? "" : `, at ${utcMinutes(pending.boundAt)} UTC at the latest`;
-  return `A restart waits for an idle queue (asked at ${utcMinutes(pending.askedAt)} UTC${bound}).`;
+  const bound = pending.boundAt === undefined ? "" : `, at ${utcClock(pending.boundAt)} at the latest`;
+  return `A restart waits for an idle queue (asked at ${utcClock(pending.askedAt)}${bound}).`;
 }
 
 /**
@@ -336,7 +333,7 @@ export function pendingLine(pending: PendingRestart): string {
  */
 export function whenIdleLine(state: IdleRestartState): string {
   const boundAt = state.pending?.boundAt;
-  const bound = boundAt === undefined ? "" : `, or at ${utcMinutes(boundAt)} UTC at the latest. At the bound, each lease that waits keeps its place`;
+  const bound = boundAt === undefined ? "" : `, or at ${utcClock(boundAt)} at the latest. At the bound, each lease that waits keeps its place`;
   return `headroom restarts when no lease waits${bound} (now: ${state.waiting} waiting).`;
 }
 

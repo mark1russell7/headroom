@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isConditionWait, localClock } from "./conditions.ts";
+import { utcClock } from "./clock-text.ts";
+import { isConditionWait } from "./conditions.ts";
 import { Engine, type EngineOptions } from "./engine.ts";
 import { drainHeavyWhy, drainHolds, drainLine, REBOOT_KEYS, rebootLines, type Drain, type KeyState } from "./reboot.ts";
 import type { Sampler } from "./sampler.ts";
@@ -70,7 +71,7 @@ describe("Engine drain for a reboot (H34)", () => {
       expect(drainAlert).toMatchObject({ kind: "drain", since: at });
       expect(drainAlert?.message).toContain("2 jobs still run: pnpm test (shop), vitest (vex).");
       const held = ask(first, "client", "tsc");
-      expect(held).toMatchObject({ state: "waiting", reason: `waits for the planned reboot at ${localClock(at)} (headroom drain)` });
+      expect(held).toMatchObject({ state: "waiting", reason: `waits for the planned reboot at ${utcClock(at)} (headroom drain)` });
       const quick = ask(first, "organizer", "git status", true);
       expect(quick.state).toBe("granted");
       expect(first.drain()).toMatchObject({ state: "active", waiting: 1 });
@@ -83,7 +84,7 @@ describe("Engine drain for a reboot (H34)", () => {
       second.renew(held.id);
       second.tick();
       expect(started).toBe(1);
-      expect(second.get(held.id)).toMatchObject({ state: "waiting", reason: `waits for the planned reboot at ${localClock(at)} (headroom drain)` });
+      expect(second.get(held.id)).toMatchObject({ state: "waiting", reason: `waits for the planned reboot at ${utcClock(at)} (headroom drain)` });
       expect(second.alerts().active.find((alert) => alert.id === "drain")?.since).toBe(at);
       for (const lease of [a.id, quick.id]) second.release(lease, "the job ended");
       second.tick();
@@ -125,7 +126,7 @@ describe("Engine drain for a reboot (H34)", () => {
     expect(engine.drain()).toBeNull();
     expect(engine.get(held.id)?.state).toBe("granted");
     const ended = engine.alerts().active.find((alert) => alert.id === "drain:ended");
-    expect(ended?.message).toBe(`The drain for the reboot at ${localClock(START)} ended at ${localClock(now)} with no reboot. New jobs start again.`);
+    expect(ended?.message).toBe(`The drain for the reboot at ${utcClock(START)} ended at ${utcClock(now)} with no reboot. New jobs start again.`);
     engine.close();
   });
 
@@ -193,7 +194,7 @@ describe("Engine automatic drain (H34)", () => {
     const alert = engine.alerts().active.find((each) => each.id === "drain");
     expect(alert).toMatchObject({ kind: "drain", since: at });
     expect(alert?.message).toBe(
-      `The kernel pools reached 6.1 GB and stayed at or above 6.0 GB for 2 minutes. An automatic drain started at ${localClock(at)} ` +
+      `The kernel pools reached 6.1 GB and stayed at or above 6.0 GB for 2 minutes. An automatic drain started at ${utcClock(at)} ` +
         "(automatic: heavy jobs wait, and light jobs start). A heavy job asks for 2 GB of memory or more, 4 cores or more, or the slot browser, " +
         "or it is spawn-heavy. 1 job still runs: pnpm test (client). A reboot or `headroom drain --cancel` ends it. It also ends after 10 minutes with the pools under 5.7 GB.",
     );
@@ -344,7 +345,7 @@ describe("Engine automatic drain (H34)", () => {
       const fourth = new Engine(options(clock.now + 1000));
       expect(fourth.drain()).toBeNull();
       expect(fourth.alerts().active.find((each) => each.id === "drain:ended")?.message).toBe(
-        `The reboot came, so the automatic drain of ${localClock(at)} ended. New jobs start again.`,
+        `The reboot came, so the automatic drain of ${utcClock(at)} ended. New jobs start again.`,
       );
       fourth.close();
     } finally {
@@ -366,7 +367,7 @@ describe("Engine automatic drain (H34)", () => {
     expect(auto?.forecast?.minutes).toBeGreaterThanOrEqual(60);
     expect(auto?.forecast?.minutes).toBeLessThanOrEqual(75);
     const line = rebootLines(engine.status().reboot).find((each) => each.startsWith("Automatic drain:"));
-    expect(line).toMatch(/^Automatic drain: at 6\.0 GB of the kernel pools together, now 4\.7 GB\. The forecast reaches it at \d+ \w+ \d\d:\d\d, in 1 h \d+ min\.$/);
+    expect(line).toMatch(/^Automatic drain: at 6\.0 GB of the kernel pools together, now 4\.7 GB\. The forecast reaches it at \d+ \w+ \d\d:\d\d UTC, in 1 h \d+ min\.$/);
     engine.close();
   });
 });
@@ -408,7 +409,7 @@ describe("Automatic drain: only heavy jobs wait", () => {
     const drain = engine.drain();
     expect(drain).toMatchObject({ state: "active", waiting: 4 });
     expect(drainLine(drain)).toBe(
-      `Automatic drain since ${localClock(drain?.at ?? 0)} (automatic: heavy jobs wait, and light jobs start). The kernel pools were at 6.1 GB. ` +
+      `Automatic drain since ${utcClock(drain?.at ?? 0)} (automatic: heavy jobs wait, and light jobs start). The kernel pools were at 6.1 GB. ` +
         "3 jobs still run. 4 heavy jobs wait for a reboot. A reboot or `headroom drain --cancel` ends it. It also ends after 10 minutes with the pools under 5.7 GB.",
     );
     engine.close();
@@ -434,7 +435,7 @@ describe("Automatic drain: only heavy jobs wait", () => {
     const engine = new Engine({ sampler: poolSampler({ nonpaged: 1000, paged: 1000 }), store: new Store(":memory:"), now: () => clock.now, sessionsDir: "/nowhere" });
     engine.tick();
     engine.setDrain(clock.now);
-    const reason = `waits for the planned reboot at ${localClock(clock.now)} (headroom drain)`;
+    const reason = `waits for the planned reboot at ${utcClock(clock.now)} (headroom drain)`;
     expect(ask(engine, "pnpm lint", {})).toMatchObject({ state: "waiting", reason });
     expect(ask(engine, "e2e", { browser: 1 })).toMatchObject({ state: "waiting", reason });
     expect(engine.drain()).toMatchObject({ waiting: 2 });

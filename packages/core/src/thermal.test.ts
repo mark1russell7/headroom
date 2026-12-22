@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { utcClock } from "./clock-text.ts";
 import { DEFAULT_ALERT_RULES, detect, type AlertInput } from "./alerts.ts";
 import type { Lease } from "./broker.ts";
-import { COOL_MS, checksOf, conditionWait, localClock, nextUnmet, type ConditionFacts } from "./conditions.ts";
+import { COOL_MS, checksOf, conditionWait, nextUnmet, type ConditionFacts } from "./conditions.ts";
 import { Engine } from "./engine.ts";
 import type { Sampler } from "./sampler.ts";
 import { Store } from "./store.ts";
@@ -203,7 +204,7 @@ describe("the heat alert (H35)", () => {
     feed(tracker, now + 10 * SECOND, now + 90 * SECOND, read(100));
     const kept = detect(alertInput(tracker.state(now + 90 * SECOND), now + 90 * SECOND, { active }));
     expect(kept.map((alert) => alert.id)).toEqual(["heat"]);
-    expect(kept[0]?.message).toBe(`The throttle of the CPU stopped at ${localClock(now)}. The alert ends after 2 min with no throttle.`);
+    expect(kept[0]?.message).toBe(`The throttle of the CPU stopped at ${utcClock(now)}. The alert ends after 2 min with no throttle.`);
     feed(tracker, now + 100 * SECOND, now + 2 * MINUTE, read(100));
     expect(detect(alertInput(tracker.state(now + 2 * MINUTE), now + 2 * MINUTE, { active }))).toEqual([]);
     // Without the active alert, the same break gives no alert.
@@ -238,7 +239,7 @@ describe("the condition cool and --timing (H35)", () => {
     const { tracker, now } = throttled(1);
     feed(tracker, now + 10 * SECOND, now + MINUTE, read(100));
     const wait = conditionWait(lease({ conditions: { when: ["cool"] } }), { ...base, now: now + MINUTE, thermal: tracker.state(now + MINUTE) }, null);
-    expect(wait).toMatch(/^waits until the CPU runs at full speed for 2 minutes \(the last throttle was at \d\d:\d\d\)$/);
+    expect(wait).toMatch(/^waits until the CPU runs at full speed for 2 minutes \(the last throttle was at \d\d:\d\d UTC\)$/);
     feed(tracker, now + 70 * SECOND, now + COOL_MS, read(100));
     expect(conditionWait(lease({ conditions: { when: ["cool"] } }), { ...base, now: now + COOL_MS, thermal: tracker.state(now + COOL_MS) }, null)).toBeNull();
     expect(conditionWait(lease({ conditions: { when: ["cool"] } }), { ...base, thermal: null }, null)).toBeNull();

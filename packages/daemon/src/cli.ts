@@ -72,7 +72,6 @@ import {
   coresText,
   drainCancelLines,
   drainLine,
-  localClock,
   nextClock,
   rebootLines,
   readResourceSamples,
@@ -131,6 +130,8 @@ import {
   type Status,
   type Suggestion,
   type TcpPorts,
+  utcClock,
+  utcNear,
 } from "@headroom/core";
 import { createPrinter } from "@mark1russell7/text/print";
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
@@ -292,6 +293,7 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom drain --at <HH:MM|now> [--until <HH:MM>] | --cancel
                A planned drain for a reboot: from the time, new jobs wait and the running jobs finish.
                An alert tells when no job runs. --until: the drain ends at that time if no reboot came.
+               --at and --until read the local clock. Each time that headroom writes is in UTC and names its zone.
                headroom does not reboot the computer. Only Mark does.
                The kernel pools at the level of headroom config auto-drain start a drain with no end.
                An automatic drain holds only the heavy jobs. The light jobs start.
@@ -420,10 +422,6 @@ function rate(value: number): string {
   return `${value >= 10 ? value.toFixed(0) : value >= 0.1 ? value.toFixed(1) : value.toFixed(2)} MB/s`;
 }
 
-function clock(at: number): string {
-  return new Date(at).toISOString().slice(11, 16);
-}
-
 /** This function writes an amount in the unit of its kind: MB or GB for the memory and the drives, else a count. */
 function amountText(name: string, amount: number): string {
   const kind = kindOf(name);
@@ -432,7 +430,7 @@ function amountText(name: string, amount: number): string {
 
 function printStatus(status: DaemonStatus): void {
   const { memory } = status;
-  for (const alert of status.alerts ?? []) console.log(`ALERT since ${clock(alert.since)} UTC: ${alert.message}`);
+  for (const alert of status.alerts ?? []) console.log(`ALERT since ${utcClock(alert.since)}: ${alert.message}`);
   // H57: a job that only a setting can start.
   const problems = problemLines(status.leases);
   for (const line of problems) console.log(line);
@@ -1283,8 +1281,8 @@ async function showAlerts(json: boolean): Promise<number> {
   if (json) console.log(JSON.stringify(alerts, null, 2));
   else {
     if (alerts.active.length === 0) console.log("No active alerts.");
-    for (const alert of alerts.active) console.log(`ALERT since ${clock(alert.since)} UTC: ${alert.message}`);
-    for (const alert of alerts.ended.slice(0, 10)) console.log(`ended ${clock(alert.endedAt)} UTC (since ${clock(alert.since)}): ${alert.message}`);
+    for (const alert of alerts.active) console.log(`ALERT since ${utcClock(alert.since)}: ${alert.message}`);
+    for (const alert of alerts.ended.slice(0, 10)) console.log(`ended ${utcClock(alert.endedAt)} (since ${utcClock(alert.since)}): ${alert.message}`);
   }
   return 0;
 }
@@ -1301,8 +1299,8 @@ async function watchAlerts(): Promise<number> {
       if (!connection) throw Object.assign(new Error("headroom does not run"), { code: "NETWORK_ERROR" });
       const { active } = await connection.call<Alerts>(["resources", "alerts"], {});
       const ids = new Set(active.map((alert) => alert.id));
-      for (const alert of active) if (!seen.has(alert.id)) console.log(`${clock(Date.now())} ALERT ${alert.message}`);
-      for (const [id, alert] of seen) if (!ids.has(id)) console.log(`${clock(Date.now())} ENDED ${alert.message}`);
+      for (const alert of active) if (!seen.has(alert.id)) console.log(`${utcClock(Date.now())} ALERT ${alert.message}`);
+      for (const [id, alert] of seen) if (!ids.has(id)) console.log(`${utcClock(Date.now())} ENDED ${alert.message}`);
       seen.clear();
       for (const alert of active) seen.set(alert.id, alert);
     } catch (error) {
@@ -1748,7 +1746,7 @@ async function showPresence(argv: string[]): Promise<number> {
     return 0;
   }
   console.log(presenceLine(presence, status.leases) ?? "");
-  console.log(`State: ${stateText(presence.state, presence.busy)} since ${localClock(presence.since)} (${presence.reason ?? "no reason"}).`);
+  console.log(`State: ${stateText(presence.state, presence.busy)} since ${utcClock(presence.since)} (${presence.reason ?? "no reason"}).`);
   if (presence.idleSeconds !== null) console.log(`Last input: ${elapsedText(presence.idleSeconds * 1000)} ago. Away after ${elapsedText(presence.awayAfterMs)} with no input.`);
   console.log(`A call: ${presence.call === null ? "no" : `yes (${presence.call})`}.`);
   console.log(`Rules: ${presence.enabled ? `on. Heavy jobs wait at most ${elapsedText(presence.busyWaitMs)} while Mark is busy.` : "off (headroom config presence on)."}`);
@@ -1911,10 +1909,10 @@ async function rebootPlan(json: boolean): Promise<number> {
   return 0;
 }
 
-/** This function writes a time for a person: the local clock, and the day when it is not today. */
+/** This function writes the time of a drain in UTC, and in the local clock, because `--at` reads the local clock. */
 function whenText(at: number, now: number = Date.now()): string {
-  const day = new Date(at).toDateString() === new Date(now).toDateString() ? "" : ` on ${new Date(at).toDateString().slice(0, 10)}`;
-  return `${localClock(at)}${day}`;
+  const local = new Date(at);
+  return `${utcNear(at, now)} (${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")} local)`;
 }
 
 /**
@@ -2120,7 +2118,7 @@ Usage: ${HISTORY_USAGE}`), 2);
       if (!connection) return (console.error("headroom does not run."), 1);
       const history = await connection.call<History>(["resources", "history"], window);
       if (values.json) console.log(JSON.stringify(history, null, 2));
-      else for (const row of history.memory) console.log(`${new Date(row.at).toISOString().slice(11, 16)}  available ${mb(row.availableMb).padStart(8)}  committed ${mb(row.commitMb).padStart(8)}  non-paged ${mb(row.kernelNonpagedMb)}`);
+      else for (const row of history.memory) console.log(`${utcClock(row.at)}  available ${mb(row.availableMb).padStart(8)}  committed ${mb(row.commitMb).padStart(8)}  non-paged ${mb(row.kernelNonpagedMb)}`);
       return 0;
     }
     case "memory":

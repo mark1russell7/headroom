@@ -6,7 +6,7 @@
  */
 
 import { parseArgs } from "node:util";
-import { conditionsText, coresText, countText, diskSize, spawnClassText, unmetText, type JobState } from "@headroom/core";
+import { conditionsText, coresText, countText, diskSize, spawnClassText, unmetText, utcNear, type JobState } from "@headroom/core";
 import type { Connection } from "./client.ts";
 
 /** The exit code of `headroom job` when no job matches the query. */
@@ -30,18 +30,14 @@ export function span(ms: number): string {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-/** This function writes a time as the local clock, with the local date before it when the day is not the day of `now`. */
+/** This function writes a time in UTC, with its date when the day is not the day of `now`. */
 function clockOf(at: string, now: number): string {
-  const date = new Date(at);
-  const pad = (value: number): string => String(value).padStart(2, "0");
-  const day = (each: Date): string => `${each.getFullYear()}-${pad(each.getMonth() + 1)}-${pad(each.getDate())}`;
-  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  return day(date) === day(new Date(now)) ? time : `${day(date)} ${time}`;
+  return utcNear(Date.parse(at), now);
 }
 
 /**
- * This function gives the line of one job, for example "e2e (3f2a9c1e) of shop: exited with code 1 at 17:42, waited 12
- * min, ran 6 min, normal (no past runs)." It ends with the spawn class of the job (H47) and its conditions (H31).
+ * This function gives the line of one job, for example "e2e (3f2a9c1e) of shop: exited with code 1 at 17:42 UTC, waited
+ * 12 min, ran 6 min, normal (no past runs)." It ends with the spawn class of the job (H47) and its conditions (H31).
  */
 export function jobLine(state: JobState, now: number): string {
   const parts: string[] = [];

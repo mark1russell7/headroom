@@ -645,7 +645,7 @@ When heat or a power limit slows the CPU, timing tests and benchmarks give wrong
 - **Hot**: a thermal zone at 98 °C or more, or a zone with a passive limit.
 - A missing counter gives `null`. A computer with none of the counters has no `thermal`. Linux and macOS have no reads.
 
-`headroom thermal` prints the reads, the state, the condition `cool` and the owners. `--json` gives the data. `headroom status` adds a line only when the CPU is throttled or hot, for example `Heat: the CPU runs at 62% of its speed since 14:02: a power or heat limit.`
+`headroom thermal` prints the reads, the state, the condition `cool` and the owners. `--json` gives the data. `headroom status` adds a line only when the CPU is throttled or hot, for example `Heat: the CPU runs at 62% of its speed since 14:02 UTC: a power or heat limit.`
 
 - **Alert** (kind `heat`): a warning after 5 minutes of throttle. It ends after 2 minutes with no throttle.
 - The message names the speed, the cause and the 3 owners with the most cores, with their power as an estimate and their leased jobs.
@@ -678,7 +678,7 @@ headroom run --when "starts<700" -- pnpm e2e
 - **The wait.** The lease waits until each condition holds and its amounts fit. A lease that waits for a condition does not hold the queue: later leases go before it.
 - **A power event.** When the charger goes in or out, Windows tells the daemon. The daemon reads the battery and runs the admission at once. Thus a lease that waits for `ac` starts in less than a second.
 - **A wrong name.** `headroom run` refuses an unknown condition, with the list of the known conditions. A planned condition names its item: `unmetered` (H39) and `night` (H42).
-- **A running job.** A job continues when a condition stops, for example when the charger goes out. The lease records it, and `headroom status` shows `runs without its condition: on battery since 01:20`.
+- **A running job.** A job continues when a condition stops, for example when the charger goes out. The lease records it, and `headroom status` shows `runs without its condition: on battery since 01:20 UTC`.
 - **`--timing`.** A job that measures time waits for AC power and a cool CPU (`ac` and `cool`). Its reason tells you to run timing tests in CI.
 
 **The battery policy.** On battery below the floor, a new heavy lease waits. A lease is heavy when it asks for 2 GB of memory or more, holds the slot `browser`, or is spawn-heavy. `--battery-ok` starts it. `headroom config battery-floor 15` changes the floor, and `0` turns the rule off. The default is 25%.
@@ -696,7 +696,7 @@ The reasons do not start with `waits for memory`, so the hook of the plugin does
 headroom: lease 3f2a9c1e for pnpm bench, queued until the laptop is plugged in.
 waits until the laptop is plugged in (--timing): timing numbers on battery are wrong, so run timing tests in CI
 waits until the battery is at 25% or more, or plugged in (now 18%): this job is heavy (it asks for 4.0 GB of memory). --battery-ok starts it on a low battery
-waits until the five-hour usage window is under 80% (now 91%, resets at 02:10)
+waits until the five-hour usage window is under 80% (now 91%, resets at 02:10 UTC)
 waits for fresh usage data: the file is 95 minutes old
 waits until the computer starts fewer than 700 processes a minute (now 1,108)
 ```
@@ -722,7 +722,7 @@ While Mark works at the laptop or is on a call, heavy jobs wait or run slower, s
 
 **The rules.**
 
-- **A heavy job waits while Mark is busy.** The reason is `waits while Mark is on a call (at most until 10:22, then in eco mode)`, or `presents`, or `uses a full-screen app`. After 20 minutes, the job starts in efficiency mode. A light job and a running job continue.
+- **A heavy job waits while Mark is busy.** The reason is `waits while Mark is on a call (at most until 10:22 UTC, then in eco mode)`, or `presents`, or `uses a full-screen app`. After 20 minutes, the job starts in efficiency mode. A light job and a running job continue.
 - **Efficiency mode while Mark is at the laptop.** While Mark is present or busy, each heavy job runs in EcoQoS, and 2 more cores stay for Mark. The client of `headroom run` changes the mode at its next heartbeat. `--no-eco` keeps the full speed.
 - **Full speed while Mark is away.** No job runs in efficiency mode for Mark, and the CPU reserve is 0. On battery, the efficiency mode of H30 applies in each state.
 - **Heavy.** A heavy job asks for 2 GB of memory or more, holds the slot `browser`, or is spawn-heavy. With `--ignore-presence`, a heavy job does not wait and keeps its full speed.
@@ -736,7 +736,7 @@ headroom config present-reserve 3   # 3 more cores for Mark while Mark is at the
 headroom config presence off        # measure only: no wait, no efficiency mode, no change of the reserve
 ```
 
-`headroom status` gives one line, for example `You: present (last input 12 s ago). Heavy jobs run in eco mode.`, `You: on a call since 10:02. 2 heavy jobs wait.` or `You: away since 09:40.` `headroom presence` gives the state, its reason and the last 20 changes. `--json` gives the data. The dashboard shows the state in the chip `You`.
+`headroom status` gives one line, for example `You: present (last input 12 s ago). Heavy jobs run in eco mode.`, `You: on a call since 10:02 UTC. 2 heavy jobs wait.` or `You: away since 09:40 UTC.` `headroom presence` gives the state, its reason and the last 20 changes. `--json` gives the data. The dashboard shows the state in the chip `You`.
 
 ### The reboot budget and a planned drain (H34)
 
@@ -747,13 +747,13 @@ headroom does not reboot the computer, and it does not log off. Only Mark does t
 **The budget.** `headroom reboot-plan` gives the facts and a recommendation. `--json` gives the data, and `Status.reboot` has the same data.
 
 ```text
-Reboot: Reboot within 8 hours: the kernel pools reach the level of the automatic drain (6.0 GB) at 11:20. A Windows update waits for a reboot too.
+Reboot: Reboot within 8 hours: the kernel pools reach the level of the automatic drain (6.0 GB) at 11:20 UTC. A Windows update waits for a reboot too.
 Kernel pools: non-paged 2.6 GB (warning level 3.0 GB, +80 MB in the last hour, at its warning level in 6 h 10 min), paged 2.6 GB (warning level 4.0 GB, +10 MB in the last hour).
-Automatic drain: at 6.0 GB of the kernel pools together, now 5.2 GB. The forecast reaches it at 25 Oct 11:20, in 8 h 40 min.
+Automatic drain: at 6.0 GB of the kernel pools together, now 5.2 GB. The forecast reaches it at 25 Oct 11:20 UTC, in 8 h 40 min.
 Windows: an update waits for a reboot (Windows Update).
-Uptime: 3 days, since 22 Oct 21:10.
+Uptime: 3 days, since 22 Oct 21:10 UTC.
 Drain: none. `headroom drain --at 02:30` plans one.
-Resume plan: C:\Users\<you>\.headroom\resume-plan.md, written 2 h 10 min ago (25 Oct 00:30). A drain writes it again at its start.
+Resume plan: C:\Users\<you>\.headroom\resume-plan.md, written 2 h 10 min ago (25 Oct 00:30 UTC). A drain writes it again at its start.
 ```
 
 The rules of the recommendation go in this order:
@@ -770,19 +770,20 @@ headroom reads two registry keys, and writes none: `HKLM\SOFTWARE\Microsoft\Wind
 **The drain.** A drain holds new jobs before a reboot:
 
 ```sh
-headroom drain --at 02:30 --until 06:00   # from 02:30, new jobs wait. At 06:00, the drain ends if no reboot came.
+headroom drain --at 02:30 --until 06:00   # from 02:30 local time, new jobs wait. At 06:00 local time, the drain ends if no reboot came.
 headroom drain --at now
 headroom drain                            # the drain and its jobs
 headroom drain --cancel
 headroom run --during-drain -- git status # this job starts also in the drain
 ```
 
-- From the time of the drain, a new lease waits with the reason `waits for the planned reboot at 02:30 (headroom drain)`. The running jobs finish.
+- `--at` and `--until` read the local clock. Each time that headroom writes is in UTC and names its zone, for example `02:30 UTC`.
+- From the time of the drain, a new lease waits with the reason `waits for the planned reboot at 02:30 UTC (headroom drain)`. The running jobs finish.
 - At the start, headroom sends the alert `drain`. It names the running jobs and their holders. The daemon also writes the resume plan again.
 - When the last running job ends, headroom sends the alert `drain:ready`: "Ready for the reboot: no job runs." The organizer reads the alerts at each sweep.
 - The settings keep the drain, so it continues after a restart of the daemon. A start of the computer after the drain ends it, because the reboot came.
 - `--until` ends the drain at its time when no reboot came. The alert `drain:ended` tells it, and the waiting jobs start.
-- `headroom status` shows a line, for example `Drain for the reboot at 02:30: 2 jobs still run.` The dashboard shows the budget in one line under the strip, with a bar for each pool.
+- `headroom status` shows a line, for example `Drain for the reboot at 02:30 UTC: 2 jobs still run.` The dashboard shows the budget in one line under the strip, with a bar for each pool.
 - The reason of a drain does not start with `waits for memory`, so the hook of the plugin does not count it. A restart of the daemon for an idle queue does not wait for it.
 
 **The automatic drain.** At a high pool level, new processes fail with 0xC0000142. On 2026-10-24 the two pools reached approximately 6.3 GB, and a reboot was necessary. No session watches the pools all the time, so headroom does it:
@@ -860,7 +861,7 @@ headroom job 3f2a9c1e --json
 
 ```text
 headroom: lease 3f2a9c1e for shop-e2e, queued for browser.
-shop-e2e (3f2a9c1e) of shop: exited with code 1 at 17:42, waited 12 min, ran 6 min, peak 1.8 GB, 412 processes started, at most 380 starts a minute, normal (about 350 a minute in past runs). Log: D:\logs\e2e.log
+shop-e2e (3f2a9c1e) of shop: exited with code 1 at 17:42 UTC, waited 12 min, ran 6 min, peak 1.8 GB, 412 processes started, at most 380 starts a minute, normal (about 350 a minute in past runs). Log: D:\logs\e2e.log
 ```
 
 - `headroom run` writes the lease id and the job first. The release of the lease records the exit code of the job, or the signal that stopped it.

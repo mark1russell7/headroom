@@ -253,7 +253,6 @@ export {
   NO_USAGE_FILE,
   NO_USAGE_FILE_WAIT,
   leaseConditions,
-  localClock,
   nextUnmet,
   parseCondition,
   parseUsage,
@@ -894,3 +893,4 @@ export type {
   TcpState,
   TcpTable,
 } from "./types.ts";
+export { utcClock, utcDayClock, utcMinutes, utcNear } from "./clock-text.ts";

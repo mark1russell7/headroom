@@ -7,7 +7,7 @@
  */
 
 import { parseArgs } from "node:util";
-import { diskSize, type PeakKind, type PeakPoint, type PeaksAnswer, type PeakSummary } from "@headroom/core";
+import { diskSize, utcMinutes, type PeakKind, type PeakPoint, type PeaksAnswer, type PeakSummary } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { parseMemory } from "./parse.ts";
 
@@ -22,7 +22,7 @@ export interface PeaksOutput {
 const CONSOLE: PeaksOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
 
 /** This function writes the hour and the minute of a time in UTC: "18:42". */
-const clock = (at: number): string => new Date(at).toISOString().slice(11, 16);
+const clock = utcMinutes;
 
 /** This function writes the length of a window of minutes: "60 minutes", "1 minute". */
 const minutesText = (minutes: number): string => `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;

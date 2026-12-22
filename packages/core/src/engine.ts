@@ -9,7 +9,8 @@ import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
-import { conditionWait, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
+import { utcClock } from "./clock-text.ts";
+import { conditionWait, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
 import { isAbsolute } from "node:path";
 import { CounterTracker, type OwnerCores, type OwnerReads, type OwnerWrites, type ProcessReads } from "./counters.ts";
 import { cpuGroups, LEASE_GROUP, suggestCores, TREE_GROUP, type TrailPoint, type TreeUse } from "./cpu.ts";
@@ -959,7 +960,7 @@ export class Engine {
       // H31: a lease waits until each of its conditions holds, and a heavy lease waits on a low battery.
       // H34: in a planned drain, a lease waits for the reboot, unless its job runs with --during-drain.
       condition: (lease) => {
-        const drained = drainWait(lease, this.#drain, this.#now(), localClock, this.#drain?.auto ? this.#poolsMb() : null);
+        const drained = drainWait(lease, this.#drain, this.#now(), utcClock, this.#drain?.auto ? this.#poolsMb() : null);
         if (drained !== null) return drained;
         const { facts, floor } = this.#conditionFacts();
         // H33: while Mark is busy, a new heavy lease waits, for at most the busy wait.
@@ -3384,7 +3385,7 @@ export class Engine {
     const drain = this.#drain;
     if (drain === null) return;
     if (drain.until !== null && now >= drain.until) {
-      const message = `The drain for the reboot at ${localClock(drain.at)} ended at ${localClock(drain.until)} with no reboot. New jobs start again.`;
+      const message = `The drain for the reboot at ${utcClock(drain.at)} ended at ${utcClock(drain.until)} with no reboot. New jobs start again.`;
       this.#endDrain(now, message);
       return;
     }
