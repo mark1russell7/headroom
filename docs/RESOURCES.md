@@ -1295,6 +1295,8 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 **The walk.** The peer of a call from a session is often not `claude.exe`. An example is a `node` script from the Bash tool of a session.
 
 - `GetProcessTimes` gives the live start of the peer. A peer that ended before the walk gives the error `PEER_GONE`.
+- The holder can end between the read of the table and the read of its start, and a new process can get its process ID. Thus the table is `TCP_TABLE_OWNER_MODULE_ALL`. Each row has `liCreateTimestamp`, the time of the bind of the socket. It is not the start of the process. A live process that started more than 20 ms after the bind did not make the socket, so the call gives `PEER_GONE`.
+- A clock of the computer that goes back between the start of a program and its bind can also give `PEER_GONE`. The call fails closed.
 - The walk uses the process snapshot of the daemon. A peer that is younger than the snapshot, or an entry with a different start, starts one fresh read.
 - The fresh read is a Toolhelp snapshot and one call of `NtQuerySystemInformation`. It reads no memory and opens no process.
 - The walk goes up at most 16 parents to the nearest `claude.exe`. Each parent must start at or before its child. A parent with no start stops the walk.

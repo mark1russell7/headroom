@@ -258,9 +258,14 @@ export interface TcpEndpoints {
   readonly pid: number;
   /**
    * The start of the process `pid` while it held the socket, in milliseconds since the epoch (H273). Only Linux gives it.
-   * The value `null` tells that the process ended, or closed the socket, during the read. A row of Windows has no start.
+   * The value `null` tells that the process ended, or closed the socket, during the read. A row of Windows has `boundAt`.
    */
   readonly startedAt?: number | null | undefined;
+  /**
+   * The time when the process `pid` bound the socket, in milliseconds since the epoch. Only Windows gives it, from
+   * `liCreateTimestamp`. The holder started before this time, so a process that started after it is a new process.
+   */
+  readonly boundAt?: number | undefined;
 }
 
 /** The dynamic (ephemeral) TCP ports: the first port and the count of ports. The Windows default is 49152 and 16384. */

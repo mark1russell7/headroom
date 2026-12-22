@@ -378,6 +378,7 @@ const getExtendedTcpTable = iphlpapi.func(
 const AF_INET = 2;
 const AF_INET6 = 23;
 const TCP_TABLE_OWNER_PID_ALL = 5;
+const TCP_TABLE_OWNER_MODULE_ALL = 8;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const IF_ROW_SIZE = 1352;
 let tcpBuffer = Buffer.alloc(64 * 1024);
@@ -403,10 +404,10 @@ function network(): NetAdapter[] {
  * This function reads one table of `GetExtendedTcpTable` into the shared buffer, or gives `null` when the read fails. A
  * table that grows between the calls makes the buffer larger. The caller parses the buffer before the next read.
  */
-function readTcp(family: number): Buffer | null {
+function readTcp(family: number, tableClass: number): Buffer | null {
   for (let attempt = 0; attempt < 5; attempt++) {
     const size = [tcpBuffer.length];
-    const status = getExtendedTcpTable(tcpBuffer, size, 0, family, TCP_TABLE_OWNER_PID_ALL, 0);
+    const status = getExtendedTcpTable(tcpBuffer, size, 0, family, tableClass, 0);
     if (status === ERROR_INSUFFICIENT_BUFFER) {
       tcpBuffer = Buffer.alloc((size[0] ?? tcpBuffer.length) + 16 * 1024);
       continue;
@@ -418,15 +419,15 @@ function readTcp(family: number): Buffer | null {
 
 /** This function reads the connections of one table of `GetExtendedTcpTable`. */
 function tcpTable(family: number): TcpConnection[] {
-  const buffer = readTcp(family);
+  const buffer = readTcp(family, TCP_TABLE_OWNER_PID_ALL);
   return buffer === null ? [] : parseTcpTable(buffer, family === AF_INET6);
 }
 
-/** This function reads the rows of IPv4 and IPv6 with this local port and this remote port (H46). It reads each table one time. */
+/** This function reads the rows of IPv4 and IPv6 with this local port and this remote port (H46). It reads each table one time, with the time of each bind. */
 function tcpEndpoints(localPort: number, remotePort: number): TcpEndpoints[] {
   const rows: TcpEndpoints[] = [];
   for (const family of [AF_INET, AF_INET6]) {
-    const buffer = readTcp(family);
+    const buffer = readTcp(family, TCP_TABLE_OWNER_MODULE_ALL);
     if (buffer !== null) rows.push(...parseTcpEndpoints(buffer, family === AF_INET6, localPort, remotePort));
   }
   return rows;
