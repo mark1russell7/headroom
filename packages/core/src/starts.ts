@@ -149,6 +149,8 @@ export class StartTracker {
   #last = new Map<number, number | undefined>();
   #lastAt: number | null = null;
   #lastSequence: number | undefined;
+  /** The time of the first read since the start of the tracker or since a gap. The counts of the computer start here. */
+  #countsFrom: number | null = null;
   /** The time of the last read with a sequence number. */
   #lastSequenceAt: number | null = null;
   #reads: StartRead[] = [];
@@ -199,6 +201,7 @@ export class StartTracker {
     // Only the live processes stay, so the map does not grow.
     this.#last = new Map(processes.map((info) => [info.pid, info.startedAt]));
     this.#lastAt = at;
+    this.#countsFrom ??= at;
     // 2026-11-17: a read with no number cleared the last number, so one miss made the next read miss too. The window then
     // gave a lower bound for 10 minutes. A miss keeps the last number and its time.
     if (sequence !== undefined) {
@@ -278,13 +281,20 @@ export class StartTracker {
     const kinds = new Map(this.#kinds);
     for (const [id, entry] of this.#jobs) {
       const last = entry.points.at(-1);
-      const base = entry.points.findLast((point) => point[0] <= now - this.#windowMs) ?? entry.points[0];
-      if (last === undefined || base === undefined) continue;
+      // The rate uses the counts between the first and the last read of the computer. A newer count, or the starts of a job
+      // from before the first read, are not in the count of the computer, so an owner had more starts than the computer.
+      const counted = entry.points.findLast((point) => point[0] <= (this.#lastAt ?? now)) ?? last;
+      const early = this.#countsFrom;
+      const base =
+        entry.points.findLast((point) => point[0] <= now - this.#windowMs && (early === null || point[0] >= early)) ??
+        entry.points.find((point) => early === null || point[0] >= early) ??
+        last;
+      if (last === undefined || counted === undefined || base === undefined) continue;
       // The starts of the job in the window, over the span of the reads (as the own commands), or over the time from its
       // base point when that time is longer. 2026-12-05: the rate was over the time from the grant, so a job of 26 starts
       // read 6 seconds after its grant added 260 a minute to its owner, and not 2.6 over the 10 minutes of the window.
       const spanOfJobMs = Math.max(spanMs, now - base[0]);
-      const perMinute = spanOfJobMs > 0 ? ((last[1] - base[1]) * MINUTE_MS) / spanOfJobMs : 0;
+      const perMinute = spanOfJobMs > 0 ? (Math.max(0, counted[1] - base[1]) * MINUTE_MS) / spanOfJobMs : 0;
       // The holder decides the owner of the job (`report`).
       const owner = entry.owner;
       if (!kinds.has(owner)) kinds.set(owner, entry.kind);

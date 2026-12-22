@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { Broker, type Lease } from "./broker.ts";
 import { attribute } from "./owners.ts";
@@ -168,6 +169,53 @@ describe("StartTracker", () => {
       // The starts of the job in the window are its 26 starts, at each age.
       expect((starts.owners[0]?.jobsPerMinute ?? 0) * windowMinutes).toBeCloseTo(26, 0);
     }
+  });
+
+  // On 2026-11-30, an owner had 791 starts a minute while the whole computer had 637.
+  it("gives no owner more starts a minute than the computer when the counts are exact", () => {
+    fc.assert(
+      fc.property(
+        fc.record({
+          // The starts of the job in each step of 3 seconds, before and after the first read of the tracker.
+          before: fc.array(fc.nat(400), { maxLength: 40 }),
+          after: fc.array(fc.nat(400), { minLength: 2, maxLength: 300 }),
+          others: fc.nat(5),
+          readEvery: fc.integer({ min: 1, max: 5 }),
+        }),
+        ({ before, after, others, readEvery }) => {
+          const lease = grantedLease(30, "client", "git push");
+          const owners = ownersOf(first, [lease]);
+          const tracker = new StartTracker();
+          let at = 0;
+          let sequence = 1000;
+          let job = 0;
+          for (const starts of before) {
+            at += 3 * S;
+            sequence += starts + others;
+            job += starts;
+          }
+          let reads = 0;
+          after.forEach((starts, index) => {
+            // The heartbeat of the job comes after the read of the computer, so its count can be newer.
+            if (index % readEvery === 0) {
+              tracker.read(at, first, owners, sequence, [lease]);
+              reads++;
+            }
+            tracker.report({ ...lease, grantedAt: 0 }, at, job, owners);
+            at += 3 * S;
+            sequence += starts + others;
+            job += starts;
+          });
+          tracker.report({ ...lease, grantedAt: 0 }, at, job, owners);
+          fc.pre(reads >= 2 && at < STARTS_WINDOW_MS);
+          const summary = tracker.summary(at);
+          expect(summary.exact).toBe(true);
+          expect(summary.jobs[0]?.processes).toBe(job);
+          for (const owner of summary.owners) expect(owner.perMinute).toBeLessThanOrEqual(summary.perMinute + 0.1);
+        },
+      ),
+      { seed: 20261130, numRuns: 200 },
+    );
   });
 
   it("forgets the reads and the jobs after the window, and keeps the highest sequence number", () => {

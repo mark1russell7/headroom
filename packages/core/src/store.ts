@@ -238,8 +238,8 @@ CREATE TABLE IF NOT EXISTS lease_use (
 `;
 
 /**
- * The runs whose count of starts teaches a budget: the runs that ended with a count. A run that failed or got a signal
- * before its first child process did no work, so its count of 0 or 1 is not the count of the job.
+ * The runs whose count of starts teaches a budget. A run that failed or got a signal before its first child process did no
+ * work. Thus its count of 0 or 1 is not the count of the job.
  */
 const COUNTED_STARTS = "l.processes IS NOT NULL AND l.ended_at IS NOT NULL AND NOT (l.processes <= 1 AND (COALESCE(l.exit_code, 0) <> 0 OR l.signal IS NOT NULL))";
 
