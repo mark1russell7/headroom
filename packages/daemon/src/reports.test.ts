@@ -13,7 +13,9 @@ import { connectTo, type Connection } from "./client.ts";
 import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./daemon.ts";
 import { poolReportLines, type PoolReport } from "./pool-report.ts";
 import { diskProcedures } from "./procedures.ts";
-import { callPoolReport, POOL_REPORT_DURATION_METRIC, POOL_REPORT_RUNS_METRIC, POOL_REPORT_SPAN, REPORT_OUTCOME_ATTRIBUTE, reportProcedures, type PoolReportWork } from "./reports.ts";
+import { REPORT_OUTCOME_ATTRIBUTE } from "./report-run.ts";
+import { paceReportLines, type PaceReport } from "./pace-report.ts";
+import { callPaceReport, callPoolReport, PACE_REPORT_DURATION_METRIC, PACE_REPORT_RUNS_METRIC, PACE_REPORT_SPAN, POOL_REPORT_DURATION_METRIC, POOL_REPORT_RUNS_METRIC, POOL_REPORT_SPAN, reportProcedures, type PoolReportWork } from "./reports.ts";
 import { startTelemetry } from "./telemetry.ts";
 
 const TOKEN = "reports-test-token";
@@ -55,7 +57,7 @@ function storeFile(count: number): string {
     const at = NOW - (index + 1) * 20 * 60_000;
     const broker = new Broker({ now: () => at, newId: () => `l${(id += 1)}` });
     const lease = broker.request({ holder: "shop", job: "vitest run", amounts: { memory: 2000 } });
-    store.saveLease({ ...lease, state: "released", grantedAt: at, endedAt: at + 10 * 60_000, peakMb: 900 });
+    store.saveLease({ ...lease, state: "released", grantedAt: at, endedAt: at + 10 * 60_000, peakMb: 900, processes: 20 });
     store.saveSample(at, { totalMb: 28_000, availableMb: 15_000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 700 }, []);
   }
   store.close();
@@ -146,5 +148,34 @@ describe("the procedure report.pool", () => {
     // An error of the replay itself is not a reason for a second replay.
     const broken = await host(reportProcedures({ path: () => "store", run: async () => Promise.reject(new Error("the store is broken")) }));
     await expect(callPoolReport(broken, { days: 2, level: 0.99 }, { path, now: NOW })).rejects.toThrow("the store is broken");
+  }, 30_000);
+});
+
+describe("the procedure report.pace", () => {
+  it("replays a store in a worker thread, and gives the same report from the process of the command", async () => {
+    const path = storeFile(200);
+    const connection = await host(reportProcedures({ path: () => path, now: () => NOW }));
+    const report = await callPaceReport(connection, { days: 2 }, { path: "/nowhere/none.db", now: NOW });
+    expect(report.current).toMatchObject({ factor: 2, leases: 144, budgeted: 144, falsePauses: 0, storms: 0 });
+    // An interval with no false pause of 144 leases goes to 2.6%, so the gate does not pass with few leases.
+    expect(report.passed).toBe(false);
+    expect(paceReportLines(report).at(-1)).toMatch(/^Gate: FAIL/);
+    const older = await host(diskProcedures(() => null));
+    expect(await callPaceReport(older, { days: 2 }, { path, now: NOW })).toEqual(report);
+  }, 30_000);
+
+  it("gives a child span, a count and a duration for each report, with its outcome", async () => {
+    const capture = captured();
+    const meters = captureTelemetry();
+    stops.push(() => meters.shutdown());
+    const report = { passed: null, current: { leases: 3, falsePauses: 0 } } as PaceReport;
+    const connection = await host(reportProcedures({ path: () => "store", now: () => NOW, meter: meters.meterProvider.getMeter("test"), runPace: async () => report }));
+    await connection.call(["report", "pace"], {});
+    const span = (await capture.spans()).find((each) => each.name === PACE_REPORT_SPAN);
+    expect(span?.attributes).toMatchObject({ [REPORT_OUTCOME_ATTRIBUTE]: "none", "headroom.report.days": 7, "headroom.report.leases": 3, "headroom.report.false_pauses": 0 });
+    const points = await meters.metricPoints();
+    for (const name of [PACE_REPORT_RUNS_METRIC, PACE_REPORT_DURATION_METRIC]) {
+      expect(points.filter((point) => point.name === name).map((point) => point.attributes[REPORT_OUTCOME_ATTRIBUTE])).toEqual(["none"]);
+    }
   }, 30_000);
 });

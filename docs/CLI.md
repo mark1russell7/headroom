@@ -12,7 +12,7 @@ This page is the plan of the move. The first example is `headroom report pool`:
 
 | Group | Subcommands | The work that is left |
 | --- | --- | --- |
-| The command calls a procedure and prints the answer | `status`, `job`, `alerts`, `forecast`, `thermal`, `history`, `fits`, `cancel`, `raise`, `reap`, `release`, `pool`, `pool-tags`, `ports`, `gpu`, `docker`, `peaks`, `peer`, `config`, `expiry`, `services`, `mcp`, `drain`, `presence`, `reboot-plan`, `report pool` | The output goes to `printer`. The options come from the input schema. |
+| The command calls a procedure and prints the answer | `status`, `job`, `alerts`, `forecast`, `thermal`, `history`, `fits`, `cancel`, `raise`, `reap`, `release`, `pool`, `pool-tags`, `ports`, `gpu`, `docker`, `peaks`, `peer`, `config`, `expiry`, `services`, `mcp`, `drain`, `presence`, `reboot-plan`, `report pool`, `report pace` | The output goes to `printer`. The options come from the input schema. |
 | The command reads files in its own process | `report leases`, `memory`, `starts`, `disk report`, `worktree list`, `resume-plan` | Each read becomes a procedure, in a worker thread when it is long. |
 | The command changes files or programs | `disk clean`, `worktree clean`, `worktree remove` | Each change becomes a procedure with `destructive: true` and a dry run. The daemon does the work, and the command waits for the answer. |
 | The command owns a process or the service | `run`, `serve`, `service`, `deploy`, `dashboard` | They stay in the command. `run` holds the terminal and the signals of its job. `service` and `deploy` must operate with no daemon. |

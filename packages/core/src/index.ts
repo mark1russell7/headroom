@@ -390,6 +390,8 @@ export type { NearAmount, NearReads, NearRequest, NearSource } from "./near-amou
 export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
 export { replayFloor, replayNear } from "./replay.ts";
 export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, NearReplay, NearRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
+export { FALSE_PAUSE_GATE, holdsPaceGate, PACE_FACTORS, paceMeasures, pauseMinutes, replayPace, startRuns } from "./pace-replay.ts";
+export type { PaceMeasures, PaceReplayOptions, PaceRow, StartRun } from "./pace-replay.ts";
 export { BOOK_DIFFERENCE_KINDS, bookDifferences, bookEntryOf, MEMORY_TOLERANCE } from "./book.ts";
 export type { Book, BookDifference, BookDifferenceKind, BookGuest, BookPool } from "./book.ts";
 export { NODE_PVE_FILES, parseArcMax, parseGuestConfig, readHypervisor } from "./proxmox.ts";
