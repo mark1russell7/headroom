@@ -72,7 +72,7 @@ describe("the jump of the kernel memory in RAM", () => {
     const alert = engine.alerts().active.find((each) => each.id === KERNEL_JUMP_ID);
     expect(alert).toMatchObject({ kind: "pool", mb: 1740 });
     expect(alert?.message).toBe(
-      "The kernel memory in RAM rose 1.7 GB in 10 s, to 4.3 GB, at 01:14:30Z. The available memory changed -1.7 GB, and the size of the pools changed +365 MB. " +
+      "The kernel memory in RAM rose 1.7 GB in 10 s, to 4.3 GB, at 01:14:30 UTC. The available memory changed -1.7 GB, and the size of the pools changed +365 MB. " +
         "About 1.3 GB of the paged pool came back into RAM from the page file. Jobs that started in that minute: image build (session-b).",
     );
     expect(engine.kernelJumps()).toMatchObject({ jumps: 1, last: { mb: 1740 } });

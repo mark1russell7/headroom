@@ -19,6 +19,11 @@ export function utcClock(at: number): string {
   return `${utcMinutes(at)} UTC`;
 }
 
+/** This function writes a time with its seconds and its zone: "21:09:30 UTC". A text about an interval of some seconds uses it. */
+export function utcSeconds(at: number): string {
+  return `${utcMinutes(at)}:${two(new Date(at).getUTCSeconds())} UTC`;
+}
+
 /** This function writes the UTC date of a time before its clock: "22 Oct 21:10 UTC". `clock` writes the clock. */
 export function utcDayClock(at: number, clock: (at: number) => string = utcClock): string {
   const date = new Date(at);

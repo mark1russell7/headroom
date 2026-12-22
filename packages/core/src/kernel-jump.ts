@@ -6,6 +6,7 @@
  * `KernelJumps` keeps the readings of the last minute and finds the largest rise in them. The engine gives one reading
  * for each tick. The alert names the rise, its parts and the jobs that started in that minute.
  */
+import { utcSeconds } from "./clock-text.ts";
 import type { Lease } from "./broker.ts";
 import type { SystemMemory } from "./types.ts";
 import { gb } from "./units.ts";
@@ -113,9 +114,8 @@ function change(mb: number): string {
 /** This function gives the message of a jump: the rise, its parts, and the jobs that started in that minute. */
 export function kernelJumpMessage(jump: KernelJump, started: readonly Lease[]): string {
   const seconds = Math.max(1, Math.round((jump.to - jump.from) / 1000));
-  const at = new Date(jump.to).toISOString().slice(11, 19);
   const parts = [
-    `The kernel memory in RAM rose ${gb(jump.mb)} in ${seconds} s, to ${gb(jump.nowMb)}, at ${at}Z.`,
+    `The kernel memory in RAM rose ${gb(jump.mb)} in ${seconds} s, to ${gb(jump.nowMb)}, at ${utcSeconds(jump.to)}.`,
     `The available memory changed ${change(jump.availableMb)}, and the size of the pools changed ${change(jump.sizeMb)}.`,
   ];
   // The part of the rise that the size does not explain was in the page file before.

@@ -1448,7 +1448,7 @@ The listener answers with these codes:
 | 408 | The headers or the request take too long (5 seconds for the headers, 10 seconds for the request). |
 | 413 | The body has more than 16 KiB. |
 
-The guest names are in the answer. The reader of the tailnet needs the token, and the fleet site applies its own team cut before it shows a name. The listener has no other limit on the names.
+The guest names are in the answer. The reader of the tailnet needs the token, and the site that reads them applies its own team cut before it shows a name. The listener has no other limit on the names.
 
 The settings files `otel.env`, `tailnet.json` and `book.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
 
