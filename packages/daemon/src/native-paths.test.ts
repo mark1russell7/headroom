@@ -2,9 +2,11 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { toPosix } from "@mark1russell7/files";
+import { metrics } from "@opentelemetry/api";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   foldersOfCommand,
+  gateCheck,
   joinWords,
   type LongPath,
   longestRootThatPasses,
@@ -17,8 +19,10 @@ import {
   refusalRow,
   runRefusal,
 } from "./native-paths.ts";
-import { nativeProcedures, type NativeAnswer, type RefusalsAnswer } from "./procedures.ts";
-import type { NativeRefusalInput } from "@headroom/core";
+import { NATIVE_CHECKS_METRIC, NATIVE_REFUSED_ATTRIBUTE } from "./native-metrics.ts";
+import { nativeProcedures, type NativeAnswer, type RefusalLog, type RefusalsAnswer } from "./procedures.ts";
+import { Store, type NativeCheckInput, type NativeRefusalInput } from "@headroom/core";
+import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import type { AnyProcedure } from "@procedures/client";
 
 const WINDOWS = process.platform === "win32";
@@ -295,12 +299,21 @@ describe("the log of the refusals of the gate (H203)", () => {
     const { find } = fakeFind({ [nodeModules]: [image] });
     const images = new NativeImages({ find, platform: "win32", limit: ntPathLength(image) - 1, defaultRelative: 0 });
     const rows: NativeRefusalInput[] = [];
-    const log = { record: (entry: NativeRefusalInput) => rows.push(entry), counts: (from: number, to: number) => [{ session: "otter", source: "run" as const, refusals: rows.length, folders: 1, longest: 0, firstAt: from, lastAt: to }] };
+    const checked: NativeCheckInput[] = [];
+    const log = { check: (entry: NativeCheckInput) => checked.push(entry), checks: () => [], record: (entry: NativeRefusalInput) => rows.push(entry), counts: (from: number, to: number) => [{ session: "otter", source: "run" as const, refusals: rows.length, folders: 1, longest: 0, firstAt: from, lastAt: to }] };
     const procedures = nativeProcedures(images, log, () => 10 * 86_400_000);
     const native = caller(procedures, "resources.native");
     const answer = await native<NativeAnswer>({ command: "pnpm test", cwd: root, holder: "otter" });
     expect(answer.refusal).toContain(`runs node in ${root}`);
     expect(rows).toEqual([{ source: "run", session: "otter", sessionId: null, folder: root, ntLength: ntPathLength(image), limit: ntPathLength(image) - 1, basis: "measured" }]);
+    // A command that passes also counts as a check. A command with no node is no check.
+    expect((await native<NativeAnswer>({ command: "node a.mjs", cwd: at("short"), holder: "otter" })).refusal).toBeNull();
+    await native<NativeAnswer>({ command: "ls", cwd: root, holder: "otter" });
+    expect(checked).toEqual([
+      { source: "run", session: "otter", sessionId: null, refused: true },
+      { source: "run", session: "otter", sessionId: null, refused: false },
+    ]);
+    expect(rows).toHaveLength(1);
     // A check with no holder, for example of an older client, is not a refusal of a job: no row.
     expect((await native<NativeAnswer>({ command: "pnpm test", cwd: root })).refusal).not.toBeNull();
     expect(rows).toHaveLength(1);
@@ -311,6 +324,37 @@ describe("the log of the refusals of the gate (H203)", () => {
     const refusals = caller(procedures, "resources.refusals");
     expect(await refusals<RefusalsAnswer>({})).toMatchObject({ from: 3 * 86_400_000, to: 10 * 86_400_000, counts: [{ session: "otter", refusals: 1 }] });
     expect(await refusals<RefusalsAnswer>({ from: 5, to: 9 })).toMatchObject({ from: 5, to: 9 });
+  });
+
+  it("counts each check of the hook in the store of the engine and in the metric, with the rate of the refusals", async () => {
+    const { root, nodeModules, image } = workspace();
+    const { find } = fakeFind({ [nodeModules]: [image] });
+    const images = new NativeImages({ find, platform: "win32", limit: ntPathLength(image) - 1, defaultRelative: 0 });
+    const store = new Store(":memory:");
+    const capture = captureTelemetry();
+    metrics.setGlobalMeterProvider(capture.meterProvider);
+    const DAY = 86_400_000;
+    const log: RefusalLog = {
+      check: ({ source, session, refused }) => store.countNativeCheck({ at: DAY, source, session: session ?? null, refused }),
+      record: (entry) => store.saveNativeRefusal({ ...entry, at: DAY, session: entry.session ?? null }),
+      counts: (from, to) => store.nativeRefusalCounts(from, to),
+      checks: (from, to) => store.nativeCheckCounts(from, to),
+    };
+    expect(await gateCheck(images, { command: "pnpm test", cwd: root }, "hook", { session: "kestrel" }, log)).not.toBeNull();
+    for (let count = 0; count < 3; count++) expect(await gateCheck(images, { command: "node a.mjs", cwd: at("short") }, "hook", { session: "kestrel" }, log)).toBeNull();
+    const refusals = caller(nativeProcedures(images, log, () => DAY + 1), "resources.refusals");
+    expect(await refusals<RefusalsAnswer>({})).toMatchObject({
+      counts: [{ session: "kestrel", refusals: 1 }],
+      checks: [{ session: "kestrel", source: "hook", checks: 4, refused: 1, rate: 0.25 }],
+    });
+    const points = (await capture.metricPoints()).filter((point) => point.name === NATIVE_CHECKS_METRIC);
+    expect(points.map((point) => point.attributes[NATIVE_REFUSED_ATTRIBUTE]).sort()).toEqual([false, true]);
+    // The gate is off on another system, so it counts no check.
+    expect(await gateCheck(new NativeImages({ platform: "linux" }), { command: "pnpm test", cwd: root }, "hook", { session: "kestrel" }, log)).toBeNull();
+    expect(store.nativeCheckCounts(0, 2 * DAY)).toMatchObject([{ checks: 4 }]);
+    metrics.disable();
+    await capture.shutdown();
+    store.close();
   });
 
   it("gives no procedure of counts and writes nothing with no log", async () => {

@@ -162,7 +162,7 @@ import { MB, type Sampler } from "./sampler.ts";
 import { checkHealth, type ServiceHealth } from "./services.ts";
 import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, startsSumConflict, windowRate, type SpawnClass } from "./spawn.ts";
 import { PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
-import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreSyncs, type LeaseFloor } from "./store.ts";
+import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreSyncs, type LeaseFloor } from "./store.ts";
 import { checkJobTemp, sweepJobTemp } from "./temp.ts";
 import { leaseTreeOrder, liveTempIds } from "./lease-tree.ts";
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
@@ -2001,10 +2001,26 @@ export class Engine {
    * session gets the name of the session file with its session ID. The name comes from the last read of the session files.
    */
   recordNativeRefusal(entry: NativeRefusalInput): NativeRefusalEntry {
-    const named = entry.session ?? (entry.sessionId === null ? undefined : this.#sessions.find((session) => session.sessionId === entry.sessionId)?.name);
-    const row: NativeRefusalEntry = { ...entry, at: entry.at ?? this.#now(), session: named ?? null };
+    const row: NativeRefusalEntry = { ...entry, at: entry.at ?? this.#now(), session: this.#callerName(entry) };
     this.#store.saveNativeRefusal(row);
     return row;
+  }
+
+  /** This function gives the name of the caller of a gate: its own name, or the name of the session file with its session ID. */
+  #callerName(caller: { readonly session?: string | null | undefined; readonly sessionId: string | null }): string | null {
+    if (caller.session !== undefined && caller.session !== null) return caller.session;
+    if (caller.sessionId === null) return null;
+    return this.#sessions.find((session) => session.sessionId === caller.sessionId)?.name ?? null;
+  }
+
+  /** This function adds one check of the gate of long native paths to the counter of its session, source and day. */
+  recordNativeCheck(check: NativeCheckInput): void {
+    this.#store.countNativeCheck({ at: this.#now(), source: check.source, session: this.#callerName(check), refused: check.refused });
+  }
+
+  /** This function gives the checks, the refusals and the rate of each session and source, over the UTC days of a range. */
+  nativeCheckCounts(from: number, to: number): NativeCheckCount[] {
+    return this.#store.nativeCheckCounts(from, to);
   }
 
   /** This function counts the refusals of long native paths (H203) at or after `from` and before `to`, for each session and source. */

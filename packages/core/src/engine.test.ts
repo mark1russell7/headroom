@@ -1188,6 +1188,14 @@ describe("Engine log of the refusals of long native paths (H203)", () => {
     expect(engine.recordNativeRefusal({ ...long, source: "hook", sessionId: "0b3c-unknown" })).toMatchObject({ session: null, sessionId: "0b3c-unknown" });
     // The holder of headroom run is the name.
     expect(engine.recordNativeRefusal({ ...long, source: "run", session: "otter", sessionId: null, at: now + 5 })).toMatchObject({ at: now + 5, session: "otter" });
+    // A check that passes and a check that refuses each add one to the count of the session.
+    engine.recordNativeCheck({ source: "hook", sessionId: "6f1c-kestrel", refused: false });
+    engine.recordNativeCheck({ source: "hook", sessionId: "6f1c-kestrel", refused: true });
+    engine.recordNativeCheck({ source: "run", session: "otter", sessionId: null, refused: false });
+    expect(engine.nativeCheckCounts(now, now + 10).map((row) => [row.session, row.source, row.checks, row.refused])).toEqual([
+      ["kestrel", "hook", 2, 1],
+      ["otter", "run", 1, 0],
+    ]);
     expect(engine.nativeRefusalCounts(now, now + 10).map((row) => [row.session, row.source, row.refusals])).toEqual([
       [null, "hook", 1],
       ["kestrel", "hook", 1],

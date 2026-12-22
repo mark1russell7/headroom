@@ -215,6 +215,10 @@ const MIGRATIONS: readonly Migration[] = [
     addMissingColumns(db, "leases", { number_epoch: "INTEGER", number_seq: "INTEGER" });
     db.exec(GRANT_NUMBERS_SCHEMA);
   },
+  // The count of the checks of the gate of long native paths, for a rate of the refusals of each session.
+  (db) => {
+    db.exec(NATIVE_CHECKS_SCHEMA);
+  },
 ];
 
 /**
@@ -266,6 +270,51 @@ CREATE TABLE IF NOT EXISTS native_refusals (
 );
 CREATE INDEX IF NOT EXISTS native_refusals_at ON native_refusals (at);
 `;
+
+/**
+ * The table of the checks of the gate of long native paths. Each row is one session, one source and one UTC day. It has the
+ * count of the checks and the count of the refusals among them. A session with no known name has the empty text.
+ */
+const NATIVE_CHECKS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS native_checks (
+  day INTEGER NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, checks INTEGER NOT NULL, refused INTEGER NOT NULL,
+  PRIMARY KEY (day, source, session)
+);
+`;
+
+/** The length of the day of `native_checks`, in ms. A day starts at 00:00 UTC. */
+const CHECK_DAY_MS = 86_400_000;
+
+/** One check of the gate of long native paths: a command that runs node in a known folder, and the result of the check. */
+export interface NativeCheckEntry {
+  readonly at: number;
+  readonly source: "hook" | "run";
+  /** The name of the session, or `null` when no session is known. */
+  readonly session: string | null;
+  /** `true`: the gate refused the command. `false`: the command passed. */
+  readonly refused: boolean;
+}
+
+/** The input of `Engine.recordNativeCheck`. A check with no session name gets the name of the session file with its session ID. */
+export interface NativeCheckInput {
+  readonly source: "hook" | "run";
+  readonly session?: string | null | undefined;
+  readonly sessionId: string | null;
+  readonly refused: boolean;
+}
+
+/** The checks and the refusals of one session from one source, over the days of a range. */
+export interface NativeCheckCount {
+  readonly session: string | null;
+  readonly source: "hook" | "run";
+  readonly checks: number;
+  readonly refused: number;
+  /** The refusals divided by the checks, from 0 to 1. The two counts start at the same time, so older refusals are not in it. */
+  readonly rate: number;
+  /** The start of the first day and the end of the last day with a check, in ms since the epoch. */
+  readonly from: number;
+  readonly to: number;
+}
 
 /**
  * One refusal of the gate of long native paths (H203). The command ran node in a folder with a native image path over the
@@ -1655,6 +1704,39 @@ export class Store {
       }));
   }
 
+  /** This function adds one check of the gate of long native paths to the counter of its session, source and UTC day. */
+  countNativeCheck(entry: NativeCheckEntry): void {
+    this.#db
+      .prepare(
+        `INSERT INTO native_checks (day, source, session, checks, refused) VALUES (?, ?, ?, 1, ?) ON CONFLICT (day, source, session)
+         DO UPDATE SET checks = checks + 1, refused = refused + excluded.refused`,
+      )
+      .run(Math.floor(entry.at / CHECK_DAY_MS), entry.source, entry.session ?? "", entry.refused ? 1 : 0);
+  }
+
+  /**
+   * This function gives the checks and the refusals of each session and source, for each UTC day that the range from `from`
+   * to `to` touches. The largest rate comes first. The counter has one row for each day, so a range counts whole days.
+   */
+  nativeCheckCounts(from: number, to: number): NativeCheckCount[] {
+    return this.#db
+      .prepare(
+        `SELECT session, source, SUM(checks) AS checks, SUM(refused) AS refused, MIN(day) AS first_day, MAX(day) AS last_day
+         FROM native_checks WHERE day >= ? AND day < ? GROUP BY session, source
+         ORDER BY CAST(SUM(refused) AS REAL) / SUM(checks) DESC, SUM(checks) DESC, session, source`,
+      )
+      .all(Math.floor(from / CHECK_DAY_MS), Math.ceil(to / CHECK_DAY_MS))
+      .map((row) => ({
+        session: row["session"] === "" ? null : String(row["session"]),
+        source: row["source"] === "run" ? "run" : "hook",
+        checks: Number(row["checks"]),
+        refused: Number(row["refused"]),
+        rate: Number(row["refused"]) / Number(row["checks"]),
+        from: Number(row["first_day"]) * CHECK_DAY_MS,
+        to: (Number(row["last_day"]) + 1) * CHECK_DAY_MS,
+      }));
+  }
+
   /** This function opens the record of a hold of the start cap (H294). A second open of the same lease changes nothing. */
   openCapHold(hold: Pick<StartCapHold, "leaseId" | "job" | "holder" | "since" | "reason">): void {
     this.#db
@@ -1747,8 +1829,8 @@ export class Store {
   /**
    * This function removes the samples older than a time, and the leases that ended before the second time. The closed
    * holds of the start cap (H294) go with the leases. The second time is the first time by default. The rows of the
-   * shadow log, of the reap log (H183), of the safe stop and of the refusals (H203) go before the third time. The third
-   * time is the second time by default.
+   * shadow log, of the reap log (H183) and of the safe stop go before the third time. The refusals (H203) and their checks
+   * also go before it. The third time is the second time by default.
    */
   prune(before: number, leasesBefore: number = before, reapBefore: number = leasesBefore): void {
     this.#db.prepare("DELETE FROM sleeps WHERE to_at < ?").run(before);
@@ -1766,6 +1848,7 @@ export class Store {
     this.#db.prepare("DELETE FROM reap_log WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM safe_stops WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM native_refusals WHERE at < ?").run(reapBefore);
+    this.#db.prepare("DELETE FROM native_checks WHERE (day + 1) * ? <= ?").run(CHECK_DAY_MS, reapBefore);
     this.#db.prepare("DELETE FROM start_cap_holds WHERE until IS NOT NULL AND until < ?").run(leasesBefore);
   }
 

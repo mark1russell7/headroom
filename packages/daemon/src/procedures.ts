@@ -2,12 +2,12 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
-import { longPathRefusal, nativeLongPath, refusalRow, type NativeImages } from "./native-paths.ts";
+import { gateCheck, longPathRefusal, nativeLongPath, type NativeGateLog, type NativeImages } from "./native-paths.ts";
 import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, type PendingRestart } from "./restart.ts";
 import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { drawAttributes } from "./inner-metrics.ts";
@@ -1130,12 +1130,14 @@ export interface RefusalsAnswer {
   readonly from: number;
   readonly to: number;
   readonly counts: readonly NativeRefusalCount[];
+  /** The checks, the refusals and the rate of each session and source. The counts are for the UTC days that the range touches. */
+  readonly checks: readonly NativeCheckCount[];
 }
 
-/** The log of the refusals of long native paths (H203): the engine writes and counts the rows. */
-export interface RefusalLog {
-  record(entry: NativeRefusalInput): unknown;
+/** The log of the gate of long native paths (H203): the engine writes and counts the checks and the refusals. */
+export interface RefusalLog extends NativeGateLog {
   counts(from: number, to: number): readonly NativeRefusalCount[];
+  checks(from: number, to: number): readonly NativeCheckCount[];
 }
 
 /** The default range of `resources refusals`: 7 days, the range of the score of the gate. */
@@ -1143,7 +1145,8 @@ export const REFUSALS_RANGE_MS: number = 7 * 86_400_000;
 
 /**
  * This function gives the procedures of the gate of long native paths (H203). The daemon keeps the cache of the walks.
- * With a log, each refusal of `headroom run` (a call with a holder) is a row of the log, and `resources refusals` counts them.
+ * With a log, each check of `headroom run` (a call with a holder) adds one to its count, and each refusal is a row of the
+ * log. `resources refusals` gives the counts and the rate.
  */
 export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: () => number = Date.now): AnyProcedure[] {
   const native = createProcedure()
@@ -1158,15 +1161,8 @@ export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: ()
       effects: { reads: ["files"], writes: log === undefined ? [] : ["headroom"], destructive: false },
     })
     .handler(async (input: NativeInput): Promise<NativeAnswer> => {
-      const long = await nativeLongPath(images, input);
-      if (long !== null && input.holder !== undefined && log !== undefined) {
-        // A failed write of the log does not change the answer: the command still gets its refusal.
-        try {
-          log.record(refusalRow(long, "run", { session: input.holder }));
-        } catch {
-          // The store is not writable. The refusal goes on.
-        }
-      }
+      const counted = input.holder !== undefined && log !== undefined;
+      const long = await (counted ? gateCheck(images, input, "run", { session: input.holder }, log) : nativeLongPath(images, input));
       return { refusal: long === null ? null : longPathRefusal(long), limit: images.limit };
     })
     .build() as AnyProcedure;
@@ -1178,7 +1174,7 @@ export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: ()
     .output(anything<RefusalsAnswer>())
     .meta({
       description:
-        "Count the refusals of the gate of long native paths (H203) for each session and source (hook or run) in a range. Default: the last 7 days.",
+        "Count the refusals of the gate of long native paths (H203) for each session and source (hook or run) in a range, with the count of the checks and the rate of the refusals. Default: the last 7 days.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
@@ -1186,7 +1182,7 @@ export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: ()
     .handler(async (input: RefusalsInput): Promise<RefusalsAnswer> => {
       const to = input.to ?? now();
       const from = input.from ?? to - REFUSALS_RANGE_MS;
-      return { from, to, counts: log.counts(from, to) };
+      return { from, to, counts: log.counts(from, to), checks: log.checks(from, to) };
     })
     .build() as AnyProcedure;
 

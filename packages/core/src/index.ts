@@ -851,7 +851,7 @@ export { commandProgram, imageName, KNOWN_WASTE_PAIRS, PairCounter } from "./sta
 export type { PairStart, RankedPair, WasteCaller, WasteFinding, WastePair } from "./start-pairs.ts";
 export {
   MEMORY_RESERVE_DEFAULT_MB, AWAY_AFTER_MIN_MS, PRESENCE_TIME_MAX_MS, Store, STORE_NAMESPACE } from "./store.ts";
-export type { Config, MemoryRow, NativeRefusalCount, NativeRefusalEntry, NativeRefusalInput, OwnerRow, PoolTagSnapshot, ReaderRow, ResourceRow, Sleep, StoreSyncs } from "./store.ts";
+export type { Config, MemoryRow, NativeCheckCount, NativeCheckEntry, NativeCheckInput, NativeRefusalCount, NativeRefusalEntry, NativeRefusalInput, OwnerRow, PoolTagSnapshot, ReaderRow, ResourceRow, Sleep, StoreSyncs } from "./store.ts";
 export {
   checkJobTemp,
   folderSizeMb,

@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { uptime as systemUptime } from "node:os";
-import { createSampler, DockerReader, Engine, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
+import { createSampler, DockerReader, Engine, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -22,7 +22,7 @@ import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
 import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath } from "./paths.ts";
-import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
+import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
@@ -32,7 +32,7 @@ import { innerMetrics } from "./inner-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
-import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
+import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures, type RefusalLog } from "./procedures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
@@ -215,7 +215,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // The gate of links between checkouts (H223) keeps its cache of links for the life of the daemon.
   const linkGate = new LinkGate();
   // H203: each refusal is a row of the store with its session, so the score of the gate tells a refusal from no command.
-  const refusalLog = { record: (entry: NativeRefusalInput) => engine.recordNativeRefusal(entry), counts: (from: number, to: number) => engine.nativeRefusalCounts(from, to) };
+  // Each check adds one to the count of its session, so the score is a rate and not only a count.
+  const refusalLog: RefusalLog = {
+    check: (entry) => engine.recordNativeCheck(entry),
+    record: (entry) => engine.recordNativeRefusal(entry),
+    counts: (from, to) => engine.nativeRefusalCounts(from, to),
+    checks: (from, to) => engine.nativeCheckCounts(from, to),
+  };
   const registry = daemonRegistry([
     ...resourceProcedures(engine, () => idle.pending(), deferred),
     ...nativeProcedures(nativeImages, refusalLog),
@@ -264,15 +270,11 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     host: withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
         status: () => engine.status(),
         native: async (command, cwd, sessionId) => {
-          const long = await nativeLongPath(nativeImages, { command, cwd, budgetMs: HOOK_MEASURE_BUDGET_MS });
+          let session = "a session that headroom does not know";
+          const record: RefusalLog["record"] = (entry) => (session = engine.recordNativeRefusal(entry).session ?? session);
+          const long = await gateCheck(nativeImages, { command, cwd, budgetMs: HOOK_MEASURE_BUDGET_MS }, "hook", { sessionId }, { ...refusalLog, record });
           if (long === null) return null;
           const refusal = longPathRefusal(long);
-          let session = "a session that headroom does not know";
-          try {
-            session = engine.recordNativeRefusal(refusalRow(long, "hook", { sessionId })).session ?? session;
-          } catch {
-            // The store is not writable. The refusal goes on, and the line of the log still counts it.
-          }
           log(`The hook refused a command of ${session} for a long native path (H203): ${refusal.slice(0, 400)}`);
           return refusal;
         },
