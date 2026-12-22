@@ -501,22 +501,22 @@ describe("Engine disks", () => {
     const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere", largeFiles });
     engine.tick();
     expect(engine.status().disks).toEqual([
-      { mount: "C:", freeMb: 300_000, totalMb: 974_848, dropMbPerHour: 0 },
-      { mount: "D:", freeMb: 125_000, totalMb: 200_000, dropMbPerHour: 0 },
+      { mount: "C:", freeMb: 300_000, totalMb: 974_848, dropMbPerHour: 0, dropSpread: null, droppedMb: 0, windowMinutes: 0 },
+      { mount: "D:", freeMb: 125_000, totalMb: 200_000, dropMbPerHour: 0, dropSpread: null, droppedMb: 0, windowMinutes: 0 },
     ]);
 
-    // 50 000 MB less in 30 minutes is 100 000 MB in one hour.
     now += 30 * 60_000;
     freeMb = 250_000;
     engine.tick();
-    expect(engine.status().disks[0]?.dropMbPerHour).toBe(100_000);
+    // Two reads give a loss and its time, but no rate.
+    expect(engine.status().disks[0]).toMatchObject({ dropMbPerHour: 0, dropSpread: null, droppedMb: 50_000, windowMinutes: 30 });
     expect(engine.alerts().active).toEqual([]);
     expect(searches).toBe(0);
 
     now += 30 * 60_000;
     freeMb = 4300;
     engine.tick();
-    expect(engine.status().disks[0]?.dropMbPerHour).toBe(295_700);
+    expect(engine.status().disks[0]).toMatchObject({ dropMbPerHour: 0, dropSpread: null, droppedMb: 295_700, windowMinutes: 60 });
     const [alert] = engine.alerts().active;
     expect(alert).toMatchObject({ id: "disk:C:", kind: "disk", severity: "critical", mb: 4300 });
     expect(alert?.message).toBe("Drive C: has 4.2 GB free of 952 GB, 289 GB less than one hour ago. New large files: C:\\Users\\<you>\\pool.etl (96 GB). Run `headroom disk report` to see what uses the space.");
@@ -533,6 +533,49 @@ describe("Engine disks", () => {
     expect(engine.status().disks[0]?.dropMbPerHour).toBe(0);
     expect(engine.alerts().active).toEqual([]);
     expect(engine.alerts().ended[0]?.id).toBe("disk:C:");
+    engine.close();
+  });
+
+  it("gives the rate of a steady loss with its spread and a time to full, and none of them for a drop that comes back", () => {
+    let now = 1_800_000_000_000;
+    let freeMb = 60_000;
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 8000, commitMb: 60_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+      processes: () => [],
+      disks: () => [{ mount: "C:", freeMb: 400_000, totalMb: 974_848 }, { mount: "D:", freeMb, totalMb: 200_000 }],
+      close: () => undefined,
+    };
+    const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere", largeFiles: () => [] });
+    const minutes = (count: number, change: (i: number) => number): void => {
+      for (let i = 0; i < count; i += 1) {
+        engine.tick();
+        now += 60_000;
+        freeMb = change(i);
+      }
+      engine.tick();
+    };
+    const drive = () => engine.status().disks.find((disk) => disk.mount === "D:");
+    const toFull = () => engine.status().resources.find((each) => each.id === "disk:D:")?.forecast;
+    // 100 MB less each minute.
+    minutes(45, (i) => 60_000 - 100 * (i + 1));
+    expect(drive()).toMatchObject({ dropMbPerHour: 6000, dropSpread: { low: 6000, high: 6000, samples: 3 } });
+    expect(toFull()).toBeDefined();
+    expect(engine.alerts().active.map((alert) => alert.id)).toContain("forecast:disk:D:");
+    // 65 quiet minutes, then 2600 MB less for 5 minutes.
+    minutes(65, () => 40_000);
+    minutes(5, () => 37_400);
+    expect(drive()).toMatchObject({ dropMbPerHour: 0, droppedMb: 2600 });
+    expect(toFull()).toBeUndefined();
+    minutes(5, () => 40_000);
+    expect(drive()).toMatchObject({ dropMbPerHour: 0, droppedMb: 0 });
+    expect(toFull()).toBeUndefined();
+    expect(engine.alerts().active.map((alert) => alert.id)).not.toContain("forecast:disk:D:");
+    // A loss with a pause of 20 minutes has a trend over the hour, but one third of the hour lost nothing.
+    minutes(65, () => 40_000);
+    minutes(60, (i) => 40_000 - 100 * Math.min(i + 1, 20) - 100 * Math.max(i - 39, 0));
+    expect(drive()?.dropSpread?.low).toBeLessThanOrEqual(5);
+    expect(drive()?.dropMbPerHour).toBeGreaterThan(1000);
+    expect(toFull()).toBeUndefined();
     engine.close();
   });
 });
@@ -1062,7 +1105,7 @@ describe("Engine forecasts (H32)", () => {
       expect(status.resources.filter((each) => each.forecast !== undefined).map((each) => each.id)).toEqual(["disk:C:"]);
       const alert = first.engine.alerts().active.find((each) => each.kind === "forecast");
       expect(alert).toMatchObject({ id: "forecast:disk:C:", severity: "warning" });
-      expect(alert?.message).toContain("Drive C: loses 5.9 GB an hour. At this rate, it has 5 GB free in 3 h");
+      expect(alert?.message).toContain("Drive C: loses 5.9 GB an hour (5.9 GB to 5.9 GB an hour over the parts of the last hour). At this rate, it has 5 GB free in 3 h");
       first.engine.close();
 
       // A start of the daemon reads the points of the last hour from the store.

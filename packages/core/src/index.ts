@@ -434,10 +434,12 @@ export {
   forecastLine,
   forecastPhrase,
   forecastText,
+  lossRate,
   rateText,
   spanText,
+  spreadText,
 } from "./forecast.ts";
-export type { FitOptions, Forecast, ForecastEntry, ForecastTarget, Part, TargetName, Trend } from "./forecast.ts";
+export type { FitOptions, Forecast, ForecastEntry, ForecastTarget, LossRate, Part, TargetName, Trend } from "./forecast.ts";
 export {
   AUTO_DRAIN_DEFAULT_MB,
   AUTO_DRAIN_END_MS,

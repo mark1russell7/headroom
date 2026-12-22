@@ -128,6 +128,23 @@ describe("detect", () => {
     expect(quiet[0]?.message).toBe("Drive C: has 4.2 GB free of 952 GB, 38.1 GB less than one hour ago. Run `headroom disk report` to see what uses the space.");
   });
 
+  it("names no writer of C: in the alert of D: with a count for each drive, and says that a count is for all drives without it", () => {
+    const disks = [{ mount: "C:", freeMb: 400_000, totalMb: 974_848 }, { mount: "D:", freeMb: 15_050, totalMb: 200_000 }];
+    const writes = (split: boolean) => [
+      { owner: "browser", kind: "other" as const, mbPerMin: 40, mbLastHour: 2355, ...(split ? { drives: { "C:": 2355 } } : {}) },
+      { owner: "session:shop", kind: "session" as const, mbPerMin: 20, mbLastHour: 1500, ...(split ? { drives: { "C:": 900, "D:": 600 } } : {}) },
+    ];
+    const message = (split: boolean): string => detect({ ...input([], {}), disks, writes: writes(split) }).find((alert) => alert.id === "disk:D:")?.message ?? "";
+    expect(message(true)).toBe("Drive D: has 14.7 GB free of 195 GB. Most writes to D: in the last hour: session:shop 600 MB. Run `headroom disk report` to see what uses the space.");
+    expect(message(true)).not.toContain("browser");
+    expect(message(false)).toBe(
+      "Drive D: has 14.7 GB free of 195 GB. Most writes on all drives in the last hour: browser 2.3 GB, session:shop 1.5 GB. headroom has no count for each drive, so these can be writes to another drive. Run `headroom disk report` to see what uses the space.",
+    );
+    // With a count for each drive and no writes to D:, the alert names no writer.
+    const other = detect({ ...input([], {}), disks, writes: writes(true).slice(0, 1) }).find((alert) => alert.id === "disk:D:");
+    expect(other?.message).not.toContain("Most writes");
+  });
+
   it("gives no disk alert above the limits, and scales the limits down on a small drive", () => {
     expect(detect({ ...input([], {}), disks: [{ mount: "C:", freeMb: 265_000, totalMb: 774_000 }, { mount: "D:", freeMb: 20_481, totalMb: 200_000 }] })).toEqual([]);
     // A drive of 30 GB warns below 20% (6 GB) and is critical below 5% (1.5 GB).

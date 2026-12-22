@@ -1,6 +1,19 @@
 import { Engine, NO_USAGE_FILE_WAIT, Store, type Sampler } from "@headroom/core";
 import { describe, expect, it } from "vitest";
-import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
+import { diskDropText, drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
+
+describe("the loss of a drive in `headroom status`", () => {
+  it("gives a rate only with its spread, and only when each part of the hour lost space", () => {
+    const steady = { dropMbPerHour: 2662, dropSpread: { low: 2150, high: 3277, samples: 3 }, droppedMb: 2600, windowMinutes: 60 };
+    expect(diskDropText(steady)).toBe(" (2.6 GB less each hour, 2.1 GB to 3.2 GB an hour over the parts of the last hour)");
+    const once = { dropMbPerHour: 0, dropSpread: { low: 0, high: 7800, samples: 3 }, droppedMb: 2662, windowMinutes: 60 };
+    expect(diskDropText(once)).toBe(" (2.6 GB less than 60 minutes ago)");
+    expect(diskDropText({ ...once, droppedMb: 900 })).toBe("");
+    expect(diskDropText({ dropMbPerHour: 0, dropSpread: null, droppedMb: 0, windowMinutes: 0 })).toBe("");
+    // A daemon of an older version gives only a rate from two reads.
+    expect(diskDropText({ dropMbPerHour: 2662 })).toBe("");
+  });
+});
 
 describe("the tree of the leases in `headroom status` (h321)", () => {
   it("gives the parts of the grant of an inner lease, and no text for a lease with no grant inside a tree", () => {
