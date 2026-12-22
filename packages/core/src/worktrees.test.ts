@@ -549,7 +549,7 @@ describe("removeWorktree", () => {
     const result = await remove(fake);
     expect(result).toMatchObject({ ok: false, refused: null });
     expect(result.unlinked?.map(key)).toEqual([`${tree}/cache`]);
-    expect(result.steps.some((step) => step.startsWith(`Could not unlink ${tree}/node_modules: EPERM`))).toBe(true);
+    expect(result.steps.some((step) => key(step).startsWith(key(`Could not unlink ${tree}/node_modules: EPERM`)))).toBe(true);
     expect(result.steps.at(-1)).toMatch(/^A link is still in the tree: .*node_modules\. git worktree remove can delete the files of the target of a link, so the tree stays\.$/);
     expect(fake.order.some((step) => step.startsWith("git remove"))).toBe(false);
     expect(fake.exists(`${tree}/src/a.ts`)).toBe(true);

@@ -55,12 +55,14 @@ describe("the guests of a node", () => {
     expect(await readHypervisor(node({}))).toEqual({ hypervisor: null, problem: null });
   });
 
-  it("gives a problem, not an empty list, when a guest file is bad or refuses the read", async () => {
+  it("gives a problem, not an empty list, when a guest file is bad", async () => {
     const bad = await readHypervisor(node({ "pve/qemu-server/100.conf": "memory: much\n" }));
     expect(bad.hypervisor).toBeNull();
     expect(bad.problem).toContain("much");
-    // The user root can read each file, so this part needs a different user.
-    if (process.getuid?.() === 0) return;
+  });
+
+  // Windows has no mode that refuses a read, and the user root can read each file.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("gives a problem when a guest file refuses the read", async () => {
     const roots = node(NODE);
     chmodSync(join(roots.pve, "qemu-server", "100.conf"), 0);
     expect((await readHypervisor(roots)).problem).toContain("EACCES");
