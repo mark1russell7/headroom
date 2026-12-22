@@ -1020,6 +1020,13 @@ headroom: --mem auto gives 1.0 GB: no read, because no run of this job, its key 
 ```
 
 - The core does not read the command. It compares only the fields of the key.
+- A program that knows its job sends a typed call, and headroom then reads no command line. The call has the name of a procedure, the kind, the package filter and the inputs that change the memory:
+
+  ```sh
+  headroom run --mem auto --key '{"procedure":"vitest.run","kind":"test","input":{"include":["a.test.ts"]}}' -- node vitest.mjs run a.test.ts
+  ```
+
+- The commands `pnpm install`, `vitest run`, `tsc`, `playwright test` and `docker build` map to the same calls. Thus `pnpm exec vitest run a.test.ts` of a person uses the runs of the call above. A command with an option that the mapper does not know keeps its text as its key.
 - A daemon of before H78 ignores the key. A client of before H78 sends no key, and its runs stay at the rung `job`.
 - Step 4 of the store adds the table `lease_keys`. Each lease with a key writes its key, and the amount and the run time that the ladder gave at its request.
 - The expected run time of H178 and H184 also uses the key. It reads the runs of the job first, then of its key, of its repository and of its size class.

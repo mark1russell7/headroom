@@ -42,6 +42,8 @@ export const RUN_OPTIONS = {
   claim: { type: "string" },
   // The work item of the job, as <group>/<id>. The rank file of the items orders the waiting leases by it.
   item: { type: "string" },
+  // The typed call of the job as JSON: its procedure, its kind, its filter and its inputs.
+  key: { type: "string" },
 } as const;
 
 /** The environment variable with the item of a job. A sweep or a role sets it one time, and `--item` wins over it. */

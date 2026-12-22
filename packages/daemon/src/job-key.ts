@@ -4,7 +4,8 @@
  * command. Thus the ladder of `--mem auto` finds the past runs of the same kind, repository, lockfile and package for a
  * job with a new name.
  *
- * The mapper lives in the CLI until H79 moves it to the procedure layer, where each client of the broker can use it.
+ * A client that knows its job sends a typed call (`headroom run --key`), and headroom then reads no command line. A typed
+ * command of a person maps to the same call (`job-call.ts`). Only the other commands take the rules of this file.
  *
  * `jobKey` is pure. `readFacts` reads the facts of a folder with `node:fs` only: it starts no process, not git either.
  * The kinds of the browser tests come from `autoSlots` of `slots.ts`, so one classifier decides the browser slot and the
@@ -16,6 +17,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import type { JobKey, JobKind, Suggestion } from "@headroom/core";
 import { findUp, isInside, toPosix } from "@mark1russell7/files";
 import { sha256Hex } from "@mark1russell7/rigor-generators";
+import { callOfCommand, callText, type JobCall } from "./job-call.ts";
 import { ASSIGNMENT, autoSlots, PART_END, programName, VALUE_OPTIONS } from "./slots.ts";
 
 /** The facts of the folder of a command, from its files. A fact that the folder does not have is `null`. */
@@ -379,27 +381,31 @@ export function readFacts(folder: string): FolderFacts {
   };
 }
 
-/** This function gives the key of a command from the facts of its folder (H78). It is pure. */
-export function jobKey(argv: readonly string[], facts: FolderFacts): JobKey {
+/**
+ * This function gives the key of a command from the facts of its folder (H78). It is pure. The kind, the filter and the
+ * text of the key come from the typed call when there is one: the call of `--key`, or the call that the command maps to.
+ */
+export function jobKey(argv: readonly string[], facts: FolderFacts, call: JobCall | null = callOfCommand(argv)): JobKey {
   const text = argv.join(" ");
+  const filter = call === null ? filterOf(text) : call.filter === null ? null : [...new Set(call.filter)].sort().join(" ").slice(0, 1000);
   return {
-    kind: kindOf(text),
+    kind: call?.kind ?? kindOf(text),
     repo: facts.repo === null ? null : facts.repo.slice(0, 200),
     lock: facts.lock,
-    filter: filterOf(text) ?? facts.folder,
+    filter: filter ?? facts.folder,
     warm: facts.warm,
     packages: facts.packages,
-    command: normalizeCommand(text),
+    command: normalizeCommand(call === null ? text : callText(call)),
   };
 }
 
 /**
  * This function gives the key of the command of `headroom run`, or `null` when a file cannot be read. A key is a help
- * for the amount: it does not stop a run.
+ * for the amount: it does not stop a run. With the typed call of `--key`, the folder is the current folder.
  */
-export function keyOfRun(argv: readonly string[], cwd: string): JobKey | null {
+export function keyOfRun(argv: readonly string[], cwd: string, call: JobCall | null = null): JobKey | null {
   try {
-    return jobKey(argv, readFacts(jobFolder(argv, cwd)));
+    return call === null ? jobKey(argv, readFacts(jobFolder(argv, cwd))) : jobKey(argv, readFacts(cwd), call);
   } catch {
     return null;
   }

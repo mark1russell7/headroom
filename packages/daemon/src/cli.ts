@@ -166,6 +166,7 @@ import { windowsCommand } from "./winshell.ts";
 import { worktreeCommand } from "./worktree-cli.ts";
 import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
 import { autoSlots, BROWSER_SLOT } from "./slots.ts";
+import { callText, parseCall } from "./job-call.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
 import { runRefusal } from "./native-paths.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
@@ -199,7 +200,7 @@ const HELP = `headroom: the memory and job broker of this computer
                [--priority 0] [--wait 30m] [--limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
                [--battery-ok] [--during-drain] [--ignore-presence] [--below-peak reason] [--loan 60s]
-               [--starts N] [--claim 3g] [--item <group>/<id>] [--detach] -- <command> [args...]
+               [--starts N] [--claim 3g] [--item <group>/<id>] [--key <json>] [--detach] -- <command> [args...]
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
@@ -214,6 +215,9 @@ const HELP = `headroom: the memory and job broker of this computer
                when the claim fits, and holds it to its end. An inner run that fits in the claim never waits for memory.
                --item <group>/<id>: the work item of the job. The default: the variable HEADROOM_ITEM. With a rank file
                (headroom config items-file), the leases wait in the order of their items, and a lease with no item is last.
+               --key '{"procedure":"pnpm.install","kind":"install","filter":["core"],"input":{"frozen":true}}':
+               the typed call of the job. A layer of typed procedures sends it, so headroom reads no command line.
+               The commands pnpm install, vitest run, tsc, playwright test and docker build map to the same calls.
                --cpu auto: the peak cores of the last runs of the job, as --mem auto does for memory.
                --starts 200: the start budget of the job. Without it, the budget is 1.25 times the most starts of the
                past runs of the job, its key, its repository or its kind. A job over its budget gets a warning.
@@ -995,7 +999,13 @@ async function run(argv: string[]): Promise<number> {
     amounts[slot] = 1;
     if (slot === BROWSER_SLOT && !detach) console.error(`headroom: this job runs browser tests, so it takes the slot "${BROWSER_SLOT}": one browser test job at a time.`);
   }
-  const job = values.job ?? positionals.join(" ").slice(0, 500);
+  // A layer of typed procedures sends the call of the job. Then the name and the key come from the call, not from the command.
+  const call = parseCall(values.key);
+  if (call !== null && "error" in call) {
+    console.error(`headroom: ${call.error}`);
+    return 2;
+  }
+  const job = values.job ?? (call === null ? positionals.join(" ") : callText(call)).slice(0, 500);
   if (values.limit && !values.mem && !values.cpu) {
     console.error("headroom run --limit needs --mem or --cpu: the limit is the memory or the cores of the lease.");
     return 2;
@@ -1102,7 +1112,7 @@ async function run(argv: string[]): Promise<number> {
   const holder = await holderNow();
   // H78: the typed key of the job, from the command and the files of its folder. The daemon matches its fields. Each
   // lease with a key writes it to the store, so a later job with a new name finds the runs of the same key.
-  const key = keyOfRun(positionals, process.cwd());
+  const key = keyOfRun(positionals, process.cwd(), call);
   // --mem auto and --cpu auto: the peaks of the last runs of this job, or of its key, give the amounts.
   const suggestion =
     values.mem === "auto" || values.cpu === "auto"
