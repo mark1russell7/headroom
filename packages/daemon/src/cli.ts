@@ -159,7 +159,8 @@ import { printSafeStop, printSafeStopConfig, safeStopChange, safeStopUsage } fro
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
-import { claimOption, memOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
+import { claimOption, memOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption, turnOption, waitedOption } from "./run-options.ts";
+import { WAIT_USAGE, waitCommand } from "./outside-wait.ts";
 import { leftText, LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
@@ -176,7 +177,7 @@ import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-repor
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
-import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryLimitText, memoryStallsText, problemLines, rolesFileLine, SET_ROLES_FILE, treeRow, usageFileLine } from "./status-lines.ts";
+import { diskDropText, drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryLimitText, memoryStallsText, problemLines, rolesFileLine, SET_ROLES_FILE, treeRow, usageFileLine } from "./status-lines.ts";
 import * as service from "./service.ts";
 
 /** The printer of the output for a person. The new output of the CLI goes through it, not through `console`. */
@@ -200,7 +201,7 @@ const HELP = `headroom: the memory and job broker of this computer
                [--priority 0] [--wait 30m] [--limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
                [--battery-ok] [--during-drain] [--ignore-presence] [--below-peak reason] [--loan 60s]
-               [--starts N] [--claim 3g] [--detach] -- <command> [args...]
+               [--starts N] [--claim 3g] [--turn name]... [--waited 12m] [--detach] -- <command> [args...]
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
@@ -213,6 +214,10 @@ const HELP = `headroom: the memory and job broker of this computer
                At the end of the loan, the loan returns when the job fits. Else the client stops the job (exit 75).
                --claim 3g: the most memory of the job and its inner headroom runs at one time. The lease starts
                when the claim fits, and holds it to its end. An inner run that fits in the claim never waits for memory.
+               --turn owner/repo: one ordered slot, for example the merge queue of one repository. The jobs of one turn
+               start one at a time, in the order of the queue. The turn and the memory start together, so a job that
+               waits for its turn holds no memory.
+               --waited 12m: the job waited 12m for an outside result before this run. The age counts in the queue.
                --cpu auto: the peak cores of the last runs of the job, as --mem auto does for memory.
                --starts 200: the start budget of the job. Without it, the budget is 1.25 times the most starts of the
                past runs of the job, its key, its repository or its kind. A job over its budget gets a warning.
@@ -313,6 +318,7 @@ const HELP = `headroom: the memory and job broker of this computer
                The start log: each start of the trace with its command line and its exit, kept 24 hours.
                A pid of a crash dump gives its program and its parents. --top ranks the starters.
                --slow gives the spread of the lag and each slow step of the log with its cause.
+               With --gate, the exit code is 0 only when the p99 lag of the span (24 hours) is at most 250 ms.
                --daily gives the starts of each UTC day (7 days, or --days N), by the program of the parent
                and the program. --by holder groups them by the owner of headroom status (session:<name>).
                The counts of a day stay for 400 days.
@@ -356,6 +362,9 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom pool <name> <capacity>
   headroom release <id>
   ${FITS_USAGE}
+  ${WAIT_USAGE}
+               In a job of headroom run: the lease gives back its memory while the command waits for an outside result, for
+               example a CI run. At the end of the command, the lease takes its memory back when it fits.
                Tell if a lease of these amounts starts at the next tick: a dry tick of the broker (H220), so no lease is made.
                It counts the free room, the waiting leases of a higher rank, the conflicts and the hold of a long first request.
                Exit 0: it starts. Exit 1: it waits. Exit 3: no read (the daemon does not answer), so a gate does not pass.
@@ -470,8 +479,7 @@ function printStatus(status: DaemonStatus): void {
   const disks = status.disks ?? [];
   if (disks.length > 0) {
     const each = disks.map((disk) => {
-      const drop = disk.dropMbPerHour >= 1024 ? ` (${diskSize(disk.dropMbPerHour)} less each hour)` : "";
-      return `${disk.mount} ${diskSize(disk.freeMb)} free of ${diskSize(disk.totalMb)}${drop}`;
+      return `${disk.mount} ${diskSize(disk.freeMb)} free of ${diskSize(disk.totalMb)}${diskDropText(disk)}`;
     });
     console.log(`Disks: ${each.join(", ")}.`);
   }
@@ -1020,6 +1028,18 @@ async function run(argv: string[]): Promise<number> {
     console.error(`headroom: ${claim.error}`);
     return 2;
   }
+  // The ordered slots of the run, and the age of its wait before this run. A wrong value stops the run here.
+  const turns = turnOption(values.turn);
+  if ("error" in turns) {
+    console.error(`headroom: ${turns.error}`);
+    return 2;
+  }
+  for (const turn of turns.ids) amounts[turn] = 1;
+  const waited = waitedOption(values.waited);
+  if (waited !== null && typeof waited === "object") {
+    console.error(`headroom: ${waited.error}`);
+    return 2;
+  }
   const loanMs = loan;
   if (loanMs !== null && !detachedClient) {
     const note = loanLimitNote(loanMs);
@@ -1155,6 +1175,7 @@ async function run(argv: string[]): Promise<number> {
     ...(outerLease === undefined ? {} : { parent: outerLease }),
     // h305: the lease holds its claim, so an inner job in the claim never waits for memory.
     ...(claim === null ? {} : { claim }),
+    ...(waited === null ? {} : { waitedMs: waited }),
     // H62: a container of a compose project in this folder can count for the lease.
     folder: process.cwd(),
   };
@@ -2092,6 +2113,8 @@ async function main(argv: string[]): Promise<number> {
     }
     case "run":
       return run(rest);
+    case "wait":
+      return waitCommand(rest, connect(), { run: async (command) => (await runCommand(command, {}, null, false)).code });
     case "job":
       return jobCommand(rest, connect());
     case "pool-tags": {

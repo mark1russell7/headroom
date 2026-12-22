@@ -11,7 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
-import { isActive, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord } from "./broker.ts";
+import { isActive, type GivenBack, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord } from "./broker.ts";
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
 import type { MemoryPeak, PeakKind, PeakPoint, PeakSummary } from "./memory-peaks.ts";
@@ -33,6 +33,7 @@ import type { GrantNumber } from "./grant-number.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, type SpawnClass } from "./spawn.ts";
 import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
+import { isWaitCause, type LeaseWait, type WaitCause } from "./wait-causes.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
 import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource, type SizedPeak } from "./predict.ts";
 import type { Amounts, McpServerSpec, OwnerKind, OwnerUsage, PoolTag, SessionLoad, SystemMemory } from "./types.ts";
@@ -225,6 +226,15 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(LEASE_USE_SCHEMA);
   },
+  // The time that a job waited before its request, and the amounts that a granted lease gave back while its job waits. A
+  // restart keeps both, so the job keeps its place and the amounts do not count again.
+  (db) => {
+    addMissingColumns(db, "leases", { waited_ms: "INTEGER", gave_back: "TEXT" });
+  },
+  // The time that each lease waited, by cause.
+  (db) => {
+    db.exec(LEASE_WAITS_SCHEMA);
+  },
 ];
 
 /**
@@ -249,6 +259,17 @@ CREATE TABLE IF NOT EXISTS open_files (
   at INTEGER NOT NULL, pid INTEGER NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, files INTEGER NOT NULL,
   owner TEXT NOT NULL, holder TEXT, PRIMARY KEY (at, pid)
 );
+`;
+
+/**
+ * The table of the waits of the leases by cause. The rows of a lease add up to its wait. An open row has the start of its
+ * open part in `since`, so a restart of the daemon does not lose the wait before it.
+ */
+const LEASE_WAITS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS lease_waits (
+  lease_id TEXT NOT NULL, cause TEXT NOT NULL, ms INTEGER NOT NULL, since INTEGER,
+  PRIMARY KEY (lease_id, cause)
+) WITHOUT ROWID;
 `;
 
 /**
@@ -503,6 +524,23 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
     exitCode: number(row["exit_code"]),
     keyed: row["kind"] === null || row["kind"] === undefined ? null : toKeyRow(row),
   }));
+}
+
+/**
+ * This function reads the waits by cause of the leases that a request started at or after `since`, by the id of the lease.
+ * It only reads. A database of an older version has no waits.
+ */
+export function leaseWaitCauses(db: DatabaseSync, since: number): Map<string, Partial<Record<WaitCause, number>>> {
+  const waits = new Map<string, Partial<Record<WaitCause, number>>>();
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lease_waits'").get() === undefined) return waits;
+  const rows = db.prepare("SELECT w.lease_id, w.cause, w.ms FROM lease_waits w JOIN leases l ON l.id = w.lease_id WHERE l.requested_at >= ?").all(since);
+  for (const row of rows) {
+    const cause = String(row["cause"]);
+    if (!isWaitCause(cause)) continue;
+    const id = String(row["lease_id"]);
+    waits.set(id, { ...waits.get(id), [cause]: Number(row["ms"]) });
+  }
+  return waits;
 }
 
 /** The history of the leases and the memory that the replay of the grant policy reads (h296). */
@@ -874,14 +912,14 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq, waited_ms, gave_back)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET priority = excluded.priority, pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
            peak_starts_per_min = excluded.peak_starts_per_min, spawn = excluded.spawn, conditions_met_at = excluded.conditions_met_at,
            unmet = excluded.unmet, peak_cores = excluded.peak_cores, peak_gpu_mb = excluded.peak_gpu_mb, cancelled_by = excluded.cancelled_by,
-           loan = excluded.loan, number_epoch = excluded.number_epoch, number_seq = excluded.number_seq`,
+           loan = excluded.loan, number_epoch = excluded.number_epoch, number_seq = excluded.number_seq, gave_back = excluded.gave_back`,
       )
       .run(
         lease.id, lease.holder, lease.job, JSON.stringify(lease.amounts), lease.priority, lease.pid, lease.ttlMs,
@@ -895,6 +933,7 @@ export class Store {
         lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
         lease.parent ?? null, lease.claim ?? null, lease.detached === true ? 1 : null,
         lease.number?.epoch ?? null, lease.number?.seq ?? null,
+        lease.waitedMs ?? null, lease.gaveBack === undefined ? null : JSON.stringify(lease.gaveBack),
       );
   }
 
@@ -925,6 +964,26 @@ export class Store {
       .prepare("SELECT growth FROM hold_growths WHERE resource = ? ORDER BY ended_at DESC LIMIT ?")
       .all(id, limit)
       .map((row) => Number(row["growth"]));
+  }
+
+  /** This function writes the changed waits of the leases by cause. */
+  saveLeaseWaits(waits: readonly LeaseWait[]): void {
+    if (waits.length === 0) return;
+    transaction(this.#db, () => {
+      const save = this.#db.prepare("INSERT OR REPLACE INTO lease_waits (lease_id, cause, ms, since) VALUES (?, ?, ?, ?)");
+      for (const wait of waits) save.run(wait.leaseId, wait.cause, Math.round(wait.ms), wait.since);
+    });
+  }
+
+  /** This function reads the waits by cause of the leases that wait. */
+  leaseWaits(): LeaseWait[] {
+    return this.#db
+      .prepare("SELECT w.lease_id, w.cause, w.ms, w.since FROM lease_waits w JOIN leases l ON l.id = w.lease_id WHERE l.state = 'waiting' ORDER BY w.lease_id, w.cause")
+      .all()
+      .flatMap((row) => {
+        const cause = String(row["cause"]);
+        return isWaitCause(cause) ? [{ leaseId: String(row["lease_id"]), cause, ms: Number(row["ms"]), since: row["since"] === null ? null : Number(row["since"]) }] : [];
+      });
   }
 
   /** This function reads the measured peaks of the granted leases (h289). */
@@ -1827,7 +1886,8 @@ export class Store {
 
   /**
    * This function removes the samples older than a time, and the leases that ended before the second time. The closed
-   * holds of the start cap (H294) go with the leases. The second time is the first time by default. The rows of the
+   * holds of the start cap (H294) go with the leases. The growths of the long leases also go with them, and each resource
+   * keeps only its last `HOLD_GROWTHS_KEPT` growths. The second time is the first time by default. The rows of the
    * shadow log, of the reap log (H183), of the safe stop and of the refusals (H203) go before the third time. The third
    * time is the second time by default.
    */
@@ -1844,6 +1904,12 @@ export class Store {
     this.#db.prepare("DELETE FROM peak_holders WHERE last_at < ?").run(before);
     this.#db.prepare("DELETE FROM leases WHERE ended_at IS NOT NULL AND ended_at < ?").run(leasesBefore);
     this.#db.prepare("DELETE FROM lease_keys WHERE lease_id NOT IN (SELECT id FROM leases)").run();
+    this.#db.prepare("DELETE FROM lease_waits WHERE lease_id NOT IN (SELECT id FROM leases)").run();
+    // The margin of the long holds reads only the last `HOLD_GROWTHS_KEPT` growths of each resource.
+    this.#db.prepare("DELETE FROM hold_growths WHERE ended_at < ?").run(leasesBefore);
+    this.#db
+      .prepare("DELETE FROM hold_growths WHERE rowid IN (SELECT id FROM (SELECT rowid AS id, ROW_NUMBER() OVER (PARTITION BY resource ORDER BY ended_at DESC, rowid DESC) AS place FROM hold_growths) WHERE place > ?)")
+      .run(HOLD_GROWTHS_KEPT);
     this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id NOT IN (SELECT id FROM leases WHERE state = 'granted')").run();
     this.#db.prepare("DELETE FROM reap_shadow WHERE last_at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM reap_log WHERE at < ?").run(reapBefore);
@@ -1949,6 +2015,8 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["parent"] === null || row["parent"] === undefined ? {} : { parent: String(row["parent"]) }),
     ...(row["claim"] === null || row["claim"] === undefined ? {} : { claim: Number(row["claim"]) }),
     ...(Number(row["detached"]) === 1 ? { detached: true } : {}),
+    ...(row["waited_ms"] === null || row["waited_ms"] === undefined ? {} : { waitedMs: Number(row["waited_ms"]) }),
+    ...(row["gave_back"] === null || row["gave_back"] === undefined ? {} : { gaveBack: JSON.parse(String(row["gave_back"])) as GivenBack }),
     ...grantNumberOfRow(row),
   };
 }

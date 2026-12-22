@@ -64,7 +64,12 @@ describe("the watch of the shell of a waiting client (H64)", () => {
     const home = mkdtempSync(join(tmpdir(), "headroom-shell-"));
     const cli = join(import.meta.dirname, "cli.ts");
     const env = { ...ENV, HEADROOM_HOME: home, HEADROOM_SHELL: "" };
-    const headroom = (...args: string[]): string => spawnSync(process.execPath, [cli, ...args], { env, encoding: "utf8", cwd: home, timeout: 30_000 }).stdout;
+    // A command with no output gives its own message. An empty text went to JSON.parse before, and it hid that no daemon ran.
+    const headroom = (...args: string[]): string => {
+      const run = spawnSync(process.execPath, [cli, ...args], { env, encoding: "utf8", cwd: home, timeout: 30_000 });
+      if (run.stdout === "") throw new Error(`headroom ${args[0]} gave no output (exit ${run.status}, signal ${run.signal}): ${run.stderr}`);
+      return run.stdout;
+    };
     const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
     const leases = (): { job: string; state: string }[] => (JSON.parse(headroom("status", "--json")) as { leases: { job: string; state: string }[] }).leases;
     const mark = join(home, "the-job-ran");

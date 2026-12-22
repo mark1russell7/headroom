@@ -7,12 +7,13 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { uptime as systemUptime } from "node:os";
-import { createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
+import { createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, safeStopText, ServiceMonitor, userSeal, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
 import { answers } from "./client.ts";
 import { CLIENT_TITLE, DeferredStarts, launchClient } from "./deferred.ts";
+import { DeferredFiles } from "./deferred-files.ts";
 import { dashboardFace } from "./dashboard.ts";
 import { openEarlyListener } from "./early-listener.ts";
 import { hookCheck } from "./hook-check.ts";
@@ -22,7 +23,7 @@ import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
-import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath } from "./paths.ts";
+import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath } from "./paths.ts";
 import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
@@ -32,6 +33,9 @@ import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { ioMetrics } from "./io-metrics.ts";
 import { traceMetrics } from "./trace-metrics.ts";
+import { cycleTelemetry } from "./cycle-telemetry.ts";
+import { restoreLine, restoreMetrics } from "./restore-metrics.ts";
+import { waitCauseMetrics } from "./wait-cause-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
@@ -221,7 +225,15 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   });
   // H64: a detached job that waits is a row here, with no process. The client starts at the grant.
   const service = serviceCommand();
-  const deferred = new DeferredStarts({ leases: engine, launch: launchClient(service.node, service.cli, CLIENT_TITLE) });
+  // A file that only this user can read keeps each start through a crash. With no protection for the file, no file is written.
+  const keeper = await userSeal().then(
+    (seal) => new DeferredFiles(deferredStartsDir(), seal),
+    (error: unknown) => {
+      log(`The starts of the detached jobs stay in memory, so a crash loses them: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    },
+  );
+  const deferred = new DeferredStarts({ leases: engine, launch: launchClient(service.node, service.cli, CLIENT_TITLE), keeper, onKeepError: log });
   // H203: one cache of the native images of the folders, for the hook and for `headroom run`.
   const nativeImages = new NativeImages();
   // The gate of links between checkouts (H223) keeps its cache of links for the life of the daemon.
@@ -345,6 +357,15 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     recordSafeStop(event);
     if (event.record !== null) log(safeStopText(event.record));
   });
+  // Each cycle of waits that the broker ended: one trace and one count. The alert of the engine names the jobs.
+  const offCycle = engine.onCycle(cycleTelemetry());
+  // The parts of each ended wait by cause.
+  const offWaitEnd = engine.onWaitEnd(waitCauseMetrics());
+  // The detached jobs that waited when the daemon before this one stopped with no hand-off. This comes before the first tick.
+  const restores = deferred.restore();
+  restoreMetrics()(restores);
+  const restored = restoreLine(restores);
+  if (restored !== null) log(restored);
   const offCapHold = engine.onCapHold((hold) => {
     capMetrics.hold(hold);
     if (hold.outcome === "passed") log(`The start cap gave a pass to the lease ${hold.leaseId} (${hold.job.slice(0, 120)} of ${hold.holder}) after ${Math.round(((hold.until ?? hold.since) - hold.since) / 1000)} s of wait (H294).`);
@@ -440,6 +461,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     stopped = true;
     offCapHold();
     offSafeStop();
+    offCycle();
+    offWaitEnd();
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();

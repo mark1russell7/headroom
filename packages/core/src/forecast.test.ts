@@ -6,6 +6,7 @@ import {
   forecastFrom,
   forecastLine,
   forecastText,
+  lossRate,
   rateText,
   spanText,
   type Forecast,
@@ -219,6 +220,42 @@ describe("the text of a forecast", () => {
   });
 });
 
+describe("the spread of a rate", () => {
+  it("gives the rate, the low and the high from 3 samples of a loss that changes its speed", () => {
+    // 20 minutes at 50, 20 minutes at 100 and 20 minutes at 200 MB a minute.
+    const lost = (i: number): number => 50 * Math.min(i, 20) + 100 * Math.min(Math.max(i - 20, 0), 20) + 200 * Math.max(i - 40, 0);
+    const points = line(61, (i) => 60_000 - lost(i));
+    expect(lossRate(points)).toMatchObject({ low: 3000, high: 12_000, samples: 3 });
+    expect(fitTrend(points, "free", { steady: true })).toMatchObject({ low: 3000, high: 12_000 });
+  });
+
+  it("gives no time to full for a drop that comes back in 5 minutes, and for a drop that did not come back yet", () => {
+    // 16.1 GB free, then 2.6 GB less for 5 minutes.
+    const back = line(61, (i) => (i >= 50 && i < 55 ? 13_900 : 16_500));
+    const still = line(61, (i) => (i >= 56 ? 13_900 : 16_500));
+    for (const points of [back, still]) {
+      expect(lossRate(points)).toEqual({ rate: 0, low: 0, high: 0, samples: 3 });
+      expect(forecast(points, { on: "free", amount: 0, name: "empty" }, { steady: true })).toBeNull();
+    }
+    expect(lossRate(line(61, (i) => 10_000 + 10 * i))).toMatchObject({ rate: -600, high: -600 });
+  });
+
+  it("gives no time to full when one third of the window lost nothing, although the whole window has a trend", () => {
+    const pause = line(61, (i) => 30_000 - 100 * Math.min(i, 20) - 100 * Math.max(i - 40, 0));
+    expect(fitTrend(pause, "free")?.low).toBeCloseTo(0, 6);
+    expect(forecast(pause, critical)).not.toBeNull();
+    expect(forecast(pause, critical, { steady: true })).toBeNull();
+  });
+
+  it("gives no rate with less than 10 minutes of samples, or with fewer than 2 samples in a part", () => {
+    expect(lossRate(line(10, (i) => 30_000 - 100 * i))).toBeNull();
+    expect(lossRate(line(11, (i) => 30_000 - 100 * i))).toEqual({ rate: 6000, low: 6000, high: 6000, samples: 3 });
+    const thin = line(21, (i) => 30_000 - 100 * i).filter((_, i) => i <= 2 || i >= 18);
+    expect(lossRate(thin, { gapMs: 60 * MINUTE })).toBeNull();
+    expect(lossRate([])).toBeNull();
+  });
+});
+
 describe("the forecast alerts", () => {
   const p = (pid: number, privateMb: number): ProcessInfo => ({ pid, ppid: 0, name: "node.exe", privateMb, workingMb: privateMb });
   const memory = { totalMb: 28_000, availableMb: 8000, commitMb: 60_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 2500 };
@@ -247,6 +284,9 @@ describe("the forecast alerts", () => {
     expect(alert?.message).toBe(
       "Drive C: loses 4.1 GB an hour. At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC. Most writes in the last hour: session:shop 3.2 GB. Run `headroom disk report` to see what uses the space.",
     );
+    // A fit gives the spread of the rate, and the text shows it.
+    const spread = forecastAlerts(detect(input({ "disk:C:": [{ ...toCritical(190), low: 3994, high: 4506 }] })))[0]?.message;
+    expect(spread).toMatch(/^Drive C: loses 4\.1 GB an hour \(3\.9 GB to 4\.4 GB an hour over the parts of the last hour\)\. At this rate,/);
     // The warning level alone does not alert, and a critical level after 24 hours does not alert.
     expect(forecastAlerts(detect(input({ "disk:C:": [warning] })))).toEqual([]);
     expect(forecastAlerts(detect(input({ "disk:C:": [toCritical(25 * 60)] })))).toEqual([]);

@@ -68,6 +68,8 @@ export {
   pathKey,
   readHooks,
   readRemovals,
+  endedRemovals,
+  ENDED_REMOVALS_KEPT,
   recordedMain,
   refusal,
   removeLinksFirst,
@@ -110,6 +112,7 @@ export type {
   OrphanCleanOptions,
   OrphanCleanResult,
   PorcelainEntry,
+  EndedRemoval,
   RemovalEntry,
   RemoveOptions,
   RemoveResult,
@@ -149,11 +152,16 @@ export {
   snapshotTree,
 } from "./worktree-backup.ts";
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
-export { Broker, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, PERSON_PRIORITY, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
+export { stuckNodes, waitCycles } from "./wait-graph.ts";
+export { userSeal, type Seal } from "./seal.ts";
+export { WAIT_CAUSES } from "./wait-causes.ts";
+export type { EndedWait, LeaseWait, WaitCause } from "./wait-causes.ts";
+export type { WaitCycle, WaitGraphNode } from "./wait-graph.ts";
+export { Broker, cycleText, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, PERSON_PRIORITY, processIsAlive, LOCK_CYCLE_REASON_START, RECORDED_END_NOTE, REJOIN_WAIT_REASON, TURN_PREFIX, turnId, WAITED_MAX_MS, waitsSince } from "./broker.ts";
 export { FIT_SHARE_LOW, FIT_SHARE_MIN_SAMPLES, FIT_SHARE_WINDOW_MS, fitShare, fitShareText, isLowShare } from "./fit-share.ts";
 export type { FitShare } from "./fit-share.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
-export type { BrokerOptions, Capacity, Fits, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
+export type { BrokerOptions, Capacity, CycleBreak, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
 export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber } from "./grant-number.ts";
 export type { GrantAdmission, GrantNumber, GrantVerdict } from "./grant-number.ts";
 export { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, leaseTreeOrder, liveTempIds, unusedOf } from "./lease-tree.ts";
@@ -163,6 +171,9 @@ export {
   HOLD_GROWTH_LEVEL,
   HOLD_GROWTH_QUANTILE,
   HOLD_GROWTHS_KEPT,
+  peakWindow,
+  RUN_WINDOW_PART,
+  RUN_WINDOW_RUNS,
   HOLD_STEP_MB,
   holdMargin,
   LONG_HOLD_MARGIN,
@@ -305,7 +316,7 @@ export {
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
 export { noteOwnStart, OWN_STARTS_BUDGET, OwnStartCounter, ownStartPath, ownStartsLine, overOwnBudget, type HelperStarts, type OwnPathStarts, type OwnStarts } from "./own-starts.ts";
 export { certificateAddress, checkExpiry, EXPIRY_MAX, expiries, expiryText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
-export { keyedLeases, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
+export { keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
@@ -432,10 +443,12 @@ export {
   forecastLine,
   forecastPhrase,
   forecastText,
+  lossRate,
   rateText,
   spanText,
+  spreadText,
 } from "./forecast.ts";
-export type { FitOptions, Forecast, ForecastEntry, ForecastTarget, Part, TargetName, Trend } from "./forecast.ts";
+export type { FitOptions, Forecast, ForecastEntry, ForecastTarget, LossRate, Part, TargetName, Trend } from "./forecast.ts";
 export {
   AUTO_DRAIN_DEFAULT_MB,
   AUTO_DRAIN_END_MS,
@@ -827,11 +840,14 @@ export {
   START_LOG_OWNER_WAIT_MS,
   START_LOG_PAIR_LOOKBACK_MS,
   START_LOG_PRUNE_EVERY_MS,
+  START_LOG_LAG_COVER,
+  START_LOG_LAG_P99_MS,
   START_LOG_SLOW_MS,
   START_LOG_SPREAD_EVERY_MS,
   START_LOG_REUSE_MS,
   START_LOG_WRITE_EVERY_MS,
   startLogSpan,
+  startLogLagGate,
   startLogSpreads,
   StartLogWriter,
   startsBetween,
@@ -852,6 +868,8 @@ export type {
   SpreadKind,
   StartLogSpan,
   StartLogSpread,
+  StartLogLagGate,
+  StartLogLagState,
   StartLogSpreads,
   StartLogStats,
   StartLogWriterOptions,

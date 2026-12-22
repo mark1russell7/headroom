@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { nodeRunner } from "@headroom/core";
-import { worktreeLogPath } from "./paths.ts";
-import { cleanLines, readWorktreePlan, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
+import { endedRemovals, nodeRunner } from "@headroom/core";
+import { worktreeLogPath, worktreeRemovalsPath } from "./paths.ts";
+import { cleanLines, readWorktreePlan, readWorktreeRecord, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
 
 const hasGit = ((): boolean => {
   try {
@@ -143,8 +143,20 @@ describe.skipIf(!hasGit)("headroom worktree remove (H257)", () => {
     expect(await run(["remove", tree, "--root", join(base, "other")])).toBe(1);
     expect(await run(["remove", tree, "--root", root])).toBe(0);
     expect(existsSync(tree)).toBe(false);
+    // A cleanup writes the line of each tree and the entry of its removal. The daemon reads its counts from the last record.
+    git(app, "worktree", "add", "-q", "-b", "u", tree);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 48 * 3_600_000 });
+    try {
+      expect(await run(["clean", "--root", root, "--min-free-mem", "0m", "--pause", "0s"])).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(existsSync(tree)).toBe(false);
+    expect(endedRemovals(worktreeRemovalsPath(), nodeRunner())).toMatchObject([{ path: tree, main: app, repo: "app", ok: true }]);
+    expect(readWorktreeRecord()?.clean).toMatchObject({ removed: 1, failed: 0, remaining: 0 });
     const lines = readFileSync(worktreeLogPath(), "utf8").trim().split("\n");
-    expect(lines).toHaveLength(2);
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toMatch(new RegExp(`^\\S+ remove ok ${escape(tree)} \\S`));
     expect(lines[0]).toMatch(new RegExp(`^\\S+ remove-refused failed ${escape(tree)} \\S`));
     expect(lines[1]).toMatch(new RegExp(`^\\S+ remove ok ${escape(tree)}`));
     // The plan has the count of the real starts of the dry run. The limit is 4 for the main checkout and 2 for each idle tree.

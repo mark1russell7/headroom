@@ -109,7 +109,8 @@ export type AlertKind =
   | "over"
   | "start-budget"
   | "start-cap"
-  | "expiry";
+  | "expiry"
+  | "wait-cycle";
 
 /** The level of an alert. Only some kinds set it. */
 export type AlertSeverity = "warning" | "critical";

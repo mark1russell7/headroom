@@ -55,7 +55,7 @@ headroom run --slot docker --mem 1g -- docker compose up -d mongo
 - A granted lease can run past its expected run time (H225). Then it ends after the time that the longer runs of its source had left at the same age. A lease that ran longer than each of these runs, for example a server, has no expected end. Thus its room does not give the first lease a start.
 - When no end of a granted lease gives the first lease its room, other processes hold that room, and the start is not known. Then a later lease goes first when its expected run is at most 10 minutes. Thus the first lease starts at most 10 minutes after the room comes back.
 - In that case, a later lease with a longer run also goes first when the leases that went first stay in a cap (H187). The cap is the room that the first lease waits for from other processes. Thus the leases that go first at most double that room.
-- After 30 minutes of measures, a granted lease holds its measured memory, not its amount (H187). The measured memory is the peak of the job in the last 24 hours times 1.25, or its use at this time when that is more. Thus a server that asked for 1024 MB and uses 32 MB holds 40 MB. A burst older than 24 hours holds no room (H232). A lease with no process keeps its amount, because the read does not measure it. A job that starts containers keeps its amount until a container counts for its lease (H62).
+- After 30 minutes of measures, a granted lease holds its measured memory, not its amount (H187). The measured memory is the peak of the job in the last 24 hours times 1.25, or its use at this time when that is more. Thus a server that asked for 1024 MB and uses 32 MB holds 40 MB. A burst older than 24 hours holds no room (H232). When each of the last 5 or more runs of a job ended before 24 hours, the peak comes from a shorter window. That window is a quarter of the longest run, and at least 30 minutes. Thus a run of 4 hours gives back the hold of its start burst after approximately 2 hours. A lease with no process keeps its amount, because the read does not measure it. A job that starts containers keeps its amount until a container counts for its lease (H62).
 - A later lease that waits for the first lease tells it in `headroom status`, for example `waits for the first request (pnpm build): its run of 25 min would delay that request`.
 
 See the memory, the free space of the drives, the free amounts, the leases and the memory of each owner:
@@ -221,7 +221,7 @@ The command `headroom starts` reads the file, so it needs no daemon:
 - `headroom starts <pid> --at <time>` gives the program, the command line, the exit and the parents of the pid of a dump.
 - `headroom starts --top --hours 1` ranks the starters of the last hour, by program and by the command line of the parent. `--hours 24` gives the day.
 - The ranking also gives the pairs of a program and its parent program. Each known wasteful pair shows with its cause, its fix and the callers of its parent.
-- `headroom starts --slow --hours 24` gives the spread of the lag and of the commit time over the span (H199). It also lists each slow step of the writer with its cause.
+- `headroom starts --slow --hours 24` gives the spread of the lag and of the commit time over the span (H199). It also lists each slow step of the writer with its cause. With `--gate`, the exit code is 0 only when the p99 lag of the span is 250 ms or less.
 - `headroom starts --daily --days 7` gives the starts of each UTC day, by the program of the parent and the program. The log keeps its rows 24 hours, but the counts of each day stay 400 days.
 - `headroom starts --daily --by holder` gives the starts of each UTC day by the owner of `headroom status`, for example `session:<name>`, with its kind.
 - `--json` gives the rows as data.
@@ -463,7 +463,8 @@ headroom tells the time until each resource reaches a limit, so the sessions act
 `headroom forecast` lists the forecast of each instance to its nearest limit, for example `Drive D: 20 GB free in 4 days (at 1.1 GB an hour, confidence 0.65).` `--json` gives the data. `headroom status` adds the line `Forecast (24 h)` with the forecasts under 24 hours. Each card of the dashboard shows its forecast in one line, and `Status.resources` gives the field `forecast`.
 
 - **Alerts** (kind `forecast`): a warning before a limit. A drive reaches its critical level within 24 hours, or the commit charge 90% within 30 minutes. The two kernel pools together reach the level of the automatic drain within 2 hours (H279). The forecast of one pool to its warning level gives no alert.
-- The message names the rate and the time, for example `Drive C: loses 4.1 GB an hour. At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC. Most writes in the last hour: session:shop 3.2 GB.` A drive message ends with the hint of H21.
+- The message names the rate and the time, for example `Drive C: loses 4.1 GB an hour (3.9 GB to 4.4 GB an hour over the parts of the last hour). At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC.` A drive message ends with the hint of H21.
+- The forecast of a drive needs a loss in each third of the last hour. Thus space that comes back after some minutes gives no time to full.
 - The forecast alert of the non-paged pool names the owners with the most process starts. A pool alert names the pool tags that grow. A commit alert names the owners with the most private memory.
 - An active forecast alert ends past 1.25 times its horizon, so a small change of the rate does not end it and start it again.
 
@@ -598,6 +599,7 @@ The rules of safety, with a test for each:
 - It refuses with exit code 1 a tree with a lock. Then it changes nothing.
 - It does not wait for the idle time.
 - Start it from a folder outside the tree. Windows cannot delete a folder in use.
+- `headroom worktree clean` also adds each removal to `~/.headroom/worktree-removals.json` when the removal ends, with an atomic write. The entry has the tree, its main checkout, the repository, the time (`endedAt`), the result and the backup ref. The line of the action goes to `~/.headroom/worktree-clean.log` at the same time. Thus a cancel of a long cleanup loses no removal before it. The file keeps the last 1000 entries. When a write fails, the cleanup goes on, and the line of the removal names the error.
 - When an earlier run stopped after git unregistered the tree, run it again. Before `git worktree remove`, the command adds the tree to `~/.headroom/worktree-removals.json`. When the folder is gone, the entry goes. A later run finishes the delete only for a tree with an entry. When the folder has a `.git` file, its git folder must also be gone. It deletes the folder links first, so it does not follow a junction out of the tree. When a delete fails, the step names the error. For EBUSY or EPERM on Windows, it also names the probable cause. A process has its working folder in the tree, or holds a file of it open.
 - One run tries the delete of the rest again while a lock stops it (h237). A try that frees part of the folder starts the next try after 1 second. After a try that frees nothing, it waits 1, 2 and then 4 seconds. Thus a short lock, for example a virus scan, does not need a second run. The run stops when only empty folders are left on Windows. Then a process has its working folder in the tree, and no wait ends that lock. The steps name the cause, and say how many entries of the rest the run removed.
 
@@ -908,7 +910,10 @@ Claude Code stops a background shell when the runtime gives memory pressure "cri
 - The run starts the same client as a detached process with no window, and returns when the client has its lease. The lease can wait in the queue.
 - The queue, the slots, the limits, the job object, the exit record and the release are the same as for a foreground run. `--wait` still sets the longest wait in the queue, and its default is 30 minutes.
 - `--detach` needs `--job <name>`, so that the wait has a name. Without `--job`, the run stops with the exit code 2.
-- A detached job that waits is a row of the daemon, with no process (H64). The daemon starts its client at the grant. The environment of the job stays in the memory of the daemon. A crash of the daemon ends the waiting job, and `headroom job <name>` shows the reason.
+- A detached job that waits is a row of the daemon, with no process (H64). The daemon starts its client at the grant.
+- The start of a waiting job goes through a crash of the daemon. A file in `deferred` under the folder of headroom keeps it, and the next daemon starts the job at its grant.
+- The start holds the environment of the job, and that can hold tokens. Only your user can read the file, and on Windows the Data Protection API encrypts it. The daemon deletes the file before it starts the client. The database and the logs do not have the environment.
+- When the daemon cannot keep the start, a line in its log tells it. A crash then ends the waiting job, and `headroom job <name>` shows the reason.
 - A client in the queue gives up its place when its shell ends (H64). The command file gives the Windows process id of the shell in `HEADROOM_SHELL`. `headroom service command` writes that file. With no value, the client does not watch. A job that outlives its shell on purpose uses `--detach`.
 - The output of the client and the job goes to the file of `--log`, or to a new file `jobs/<uuid>.log` under the folder of headroom. `headroom job <name>` gives the path of the log.
 - `headroom job <name>` gives the state and the exit code of the job. The run itself gives 0 when the client starts, not the exit code of the job.
@@ -990,7 +995,7 @@ The alerts tell about a problem before the memory runs out. `headroom status` sh
 | `commit` | The commit charge is above 90% of its limit. |
 | `desktop` | More than 1000 processes run in the session. The desktop heap can run out, and new processes then fail at their start. |
 | `pool` | The kernel pools have an effect (H279): the two pools together are at the level of the automatic drain, or process starts fail with 0xC0000142 while the non-paged pool is above 3 GB or the paged pool above 4 GB. A pool level or a growth alone gives no alert. The alert names the size, the growth and the pool tags that grow. |
-| `disk` | A fixed drive has less than 20 GB free (a warning), or less than 5 GB free (critical). The alert gives the free space that the drive lost in the last hour. It names the 3 owners that wrote most in the last hour, each above 100 MB, for example `Most writes in the last hour: session:shop 31.2 GB, mcp:vex 2.1 GB.` It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. A drive smaller than 100 GB uses 20% and 5% of its size. |
+| `disk` | A fixed drive has less than 20 GB free (a warning), or less than 5 GB free (critical). The alert gives the free space that the drive lost in the last hour. It names the 3 owners that wrote most in the last hour, each above 100 MB, for example `Most writes in the last hour: session:shop 31.2 GB, mcp:vex 2.1 GB.` The counters of a process have no drive. Thus on a computer with more than one fixed drive, the alert says `Most writes on all drives`. It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. A drive smaller than 100 GB uses 20% and 5% of its size. |
 | `ports` | More than 80% of the dynamic TCP ports are in use (a warning), or more than 95% (critical). When no dynamic port is free, new connections fail. The alert names the 3 owners with the most connections, and the count in `TIME_WAIT`. |
 | `service` | A shared service does not answer for 2 checks in a row (one minute): critical for Docker and the MCP servers, a warning for a URL of the setting `health`. An answer after more than 1 second for 3 checks in a row is a warning. The id is `service:<name>`, for example `The Docker engine does not answer since 18:42 UTC (3 min). Containers such as Mongo and the test databases need it. headroom does not restart it.` An idle MCP server and an absent Docker engine give no alert. |
 | `expiry` | A certificate, a trust, a token or a key ends in less than 14 days (a warning), or in less than 3 days (critical). The alert stays after the end. It tells how to renew the record. The id is `expiry:<name>`. |
@@ -1046,6 +1051,15 @@ headroom: --mem auto gives 1.0 GB: no read, because no run of this job, its key 
 
 It gives them for the leases as they ran, and for a walk-forward replay: each request sees only the runs that ended before it. The replay compares the rule of before H78 with the ladder, over a grid of amount rules. There are two gates. The upper end of the 95% Wilson interval of the over share is at most 5%. The sum of the requests is at most 1.5 times the sum of the peaks. The report chooses the rule with the lowest ratio that holds both gates. When no rule holds both, it chooses the rule with the lowest ratio that holds the over gate. A lease of before H78 has no key. Thus the report takes its kind from its job text, and the replay can test only the rungs `job` and `kind`.
 
+**The real wait by cause.** The report also splits the time from the request to the grant of each lease by cause. The largest cause tells which grant rule to change first.
+
+- The causes in the resources are the memory, the CPU, a slot, and the room of an inner job.
+- The causes in the rules are the start cap, another condition, a conflict, and the place of the first request.
+- Two more causes are a restart of the daemon and the time to the first tick.
+- The broker gives the time between two ticks to one cause, so the parts of a lease add up to its wait. The table `lease_waits` keeps them, also over a restart of the daemon.
+- When the parts differ from the measured waits by more than 1%, the report tells you not to use the shares.
+- The counter `headroom.lease.wait.time` gives the same time in seconds, with the attributes `headroom.wait.cause` and `headroom.wait.granted`.
+
 ### The floor of a command (H215)
 
 On 2026-11-19, a bundle build did not get its lease of 900 MB in 8 minutes. The session asked again with 500 MB, and the job used 803 MB. A lease below the real use of its job defeats the hold of the memory, because the daemon grants memory that is not there.
@@ -1097,10 +1111,29 @@ A job can start other jobs with `headroom run`, for example a worker session tha
 - The room of an inner lease is the unused hold of its parent, plus the free room when the free room is above 0. A free room below 0 does not cancel the hold of the parent.
 - The part from the parent adds no new promise, because the parent can grow to its hold anyway. Only the rest comes off the free room.
 - `headroom run --claim 3g --mem 1g -- <command>` asks for a lease that holds 3 GB for the job and its inner jobs. The lease starts only when the claim fits.
-- The lease holds its claim to its end, also after a long run (H187). It lends no part of the claim to a loan (H219).
+- The lease holds its claim to its end, also after a long run (H187). It gives the claim back only in a wait of [the job](#a-job-that-waits-holds-no-memory). It lends no part of the claim to a loan (H219).
 - An inner job that fits in the unused part of the claim does not wait for memory at any time. Thus the outer job always gets the room of its inner jobs.
 - `headroom fits --claim 3g` tests a claim with a dry tick. The store keeps the claim of each lease (step 15 of the store).
 - The gauges `headroom.lease.inner.waiting` and `headroom.lease.inner.oldest_wait` give the inner leases that wait. The histogram `headroom.lease.inner.wait.duration` gives the wait of each inner lease.
+
+### A job that waits holds no memory
+
+A job can wait for a resource that is not memory: a turn in a merge queue, a CI run or a release. When it holds memory in that wait, other jobs wait for the memory. When one of them has the turn, no job ends.
+
+- `headroom run --turn owner/repo --mem 300 -- <command>` takes one ordered slot, for example the merge queue of one repository. The broker owns the turn and the memory, and it grants the two together. Thus a job that waits for its turn holds no memory.
+- The jobs of one turn start one at a time, in the order of the queue. A smaller job does not go before the job that asked first.
+- State a small amount for a merge job, for example `--mem 300`, not `--mem auto`. A merge job uses little memory.
+- Ask for the lease after the outside wait, not before it. `headroom run --waited 12m` states the age of that wait, and the age counts in the order of the queue. The largest age is 24 hours.
+- A job that already has its lease puts its wait in `headroom wait --for "the CI run" -- <command>`. The lease gives back its memory while the command waits, and keeps its slots, because a slot is a lock.
+- `headroom wait` returns when the lease has its memory again. The exit code is the code of the command, or 75 when the memory did not come back in the time of `--wait` (30 minutes).
+- The procedures are `resources.giveBack` and `resources.takeBack`.
+
+The broker also ends each cycle of waits at the tick that finds it. In a cycle, each job holds a resource and waits for a resource of another job of the cycle.
+
+- The youngest job of the cycle with an unused hold gives its memory back. Its lease stays granted, and it takes the memory again when it fits.
+- A cycle of only locks has no memory to give back. Then the broker cancels the youngest waiting inner lease of the cycle.
+- A cycle whose memory is in real use ends after 10 minutes, as before.
+- The alert `wait-cycle` names the jobs of the cycle. Each end of a cycle is a span `wait cycle break` and one count of `headroom.wait_cycles`.
 
 ### The tree of the leases (h243, h321)
 
@@ -1160,7 +1193,7 @@ Before H234, a deploy was `git pull`, then `pnpm install`, then a restart, all i
 4. The store check: the code of the release opens a copy of each store and does its migrations on the copy. The start log gets a copy of its schema with no rows, so the check takes a short time. When the release migrates a store, the deploy keeps a full copy of that store for a rollback.
 5. The switch: the link `<checkout>-releases/current` points to the release. The command files (`~/.local/bin/headroom`, and `headroom.cmd` on Windows) and the service start the CLI through that link. Then the daemon restarts when no lease waits, as `headroom service restart --when-idle` does. The wait has a bound of 10 minutes, and `--bound` gives a different bound.
 
-When a step fails, the link does not change, and the CLI of the release that runs keeps working. The old CLI works during the whole deploy, so the deploy can run in a lease of `headroom run`. A deploy keeps the 3 newest releases, the current release and the previous release.
+When a step fails, the link does not change, and the CLI of the release that runs keeps working. The old CLI works during the whole deploy, so the deploy can run in a lease of `headroom run`. A test starts the CLI again and again through a deploy with a changed package, and no start fails. A deploy keeps the 3 newest releases, the current release and the previous release.
 
 - `headroom deploy --rollback` points the link to the previous release. When the current release migrated a store, the rollback stops the daemon, puts the copy of that store back and starts the daemon. The changes in that store after the deploy are not in the copy.
 - `headroom deploy --status [--json]` gives the link, the previous release and the kept releases.

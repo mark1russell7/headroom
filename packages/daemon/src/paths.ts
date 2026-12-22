@@ -27,6 +27,11 @@ export function startLogPath(): string {
   return join(headroomHome(), "starts.db");
 }
 
+/** The folder of the starts of the detached jobs that wait. Only this user can read it, because a start can hold tokens. */
+export function deferredStartsDir(): string {
+  return join(headroomHome(), "deferred");
+}
+
 /** The folder of the end records of jobs (H202): a client writes the end of its job there before its release. */
 export function leaseEndsDir(): string {
   return join(headroomHome(), "ends");
@@ -63,8 +68,9 @@ export function worktreeSummaryPath(): string {
 }
 
 /**
- * The record of the removals that `headroom worktree remove` started and did not finish (H235). Only a tree with an entry
- * here can finish after git stopped to list it.
+ * The record of the worktree removals. An entry with `at` is a removal that headroom started and did not finish (H235). Only
+ * a tree with such an entry can finish after git stopped to list it. An entry with `endedAt` is a removal of a cleanup that
+ * ended, with its backup.
  */
 export function worktreeRemovalsPath(): string {
   return join(headroomHome(), "worktree-removals.json");

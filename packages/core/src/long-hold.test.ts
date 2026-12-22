@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { random } from "@mark1russell7/rigor-generators";
 import { describe, expect, it } from "vitest";
 import { Broker, type BrokerOptions, type Capacity, type Lease } from "./broker.ts";
-import { growthRatio, HOLD_STEP_MB, holdMargin, LONG_HOLD_MARGIN, longHold, uncappedHold, type LongHoldInput } from "./long-hold.ts";
+import { growthRatio, HOLD_GROWTHS_KEPT, HOLD_STEP_MB, holdMargin, LONG_HOLD_MARGIN, longHold, uncappedHold, type LongHoldInput } from "./long-hold.ts";
 import { Store } from "./store.ts";
 
 const MIN = 60_000;
@@ -118,7 +118,7 @@ describe("the hold of a long lease in the broker (h308)", () => {
     run(broker, clock, 2, 12_000);
     expect(broker.holdOf(lease.id, "memory")).toBe(453 + 200);
     expect(broker.free(cap(12_000))["memory"]).toBe(12_000 - 2048 - 200);
-    expect(broker.holds()).toEqual({ statedMb: 2400, heldMb: 453 + 200, lowered: 1, margin: LONG_HOLD_MARGIN });
+    expect(broker.holds()).toEqual({ statedMb: 2400, heldMb: 453 + 200, lowered: 1, shortWindows: 0, margin: LONG_HOLD_MARGIN });
     // With the default step, the peak times the margin is the most.
     const plain = brokerAt(clock, () => 453);
     const other = plain.request({ holder: "worker", job: "worker-22", amounts: { memory: 2400 }, pid: 6 });
@@ -201,6 +201,28 @@ describe("the growths in the store (h308)", () => {
       store.saveLeasePeaks({ saved: [], dropped: [], growths: [{ leaseId: "c", id: "memory", growth: 1.1 }] }, 20);
       expect(store.holdGrowths("memory")).toEqual([1.1, 1.4]);
       expect(store.holdGrowths("disk")).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("keeps at most the last 500 growths of each resource after a prune, and none before the time of the leases", () => {
+    const store = new Store(":memory:");
+    try {
+      const end = (id: string, resource: string, at: number): void =>
+        store.saveLeasePeaks({ saved: [], dropped: [], growths: [{ leaseId: id, id: resource, growth: 1 + at / 10_000 }] }, at);
+      for (let at = 1; at <= HOLD_GROWTHS_KEPT + 40; at += 1) end(`m${at}`, "memory", at);
+      for (let at = 1; at <= 30; at += 1) end(`d${at}`, "disk:C:", at);
+      const all = Number.MAX_SAFE_INTEGER;
+      // The prune time is before each row, so only the count of each resource removes rows.
+      store.prune(0);
+      expect(store.holdGrowths("memory", all)).toHaveLength(HOLD_GROWTHS_KEPT);
+      expect(store.holdGrowths("memory", all).at(-1)).toBeCloseTo(1 + 41 / 10_000);
+      expect(store.holdGrowths("disk:C:", all)).toHaveLength(30);
+      // The second time is the time of the leases. The samples of the memory go before the first time, the growths do not.
+      store.prune(1000, 21);
+      expect(store.holdGrowths("memory", all)).toHaveLength(HOLD_GROWTHS_KEPT);
+      expect(store.holdGrowths("disk:C:", all)).toHaveLength(10);
     } finally {
       store.close();
     }

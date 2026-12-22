@@ -17,7 +17,7 @@ import { diskSize, gb } from "./units.ts";
 import type { OwnerCores, OwnerReads, OwnerWrites, ProcessReads } from "./counters.ts";
 import { coresText, cpuRateOf, CPU_RESERVE_DEFAULT, heldMs, type TrailPoint, type TreeUse } from "./cpu.ts";
 import { splitUses, type DockerStatus } from "./docker.ts";
-import { forecastFrom, rateText, spanText, type Forecast, type ForecastTarget, type Part, type TargetName, type Trend } from "./forecast.ts";
+import { forecastFrom, rateText, spanText, spreadText, type Forecast, type ForecastTarget, type Part, type TargetName, type Trend } from "./forecast.ts";
 import { dynamicUse, netFlows, tcpByOwner } from "./network.ts";
 import { gpuOwners, gpuOwnersText, type GpuAdapter, type GpuRead } from "./gpu.ts";
 import { batteryParts, batteryState, cpuWatts, minutesText, ownersWattsText, powerOwners, systemWatts, type BatteryState } from "./power.ts";
@@ -510,6 +510,11 @@ export interface Enforce {
  * targets of `more`. A kind with no forecast part has no forecast: the processors, the network, the starts and the slots.
  */
 export interface ForecastPart {
+  /**
+   * With `true`, a fit gives a forecast only when each third of its window moves with the trend. A drive often loses space
+   * that comes back in some minutes, for example during a build.
+   */
+  readonly steady?: boolean | undefined;
   /** This function gives more targets of an instance, for example an empty drive, or the warning level of a kernel pool (H279). */
   more?(measurement: Measurement, limits: AlertRules): readonly ForecastTarget[];
   /** This function gives the forecast of an instance with no fit, for example the time left of the battery. */
@@ -580,13 +585,26 @@ const CPU_USE: Attribute = {
 const WRITERS_SHOWN = 3;
 const WRITERS_ABOVE_MB = 100;
 
-/** This function gives the text of the owners that wrote most in the last hour, or "" when no owner wrote 100 MB. */
-export function writersText(writes: readonly OwnerWrites[] | undefined): string {
-  const top = [...(writes ?? [])]
-    .filter((each) => each.mbLastHour >= WRITERS_ABOVE_MB)
-    .sort((a, b) => b.mbLastHour - a.mbLastHour)
+/**
+ * This function gives the text of the owners that wrote most in the last hour, or "" when no owner wrote 100 MB.
+ *
+ * - With no `mount`, the text gives the count of each owner for all drives. The cache alert uses this form.
+ * - With a count for each drive, the text names only the writes to `mount`.
+ * - With one fixed drive, the text gives the count of each owner, because the writes go to that drive.
+ * - Else the text says that the count is for all drives. A named owner can then write to another drive.
+ */
+export function writersText(writes: readonly OwnerWrites[] | undefined, mount?: string, drives = 1): string {
+  const all = writes ?? [];
+  const split = mount !== undefined && all.some((each) => each.drives !== undefined);
+  const top = all
+    .map((each) => ({ owner: each.owner, mb: split ? (each.drives?.[mount] ?? 0) : each.mbLastHour }))
+    .filter((each) => each.mb >= WRITERS_ABOVE_MB)
+    .sort((a, b) => b.mb - a.mb)
     .slice(0, WRITERS_SHOWN);
-  return top.length === 0 ? "" : ` Most writes in the last hour: ${top.map((each) => `${each.owner} ${diskSize(each.mbLastHour)}`).join(", ")}.`;
+  if (top.length === 0) return "";
+  const where = split ? ` to ${mount}` : drives > 1 ? " on all drives" : "";
+  const limit = split || drives <= 1 ? "" : " headroom has no count for each drive, so these can be writes to another drive.";
+  return ` Most writes${where} in the last hour: ${top.map((each) => `${each.owner} ${diskSize(each.mb)}`).join(", ")}.${limit}`;
 }
 
 /** This function gives the text of the owners that read most in the last hour, or "" when no owner read 100 MB (H50). */
@@ -637,13 +655,14 @@ function forecastRule(name: TargetName, horizonMs: number, text: (facts: Instanc
 /** This function gives "in 3 h 10 min, at 06:40 UTC" for a forecast. */
 const whenText = (forecast: Forecast): string => `in ${spanText(forecast.minutes)}, at ${utcClock(forecast.at)} UTC`;
 
-/** The text of the forecast alert of a drive: the loss in one hour, the time of the critical level, and the top writers. */
+/** This text is the forecast alert of a drive. It gives the loss in one hour with its spread, the time of the critical level, and the top writers. */
 function diskForecastText({ measurement, readings }: InstanceFacts, forecast: Forecast): AlertText {
   const mount = measurement.id.slice("disk:".length);
+  const spread = forecast.low === undefined || forecast.high === undefined ? "" : ` (${spreadText(forecast.low, forecast.high)} over the parts of the last hour)`;
   return {
     subject: `drive ${mount}`,
     mb: Math.round(measurement.free ?? 0),
-    message: `Drive ${mount} loses ${rateText(forecast.rate, "MB")}. At this rate, it has ${diskSize(forecast.target.amount)} free ${whenText(forecast)}.${writersText(readings.writes)} ${DISK_HINT}`,
+    message: `Drive ${mount} loses ${rateText(forecast.rate, "MB")}${spread}. At this rate, it has ${diskSize(forecast.target.amount)} free ${whenText(forecast)}.${writersText(readings.writes, mount, readings.disks.length)} ${DISK_HINT}`,
   };
 }
 
@@ -1081,8 +1100,7 @@ const DISK: Resource = {
           const minutes = (change?.windowMs ?? 0) / 60_000;
           const window = minutes >= 55 ? "one hour ago" : `${Math.round(minutes)} minutes ago`;
           const drop = dropped >= 100 && minutes >= 1 ? `, ${diskSize(dropped)} less than ${window}` : "";
-          // The write counters do not name the drive, so each disk alert names the same owners (H20).
-          const writers = writersText(readings.writes);
+          const writers = writersText(readings.writes, mount, readings.disks.length);
           return {
             subject: `drive ${mount}`,
             mb: Math.round(free),
@@ -1099,7 +1117,7 @@ const DISK: Resource = {
   // Windows has no space quota for one job. H19 gives each job its own temp folder, and the release reports its size.
   enforce: { limit: () => null, report: ["tempMb"] },
   // The targets are the warning and the critical limits of the disk alert, and a full drive.
-  forecast: { more: () => [{ on: "free", amount: 0, name: "empty" }] },
+  forecast: { more: () => [{ on: "free", amount: 0, name: "empty" }], steady: true },
 };
 
 /** The count of owners that the text of the CPU alert names. */

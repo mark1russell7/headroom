@@ -3,7 +3,7 @@
  * file because `cli.ts` starts its command at each import, so a test cannot import it.
  */
 
-import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
+import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, spreadText, unmetText, type DiskStatus, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
 import { loanText } from "./loan.ts";
 
 /** The command that sets the registry of the roles, as an instruction. */
@@ -15,6 +15,23 @@ export const SET_ROLES_FILE = "Set it with: headroom config roles-file <path>";
  */
 export function problemLines(leases: readonly Lease[]): string[] {
   return leases.flatMap((lease) => (lease.state === "waiting" && lease.reason === NO_USAGE_FILE_WAIT ? [`Problem: ${lease.job} ${lease.reason}`] : []));
+}
+
+/** A smaller loss of a drive than this, in MB or in MB an hour, has no text in `headroom status`. */
+const DROP_SHOWN_MB = 1024;
+
+/**
+ * This function gives the loss of a drive for `headroom status`, or "" for a small loss. A rate appears only when each part
+ * of the last hour lost space, and it has its spread. Else the text gives only the amount and its time. Thus a reader does
+ * not calculate a time to full from space that comes back. A daemon of an older version gives no spread and no amount.
+ */
+export function diskDropText(disk: Pick<DiskStatus, "dropMbPerHour"> & Partial<Pick<DiskStatus, "dropSpread" | "droppedMb" | "windowMinutes">>): string {
+  const spread = disk.dropSpread ?? null;
+  if (spread !== null && spread.low > 0 && disk.dropMbPerHour >= DROP_SHOWN_MB) {
+    return ` (${diskSize(disk.dropMbPerHour)} less each hour, ${spreadText(spread.low, spread.high)} over the parts of the last hour)`;
+  }
+  const lost = disk.droppedMb ?? 0;
+  return lost >= DROP_SHOWN_MB ? ` (${diskSize(lost)} less than ${disk.windowMinutes ?? 0} minutes ago)` : "";
 }
 
 /**

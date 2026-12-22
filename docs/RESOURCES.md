@@ -257,7 +257,7 @@ The broker has two modes:
 - **Measured**: the operating system gives the free part. The broker uses the measured free part, less the reserve, less the unspent part of each granted lease.
 - **Counted**: the store gives the capacity. The broker uses the capacity, less the sum of the granted amounts. A slot is counted.
 
-The unspent part of a lease is its hold less the part that its job uses at this time. A job that starts uses little memory, but it holds the rest of its amount. After 30 minutes of measures, the hold is not the amount (H187). It is the measured peak of the last 24 hours times 1.25, or the use at this time when that is more (H232). The part that a job uses is the memory of its process tree. The tree does not go into the process of another granted lease (h243). Thus a job with its own lease inside a leased job counts one time. An example is a driver that starts jobs with `headroom run`. This rule is the `MEMORY` special case of `Broker.free()` today. The model makes it the rule of each measured kind.
+The unspent part of a lease is its hold less the part that its job uses at this time. A job that starts uses little memory, but it holds the rest of its amount. After 30 minutes of measures, the hold is not the amount (H187). It is the measured peak of the last 24 hours times 1.25, or the use at this time when that is more (H232). A job that always ends in a few hours has a window of a quarter of its longest run, not of 24 hours (`peakWindow()`). The gauge `headroom.grant.short_windows` counts the leases with such a window. The part that a job uses is the memory of its process tree. The tree does not go into the process of another granted lease (h243). Thus a job with its own lease inside a leased job counts one time. An example is a driver that starts jobs with `headroom run`. This rule is the `MEMORY` special case of `Broker.free()` today. The model makes it the rule of each measured kind.
 
 ```ts
 /** How the broker compares a lease amount with an instance. */
@@ -337,6 +337,16 @@ The broker then has one rule for each id, with no name of a kind in it:
 - `Broker.restore()` gives each active lease from the store a new limit from the start of the daemon. No heartbeat came while the daemon was stopped.
 - A waiting lease from the store also ends after that limit when its client does not call `resources.wait` or `resources.renew`. A live process ID does not keep it. Windows can give the process ID of a stopped client to a new process. The reason is `NO_REJOIN_REASON`.
 
+**The causes of the waits.** `WaitClocks` in `wait-causes.ts` keeps one clock for each waiting lease. Each tick marks the cause of the wait, and the time since the last tick goes to the cause of the last tick. The grant or the end of the lease closes the clock. The store writes a row only when the cause changes, so a long wait for one cause has few writes. The open row has the start of its part, so a restart of the daemon loses no time.
+
+**The graph of the waits.** After the grants of each tick, `Broker.#waitGraph()` makes a node for each granted lease and for each waiting inner lease.
+
+- An outer lease has an edge to each active inner lease, because its job waits for the end of the inner job.
+- A waiting inner lease has an edge to each lease that holds the room that it is short of. It also has an edge to each lease that it conflicts with.
+- `stuckNodes()` removes each lease that the end of another lease can help. `waitCycles()` gives the cycles of the rest, from `stronglyConnectedComponents()` of `@mark1russell7/collections`.
+- For each cycle, the youngest lease with an unused hold gives back its measured amounts (the field `gaveBack` of the lease). It gets them again before a waiting lease gets a grant.
+- A cycle of only counted ids is a cycle of locks. The broker cancels its youngest waiting lease, because a job can be inside its lock.
+
 ### 5. Enforce
 
 `headroom run` holds each job in a job object (H6). The enforce part of a kind tells what the job object can limit. Without a limit, headroom only reports the use of the job at its release.
@@ -402,7 +412,7 @@ The enforce part works in the process of `headroom run`, not in the daemon. The 
 | `commit` (MB) | Capacity: the commit limit. Used: the commit charge. | The private bytes of `memory`. They are the commit of each process. | Level: used above 90%. | None. A memory lease covers it. | The memory limit of a job is a commit limit. |
 | `pool:nonpaged`, `pool:paged` (MB) | Used only. Windows tells no capacity. | By pool tag, not by process. A tag names its driver. | Check (H279): an effect only. The warning levels are 3 GB and 4 GB. | None. | None. Report only. |
 | `desktop` (count) | Used: the processes of the session, and the USER and GDI objects. | The processes of each owner. | Level: used above 1000 processes. | None. The `browser` slot limits the largest cause. | Later: `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`. |
-| `disk:<mount>` (MB) | One instance for each fixed drive. Capacity: the size. Free: the space for this user. | H20: the bytes that each owner writes, in MB/h. The counters do not name the drive. | Level on free: a warning below 20 GB or 20%, critical below 5 GB or 5%. Outlier: an owner writes more than 20 GB in one hour. | Measured. Reserve: the critical limit. Gate: at critical, no job starts. | No quota. H19: `TEMP` and `TMP` of the job on `D:`. Report: the bytes written. |
+| `disk:<mount>` (MB) | One instance for each fixed drive. Capacity: the size. Free: the space for this user. | H20: the bytes that each owner writes, in MB/h. The counters do not name the drive, so the alert of a drive says `on all drives` when the computer has more than one. The field `drives` of a writer takes a count for each drive from a later source. | Level on free: a warning below 20 GB or 20%, critical below 5 GB or 5%. Outlier: an owner writes more than 20 GB in one hour. | Measured. Reserve: the critical limit. Gate: at critical, no job starts. | No quota. H19: `TEMP` and `TMP` of the job on `D:`. Report: the bytes written. |
 | `cpu` (cores) | H23. Capacity: the logical processors. Used: the cores in use, as a 1-minute average. | The processor time of each owner, of each leased job and of each process tree with no lease. | Level `cpu`: used above 85% (warning) or 95% (critical) for 5 minutes, clear after 2 minutes below. Outlier: a process tree above 4 cores for 10 minutes with no lease. | Counted. Reserve: 2 cores for Mark, from `headroom config cpu-reserve`. A configured pool `cpu` is a cap. | With `--limit`: a hard cap of the CPU rate on the job object. Without it: the weight 5 of 9. Report: the processor time and the peak cores. |
 | Slots: `browser`, `docker`, each name (count) | Capacity: configured with `headroom pool`, else 1. Used: the granted leases. | The holders of the granted leases. | Later: a lease that waits more than 30 minutes for a slot. | Counted. A command pattern takes a slot by itself, as `browser` does. | None on the job. The lease ends with its process. |
 | `net:in`, `net:out` (MB/s) | H24. The bytes of the physical and Wi-Fi adapters: `GetIfTable2`, `/proc/net/dev`. Used: the MB/s between two reads. Capacity: the sum of the link speeds, else `null`. | None. The bytes of each process need ETW and admin rights. | Later: a link that stays full. | None. Later: a slot for large downloads. | None. Report only. |
@@ -926,7 +936,9 @@ The longest lag of the live log of H193 was 2,327 ms, and its longest commit too
 - The store has no sample of the disk I/O. Thus a slow disk shows only as a slow commit with a normal state of the memory and of the processors.
 - When the store cannot be read, the command gives the causes and says that the state of the system is not known.
 
-**Part 2.** After the deploy, the p99 of the lag over 24 hours decides the next step. If it is above 250 ms, a change brings it below that value, and a gate holds it. The prediction goes in the log before the read.
+**The gate.** `headroom starts --slow --gate` examines the p99 lag of the last 24 hours against 250 ms (`START_LOG_LAG_P99_MS`). The exit code is 0 only when the p99 is 250 ms or less. The histograms must cover 90 % of the span. Else the gate is `not-measured`, and the exit code is 1.
+
+**Part 2.** After the deploy, the p99 of the lag over 24 hours decides the next step. If it is above 250 ms, a change brings it below that value. The prediction goes in the log before the read.
 
 ### H30: battery and power
 
@@ -1092,6 +1104,8 @@ The processors, the network, the process starts, the services, the power, the de
 - The fit gives no trend with fewer than 10 points or with less than 30 minutes of points. A slope of 0 or a confidence below 0.5 also gives no trend.
 - The newer half of the window must move with the trend. Thus a single step, for example one download, or a trend that stopped gives no trend.
 
+**The spread of a rate.** The window has 3 equal parts, and the slope of each part is one sample of the rate. The low and the high of the spread are the smallest and the largest sample. The kind `disk` has the mark `steady`: a low of 0 or less gives no trend, so a drive then has no time to full. A drive often loses space that a build gives back in some minutes. `lossRate()` gives the same rate and spread to `Status.disks`. `headroom status` shows a rate only with a low above 0. Else it shows the lost amount and its time.
+
 `forecastFrom()` gives the time from a trend to a target, from the measurement at this time. It gives `null` in three cases:
 
 - The trend moves away from the target.
@@ -1111,7 +1125,7 @@ The processors, the network, the process starts, the services, the power, the de
 
 **Alert.** The kind `forecast` has a check rule in the alert part of three kinds. The id is `forecast:<instance>`, and the level is `warning`.
 
-- A drive reaches its critical level within 24 hours (`forecastDiskMs`). The message names the loss in one hour, the time, and the top writers of the last hour.
+- A drive reaches its critical level within 24 hours (`forecastDiskMs`). The message names the loss in one hour with its spread, the time, and the top writers of the last hour.
 - The two kernel pools together reach the level of the automatic drain within 2 hours (`forecastPoolMs`, H279). The forecast of one pool to its warning level gives no alert. The alert goes on the pools above their warning levels, else on the pool nearest to its warning level. The message of the non-paged pool names the owners with the most process starts. The engine adds the pool tags that grow.
 - The commit charge reaches 90% of its limit within 30 minutes (`forecastCommitMs`). The message names the owners with the most private memory.
 - An active forecast alert ends past 1.25 times its horizon, so a small change of the rate does not end it and start it again. The check rule reads the level of the active alert from the field `active` of the facts.
@@ -1930,3 +1944,5 @@ A command line or the name of a job can hold a token, a password or a key. Examp
 - A test puts fixture secrets in each path and holds that no fixture secret reaches any table.
 - A test fails when a table gets a new column with the name `command` or `job` that is not in `COMMAND_COLUMNS`.
 - That test reads only `headroom.db`, and the start log keeps its texts in its own file. Thus a test of its own puts fixture secrets through its writer and its step 2.
+
+**The start of a detached job that waits.** This start has the environment of the job as it is, because the job needs it. Thus it does not go to the store. `DeferredFiles` in `deferred-files.ts` writes it to its own file, with the mode 600, in a folder with the mode 700. On Windows, `userSeal` in `seal.ts` seals the bytes with the Data Protection API. The file exists only while the job waits. The daemon deletes it at the grant, at the end of the lease and at a clean stop. The counter `headroom.deferred.restores` counts the files that a new daemon found, by result: `restored`, `ended` or `unreadable`.

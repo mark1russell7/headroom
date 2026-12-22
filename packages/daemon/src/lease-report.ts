@@ -9,6 +9,9 @@
  * - the share of the leases with a peak over their request
  * - the 90th percentile of the wait of the install leases
  *
+ * It also splits the real wait of the leases by cause, for example the memory, the start cap or a conflict. The broker
+ * records the cause of each part of a wait.
+ *
  * It gives them for the leases as they ran, and for a walk-forward replay. The replay uses the rule of before H78 (the
  * base), and the ladder of H78 over a grid of amount rules.
  *
@@ -25,12 +28,14 @@ import {
   JOB_KINDS,
   RATIO_GATE,
   keyedLeases,
+  leaseWaitCauses,
   LEGACY_RULE,
   measureRows,
   PEAK_RULE,
   replayFloor,
   replayLeases,
   RUNGS,
+  WAIT_CAUSES,
   type AmountMeasures,
   type AmountRule,
   type FloorReplay,
@@ -39,6 +44,7 @@ import {
   type JobKind,
   type KeyedLease,
   type ReplayRow,
+  type WaitCause,
 } from "@headroom/core";
 import { quantile } from "@mark1russell7/rigor-statistics";
 import { filterOf, kindOf, normalizeCommand } from "./job-key.ts";
@@ -74,12 +80,64 @@ export interface ReplaySide {
   readonly holds: "both" | "over" | "ratio" | "none";
 }
 
+/** The part of one cause in the waits of the leases. */
+export interface WaitShare {
+  readonly cause: WaitCause;
+  readonly ms: number;
+  /** The part of the recorded wait, from 0 to 1. */
+  readonly share: number;
+  /** The count of the leases that waited for the cause. */
+  readonly leases: number;
+  /** The 90th percentile of the wait for the cause, in minutes, of the leases that waited for it. */
+  readonly p90Min: number;
+}
+
+/** The real waits of the leases with a grant, by cause. */
+export interface WaitSplit {
+  /** The count of the leases that waited and have a record of the causes. */
+  readonly leases: number;
+  /** The sum of the times from the request to the grant of those leases. */
+  readonly measuredMs: number;
+  /** The sum of the parts by cause of those leases. It is within 1% of `measuredMs`. */
+  readonly recordedMs: number;
+  /** The leases that waited and have no record, from a daemon of an older version. */
+  readonly unrecorded: { readonly leases: number; readonly ms: number };
+  /** The causes with a wait, the largest first. */
+  readonly causes: readonly WaitShare[];
+}
+
+/** The largest difference between the recorded parts and the measured waits, as a part of the measured waits. */
+export const WAIT_SPLIT_GATE = 0.01;
+
+/** This function splits the waits of the leases with a grant by cause. `waits` has the parts of each lease. */
+export function waitSplit(leases: readonly KeyedLease[], waits: ReadonlyMap<string, Partial<Record<WaitCause, number>>>): WaitSplit {
+  const waited = leases.filter((lease) => lease.grantedAt !== null && lease.grantedAt > lease.requestedAt);
+  const recorded = waited.filter((lease) => waits.has(lease.id));
+  const waitOf = (list: readonly KeyedLease[]): number => list.reduce((sum, lease) => sum + (lease.grantedAt ?? 0) - lease.requestedAt, 0);
+  const parts = WAIT_CAUSES.map((cause) => ({ cause, times: recorded.map((lease) => waits.get(lease.id)?.[cause] ?? 0).filter((ms) => ms > 0) }));
+  const sum = (times: readonly number[]): number => times.reduce((total, ms) => total + ms, 0);
+  const recordedMs = sum(parts.map((part) => sum(part.times)));
+  const measuredMs = waitOf(recorded);
+  return {
+    leases: recorded.length,
+    measuredMs,
+    recordedMs,
+    unrecorded: { leases: waited.length - recorded.length, ms: waitOf(waited) - measuredMs },
+    causes: parts
+      .filter((part) => part.times.length > 0)
+      .map(({ cause, times }) => ({ cause, ms: sum(times), share: sum(times) / recordedMs, leases: times.length, p90Min: quantile(times, 0.9, "higher") / 60_000 }))
+      .sort((a, b) => b.ms - a.ms),
+  };
+}
+
 /** The data of `headroom report leases`. */
 export interface LeaseReport {
   readonly days: number;
   readonly since: number;
   readonly until: number;
   readonly ran: { readonly all: RanMeasures; readonly byKind: Readonly<Record<string, RanMeasures>> };
+  /** The real waits of the window by cause. */
+  readonly waits: WaitSplit;
   /** The rule of before H78: the rung `job` and the 90th percentile and 25% more. */
   readonly base: ReplaySide;
   /** The ladder of H78 with the rule of `PEAK_RULE`. */
@@ -165,9 +223,10 @@ function groupBy<T>(list: readonly T[], keyOf: (item: T) => string): Map<string,
 
 /**
  * This function makes the report of the leases from the store (H78). `leases` holds each lease of the store, so the
- * replay sees the runs before the window. The window is the `days` before `until`.
+ * replay sees the runs before the window. The window is the `days` before `until`. `waits` has the parts of the wait of
+ * each lease by cause.
  */
-export function leaseReport(leases: readonly KeyedLease[], days: number, until: number): LeaseReport {
+export function leaseReport(leases: readonly KeyedLease[], days: number, until: number, waits: ReadonlyMap<string, Partial<Record<WaitCause, number>>> = new Map()): LeaseReport {
   const since = until - days * 86_400_000;
   const window = leases.filter((lease) => lease.requestedAt >= since && lease.requestedAt <= until);
   const kindOfLease = (lease: KeyedLease): JobKind => replayKey(lease).kind;
@@ -201,6 +260,7 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
       all: ranMeasures(window),
       byKind: Object.fromEntries(JOB_KINDS.flatMap((kind) => (byKindRan.has(kind) ? [[kind, ranMeasures(byKindRan.get(kind) ?? [])]] : []))),
     },
+    waits: waitSplit(window, waits),
     base: base.side,
     current: current.side,
     chosen: picked === null ? null : (grid.find((side) => side.name === picked.name) ?? null),
@@ -215,7 +275,7 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
 export function readLeaseReport(path: string, days: number, until: number): LeaseReport {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    return leaseReport(keyedLeases(db, 0), days, until);
+    return leaseReport(keyedLeases(db, 0), days, until, leaseWaitCauses(db, until - days * 86_400_000));
   } finally {
     db.close();
   }
@@ -287,6 +347,8 @@ export function leaseReportLines(report: LeaseReport): string[] {
       ]),
     ),
     "",
+    ...waitLines(report.waits),
+    "",
     "Walk-forward replay: each request sees only the runs that ended before it. Measured or fitted: the rungs job, key, repo and fit.",
     "The gates: the upper end of the 95% Wilson interval of the over share is at most 5% (over 95%), and the request/peak sum is at most 1.5.",
     "The install wait of a replay is no read: the replay does not run the queue.",
@@ -325,6 +387,38 @@ export function leaseReportLines(report: LeaseReport): string[] {
     ...(report.floor === undefined ? [] : floorLines(report.floor)),
   ];
   return lines;
+}
+
+/** The words of each cause in the report. */
+const CAUSE_WORDS: Readonly<Record<WaitCause, string>> = {
+  memory: "memory",
+  cpu: "CPU",
+  slot: "a slot or another resource",
+  "start-cap": "the start cap",
+  condition: "a condition, a drain or presence",
+  conflict: "a conflict with a job",
+  head: "the place of the first request",
+  inner: "the room of an inner job",
+  restart: "a restart of the daemon",
+  tick: "the first tick",
+};
+
+/** This function gives the section of the real waits by cause. */
+export function waitLines(split: WaitSplit): string[] {
+  const minutesOf = (ms: number): string => `${(ms / 60_000).toFixed(1)} min`;
+  const leases = (count: number): string => `${count} ${count === 1 ? "lease" : "leases"}`;
+  const old = split.unrecorded.leases === 0 ? [] : [`  ${leases(split.unrecorded.leases)} waited ${minutesOf(split.unrecorded.ms)} with no record of the cause (a daemon of an older version).`];
+  if (split.leases === 0) return ["The real wait by cause: no lease with a record waited.", ...old];
+  const off = Math.abs(split.recordedMs - split.measuredMs) / split.measuredMs;
+  return [
+    `The real wait by cause: ${leases(split.leases)} waited ${minutesOf(split.measuredMs)} from the request to the grant.`,
+    ...table(
+      ["cause", "wait", "share", "leases", "p90"],
+      split.causes.map((part) => [CAUSE_WORDS[part.cause], minutesOf(part.ms), percent(part.share), String(part.leases), minutes(part.p90Min)]),
+    ),
+    ...(off > WAIT_SPLIT_GATE ? [`  The parts differ from the measured wait by ${percent(off)}, above the limit of ${percent(WAIT_SPLIT_GATE)}. Do not use the shares.`] : []),
+    ...old,
+  ];
 }
 
 /** The most rows of each list of the floor section. */

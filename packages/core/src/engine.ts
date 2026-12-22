@@ -4,9 +4,9 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, isActive, type Capacity, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
+import { Broker, cycleText, isActive, type Capacity, type CycleBreak, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
 import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-share.ts";
-import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
+import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
@@ -31,6 +31,7 @@ import {
 import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
 import type { StartMisses } from "./start-misses.ts";
+import type { EndedWait } from "./wait-causes.ts";
 import { NO_STARTS, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
 import { forecastCap, jobsOverBudget, machineStartRate, NO_START_BUDGET, startBudget, startPaceOf, startSlowOf, statedStartBudget, type StartBudget, type StartPaceRule, type StartSlow } from "./start-budget.ts";
 import {
@@ -104,7 +105,7 @@ import {
 } from "./safe-stop.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
-import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
+import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, lossRate, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
 import {
   DISK_HINT,
   fitsHistory,
@@ -267,8 +268,17 @@ export interface EngineOptions {
 
 /** One fixed drive, with the speed at which its free space decreases. */
 export interface DiskStatus extends DiskSpace {
-  /** The free space that the drive loses in one hour, in MB, over the last hour. It is 0 when the free space grew. */
+  /**
+   * The free space that the drive loses in one hour, in MB: the median rate of the last hour. It is 0 when the free space
+   * grew, when most of the hour had no loss, and with less than 10 minutes of samples.
+   */
   readonly dropMbPerHour: number;
+  /** The smallest and the largest loss in one hour of the 3 parts of that time, in MB, or `null` with too few samples. */
+  readonly dropSpread: { readonly low: number; readonly high: number; readonly samples: number } | null;
+  /** The free space that the drive lost since the oldest read of the last hour, in MB. It is 0 when the free space grew. */
+  readonly droppedMb: number;
+  /** The minutes since that oldest read. */
+  readonly windowMinutes: number;
 }
 
 /** A row of the tree of the active leases in the status (h321). */
@@ -623,8 +633,6 @@ const GRANT_TABLES_WINDOW_MS = 7 * 24 * 3_600_000;
 
 /** The most keys of leases that the engine keeps for the expected run time (H78). The store keeps each key. */
 const KEYS_KEPT = 2000;
-/** A window shorter than this counts as this long, so one short write does not give a large speed. */
-const DISK_MIN_SPAN_MS = 10 * 60_000;
 /** The time between two searches for large files while a disk alert is active. */
 const FILES_EVERY_MS = 5 * 60_000;
 const FILES_SINCE_MS = 2 * 3_600_000;
@@ -841,6 +849,8 @@ export class Engine {
   #lately: { readonly minute: number; readonly availableMb: readonly number[] } | null = null;
   /** H294: the listeners of the ends of the holds of the start cap. */
   readonly #capListeners = new Set<(hold: StartCapHold) => void>();
+  readonly #cycleListeners = new Set<(cycle: CycleBreak) => void>();
+  readonly #waitListeners = new Set<(wait: EndedWait) => void>();
   /** The expected start rate of a job with no runs and the time of its read (H197). The engine reads it again after 10 minutes. */
   #firstRuns: { readonly at: number; readonly rate: number | null } | null = null;
   /**
@@ -957,6 +967,8 @@ export class Engine {
       conflict: spawnConflict,
       // H178: the expected run time of a job, for the reservation of a first request after its long wait.
       runMs: (lease) => this.#runMs(lease),
+      // The window of the peak of a lease is shorter when each past run of its job ended in a few hours.
+      longestRunMs: (lease) => this.#longestRunMs(lease),
       // H225: the time that an overdue job has left, from the runs that were longer. A server has no expected end.
       runLeftMs: (lease, elapsedMs) => this.#runLeftMs(lease, elapsedMs),
       // H47: beside a browser test, the sum of the start rates of the other leases stays at or below the limit.
@@ -981,6 +993,7 @@ export class Engine {
     this.#gate.restore(this.#store.grantGate());
     // h289: the measured peaks of the granted leases. A restart does not start the long run of each lease again.
     this.#broker.restorePeaks(this.#store.leasePeaks());
+    this.#broker.restoreWaits(this.#store.leaseWaits());
     this.#holdMargin = holdMargin(this.#store.holdGrowths(MEMORY));
     this.#restoreCapHolds();
     this.#bootedAt = this.#sampler.bootedAt?.() ?? 0;
@@ -1053,8 +1066,9 @@ export class Engine {
     const since = Math.max(this.#bootedAt, this.#resumedAt);
     const trends = new Map<string, Trend>();
     for (const [id, list] of this.#trendPoints) {
+      const steady = resourceOf(id).forecast?.steady;
       for (const part of ["used", "free"] as const) {
-        const trend = fitTrend(list, part, { since });
+        const trend = fitTrend(list, part, { since, steady });
         if (trend !== null) trends.set(`${id}|${part}`, trend);
       }
     }
@@ -1450,6 +1464,30 @@ export class Engine {
   }
 
   /**
+   * This function gives the longest of the last runs of the job of a lease in ms. The runs of the job by the same holder
+   * come first, then the runs of the job, then the runs of the same key. A source needs `RUN_WINDOW_RUNS` runs. The runs of
+   * other jobs do not count, because a server has no finished run of its own. The engine keeps each value for one minute.
+   */
+  #longestRunMs(lease: Lease): number | null {
+    const jobKey = this.#keyOf(lease.id);
+    const key = JSON.stringify(["longest", lease.holder, lease.job, jobKey]);
+    const now = this.#now();
+    const kept = this.#runTimes.get(key);
+    if (kept !== undefined && now - kept.at < RUN_TIME_KEEP_MS) return kept.ms;
+    const reads = this.#runReads(lease.job, lease.holder, lease.amounts, jobKey);
+    let ms: number | null = null;
+    for (const read of [reads.own, reads.job, reads.key]) {
+      const runs = read();
+      if (runs.length < RUN_WINDOW_RUNS) continue;
+      ms = Math.max(...runs);
+      break;
+    }
+    if (this.#runTimes.size >= 500) for (const [k, v] of this.#runTimes) if (now - v.at >= RUN_TIME_KEEP_MS) this.#runTimes.delete(k);
+    this.#runTimes.set(key, { at: now, ms });
+    return ms;
+  }
+
+  /**
    * This function gives the time in ms that the overdue job of a lease has left, from `runLeftEstimate` (H225). The engine
    * keeps each value for one minute of the age of the lease, in the store of `#runMs`.
    */
@@ -1707,6 +1745,47 @@ export class Engine {
     const lease = this.#broker.adopt(id, pid);
     if (lease !== undefined) this.#store.saveLease(lease);
     return lease;
+  }
+
+  /**
+   * This function records that the job of a lease waits for an outside result. The lease gives back its measured amounts at
+   * once, and the waiting leases that fit get their grants. It gives `undefined` for an unknown id.
+   */
+  giveBack(id: string, reason: string): Lease | undefined {
+    this.#clock();
+    const before = this.#broker.get(id);
+    const lease = this.#broker.startOutsideWait(id, redactCommand(reason), this.capacity());
+    if (lease === undefined || lease === before) return lease;
+    this.#persist([lease]);
+    this.#persist(this.#broker.tick(this.capacity()));
+    return this.#broker.get(id) ?? lease;
+  }
+
+  /**
+   * This function ends the outside wait of a lease. Then it waits until the lease holds its amounts again, or until the
+   * lease ends. The signal or the time limit also ends the wait. A second call for the same lease continues the wait.
+   */
+  async takeBack(id: string, options: { readonly signal?: AbortSignal | undefined; readonly timeoutMs?: number | undefined } = {}): Promise<Lease> {
+    this.#clock();
+    const before = this.#broker.get(id);
+    const lease = this.#broker.endOutsideWait(id);
+    if (lease !== undefined && lease !== before) {
+      this.#persist([lease]);
+      this.#persist(this.#broker.tick(this.capacity()));
+    }
+    return this.waitFor(id, { ...options, until: (each) => each.state !== "granted" || each.gaveBack === undefined });
+  }
+
+  /** This function calls the listener at each cycle of waits that the broker ended. It gives a function that removes the listener. */
+  onCycle(listener: (cycle: CycleBreak) => void): () => void {
+    this.#cycleListeners.add(listener);
+    return () => this.#cycleListeners.delete(listener);
+  }
+
+  /** This function calls the listener at the end of the wait of each lease, with its parts by cause. It gives a function that removes the listener. */
+  onWaitEnd(listener: (wait: EndedWait) => void): () => void {
+    this.#waitListeners.add(listener);
+    return () => this.#waitListeners.delete(listener);
   }
 
   /** This function records a heartbeat of a lease. `processes` is the count of processes that its job started so far (H29). */
@@ -2286,7 +2365,7 @@ export class Engine {
       sessions: this.#sessions,
       alerts: [...this.#alerts.values()],
       session: this.#load,
-      disks: this.#disks.map((disk) => ({ mount: disk.mount, freeMb: disk.freeMb, totalMb: disk.totalMb, dropMbPerHour: this.#diskWindow(disk.mount).dropMbPerHour })),
+      disks: this.#disks.map((disk) => this.#diskStatus(disk)),
       resources: withKinds(this.#measurements, attribution, forecasts),
       writes: this.#writes,
       reads: this.#reads,
@@ -2414,13 +2493,15 @@ export class Engine {
   /**
    * This function waits until a lease is no longer waiting, the signal aborts, or the time ends. The call counts as a
    * heartbeat of an active lease, because its client runs. Thus a waiting lease from the store keeps its place after a restart.
+   * With `until`, the wait ends at the first state of the lease that `until` accepts.
    */
-  waitFor(id: string, options: { readonly signal?: AbortSignal | undefined; readonly timeoutMs?: number | undefined } = {}): Promise<Lease> {
+  waitFor(id: string, options: { readonly signal?: AbortSignal | undefined; readonly timeoutMs?: number | undefined; readonly until?: ((lease: Lease) => boolean) | undefined } = {}): Promise<Lease> {
     return new Promise((resolve, reject) => {
       const known = this.#broker.get(id);
       if (!known) return reject(new Error(`No lease has the id ${id}`));
       const lease = isActive(known) ? (this.renew(id) ?? known) : known;
-      if (lease.state !== "waiting" || options.signal?.aborted) return resolve(lease);
+      const ready = options.until ?? ((each: Lease): boolean => each.state !== "waiting");
+      if (ready(lease) || options.signal?.aborted) return resolve(lease);
       const done = (): void => {
         off();
         clearTimeout(timer);
@@ -2429,7 +2510,7 @@ export class Engine {
       };
       const aborted = (): void => done();
       const off = this.onChange((changed) => {
-        if (changed.some((each) => each.id === id && each.state !== "waiting")) done();
+        if (changed.some((each) => each.id === id && ready(each))) done();
       });
       const timer = setTimeout(done, options.timeoutMs ?? 600_000);
       options.signal?.addEventListener("abort", aborted, { once: true });
@@ -2572,8 +2653,7 @@ export class Engine {
       if (starts !== null) this.#startCost = startCost((now - first.at) / 60_000, growthMb, starts);
     }
     const disks: DiskInput[] = this.#disks.map((disk) => {
-      const { droppedMb, windowMinutes } = this.#diskWindow(disk.mount);
-      return { ...disk, droppedMb, windowMinutes };
+      return { ...disk, ...this.#diskWindow(disk.mount) };
     });
     const found = detect(
       {
@@ -2806,16 +2886,30 @@ export class Engine {
 
   /**
    * This function gives the free space that a drive lost over the window, from the oldest to the newest reading.
-   * It also gives the length of the window and the loss in one hour. A loss is 0 when the free space grew.
+   * It also gives the length of the window. A loss is 0 when the free space grew.
    */
-  #diskWindow(mount: string): { droppedMb: number; windowMinutes: number; dropMbPerHour: number } {
+  #diskWindow(mount: string): { droppedMb: number; windowMinutes: number } {
     const readings = this.#diskReadings.get(mount) ?? [];
     const oldest = readings[0];
     const newest = readings.at(-1);
-    if (!oldest || !newest || newest.at <= oldest.at) return { droppedMb: 0, windowMinutes: 0, dropMbPerHour: 0 };
-    const spanMs = newest.at - oldest.at;
-    const droppedMb = Math.max(0, oldest.freeMb - newest.freeMb);
-    return { droppedMb, windowMinutes: spanMs / 60_000, dropMbPerHour: Math.round((droppedMb * 3_600_000) / Math.max(spanMs, DISK_MIN_SPAN_MS)) };
+    if (!oldest || !newest || newest.at <= oldest.at) return { droppedMb: 0, windowMinutes: 0 };
+    return { droppedMb: Math.max(0, oldest.freeMb - newest.freeMb), windowMinutes: (newest.at - oldest.at) / 60_000 };
+  }
+
+  /**
+   * This function gives the status of a drive. The rate comes from the samples of the last hour, one each minute, and not
+   * from two reads. Thus space that a job uses for some minutes gives no rate.
+   */
+  #diskStatus({ mount, freeMb, totalMb }: DiskSpace): DiskStatus {
+    const loss = lossRate(this.#trendPoints.get(`disk:${mount}`) ?? [], { since: Math.max(this.#bootedAt, this.#resumedAt) });
+    const { droppedMb, windowMinutes } = this.#diskWindow(mount);
+    return {
+      mount, freeMb, totalMb,
+      dropMbPerHour: Math.max(0, Math.round(loss?.rate ?? 0)),
+      dropSpread: loss === null ? null : { low: Math.round(loss.low), high: Math.round(loss.high), samples: loss.samples },
+      droppedMb: Math.round(droppedMb),
+      windowMinutes: Math.round(windowMinutes),
+    };
   }
 
   /**
@@ -3607,11 +3701,31 @@ export class Engine {
     this.#store.saveLeasePeaks(peaks, this.#now());
     // h308: a new growth of a long lease at its end changes the margin of the long holds.
     if ((peaks.growths?.length ?? 0) > 0) this.#holdMargin = holdMargin(this.#store.holdGrowths(MEMORY));
+    const waits = this.#broker.takeWaits();
+    this.#store.saveLeaseWaits(waits.saved);
+    for (const wait of waits.ended) for (const listener of this.#waitListeners) listener(wait);
     if (changed.length === 0) return;
     for (const lease of changed) this.#store.saveLease(lease);
     this.#trackCapHolds(changed);
     for (const listener of this.#listeners) listener(changed);
     this.#notice(changed);
+    for (const cycle of this.#broker.takeCycles()) this.#noteCycle(cycle);
+  }
+
+  /** This function notes a cycle of waits that the broker ended, and tells each listener. */
+  #noteCycle(cycle: CycleBreak): void {
+    const victim = cycle.leases.find((lease) => lease.id === cycle.victim);
+    this.note({
+      id: `wait-cycle:${cycle.victim}`,
+      kind: "wait-cycle",
+      subject: victim?.job ?? cycle.victim,
+      pid: null,
+      mb: 0,
+      message: cycleText(cycle),
+      severity: "warning",
+      sessions: [...new Set(cycle.leases.map((lease) => lease.holder))],
+    });
+    for (const listener of this.#cycleListeners) listener(cycle);
   }
 
   /**

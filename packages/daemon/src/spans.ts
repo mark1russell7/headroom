@@ -2,11 +2,12 @@
  * The child spans of the daemon, under the span of the host of a call. A lease decision, a job start and a write of a lease
  * row are child spans. A tick of the engine has no span of the host, so it starts no trace of its own.
  * Only a new decision of the safe stop starts one (`safe-stop-telemetry.ts`). This module loads
- * only the API of OpenTelemetry, so a client can import it.
+ * only the API and the W3C propagator of OpenTelemetry, so a client can import it.
  */
 import { grantNumberText, Store, type Lease } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
-import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
+import { context, defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
 
 /** The name of the service in the resource of each span, and the name of the tracer of the daemon. */
 export const SERVICE_NAME = "headroom";
@@ -23,11 +24,17 @@ export const GRANT_NUMBER_ATTRIBUTE = "headroom.grant.number";
 /** The name of the span of a job start: the daemon admits the job of a granted lease. */
 export const JOB_START_SPAN = "job start";
 
+/** The name of the span of a job restore: a new daemon takes the start of a detached job that waited at a crash. */
+export const JOB_RESTORE_SPAN = "job restore";
+
 /** The name of the span of the rating of memory on the hook route: the free memory and the leases give the verdict. */
 export const HOOK_RATING_SPAN = "hook rating";
 
 /** The name of the span of one gate on the hook route. Its attribute `headroom.hook.gate` names the gate. */
 export const HOOK_GATE_SPAN = "hook gate";
+
+/** The propagator of the W3C trace context. It reads a `traceparent` with no propagator of the process. */
+const W3C = new W3CTraceContextPropagator();
 
 /** This function tells if `from` has a valid span. */
 function hasSpan(from: Context): boolean {
@@ -95,6 +102,21 @@ export function jobStartTrace(lease: Lease, parent: Context = context.active()):
   const span = trace.getTracer(SERVICE_NAME).startSpan(JOB_START_SPAN, { kind: SpanKind.INTERNAL, attributes: leaseAttributes(lease) }, parent);
   span.end();
   return callTrace({ from: trace.setSpan(parent, span) }).traceparent;
+}
+
+/** This function gives the `traceparent` of the span of a context, or `undefined` for a context with no span. */
+export function traceparentOf(from: Context): string | undefined {
+  return hasSpan(from) ? callTrace({ from }).traceparent : undefined;
+}
+
+/** This function gives the context of a kept `traceparent`. A text that is not valid gives a context with no span. */
+export function contextOf(traceparent: string | undefined): Context {
+  return traceparent === undefined ? ROOT_CONTEXT : W3C.extract(ROOT_CONTEXT, { traceparent }, defaultTextMapGetter);
+}
+
+/** This function records the restore of a detached job as a child span of its request. */
+export function recordJobRestore(lease: Lease, parent: Context): void {
+  if (hasSpan(parent)) trace.getTracer(SERVICE_NAME).startSpan(JOB_RESTORE_SPAN, { kind: SpanKind.INTERNAL, attributes: leaseAttributes(lease) }, parent).end();
 }
 
 /** The attributes of each span of a write to the database of the daemon. */

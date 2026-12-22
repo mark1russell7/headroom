@@ -42,12 +42,12 @@ import {
 import { migrate, openDatabase, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { redactCommand } from "./redact.ts";
-import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
+import { START_LOG_LAG_COVER, START_LOG_LAG_P99_MS, START_LOG_SLOW_MS } from "./start-log-limits.ts";
 import type { MissReason } from "./start-misses.ts";
 import { commandProgram, PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
 import type { OwnerKind } from "./types.ts";
 
-export { START_LOG_SLOW_MS };
+export { START_LOG_LAG_COVER, START_LOG_LAG_P99_MS, START_LOG_SLOW_MS };
 
 /** The time that the log keeps, counted back from its newest row. */
 export const START_LOG_KEEP_MS = 86_400_000;
@@ -1017,6 +1017,8 @@ export interface StartLogSpreads {
   /** The start of the first row and the end of the last row that the merge has, or `null` for no row. */
   readonly from: number | null;
   readonly to: number | null;
+  /** The time that the merged rows cover, in ms. A time with no daemon has no row, so it does not count. */
+  readonly coveredMs: number;
   readonly lag: StartLogSpread | null;
   readonly write: StartLogSpread | null;
 }
@@ -1027,7 +1029,7 @@ export interface StartLogSpreads {
  * count. A file of an older version has no table of spreads: it gives no spread.
  */
 export function startLogSpreads(db: DatabaseSync, from: number, to: number): StartLogSpreads {
-  const none: StartLogSpreads = { from: null, to: null, lag: null, write: null };
+  const none: StartLogSpreads = { from: null, to: null, coveredMs: 0, lag: null, write: null };
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'spreads'").get() === undefined) return none;
   const first = firstRowFrom(db, "spreads", from);
   const rows = db.prepare("SELECT at, since, kind, histogram FROM spreads WHERE rowid >= ? AND at <= ? ORDER BY rowid").all(first, to) as {
@@ -1039,6 +1041,8 @@ export function startLogSpreads(db: DatabaseSync, from: number, to: number): Sta
   const merged = new Map<SpreadKind, Histogram>();
   let start: number | null = null;
   let end: number | null = null;
+  // The two kinds have the same periods, so each period counts one time.
+  const periods = new Map<number, number>();
   for (const row of rows) {
     if (row.kind !== "lag" && row.kind !== "write") continue;
     const histogram = storedHistogram(row.histogram);
@@ -1048,12 +1052,37 @@ export function startLogSpreads(db: DatabaseSync, from: number, to: number): Sta
     merged.set(row.kind, mergeHistograms(before, histogram));
     start = Math.min(start ?? row.since, row.since);
     end = Math.max(end ?? row.at, row.at);
+    periods.set(row.at, row.at - Math.max(row.since, from));
   }
   const spread = (kind: SpreadKind): StartLogSpread | null => {
     const histogram = merged.get(kind);
     return histogram === undefined ? null : spreadOf(histogram);
   };
-  return { from: start, to: end, lag: spread("lag"), write: spread("write") };
+  const coveredMs = [...periods.values()].reduce((sum, ms) => sum + ms, 0);
+  return { from: start, to: end, coveredMs, lag: spread("lag"), write: spread("write") };
+}
+
+/** The result of the lag gate. `not-measured` is no pass: the log has too few histograms of the span. */
+export type StartLogLagState = "holds" | "above" | "not-measured";
+
+/** The lag gate of the start log over a span: the p99 lag against its limit. */
+export interface StartLogLagGate {
+  readonly state: StartLogLagState;
+  readonly limitMs: number;
+  readonly p99Ms: number | null;
+  /** The part of the span that the histograms cover, from 0 to 1. */
+  readonly covered: number;
+}
+
+/**
+ * This function examines the p99 lag of a span against `START_LOG_LAG_P99_MS`. The histograms must cover 90 % of the span.
+ * Thus a quiet hour after a restart does not pass as a measure of a day.
+ */
+export function startLogLagGate(spreads: StartLogSpreads, spanMs: number): StartLogLagGate {
+  const covered = spanMs <= 0 ? 0 : Math.min(1, Math.round((spreads.coveredMs / spanMs) * 1000) / 1000);
+  const p99Ms = spreads.lag?.p99 ?? null;
+  const state = p99Ms === null || covered < START_LOG_LAG_COVER ? "not-measured" : p99Ms <= START_LOG_LAG_P99_MS ? "holds" : "above";
+  return { state, limitMs: START_LOG_LAG_P99_MS, p99Ms, covered };
 }
 
 /**
