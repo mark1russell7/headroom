@@ -156,7 +156,7 @@ import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.
 import { RAISE_USAGE, raiseCommand } from "./raise-cli.ts";
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
 import { personHoldersChange, personHoldersUsage, printPersonHolders } from "./person-cli.ts";
-import { printSafeStop, printSafeStopConfig, safeStopChange, safeStopUsage } from "./safe-stop-cli.ts";
+import { asksFolderChange, asksFolderUsage, printSafeStop, printSafeStopConfig, safeStopInput, safeStopUsage } from "./safe-stop-cli.ts";
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
@@ -287,9 +287,13 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom config reap-auto [on | off | --clear]
                The setting of a later automatic reap. off is the default. In this version, on stops
                no process: the daemon only writes the shadow log of headroom reap --shadow.
-  headroom config safe-stop-images [<image>[,<image>] | off | --clear]
+  headroom config safe-stop-images [<image>[,<image>] | off | --clear] [--ask <id>]
                The programs that headroom stops when they hold more than 2,000,000 handles and the commit
-               is almost full. The default: SystemSettings.exe. off: headroom stops no program.
+               is almost full. The default: SystemSettings.exe. off: headroom stops no program. A new program
+               needs --ask: the ID of an answered ask in which the owner of the computer approves it.
+  headroom config asks-folder [<path> | --clear]
+               The folder with one file <id>.json for each ask of the owner. Without it, the safe stop gets
+               no new program.
   headroom config safe-stop-dry-run [on | off | --clear]
                on: the safe stop writes a record and stops no process. off is the default.
   headroom config person-holders [<name>[,<name>] | off | --clear]
@@ -1857,7 +1861,7 @@ async function spawnHeavyConfig(connection: Connection, value: string | undefine
 
 /** `headroom config`: show the settings. `headroom config job-temp <folder>` sets the temp root, and `--clear` removes it. */
 async function configCommand(argv: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { clear: { type: "boolean" }, json: { type: "boolean" } } });
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { clear: { type: "boolean" }, json: { type: "boolean" }, ask: { type: "string" } } });
   const connection = connect();
   if (!connection) return (console.error("headroom does not run. Start it with: headroom service install"), 1);
   const [name, value] = positionals;
@@ -1910,8 +1914,14 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "worktree-auto-clean" || name === "worktrees.autoClean") return worktreeAutoCleanConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "reap-auto" || name === "reapAuto") return reapAutoConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "safe-stop-images" || name === "safe-stop-dry-run") {
-    const change = safeStopChange(name, value, values.clear === true, positionals.length > 2);
-    if (change === undefined) return safeStopUsage(printer);
+    const input = safeStopInput(name, value, { clear: values.clear === true, extra: positionals.length > 2, ask: values.ask });
+    if (input === undefined) return safeStopUsage(printer);
+    printConfig(await connection.call<Config>(["config", "set"], { ...input, by: await holderOf() }));
+    return 0;
+  }
+  if (name === "asks-folder") {
+    const change = asksFolderChange(value, values.clear === true, positionals.length > 2);
+    if (change === undefined) return asksFolderUsage(printer);
     printConfig(await connection.call<Config>(["config", "set"], change));
     return 0;
   }
@@ -1927,7 +1937,7 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "grant-policy" || name === "grantPolicy") return grantPolicyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     console.error(
-      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
+      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
     );
     return 2;
   }

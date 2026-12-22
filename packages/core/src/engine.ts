@@ -88,6 +88,7 @@ import {
   isSafeStopImage,
   SAFE_STOP_COMMIT_RATIO,
   SAFE_STOP_HANDLES,
+  SAFE_STOP_IMAGES_DEFAULT,
   SAFE_STOP_NOTICE_MS,
   SAFE_STOPS_SHOWN,
   safeStopAlert,
@@ -102,6 +103,17 @@ import {
   type SafeStopSnapshot,
   type SafeStopStatus,
 } from "./safe-stop.ts";
+import {
+  askAllows,
+  newSafeStopImages,
+  readSafeStopAsk,
+  SafeStopAskError,
+  safeStopListAlert,
+  sameSafeStopImages,
+  type ConfigAuthor,
+  type SafeStopListChange,
+  type SafeStopListEvent,
+} from "./safe-stop-list.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
@@ -440,9 +452,11 @@ export interface ConfigChange {
   readonly reapAuto?: boolean | null | undefined;
   /**
    * The images that the safe stop can stop, for example `["SystemSettings.exe"]`. An empty list turns the safe stop off, and
-   * `null` gives the default.
+   * `null` gives the default. A new program needs an answered ask of the owner (`safe-stop-list.ts`).
    */
   readonly safeStopImages?: readonly string[] | null | undefined;
+  /** The absolute path of the folder of the asks. `null` removes the setting. */
+  readonly asksFolder?: string | null | undefined;
   /**
    * The holders that are persons (`person.ts`). An empty list turns the person class off, and `null` gives the default: the
    * user of the daemon.
@@ -915,6 +929,7 @@ export class Engine {
   /** The records of the safe stop that the store could not write, the oldest first. Each read of the processes tries again. */
   #safeStopsUnsaved: readonly SafeStopRecord[] = [];
   readonly #safeStopListeners = new Set<(event: SafeStopEvent) => void>();
+  readonly #safeStopListListeners = new Set<(event: SafeStopListEvent) => void>();
   /** The stop of one process for `headroom reap <pid>` (H183), for a cancel of a job and for the safe stop. */
   readonly #stopProcess: (pid: number) => void;
   /** The role registry: `resources.peer` (H46) and the owners of the containers (H38) read it. */
@@ -1968,6 +1983,47 @@ export class Engine {
       this.#events.set(alert.id, { alert, until: record.at + SAFE_STOP_NOTICE_MS });
       this.#alerts.set(alert.id, { ...alert, since: record.at });
     }
+    for (const change of this.#store.safeStopListChanges()) {
+      if (change.at + SAFE_STOP_NOTICE_MS <= now) break;
+      const alert = safeStopListAlert(change);
+      this.#events.set(alert.id, { alert, until: change.at + SAFE_STOP_NOTICE_MS });
+      this.#alerts.set(alert.id, { ...alert, since: change.at });
+    }
+  }
+
+  /**
+   * This function checks a change of the list of the safe stop. It gives the record of the change, or `null` when the two lists
+   * have the same programs. A new program needs an answered ask in which the owner approves it, else the function throws
+   * `SafeStopAskError`. The listeners get each refusal too.
+   */
+  #safeStopListChange(after: readonly string[], author: ConfigAuthor): SafeStopListEvent | null {
+    const { safeStopImages: before, asksFolder } = this.#store.config();
+    if (sameSafeStopImages(before, after)) return null;
+    const added = newSafeStopImages(before, after);
+    const base = { at: this.#now(), by: author.by ?? null, before, after, added };
+    if (added.length === 0) return { ...base, ask: null, askFile: null, answeredBy: null, refused: null };
+    const ask = author.ask === undefined ? "the change names no ask" : readSafeStopAsk(asksFolder, author.ask);
+    const missing = typeof ask === "string" ? added : added.filter((image) => !askAllows(ask, image));
+    if (typeof ask !== "string" && missing.length === 0) return { ...base, ask: ask.id, askFile: ask.file, answeredBy: ask.answeredBy, refused: null };
+    const refused = typeof ask === "string" ? ask : `the answer of the ask ${ask.id} does not have the words "allow ${missing[0] ?? ""}"`;
+    const file = typeof ask === "string" ? null : ask.file;
+    this.#tellSafeStopList({ ...base, ask: author.ask ?? null, askFile: file, answeredBy: null, refused });
+    throw new SafeStopAskError(missing, refused);
+  }
+
+  #tellSafeStopList(event: SafeStopListEvent): void {
+    for (const listener of this.#safeStopListListeners) listener(event);
+  }
+
+  /** This function calls the listener for each change of the list of the safe stop, and for each refusal. It gives a function that removes the listener. */
+  onSafeStopList(listener: (event: SafeStopListEvent) => void): () => void {
+    this.#safeStopListListeners.add(listener);
+    return () => this.#safeStopListListeners.delete(listener);
+  }
+
+  /** This function gives the changes of the list of the safe stop, the newest first. */
+  safeStopListChanges(): SafeStopListChange[] {
+    return this.#store.safeStopListChanges();
   }
 
   /**
@@ -2127,9 +2183,10 @@ export class Engine {
   /**
    * This function changes the settings. `null` removes a setting. It refuses a temp root that is not an absolute folder, and
    * a URL of `health` that is not http or https. It refuses a record of `expiry` that is no date and no `https` address. It also refuses a limit of `spawnHeavy` that is not a whole number above 0,
-   * and a bad change of the alert limits (`changeAlertRules`). With an error, it changes no setting.
+   * and a bad change of the alert limits (`changeAlertRules`). It refuses a new program of the safe stop with no ask that approves it.
+   * With an error, it changes no setting. `author` tells who makes the change, and the ask.
    */
-  setConfig(change: ConfigChange): Config {
+  setConfig(change: ConfigChange, author: ConfigAuthor = {}): Config {
     const alerts = change.alerts === undefined || change.alerts === null ? change.alerts : changeAlertRules(this.#store.config().alerts, change.alerts, this.#baseAlertRules);
     const jobTemp = change.jobTemp === undefined || change.jobTemp === null ? change.jobTemp : checkJobTemp(change.jobTemp);
     const health = change.health === undefined || change.health === null ? change.health : JSON.stringify(checkHealth(change.health));
@@ -2142,6 +2199,8 @@ export class Engine {
     if (typeof usageFile === "string" && !isAbsolute(usageFile)) throw new RangeError(`The usage file must be an absolute path: ${usageFile}`);
     const roles = change.rolesFile;
     if (typeof roles === "string" && !isAbsolute(roles)) throw new RangeError(`The roles file must be an absolute path: ${roles}`);
+    const asks = change.asksFolder;
+    if (typeof asks === "string" && !isAbsolute(asks)) throw new RangeError(`The folder of the asks must be an absolute path: ${asks}`);
     const reserve = change.cpuReserve;
     if (typeof reserve === "number" && !(Number.isFinite(reserve) && reserve >= 0 && reserve <= this.#processors)) {
       throw new RangeError(`The CPU reserve must be a number from 0 to ${this.#processors}, the count of processors`);
@@ -2170,6 +2229,8 @@ export class Engine {
       throw new RangeError("The grant policy must be the holds, or pooled with a level above 0.5 and below 1");
     }
     const personHolders = change.personHolders === undefined || change.personHolders === null ? change.personHolders : checkPersonHolders(change.personHolders);
+    // The check is the last one, because its refusal is an event. It reads the stored folder of the asks, not the folder of this change.
+    const listChange = safeStopImages === undefined ? null : this.#safeStopListChange(safeStopImages ?? SAFE_STOP_IMAGES_DEFAULT, author);
     if (jobTemp !== undefined) this.#store.setConfig("jobTemp", jobTemp);
     if (personHolders !== undefined) this.#store.setConfig("personHolders", personHolders === null ? null : JSON.stringify(personHolders));
     if (health !== undefined) this.#store.setConfig("health", health);
@@ -2198,9 +2259,14 @@ export class Engine {
     }
     if (autoClean !== undefined) this.#store.setConfig("worktreeAutoClean", autoClean === null ? null : autoClean ? "on" : "off");
     if (reapAuto !== undefined) this.#store.setConfig("reapAuto", reapAuto === null ? null : reapAuto ? "on" : "off");
-    if (safeStopImages !== undefined) this.#store.setConfig("safeStopImages", safeStopImages === null ? null : JSON.stringify(safeStopImages));
+    if (asks !== undefined) this.#store.setConfig("asksFolder", asks);
+    if (safeStopImages !== undefined) this.#store.saveSafeStopImages(safeStopImages, listChange);
     if (safeStopDryRun !== undefined) this.#store.setConfig("safeStopDryRun", safeStopDryRun === null ? null : safeStopDryRun ? "on" : "off");
     if (safeStopImages !== undefined || safeStopDryRun !== undefined) this.#safeStop = this.#safeStopConfig();
+    if (listChange !== null) {
+      this.note(safeStopListAlert(listChange), SAFE_STOP_NOTICE_MS);
+      this.#tellSafeStopList(listChange);
+    }
     if (startTrace !== undefined) {
       this.#store.setConfig("startTrace", startTrace);
       this.#setTraceKinds(this.#store.config().startTrace);

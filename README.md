@@ -313,10 +313,20 @@ On 2026-12-17, the Settings app of Windows opened more than 20,000 handles each 
 headroom config safe-stop-images off       # stop no program
 headroom config safe-stop-dry-run on       # write the records, and stop no process
 headroom config safe-stop-images --clear   # the default list
+headroom config asks-folder ~/asks         # the folder of the answered asks
+headroom config safe-stop-images SystemSettings.exe,Widgets.exe --ask stop-widgets
 ```
 
 - Each stop is a record in the store and an alert `safe-stop` for 24 hours. `headroom status` and `headroom status --json` show the last 5 records.
-- Add an image only with a decision of the owner of the computer. A stop loses the work that the program did not save.
+
+**A new program needs the word of the owner of the computer.** A stop loses the work that the program did not save. Thus headroom refuses a list with a new program, unless the change names an answered ask with `--ask <id>`.
+
+- An ask is a question to the owner. It is the file `<id>.json` in the folder of `headroom config asks-folder`, with the fields `status`, `ask`, `answer` and `answeredBy`.
+- The status must be `answered`. The answer starts with `allow Widgets.exe`. It can also start with `yes`, when the question has the words `allow Widgets.exe`.
+- Each other answer approves nothing. An ask can approve more than one program, with the word `allow` before each program.
+- A removal, `off`, the default list and the dry run need no ask. A program that was removed is new again.
+- Each change of the list is a record, with the time, the holder, the two lists and the ask. The procedure `resources.safeStopChanges` gives the records. The alert `safe-stop-list` shows each change for 24 hours.
+- This lock stops a mistake, not an attack. A program of the same user can write a file in the folder.
 
 The design is in [docs/RESOURCES.md](docs/RESOURCES.md#the-safe-stop).
 
@@ -988,6 +998,7 @@ The alerts tell about a problem before the memory runs out. `headroom status` sh
 | `runaway` | One process holds more than 4 GB with no lease. Docker and the system are not examined. |
 | `orphan` | A process with no owner holds more than 1 GB, and its parent stopped. |
 | `handles` | One process holds more than 100,000 handles (a warning) or more than 500,000 (critical), or gains more than 20,000 handles in 5 minutes. The id is `runaway:handles:<pid>`. The alert names the owner, also after the parent ended, and the command line (H48). |
+| `safe-stop-list` | The list of the safe stop changed. The message has the two lists, the holder and the ask. The id is `safe-stop-list:<time>`, and the alert stays for 24 hours. |
 | `safe-stop` | headroom stopped a listed program that filled the memory with its handles, or tried to. The id is `safe-stop:<pid>:<start>`, and the alert stays for 24 hours. |
 | `memory` | Less than 1 GB of memory is available. |
 | `cache` | The system file cache holds 4 GB or more, and less than 6 GB of memory is available (a warning) or less than 1 GB (critical). The alert names the owners that read and wrote most in the last hour (H50). |

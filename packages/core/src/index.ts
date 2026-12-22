@@ -371,6 +371,8 @@ export type {
   SafeStopSnapshot,
   SafeStopStatus,
 } from "./safe-stop.ts";
+export { askAllows, newSafeStopImages, SAFE_STOP_ASK_CODE, SAFE_STOP_ASK_ID_MAX, SafeStopAskError, safeStopListText } from "./safe-stop-list.ts";
+export type { ConfigAuthor, SafeStopAsk, SafeStopListChange, SafeStopListEvent } from "./safe-stop-list.ts";
 export type { Attribution, JobTree, KeptOwner, OwnerRule, ParentRecord, SessionRef } from "./owners.ts";
 export { isClaudeProgram, isLoopback, mergeRoles, parseRoleFile, parseRoles, PEER_MAX_DEPTH, PeerError, PeerResolver, RoleBook, roleOf, startedFirst } from "./peer.ts";
 export {

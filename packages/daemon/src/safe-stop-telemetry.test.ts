@@ -1,11 +1,11 @@
 import { Engine, Store, type ProcessInfo, type SafeStopRecord, type Sampler } from "@headroom/core";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
-import { SpanStatusCode } from "@opentelemetry/api";
+import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { afterEach, describe, expect, it } from "vitest";
 import { resourceProcedures } from "./procedures.ts";
-import { SAFE_STOP_DECISION_SPAN, SAFE_STOP_DECISIONS_METRIC, SAFE_STOP_OUTCOMES_METRIC, SAFE_STOP_SPAN, safeStopTelemetry } from "./safe-stop-telemetry.ts";
+import { SAFE_STOP_DECISION_SPAN, SAFE_STOP_DECISIONS_METRIC, SAFE_STOP_LIST_METRIC, SAFE_STOP_LIST_SPAN, SAFE_STOP_OUTCOMES_METRIC, SAFE_STOP_SPAN, safeStopListTelemetry, safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { startTelemetry } from "./telemetry.ts";
 
 const stops: (() => void | Promise<void>)[] = [];
@@ -49,6 +49,7 @@ function engineWith(stopProcess: (pid: number) => void) {
   const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere", stopProcess });
   stops.push(() => engine.close());
   engine.onSafeStop(safeStopTelemetry(provider.getMeter("test")));
+  engine.onSafeStopList(safeStopListTelemetry(provider.getMeter("test")));
   const read = (count: number): void => {
     now += 10_000;
     handles = count;
@@ -87,6 +88,24 @@ describe("the telemetry of the safe stop", () => {
     const procedure = resourceProcedures(engine).find((each) => each.path.join(".") === "resources.safeStops");
     const records = await (procedure?.handler as unknown as (input: unknown, context: unknown) => Promise<SafeStopRecord[]>)({}, {});
     expect(records).toMatchObject([{ image: "SystemSettings.exe", pid: 9120, outcome: "stopped", freeCommitMb: 9 }]);
+  });
+
+  it("gives a span and a count for each change of the list and for each refusal, in the trace of the call", async () => {
+    const { engine, capture, reader } = engineWith(() => undefined);
+    const set = resourceProcedures(engine).find((each) => each.path.join(".") === "config.set")?.handler as unknown as (input: unknown, context: unknown) => Promise<unknown>;
+    await trace.getTracer("test").startActiveSpan("the call", async (call) => {
+      await expect(set({ safeStopImages: ["Widgets.exe"], by: "shop", ask: "absent" }, {})).rejects.toMatchObject({ code: "SAFE_STOP_ASK_REQUIRED" });
+      await set({ safeStopImages: [], by: "shop" }, {});
+      call.end();
+    });
+    const spans = await capture.spans();
+    const changes = spans.filter((span) => span.name === SAFE_STOP_LIST_SPAN);
+    expect(changes.map((span) => [span.attributes["headroom.safe_stop.list.result"], span.status.code])).toEqual([["refused", SpanStatusCode.ERROR], ["kept", SpanStatusCode.UNSET]]);
+    expect(changes[0]?.attributes).toMatchObject({ "headroom.safe_stop.list.by": "shop", "headroom.safe_stop.list.ask": "absent", "headroom.safe_stop.list.added": ["Widgets.exe"] });
+    const parent = spans.find((span) => span.name === "the call")?.spanContext().spanId;
+    expect(parent).toBeDefined();
+    expect(changes.map((span) => span.parentSpanContext?.spanId)).toEqual([parent, parent]);
+    expect(await collect(reader)).toEqual({ [`${SAFE_STOP_LIST_METRIC} refused`]: 1, [`${SAFE_STOP_LIST_METRIC} kept`]: 1 });
   });
 
   it("gives the status error to the spans of a failed stop", async () => {

@@ -236,6 +236,7 @@ The alerts of today go onto the rules with no change to their ids, kinds, messag
 | `runaway:<pid>` | `memory` | Outlier: a process above 4096 MB, with no lease. Docker, the system and the kernel are not examined. |
 | `orphan:<pid>` | `memory` | Outlier: a process above 1024 MB with an owner of the kind `other`, whose parent stopped. |
 | `runaway:handles:<pid>` | `handles` | Trail (H48): a process above 100,000 handles, or a gain of more than 20,000 in 5 minutes. Critical above 500,000. Clear after 2 minutes under the line. |
+| `safe-stop-list:<time>` | none | A change of the list of the safe stop, not a rule of a resource. It stays for 24 hours. |
 | `safe-stop:<pid>:<start>` | none | An event of the safe stop, not a rule of a resource. It stays for 24 hours. |
 | `stop:*` | none | An event of the daemon, not a rule of a resource. It stays as it is. |
 
@@ -1617,6 +1618,18 @@ A read with no count of handles or with no commit limit gives a keep. The gain o
 **The settings.** `headroom config safe-stop-images <images>|off` sets the list, with commas between the images. The default is `SystemSettings.exe`. A new image is a decision of the owner of the computer, because a stop loses unsaved work. A stored list that is not valid gives an empty list, so no program gets a stop.
 
 `headroom config safe-stop-dry-run on|off` sets the dry run, and off is the default. In a dry run, it writes the record `would-stop` and stops no process.
+
+**The lock on the list.** The module `safe-stop-list.ts` holds the rule. A program is new when the default list and the stored list do not have it. A new program needs an answered ask of the owner of the computer.
+
+- The setting `asksFolder` gives the folder of the asks, and it has no default. `headroom config asks-folder <path>` sets it. With no folder, each new program is refused.
+- `readSafeStopAsk()` reads the file `<id>.json`. It refuses an ID with a path, a file above 1 MB, a different ID in the file and a status other than `answered`.
+- `askAllows()` reads the answer. An answer with choices has a line `- <question> = <choice> — <text>` for each question. A doubt is a refusal.
+- One change cannot set the folder and use it. The check reads the stored folder.
+- A refusal has the error code `SAFE_STOP_ASK_REQUIRED`, and the engine changes no setting.
+- The step 22 of the store adds the table `safe_stop_changes`. One transaction writes the list and its record. No prune removes a record.
+- `config.set` takes the holder in `by` and the ID in `ask`. The record also has the path of the file and the name in `answeredBy`. The rule does not compare that name, because headroom does not know the owner.
+- The alert `safe-stop-list:<time>` tells each change for 24 hours, also after a restart of the daemon.
+- The span `safe stop list change` and the counter `headroom.safe_stop.list.changes` show each change and each refusal, with the result `kept` or `refused`. The log of the daemon has a line for each.
 
 **The record.** The step 18 of the store adds the table `safe_stops`. The store keeps its rows for 30 days, or for the history of the samples when it is longer. A row has the time, the image, the process ID, the start, the handles and their gain. It also has the free commit, the outcome and the reason. One process gets one record for each new outcome: `stopped`, `would-stop`, `failed` or `kept`.
 

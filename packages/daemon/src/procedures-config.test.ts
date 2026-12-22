@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, Store, type Config, type Sampler } from "@headroom/core";
@@ -32,12 +32,20 @@ describe("the procedure config.set", () => {
     return new Engine({ sampler, store: new Store(join(dir, "config.db")), sessionsDir: "/nowhere" });
   }
 
-  it("carries the list and the dry run of the safe stop to the engine", async () => {
-    const procedures = resourceProcedures(engine());
+  it("carries the list and the dry run of the safe stop to the engine, with the ask of a new program", async () => {
+    const each = engine();
+    const procedures = resourceProcedures(each);
+    const asks = mkdtempSync(join(tmpdir(), "headroom-asks-"));
+    dirs.push(asks);
+    writeFileSync(join(asks, "one.json"), JSON.stringify({ status: "answered", ask: "Allow Widgets.exe?", answer: "yes" }));
+    expect((await configSet(procedures, { asksFolder: asks })).asksFolder).toBe(asks);
+    await expect(configSet(procedures, { safeStopImages: ["Widgets.exe"] })).rejects.toThrow(/names no ask/);
     const base = await configSet(procedures, {});
     expect([base.safeStopImages, base.safeStopDryRun]).toEqual([["SystemSettings.exe"], false]);
-    const changed = await configSet(procedures, { safeStopImages: ["SystemSettings.exe", "Widgets.exe"], safeStopDryRun: true });
+    const changed = await configSet(procedures, { safeStopImages: ["SystemSettings.exe", "Widgets.exe"], safeStopDryRun: true, by: "shop", ask: "one" });
     expect([changed.safeStopImages, changed.safeStopDryRun]).toEqual([["SystemSettings.exe", "Widgets.exe"], true]);
+    const changes = procedures.find((procedure) => procedure.path.join(".") === "resources.safeStopChanges")?.handler as unknown as (input: unknown, context: unknown) => Promise<unknown>;
+    expect(await changes({}, {})).toMatchObject([{ by: "shop", ask: "one", before: ["SystemSettings.exe"], after: ["SystemSettings.exe", "Widgets.exe"] }]);
     expect((await configSet(procedures, { safeStopImages: [] })).safeStopImages).toEqual([]);
     for (const bad of [{ safeStopImages: [""] }, { safeStopImages: ["*.exe"] }, { safeStopImages: "a.exe" }, { safeStopDryRun: "on" }]) await expect(configSet(procedures, bad)).rejects.toThrow();
     const again = await configSet(procedures, { safeStopImages: null, safeStopDryRun: null });

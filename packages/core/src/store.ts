@@ -23,6 +23,7 @@ import { AWAY_AFTER_DEFAULT_MS, BUSY_WAIT_DEFAULT_MS, PRESENT_RESERVE_DEFAULT } 
 import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.ts";
 import { personHoldersOf } from "./person.ts";
 import { safeStopImagesOf, type SafeStopOutcome, type SafeStopRecord } from "./safe-stop.ts";
+import type { SafeStopListChange } from "./safe-stop-list.ts";
 import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "./reap.ts";
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
@@ -225,6 +226,10 @@ const MIGRATIONS: readonly Migration[] = [
   // The measured use of each granted lease at each minute.
   (db) => {
     db.exec(LEASE_USE_SCHEMA);
+  },
+  // The changes of the list of the safe stop: who, when, the two lists and the ask that approves a new program.
+  (db) => {
+    db.exec(SAFE_STOP_CHANGES_SCHEMA);
   },
 ];
 
@@ -583,6 +588,13 @@ CREATE TABLE IF NOT EXISTS reap_log (
 CREATE INDEX IF NOT EXISTS reap_log_at ON reap_log (at);
 `;
 
+/** The table of the changes of the list of the safe stop (`safe-stop-list.ts`). The two lists are JSON texts. No prune removes a row. */
+const SAFE_STOP_CHANGES_SCHEMA = `
+CREATE TABLE IF NOT EXISTS safe_stop_changes (
+  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, by TEXT, before TEXT NOT NULL, after TEXT NOT NULL, ask TEXT, ask_file TEXT, answered_by TEXT
+);
+`;
+
 /** The table of the records of the safe stop (`safe-stop.ts`). Step 18 of the schema makes it. */
 const SAFE_STOP_SCHEMA = `
 CREATE TABLE IF NOT EXISTS safe_stops (
@@ -673,6 +685,11 @@ export interface Config {
   readonly safeStopImages: readonly string[];
   /** The dry run of the safe stop: false by default. True: the safe stop writes its records and stops no process. */
   readonly safeStopDryRun: boolean;
+  /**
+   * The folder of the asks (`safe-stop-list.ts`): one file `<id>.json` for each question to the owner of the computer. It has
+   * no default. Without it, the safe stop gets no new program.
+   */
+  readonly asksFolder: string | null;
   /**
    * The holders that are persons (`person.ts`). A request of a person goes to the front of the queue. `null` is the
    * default: the user of the daemon. An empty list turns the person class off.
@@ -1047,6 +1064,7 @@ export class Store {
       reapAuto: values.get("reapAuto") === "on",
       safeStopImages: safeStopImagesOf(values.get("safeStopImages")),
       safeStopDryRun: values.get("safeStopDryRun") === "on",
+      asksFolder: values.get("asksFolder") ?? null,
       personHolders: personHoldersOf(values.get("personHolders")),
       startTrace: traceKindsOf(values.get("startTrace")),
       startTraceHold: traceKindsOf(values.get("startTraceHold"), TRACE_HOLD_KINDS),
@@ -1684,6 +1702,37 @@ export class Store {
         files: Number(row["files"]),
         owner: String(row["owner"]),
         holder: row["holder"] === null ? null : String(row["holder"]),
+      }));
+  }
+
+  /**
+   * This function writes the list of the safe stop and the record of its change in one transaction. Thus no change of the
+   * list is without its record. `null` removes the setting. A change with the same programs has no record.
+   */
+  saveSafeStopImages(images: readonly string[] | null, change: SafeStopListChange | null): void {
+    transaction(this.#db, () => {
+      this.setConfig("safeStopImages", images === null ? null : JSON.stringify(images));
+      if (change === null) return;
+      this.#db
+        .prepare("INSERT INTO safe_stop_changes (at, by, before, after, ask, ask_file, answered_by) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(change.at, change.by, JSON.stringify(change.before), JSON.stringify(change.after), change.ask, change.askFile, change.answeredBy);
+    });
+  }
+
+  /** This function reads the changes of the list of the safe stop, the newest first, at most `REAP_ROWS_MAX` rows. */
+  safeStopListChanges(): SafeStopListChange[] {
+    const textOrNull = (value: unknown): string | null => (value === null ? null : String(value));
+    return this.#db
+      .prepare("SELECT * FROM safe_stop_changes ORDER BY id DESC LIMIT ?")
+      .all(REAP_ROWS_MAX)
+      .map((row) => ({
+        at: Number(row["at"]),
+        by: textOrNull(row["by"]),
+        before: JSON.parse(String(row["before"])) as string[],
+        after: JSON.parse(String(row["after"])) as string[],
+        ask: textOrNull(row["ask"]),
+        askFile: textOrNull(row["ask_file"]),
+        answeredBy: textOrNull(row["answered_by"]),
       }));
   }
 

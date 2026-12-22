@@ -5,7 +5,7 @@
  * telemetry. With no provider, the API records nothing.
  */
 import { metrics, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Attributes, type Meter } from "@opentelemetry/api";
-import { freeCommitMb, type SafeStopEvent } from "@headroom/core";
+import { freeCommitMb, type SafeStopEvent, type SafeStopListEvent } from "@headroom/core";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The name of the span of one new decision of the safe stop. */
@@ -51,5 +51,33 @@ export function safeStopTelemetry(meter: Meter = metrics.getMeter(SERVICE_NAME))
     span.end(new Date(call?.to ?? at));
     decisions.add(1, rule);
     if (record !== null) outcomes.add(1, { "headroom.safe_stop.outcome": record.outcome });
+  };
+}
+
+/** The name of the span of one change of the list of the safe stop, or of one refusal. It is a child of the span of the call. */
+export const SAFE_STOP_LIST_SPAN = "safe stop list change";
+/** The changes of the list, with the attribute `headroom.safe_stop.list.result`: `kept` or `refused`. */
+export const SAFE_STOP_LIST_METRIC = "headroom.safe_stop.list.changes";
+
+/** This function makes the telemetry of the lock on the list, and gives the function that records one change or one refusal. */
+export function safeStopListTelemetry(meter: Meter = metrics.getMeter(SERVICE_NAME)): (event: SafeStopListEvent) => void {
+  const changes = meter.createCounter(SAFE_STOP_LIST_METRIC, { description: "The changes of the list of the safe stop, and the refusals of a new program", unit: "{change}" });
+  return ({ by, before, after, added, ask, answeredBy, refused }) => {
+    const result: Attributes = { "headroom.safe_stop.list.result": refused === null ? "kept" : "refused" };
+    const span = trace.getTracer(SERVICE_NAME).startSpan(SAFE_STOP_LIST_SPAN, {
+      kind: SpanKind.INTERNAL,
+      attributes: {
+        ...result,
+        "headroom.safe_stop.list.before": [...before],
+        "headroom.safe_stop.list.after": [...after],
+        "headroom.safe_stop.list.added": [...added],
+        ...(by === null ? {} : { "headroom.safe_stop.list.by": by }),
+        ...(ask === null ? {} : { "headroom.safe_stop.list.ask": ask }),
+        ...(answeredBy === null ? {} : { "headroom.safe_stop.list.answered_by": answeredBy }),
+      },
+    });
+    if (refused !== null) span.setStatus({ code: SpanStatusCode.ERROR, message: refused });
+    span.end();
+    changes.add(1, result);
   };
 }
