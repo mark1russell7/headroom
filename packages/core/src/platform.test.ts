@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createJob, startOutsideJob, startUnderShell } from "./enforce.ts";
-import { linuxSampler, parseMeminfo } from "./linux.ts";
+import { linuxSampler } from "./linux.ts";
 import { platformOf } from "./platform.ts";
 import { PLATFORM_PARTS, platformTable, type PlatformArea } from "./platform-survey.ts";
 import { createSampler } from "./sampler.ts";
@@ -75,21 +75,5 @@ describe("the platform record (H283)", () => {
   it("gives the Linux sampler on Linux", async () => {
     const sampler = await createSampler("linux");
     expect(Object.keys(sampler).sort()).toEqual(Object.keys(linuxSampler()).sort());
-  });
-
-  it("gives a forecast of the two kernel pools on Windows", () => {
-    expect(platformOf("win32")?.kernelPools).toEqual({
-      "pool:nonpaged": { source: "the non-paged pool", forecast: true },
-      "pool:paged": { source: "the paged pool", forecast: true },
-    });
-  });
-
-  it("gives no forecast of the reclaimable slab, the paged reading of Linux", () => {
-    const pools = platformOf("linux")?.kernelPools;
-    expect(pools?.["pool:paged"]).toEqual({ source: "the reclaimable slab", forecast: false });
-    expect(pools?.["pool:nonpaged"]).toEqual({ source: "the unreclaimable slab, the kernel stacks and the page tables", forecast: true });
-    // The paged reading of the Linux sampler is the reclaimable slab only, so the record names the right source.
-    const memory = parseMeminfo("SReclaimable:    2097152 kB\nSUnreclaim:      524288 kB\nKernelStack:      16384 kB\nPageTables:       32768 kB\n");
-    expect([memory.kernelPagedMb, memory.kernelNonpagedMb]).toEqual([2048, 560]);
   });
 });

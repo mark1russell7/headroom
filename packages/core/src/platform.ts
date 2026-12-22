@@ -15,49 +15,15 @@
 import { environmentBlock } from "./environment-block.ts";
 import type { ScopeStep } from "./cgroup.ts";
 import type { Job, JobLimits, ShellStart, StartedProcess } from "./jobs.ts";
-import type { PoolId } from "./reboot.ts";
 import type { Sampler } from "./sampler.ts";
 
 /** The operating systems that headroom supports. */
 export type PlatformName = "win32" | "linux";
 
-/** The kernel memory that the sampler of a platform reads for one kernel pool, and the forecast of that reading. */
-export interface KernelPoolReading {
-  /** The source of the reading, for a person. */
-  readonly source: string;
-  /**
-   * The value is true when the reading can grow to its warning level and stop work. Then a forecast to that level is a
-   * real warning. The value is false for a cache that the kernel frees when memory is low. Such a reading gets no forecast.
-   */
-  readonly forecast: boolean;
-}
-
-/** The reading of each kernel pool on one platform. */
-export type KernelPools = Readonly<Record<PoolId, KernelPoolReading>>;
-
-/** The kernel pools of Windows. Each pool can leak, so each gets a forecast to its warning level. */
-export const WINDOWS_KERNEL_POOLS: KernelPools = {
-  "pool:nonpaged": { source: "the non-paged pool", forecast: true },
-  "pool:paged": { source: "the paged pool", forecast: true },
-};
-
-/**
- * The kernel memory of Linux in the place of the two pools of Windows, from `/proc/meminfo`. The non-paged reading is the
- * memory that the kernel cannot free: `SUnreclaim`, `KernelStack` and `PageTables`. A leak grows it, so it gets a forecast.
- * The paged reading is the reclaimable slab, `SReclaimable`. It holds the caches of file names and file records. The kernel
- * frees it when memory is low, so its growth is no leak, and it gets no forecast.
- */
-export const LINUX_KERNEL_POOLS: KernelPools = {
-  "pool:nonpaged": { source: "the unreclaimable slab, the kernel stacks and the page tables", forecast: true },
-  "pool:paged": { source: "the reclaimable slab", forecast: false },
-};
-
 /** The parts of headroom that differ by operating system. */
 export interface Platform {
   /** The name of the operating system, as `process.platform` gives it. */
   readonly name: PlatformName;
-  /** The reading of each kernel pool, and which readings get a forecast. */
-  readonly kernelPools: KernelPools;
   /** This function makes the sampler: the readings of the computer and the process table. */
   createSampler(): Promise<Sampler>;
   /** This function puts the current process and its future children under the limits of a lease. On Linux, `onStep` gets each step of the scope (H287). */
@@ -70,7 +36,6 @@ export interface Platform {
 
 const windowsPlatform: Platform = {
   name: "win32",
-  kernelPools: WINDOWS_KERNEL_POOLS,
   async createSampler() {
     const { windowsSampler } = await import("./windows.ts");
     return windowsSampler();
@@ -91,7 +56,6 @@ const windowsPlatform: Platform = {
 
 const linuxPlatform: Platform = {
   name: "linux",
-  kernelPools: LINUX_KERNEL_POOLS,
   async createSampler() {
     const { linuxSampler } = await import("./linux.ts");
     return linuxSampler();
