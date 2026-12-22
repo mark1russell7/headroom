@@ -774,6 +774,8 @@ describe("the starts of a job by program", () => {
   });
 
   it("keeps the programs on the lease when it ends, gives them in the job record and keeps them in the store", () => {
+    // The broker asks the system if the process of a lease runs, so the lease has the process of this test.
+    const self = process.pid;
     let now = 1_000_000;
     let pending: TraceEvent[] = [];
     const fake: StartTrace = {
@@ -788,7 +790,7 @@ describe("the starts of a job by program", () => {
       failure: () => null,
       close: () => undefined,
     };
-    const list: ProcessInfo[] = [p(4, 0, "System", 0), p(30, 1, "node.exe", now - MIN)];
+    const list: ProcessInfo[] = [p(4, 0, "System", 0), p(self, 1, "node.exe", now - MIN)];
     const sampler: Sampler = {
       memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
       processes: () => list,
@@ -797,16 +799,16 @@ describe("the starts of a job by program", () => {
     };
     const store = new Store(":memory:");
     const engine = new Engine({ sampler, store, now: () => now, sessionsDir: "/nowhere" });
-    const lease = engine.request({ holder: "client", job: "report-github", amounts: {}, pid: 30, ttlMs: 600_000 });
+    const lease = engine.request({ holder: "client", job: "report-github", amounts: {}, pid: self, ttlMs: 600_000 });
     engine.tick();
     expect(engine.get(lease.id)?.state).toBe("granted");
     // The job starts git.exe twice and conhost.exe once. The start of the job object has no count by program.
     now += 10 * S;
-    pending.push(start(1, 500, 30, "git.exe", now - 3 * S), start(1, 501, 30, "conhost.exe", now - 3 * S), start(1, 502, 30, "git.exe", now - 2 * S));
+    pending.push(start(1, self + 1, self, "git.exe", now - 3 * S), start(1, self + 2, self, "conhost.exe", now - 3 * S), start(1, self + 3, self, "git.exe", now - 2 * S));
     engine.tick();
     // A start that comes between the last tick and the release counts too.
     now += S;
-    pending.push(start(1, 503, 30, "git.exe", now));
+    pending.push(start(1, self + 4, self, "git.exe", now));
     const ended = engine.release(lease.id, "the job ended", 100, undefined, { code: 0, signal: null }, 5);
     expect(ended?.programs).toEqual([
       { program: "git.exe", starts: 3 },
