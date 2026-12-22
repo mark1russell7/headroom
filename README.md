@@ -1142,7 +1142,7 @@ Before H234, a deploy was `git pull`, then `pnpm install`, then a restart, all i
 When a step fails, the link does not change, and the CLI of the release that runs keeps working. The old CLI works during the whole deploy, so the deploy can run in a lease of `headroom run`. A deploy keeps the 3 newest releases, the current release and the previous release.
 
 - `headroom deploy --rollback` points the link to the previous release. When the current release migrated a store, the rollback stops the daemon, puts the copy of that store back and starts the daemon. The changes in that store after the deploy are not in the copy.
-- `headroom deploy --status [--json]` gives the link, the previous release and the kept releases.
+- `headroom deploy --status [--json]` gives the link, the previous release and the kept releases, the newest first. The marks `(current)` and `(previous)` show the two releases of the link.
 - `--no-restart` keeps the daemon on the old code until the next restart.
 
 ```text

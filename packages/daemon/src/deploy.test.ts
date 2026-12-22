@@ -8,6 +8,7 @@ import {
   currentCli,
   currentLink,
   deploy,
+  deployStatusLines,
   linkTarget,
   pointLink,
   readDeployState,
@@ -225,6 +226,25 @@ describe("deploy: the stores", () => {
     const db = new DatabaseSync(copy, { readOnly: true });
     expect((db.prepare("SELECT count(*) AS n FROM leases").get() as { n: number }).n).toBe(0);
     db.close();
+  });
+});
+
+describe("deploy: the lines of the status", () => {
+  it("gives the newest release first, with the marks of the current and the previous release", () => {
+    let at = Date.UTC(2026, 11, 1);
+    const ops = opsFor(newCalls(), { now: () => (at += 60_000) });
+    const shas = ["A", "B", "C"].map((name) => commitCli(`console.log("${name}");\n`, name));
+    for (const sha of shas) expect(deploy(paths, ops, { ref: sha }).ok).toBe(true);
+    const lines = (): string[] =>
+      deployStatusLines(readDeployState(paths.releases), currentLink(paths.releases), linkTarget(currentLink(paths.releases)))
+        .filter((line) => line.startsWith("release:"))
+        .map((line) => `${line.slice(10, 22)}${/ \(\w+\)$/.exec(line)?.[0] ?? ""}`);
+    const [a, b, c] = shas.map((sha) => sha.slice(0, 12));
+    expect(lines()).toEqual([`${c} (current)`, `${b} (previous)`, a]);
+    // After a rollback, the mark follows the link, and the order stays.
+    expect(rollback(paths, ops).ok).toBe(true);
+    expect(lines()[1]).toBe(`${b} (current)`);
+    expect(lines()[0]).not.toContain("(current)");
   });
 });
 

@@ -118,7 +118,10 @@ describe("the walk guard of headroom worktree (h245)", () => {
       const { deps } = harness({ runner: nodeRunner(), connect: () => daemon, memory: async () => () => 8192, sleep: async () => void (slept += 1) });
       expect(await worktreeCommand([...walk, "--root", root], deps)).toBe(0);
       expect(slept).toBe(0);
-      expect(daemon.calls.map((call) => call.path)).toEqual(["resources lease", "resources release"]);
+      // A clean reads the folders of the jobs before each tree. A list removes nothing, so it does not read them.
+      const reads = daemon.calls.filter((call) => call.path === "resources status").length;
+      expect(reads).toBe(name.startsWith("clean --orphans") ? 1 : 0);
+      expect(daemon.calls.map((call) => call.path).filter((path) => path !== "resources status")).toEqual(["resources lease", "resources release"]);
       expect(daemon.calls[0]?.input["amounts"]).toEqual({ memory: WALK_LEASE_MB, [WALK_SLOT]: 1 });
     });
   }
