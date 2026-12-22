@@ -36,6 +36,7 @@ import type { KeyState } from "./reboot.ts";
 import { MB, type Sampler } from "./sampler.ts";
 import { parseResident, parseSystemProcesses, type ProcessTotals, type ResidentMemory } from "./system-information.ts";
 import { windowsStartTrace } from "./trace-windows.ts";
+import { noteOwnStart } from "./own-starts.ts";
 import type { DiskSpace, NetAdapter, PoolTag, PortRange, ProcessInfo, ProcessLink, SystemMemory, TcpConnection, TcpEndpoints, TcpTable } from "./types.ts";
 import { readGpu } from "./windows-gpu.ts";
 import { closePower, keepAwake, readBattery, readMeters, readThermal, watchPower } from "./windows-power.ts";
@@ -432,6 +433,7 @@ function tcpEndpoints(localPort: number, remotePort: number): TcpEndpoints[] {
 function dynamicPorts(): PortRange {
   if (dynamicRange !== undefined) return dynamicRange;
   try {
+    noteOwnStart("netsh", "port range");
     const text = execFileSync("netsh", ["int", "ipv4", "show", "dynamicport", "tcp"], { encoding: "utf8", timeout: 5000, windowsHide: true });
     dynamicRange = parseDynamicPorts(text);
   } catch {

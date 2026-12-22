@@ -107,6 +107,7 @@ import {
   policyText,
   POOLED_LEVEL,
   startsLine,
+  ownStartsLine,
   thermalLine,
   TRACE_HOLD_KINDS,
   TRACED_KINDS,
@@ -503,6 +504,8 @@ function printStatus(status: DaemonStatus): void {
   // H29: the process starts. A daemon of an older version gives none.
   const starts = status.starts === undefined ? null : startsLine(status.starts);
   if (starts !== null) console.log(starts);
+  // The starts of the daemon itself against its budget. A daemon of an older version gives none.
+  if (status.ownStarts !== undefined) console.log(ownStartsLine(status.ownStarts));
   // H188: the traced starts with their sources. A daemon of an older version gives none.
   for (const line of traceLines(status.starts?.traced)) console.log(line);
   // H47: the spawn-heavy jobs that run. A browser test waits until they end.

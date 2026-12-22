@@ -163,6 +163,7 @@ import {
 import { decideFloor, peakFloor, PeakFloorError, type PeakFloor } from "./peak-floor.ts";
 import { redactCommand, redactKey } from "./redact.ts";
 import { MB, type Sampler } from "./sampler.ts";
+import type { OwnStarts } from "./own-starts.ts";
 import { checkExpiry, expiries, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
 import { checkHealth, type ServiceHealth } from "./services.ts";
 import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, startsSumConflict, windowRate, type SpawnClass } from "./spawn.ts";
@@ -217,6 +218,8 @@ export interface EngineOptions {
   readonly servers?: (() => ReadonlyMap<number, string>) | undefined;
   /** This function gives the health of each service after the last round of checks (H27). The default gives no service. */
   readonly services?: (() => readonly ServiceHealth[]) | undefined;
+  /** This function gives the process starts that the daemon made itself. The default gives none. */
+  readonly ownStarts?: (() => OwnStarts) | undefined;
   /** This function gives the last read of the certificate of each address of the setting `expiry`. The default gives no read. */
   readonly certificates?: (() => ReadonlyMap<string, CertificateRead>) | undefined;
   /**
@@ -325,6 +328,8 @@ export interface Status {
    * leased job. The computer total is exact on Windows. The own commands of an owner are a lower bound.
    */
   readonly starts: ProcessStarts;
+  /** The process starts that the daemon made itself, with its path for each one, and its budget. A daemon of an older version gives none. */
+  readonly ownStarts?: OwnStarts;
   /**
    * The cap on the process starts at the grant of a lease (H197). It has the steps, the time since the boot and the starts of
    * the computer in one minute over the last 2 minutes. It also has the leases that wait for it. A daemon of an older
@@ -703,6 +708,7 @@ export class Engine {
   readonly #servers: () => ReadonlyMap<number, string>;
   readonly #services: () => readonly ServiceHealth[];
   readonly #certificates: () => ReadonlyMap<string, CertificateRead>;
+  readonly #ownStarts: (() => OwnStarts) | undefined;
   readonly #listeners = new Set<(changed: readonly Lease[]) => void>();
   #memory: SystemMemory;
   #processes: readonly ProcessInfo[] = [];
@@ -923,6 +929,7 @@ export class Engine {
     this.#servers = options.servers ?? (() => new Map());
     this.#services = options.services ?? (() => []);
     this.#certificates = options.certificates ?? (() => new Map());
+    this.#ownStarts = options.ownStarts;
     this.#baseAlertRules = options.alertRules ?? DEFAULT_ALERT_RULES;
     this.#alertRules = this.#rulesWith(this.#store.config().alerts);
     this.#largeFiles = options.largeFiles ?? ((mounts) => largeFiles(largeFileDirs(mounts), this.#now() - FILES_SINCE_MS));
@@ -2286,6 +2293,7 @@ export class Engine {
       unownedIo: this.unownedIo(),
       tcp: this.#tcp === undefined ? null : tcpSummary(this.#tcp),
       starts: this.#starts,
+      ...(this.#ownStarts === undefined ? {} : { ownStarts: this.#ownStarts() }),
       startCap: this.#startCapStatus(),
       power: this.powerStatus(),
       cpuReserve: this.#reserveNow(),

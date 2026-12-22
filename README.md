@@ -85,10 +85,13 @@ Writes (last hour): session:shop 31.2 GB, mcp:vex 2.1 GB.
 Reads (last hour): session:shop 12.4 GB, other 2.7 GB.
 CPU: 11.2 of 16 cores in use (2 kept for Mark). Most: session:shop 6.1, mcp:vex 2.0. Capped: shop-e2e 4 cores.
 Process starts: 1,450 a minute. Most (at least): session:client 410 (jobs 12, own commands 398, job e2e: 9,800 so far), session:organizer 120.
+Starts of the daemon itself: 0.1 a minute, budget 5. Last hour: detached job 4, worktree cleanup 1. The last worktree helper made 12 starts for 80 trees.
 Network: 1.2 MB/s in, 0.3 MB/s out.
 TCP: 812 connections (120 waiting to close), 2% of the dynamic ports.
 Services: docker ok (12 ms), local-site ok (3 ms), mcp:vex ok, mcp:loom idle.
 ```
+
+The line `Starts of the daemon itself` names the path of the daemon for each start. The budget is 5 starts a minute, as the mean of 10 minutes. The starts that a session asked for (a detached job, a server of the MCP gateway) are not in the budget. Over the budget, headroom shows an alert and writes a line to its log.
 
 - The writes come from the write counter of each process: `WriteTransferCount` on Windows, and `write_bytes` of `/proc/<pid>/io` on Linux. The line names the 5 owners above 10 MB.
 - The Windows counter counts each write of a process, also to a pipe or a device. The counters do not name the drive, so the amount of an owner is for all the drives together.

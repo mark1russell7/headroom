@@ -57,6 +57,7 @@ import {
   type HookFile,
   type Orphan,
   type OrphanCleanResult,
+  OwnStartCounter,
   type TreeProcess,
   type WorktreeRunner,
   type WorktreeScan,
@@ -95,6 +96,8 @@ export interface WorktreeRecord extends WorktreeSummary {
     /** The trees that the run did not examine because it stopped. The daemon starts the next batch while it is more than 0. */
     readonly remaining?: number | undefined;
     readonly stopped?: CleanStop | null | undefined;
+    /** The processes that the run started, for example `git`. A record of an older version has none. */
+    readonly starts?: number | undefined;
     readonly freeBefore: Readonly<Record<string, number>>;
     readonly freeAfter: Readonly<Record<string, number>>;
   };
@@ -105,6 +108,8 @@ export interface WorktreePlan extends WorktreeSummary {
   readonly version: string;
   /** The key of the rules and the settings of the scan (`worktreeRulesKey`). A plan from before H198 has none. */
   readonly key?: string | undefined;
+  /** The processes that the dry run started. A plan of an older version has none. */
+  readonly starts?: number | undefined;
   readonly plan: { readonly remove: number; readonly nodeModules: number; readonly prune: number; readonly skipped: number };
   readonly actions: readonly CleanAction[];
   readonly orphans: readonly Orphan[];
@@ -339,7 +344,7 @@ function writePlan(plan: WorktreePlan): string | null {
 }
 
 /** This function writes the record and one log line for each action. A file that cannot be written does not stop the cleanup. */
-function record(scan: WorktreeScan, result: CleanResult): void {
+function record(scan: WorktreeScan, result: CleanResult, starts: number): void {
   const summary = summarize(scan);
   const entry: WorktreeRecord = {
     ...summary,
@@ -351,6 +356,7 @@ function record(scan: WorktreeScan, result: CleanResult): void {
       failed: result.actions.filter((each) => !each.ok).length,
       remaining: result.remaining,
       stopped: result.stopped,
+      starts,
       freeBefore: result.freeBefore,
       freeAfter: result.freeAfter,
     },
@@ -568,13 +574,15 @@ async function cleanCommand(argv: readonly string[], deps: WorktreeDeps): Promis
   const dryRun = values["dry-run"] === true;
   const command = `headroom worktree clean${dryRun ? " --dry-run" : ""}`;
   return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
+    const starts = new OwnStartCounter();
     const availableMb = dryRun ? undefined : await memory();
     const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, gate });
     const hooks = hooksFor(args.roots, runner, scan.mains);
     const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate, hooks });
-    if (!dryRun) record(scan, result);
+    starts.stop();
+    if (!dryRun) record(scan, result, starts.total);
     // The plan of a run that the gate stopped is not whole, so the dry run writes no plan then.
-    const planPath = dryRun && result.stopped !== "held" ? writePlan(planOf(scan, result, worktreeVersion(), worktreeRulesKey(args))) : null;
+    const planPath = dryRun && result.stopped !== "held" ? writePlan({ ...planOf(scan, result, worktreeVersion(), worktreeRulesKey(args)), starts: starts.total }) : null;
     if (values.json === true) output.out(JSON.stringify({ summary: summarize(scan), ...result, orphans: scan.orphans }, null, 2));
     else {
       for (const line of cleanLines(result, scan)) output.out(line);

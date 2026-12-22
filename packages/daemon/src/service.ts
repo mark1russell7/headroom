@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
-import { processIsAlive, startOutsideJob, waitsForRoom, type Lease, type Status } from "@headroom/core";
+import { noteOwnStart, processIsAlive, startOutsideJob, waitsForRoom, type Lease, type Status } from "@headroom/core";
 import { answers, connect, connectTo, isNetworkError, type Connection } from "./client.ts";
 import { killTree } from "./gateway.ts";
 import { headroomHome, logPath, readDiscovery, takePlannedStop, writePlannedStop } from "./paths.ts";
@@ -50,6 +50,7 @@ function windowsUser(): string {
 
 /** This function starts a program, prints what it writes, and gives its exit code. */
 function exec(file: string, args: readonly string[], quiet: boolean = false): ExecResult {
+  noteOwnStart(file);
   const result = spawnSync(file, args, { encoding: "utf8", windowsHide: true });
   const out = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
   if (result.error) return { code: 127, out: result.error.message };

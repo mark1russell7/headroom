@@ -795,6 +795,7 @@ H29 counts all the starts exactly, from the sequence numbers of Windows. An owne
 - `dropped` counts the starts with no message. The trace compares its messages with the count of Windows for the job (`TotalProcesses`) when the job ends. Before that, an exit message with no start message counts.
 - `gone`, `refused` and `failed` count the starts with no program or no command line. The process ended, Windows did not open it, or a read failed.
 - `headroom status` gives the line `Missed starts` when a count is not 0. `headroom starts <pid>` gives the reason of one start.
+- The counter `headroom.daemon.starts` gives the processes that the daemon started itself. Its attributes are `headroom.daemon.path` and `headroom.daemon.asked`.
 - The counter `headroom.trace.missed_starts` has the attribute `headroom.trace.miss.reason`.
 
 **The setting.** `headroom config start-trace <kinds>` sets the kinds, with commas.
