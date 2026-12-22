@@ -4,6 +4,7 @@
 
 import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
+import { connectionOf } from "./caller.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
@@ -365,7 +366,7 @@ const ReapInput = z.object({
     .object({ name: z.string().min(1), id: z.string() })
     .nullable()
     .default(null)
-    .describe("The session that asks: its name and the ID of its session file. A process of this session gets a stop. null: no session."),
+    .describe("The session that asks: its name and the ID of its session file. The daemon proves it from the connection of the request, and refuses the name of another session. null: the session of the connection."),
 });
 type ReapInput = z.infer<typeof ReapInput>;
 
@@ -978,13 +979,13 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<ReapResult>())
     .meta({
       description:
-        "Reap one process whose parent is proven gone (H183). A process of the session of the caller gets a stop. For a process of another session, headroom records a request and shows it as an alert. It does not stop it. A process of no running session needs the owner of the machine. A service, a program of the system or a known user app gets a refusal with its reason.",
+        "Reap one process whose parent is proven gone (H183). A process of the session of the caller gets a stop, when the TCP connection of the request proves that session. For a process of another session, headroom records a request and shows it as an alert. It does not stop it. A process of no running session needs the owner of the machine. A service, a program of the system or a known user app gets a refusal with its reason.",
       args: ["pid"],
       output: "json",
       effects: { reads: ["headroom", "process"], writes: ["headroom", "process"], destructive: true },
     })
-    .handler(async (input: ReapInput): Promise<ReapResult> => {
-      const result = engine.reap(input.pid, input.caller);
+    .handler(async (input: ReapInput, ctx?: ProcedureContext): Promise<ReapResult> => {
+      const result = engine.reapFrom(input.pid, input.caller, connectionOf(ctx?.principal));
       recordReap(result);
       return result;
     })

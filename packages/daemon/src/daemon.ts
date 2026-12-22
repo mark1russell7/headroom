@@ -11,6 +11,7 @@ import { createSampler, DockerReader, Engine, safeStopText, ServiceMonitor, wait
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
+import { withConnection } from "./caller.ts";
 import { answers } from "./client.ts";
 import { CLIENT_TITLE, DeferredStarts, launchClient } from "./deferred.ts";
 import { dashboardFace } from "./dashboard.ts";
@@ -70,10 +71,10 @@ export function daemonRegistry(procedures: readonly AnyProcedure[]): ProcedureRe
 /**
  * This function gives the policy of the host of the daemon: the token, and a span for each procedure call. The span continues
  * the trace of the `traceparent` of the caller, and the handler runs in it. With no context of OpenTelemetry, the interceptor
- * makes no span of the API.
+ * makes no span of the API. The principal of each call has the ports of its connection, so a handler can prove its caller.
  */
 export function daemonPolicy(token: string): HostPolicy {
-  return hostPolicy({ token, interceptors: [tracingInterceptor({ onSpan: () => undefined })] });
+  return hostPolicy({ token, principalOf: withConnection, interceptors: [tracingInterceptor({ onSpan: () => undefined })] });
 }
 
 /** This function adds faces to the options of the host, and puts each of them on each listener of the host (H194). */

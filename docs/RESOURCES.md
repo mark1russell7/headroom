@@ -1638,7 +1638,10 @@ The daemon finds the running session of the record. When the record and the sess
 - The reap log in the store keeps each request. At its first read of the processes, a daemon that starts again reads the requests of the last 24 hours. It shows again the alert of each request whose process runs, with the time of the request. After a failed read, the daemon tries again at the next read of the processes.
 - **A process of a session that ended, or of no session**: the daemon does not stop it. This is also true when the caller has the name of that session. The record and the alert say that the process needs the owner of the machine.
 - headroom has no path that sends a notice to one session. The CLI prints the text of the request, and the alert shows it in `headroom alerts` and on the dashboard.
-- The daemon trusts the session that the CLI sends. A local caller can stop its own processes with the tools of the system, so the check prevents a mistake, not an attack.
+- The daemon proves the caller from the TCP connection of the request. It finds the process at the other end, then the nearest session above that process (see `resources.peer`).
+- A request that names another session than the proven session gets `wrong-caller`. The daemon stops nothing and records nothing.
+- Without a proof, a process of the named session gets no stop, and the result is `not-proven`. This occurs when a shell between the session and the CLI ended. A request to another session still goes to the reap log, with no name of the caller.
+- The proof is as strong as "the same user". A local caller can stop its own processes with the tools of the system, so the check prevents a mistake, not an attack.
 
 **The shadow log.** At each read of the processes, the daemon records each process that the automatic rule stops in a later version. A process matches when all of these are true:
 

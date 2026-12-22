@@ -420,6 +420,50 @@ describe("Engine reap (H183)", () => {
     expect(engine.reapLog()).toMatchObject([{ pid: 27308, action: "stopped", by: "kestrel", result: "ok" }]);
   });
 
+  describe("a request over TCP", () => {
+    const CONNECTION = { localPort: 4310, remotePort: 50_100 };
+
+    /** This function makes a sampler whose table has one client row: the process `pid` holds the connection of the request. */
+    const withPeer = (pid: number): Sampler => ({
+      ...makeSampler(),
+      tcpEndpoints: () => [{ localAddress: "127.0.0.1", localPort: CONNECTION.remotePort, remoteAddress: "127.0.0.1", remotePort: CONNECTION.localPort, state: "established", pid }],
+    });
+
+    beforeEach(() => {
+      extra = [node(300, 100, "node.exe", T0 + 1000), node(310, 110, "node.exe", T0 + 1000), node(320, 4, "node.exe", T0 + 1000)];
+    });
+
+    it("stops a process of the session that the connection proves, also when the request names no session", () => {
+      restart(withPeer(300));
+      expect(engine.reapFrom(27308, KESTREL, CONNECTION).outcome).toBe("stopped");
+      expect(engine.reapFrom(27308, null, CONNECTION).outcome).toBe("stopped");
+      expect(stops).toEqual([27308, 27308]);
+      expect(engine.reapLog()[0]).toMatchObject({ action: "stopped", by: "kestrel", byId: "6f1c-kestrel" });
+    });
+
+    it("refuses a request that names another session, and records nothing", () => {
+      restart(withPeer(310));
+      const result = engine.reapFrom(27308, KESTREL, CONNECTION);
+      expect(result).toMatchObject({ outcome: "wrong-caller", notice: null });
+      expect(result.message).toContain("names the session kestrel, but the session otter sent it");
+      expect(stops).toEqual([]);
+      expect(engine.reapLog()).toEqual([]);
+    });
+
+    it("stops nothing without a proof of the caller, and the log does not name the caller of a request", () => {
+      // The process 320 has no session above it.
+      restart(withPeer(320));
+      expect(engine.reapFrom(27308, KESTREL, CONNECTION)).toMatchObject({ outcome: "not-proven", message: expect.stringContaining("no session runs above the process node.exe (pid 320)") });
+      expect(engine.reapFrom(27308, OTTER, CONNECTION).outcome).toBe("asked");
+      expect(engine.reapLog()).toMatchObject([{ action: "asked", by: null, byId: null }]);
+      // A call with no connection, and a computer with no read of the TCP processes.
+      expect(engine.reapFrom(27308, KESTREL, undefined).outcome).toBe("not-proven");
+      restart();
+      expect(engine.reapFrom(27308, KESTREL, CONNECTION).outcome).toBe("not-proven");
+      expect(stops).toEqual([]);
+    });
+  });
+
   it("does not stop a new process with a reused ID: the start decides, and the new process is no orphan", () => {
     // A new process took the ID after the last read. The live start differs from the start of the orphan.
     liveStart = () => T0 + 15_000;

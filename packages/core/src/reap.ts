@@ -124,8 +124,18 @@ export type ReapAction = "stopped" | "asked" | "needs-owner";
  * - `failed`: the stop of an own process failed.
  * - `headroom`: the process is the headroom daemon, or the client of an active lease of `headroom run`.
  * - `kept`: the process is a service, a program of the system or a known user app (`reap-kept.ts`).
+ * - `wrong-caller`: the request names a session that is not the session of the process that sent it.
+ * - `not-proven`: the process belongs to the session that the request names, but headroom cannot prove that session.
  */
-export type ReapOutcome = ReapAction | "not-found" | "not-orphan" | "session" | "headroom" | "kept" | "ended" | "failed";
+export type ReapOutcome = ReapAction | "not-found" | "not-orphan" | "session" | "headroom" | "kept" | "ended" | "failed" | "wrong-caller" | "not-proven";
+
+/** The caller of `headroom reap <pid>`: a session that the connection of the request proves, or the reason of no proof. */
+export type CallerProof = { readonly session: SessionRef } | { readonly unproven: string };
+
+/** This function tells if two references name one session. The IDs decide. Without an ID on the two sides, the names decide. */
+export function sameSession(a: SessionRef, b: SessionRef): boolean {
+  return a.id !== "" && b.id !== "" ? a.id === b.id : a.name === b.name;
+}
 
 /** One row of the reap log (H183): a stop, a request to a session, or a process that needs the owner of the machine. */
 export interface ReapEntry {

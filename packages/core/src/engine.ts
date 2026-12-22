@@ -73,7 +73,9 @@ import {
   ShadowTracker,
   type ReapCandidate,
   type ReapEntry,
+  type CallerProof,
   type ReapResult,
+  sameSession,
   type ReapView,
   type ShadowView,
 } from "./reap.ts";
@@ -1786,8 +1788,11 @@ export class Engine {
    * - A process of the session of the caller gets a stop and a row in the reap log.
    * - For a process of another session that runs, it records a request and shows it as an alert. It does not stop it.
    * - For a process of no running session, it records that the process needs the owner of the machine.
+   *
+   * `unproven` is the reason why headroom cannot prove the caller. The process then gets no stop, and the reap log does
+   * not name the caller. The function `reapFrom()` finds the proof for a request over TCP.
    */
-  reap(pid: number, caller: SessionRef | null): ReapResult {
+  reap(pid: number, caller: SessionRef | null, unproven?: string): ReapResult {
     const now = this.#now();
     const info = this.#processes.find((each) => each.pid === pid && each.pid !== 0);
     if (info === undefined) return { pid, outcome: "not-found", process: null, message: `No process has the ID ${pid} at the last read.`, notice: null };
@@ -1824,6 +1829,7 @@ export class Engine {
     const target = reapCandidate(info, record, now);
     // Only the running session of the record can get a stop, and only when it is the caller.
     const step = reapStep(record, caller, liveSession(record, this.#sessions, this.#processes));
+    const proven = unproven === undefined ? caller : null;
     const entry = {
       at: now,
       pid,
@@ -1831,12 +1837,15 @@ export class Engine {
       name: info.name,
       session: record.session,
       sessionId: record.sessionId,
-      by: caller?.name ?? null,
-      byId: caller === null || caller.id === "" ? null : caller.id,
+      by: proven?.name ?? null,
+      byId: proven === null || proven.id === "" ? null : proven.id,
       privateMb: target.privateMb,
       command: record.command,
     };
     if (step === "stop") {
+      if (unproven !== undefined) {
+        return { pid, outcome: "not-proven", process: target, message: `${info.name} (pid ${pid}) belongs to the session ${record.session ?? ""}, but headroom cannot prove that this session asks: ${unproven}. Nothing was stopped.`, notice: null };
+      }
       // A new process can have the ID after the last read. The start of the live process decides. It must be the start of
       // the read and the start of the record. With no start to compare, headroom stops nothing.
       const start = this.#sampler.processStart?.(pid);
@@ -1857,7 +1866,7 @@ export class Engine {
       this.#store.saveReap({ ...entry, action: "stopped", result: "ok" });
       return { pid, outcome: "stopped", process: target, message: `Stopped ${info.name} (pid ${pid}) of the session ${record.session ?? ""}.`, notice: null };
     }
-    const notice = reapNotice(target, step, caller);
+    const notice = reapNotice(target, step, proven);
     const action = step === "ask" ? "asked" : "needs-owner";
     this.#store.saveReap({ ...entry, action, result: notice });
     const id = `reap:${processKey(info)}`;
@@ -1868,6 +1877,36 @@ export class Engine {
         ? `${info.name} (pid ${pid}) belongs to the session ${record.session ?? ""}. headroom does not stop the process of another session. It recorded the request and shows it in headroom alerts.`
         : `No running session owns ${info.name} (pid ${pid}), so it needs the owner of the machine. headroom recorded it and shows it in headroom alerts.`;
     return { pid, outcome: action, process: target, message, notice };
+  }
+
+  /**
+   * This function handles a request of `headroom reap <pid>` that came over TCP. `claim` is the session that the request
+   * names, and `connection` has the two ports of its connection.
+   *
+   * - The peer of the connection proves the caller: the nearest session above the process that sent the request.
+   * - A request that names another session than the proven one gets `wrong-caller`. headroom stops and records nothing.
+   * - Without a proof, a process of the named session gets no stop. A request to another session is still possible.
+   */
+  reapFrom(pid: number, claim: SessionRef | null, connection: PeerInput | undefined): ReapResult {
+    const proof = this.#callerProof(connection);
+    if ("unproven" in proof) return claim === null ? this.reap(pid, null) : this.reap(pid, claim, proof.unproven);
+    if (claim !== null && !sameSession(claim, proof.session)) {
+      return { pid, outcome: "wrong-caller", process: null, message: `The request names the session ${claim.name}, but the session ${proof.session.name} sent it. Nothing was stopped.`, notice: null };
+    }
+    return this.reap(pid, proof.session);
+  }
+
+  /** This function finds the session of the process at the other end of a connection, or the reason why it finds none. */
+  #callerProof(connection: PeerInput | undefined): CallerProof {
+    if (connection === undefined) return { unproven: "the request has no TCP connection" };
+    let peer: Peer;
+    try {
+      peer = this.peer(connection);
+    } catch (error) {
+      return { unproven: error instanceof Error ? error.message : String(error) };
+    }
+    if (peer.session === undefined) return { unproven: `no session runs above the process ${peer.exe} (pid ${peer.pid}) that sent the request` };
+    return { session: { name: peer.session, id: peer.sessionId ?? "" } };
   }
 
   /**
