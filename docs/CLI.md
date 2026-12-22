@@ -19,7 +19,7 @@ This page is the plan of the move. The first example is `headroom report pool`:
 
 ## The order
 
-1. Move the output of one group at a time to `printer`. The test `console-gate.test.ts` holds the count of the raw `console` calls of `cli.ts` and `service.ts`. A change lowers the count and never raises it.
+1. Move the output of one group at a time to `printer`. The test `console-gate.test.ts` holds the count of the raw `console` calls of `cli.ts` and `service.ts`. A change lowers the count and does not raise it.
 2. Make a procedure of each read of the second group. Start with `report leases` and `starts`, because an agent asks for them most.
 3. Make a procedure of each change of the third group. The worktree removal is first.
 4. Read the options of the first group from the input schema of its procedure. The help text then comes from the same schema.

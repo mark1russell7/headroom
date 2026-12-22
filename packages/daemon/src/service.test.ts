@@ -25,7 +25,7 @@ describe("windowsArg", () => {
 });
 
 describe("windowsTaskXml", () => {
-  const text = windowsTaskXml(command, "HOST\\mark", 3, new Date("2026-10-19T21:30:00.123Z"));
+  const text = windowsTaskXml(command, "HOST\\mark", 3);
   it("starts Node through a hidden console", () => {
     expect(text).toMatch(/<Command>.*conhost\.exe<\/Command>/);
     expect(text).toContain(
@@ -35,7 +35,8 @@ describe("windowsTaskXml", () => {
   it("starts at logon, again when it stops, and one copy only", () => {
     expect(text).toContain("<UserId>HOST\\mark</UserId>");
     expect(text).toContain("<LogonTrigger>");
-    expect(text).toContain("<StartBoundary>2026-10-19T21:30:00Z</StartBoundary>");
+    // The start of the repeats is in the past, so the task does not wait for a date.
+    expect(Date.parse(/<StartBoundary>([^<]*)</.exec(text)?.[1] ?? "")).toBeLessThan(Date.now());
     expect(text).toContain("<Interval>PT3M</Interval>");
     expect(text).toContain("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>");
     expect(text).toContain("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>");
@@ -79,6 +80,11 @@ describe("systemdUnit", () => {
     expect(unit).toContain('ExecStart=/usr/bin/node --title=headroom-daemon "/home/m/my repo/cli.ts" serve --log /tmp/50%%.log');
     expect(unit).toContain("Restart=on-failure");
   });
+  it("escapes a dollar sign, so systemd expands no variable", () => expect(systemdArg("$HOME/x")).toBe("$$HOME/x"));
+  it("keeps the detached jobs across a restart of the daemon", () => {
+    // The shared host has no such option, so this unit stays here.
+    expect(systemdUnit(command)).toContain("KillMode=process");
+  });
   it("escapes a backslash and a quote", () => expect(systemdArg('a\\"b')).toBe('"a\\\\\\"b"'));
 });
 
@@ -116,7 +122,7 @@ describe("the jobs across a restart (H202)", () => {
 });
 
 describe("the arguments of a service definition (H234)", () => {
-  const samples = ["serve", "C:\\a b\\", 'say "hi"', "", 'a\\\\"b c', "a\\b c", "--log", "C:\\Users\\x\\.headroom\\daemon.log", "100%"];
+  const samples = ["serve", "C:\\a b\\", 'say "hi"', "", 'a\\\\"b c', "a\\b c", "--log", "C:\\Users\\x\\.headroom\\daemon.log", "100%", "$HOME", "a;b"];
 
   it("splits a Windows command line into the arguments that windowsArg quoted", () => {
     expect(windowsArgs(samples.map(windowsArg).join(" "))).toEqual(samples);
