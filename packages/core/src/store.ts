@@ -7,6 +7,8 @@
  * It also keeps the owner record of each live process that is older than one minute (H48).
  */
 
+import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { parseNight } from "./night.ts";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
@@ -35,7 +37,7 @@ import type { CapHistory } from "./cap-replay.ts";
 import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
-import type { GrantNumber } from "./grant-number.ts";
+import type { GrantGateEntry, GrantNumber } from "./grant-number.ts";
 import type { RoomState } from "./room-grant.ts";
 import type { RoomSharesState } from "./room-shares.ts";
 import type { FloorRefusal } from "./floor-week.ts";
@@ -289,6 +291,13 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(ROOMS_SCHEMA);
   },
+  // H332: the id of this store with the identity of its file, and the store of each number that the box applied.
+  (db) => {
+    db.exec(GRANT_STORE_SCHEMA);
+    // H333: the part of the memory of an inner lease that its outer leases gave, so a restart does not count it two times.
+    addMissingColumns(db, "leases", { chain_mb: "TEXT" });
+    addMissingColumns(db, "grant_gate", { store: "TEXT", past_stores: "TEXT" });
+  },
 ];
 
 /** The table of the refusals of the floor of a command (H218), with the signature of the command. */
@@ -351,6 +360,27 @@ CREATE TABLE IF NOT EXISTS grant_gate (source TEXT PRIMARY KEY, epoch INTEGER NO
 const ROOMS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS rooms (name TEXT PRIMARY KEY, state TEXT NOT NULL);
 `;
+
+/** The table of the id of this store (H332). It has one row: the id, and the identity of the file at the last start. */
+const GRANT_STORE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS grant_store (id INTEGER PRIMARY KEY CHECK (id = 1), store TEXT NOT NULL, file TEXT NOT NULL);
+`;
+
+/** The id of a store. `start` tells the state of its file: `kept` for the same file, `new` with no id, `restored` for a copy. */
+export interface StoreIdentity {
+  readonly id: string;
+  readonly start: "kept" | "new" | "restored";
+}
+
+/**
+ * This function gives the identity of a file: its number in the file system and the time of its creation. A copy of the
+ * file has another identity, and a write does not change the identity. A store in memory has no file, so it gives "".
+ */
+function fileIdentity(path: string): string {
+  if (path === ":memory:" || path === "") return "";
+  const { ino, birthtimeNs } = statSync(path, { bigint: true });
+  return `${ino}:${birthtimeNs}`;
+}
 
 /**
  * This function fills the kinds of a file of step 27.
@@ -1129,6 +1159,7 @@ export const STORE_NAMESPACE = "store";
  */
 export class Store {
   readonly #db: DatabaseSync;
+  readonly #path: string;
   /** The state of each active lease at its last synced write. A lease that ended has no entry. */
   readonly #syncedStates = new Map<string, LeaseState>();
   #syncWrites = 0;
@@ -1136,6 +1167,7 @@ export class Store {
   #slowestSyncMs = 0;
 
   constructor(path: string) {
+    this.#path = path;
     this.#db = openDatabase(path, { synchronous: "NORMAL", busyTimeoutMs: 5000, makeFolder: true, trace: sqliteTrace({ namespace: STORE_NAMESPACE }) });
     // A step of the migration can fail. Then the store closes the file, so the file is not held open.
     try {
@@ -1185,15 +1217,15 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq, item, waited_ms, gave_back, kind, place_at, requeue, programs)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq, item, waited_ms, gave_back, kind, place_at, requeue, programs, chain_mb)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET priority = excluded.priority, pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
            peak_starts_per_min = excluded.peak_starts_per_min, spawn = excluded.spawn, conditions_met_at = excluded.conditions_met_at,
            unmet = excluded.unmet, peak_cores = excluded.peak_cores, peak_gpu_mb = excluded.peak_gpu_mb, cancelled_by = excluded.cancelled_by,
            loan = excluded.loan, number_epoch = excluded.number_epoch, number_seq = excluded.number_seq, gave_back = excluded.gave_back,
-           programs = excluded.programs`,
+           programs = excluded.programs, chain_mb = excluded.chain_mb`,
       )
       .run(
         lease.id, lease.holder, lease.job, JSON.stringify(lease.amounts), lease.priority, lease.pid, lease.ttlMs,
@@ -1210,6 +1242,7 @@ export class Store {
         lease.waitedMs ?? null, lease.gaveBack === undefined ? null : JSON.stringify(lease.gaveBack), lease.kind ?? null,
         lease.placeAt ?? null, lease.requeue ?? null,
         lease.programs === undefined ? null : JSON.stringify(lease.programs),
+        lease.chainMb === undefined ? null : JSON.stringify(lease.chainMb),
       );
   }
 
@@ -1348,6 +1381,26 @@ export class Store {
     return epoch;
   }
 
+  /**
+   * This function gives the id of this store (H332). The engine calls it one time at each start. A new store gets a new id.
+   * A restored copy is a different file, so it gets a new id too: its epoch is old, and the boxes saw larger ones.
+   *
+   * A restored box does not know its last orders. So the same write clears the attach name of its room, and the engine
+   * attaches again. A restore of the whole disk keeps the identity of the file, so this function does not find it.
+   */
+  identity(newId: () => string = randomUUID): StoreIdentity {
+    const file = fileIdentity(this.#path);
+    const row = this.#db.prepare("SELECT store, file FROM grant_store WHERE id = 1").get();
+    if (row !== undefined && String(row["file"]) === file) return { id: String(row["store"]), start: "kept" };
+    const store = newId();
+    this.#synced(() => {
+      this.#db.prepare("INSERT INTO grant_store VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET store = excluded.store, file = excluded.file").run(store, file);
+      const room = row === undefined ? null : this.room();
+      if (room !== null) this.#writeRooms("own", { ...room, attach: "" });
+    });
+    return { id: store, start: row === undefined ? "new" : "restored" };
+  }
+
   /** This function gives the epoch of the last start of the broker, or 0 before the first start. */
   epoch(): number {
     const row = this.#db.prepare("SELECT epoch FROM grant_epoch WHERE id = 1").get();
@@ -1355,23 +1408,31 @@ export class Store {
   }
 
   /**
-   * This function writes the last applied number of a source of the box. The write is on the disk when the function
-   * returns. Thus the box refuses an older number also after a crash.
+   * This function writes the last applied number of a source of the box, with the replaced stores of the source. The write
+   * is on the disk when the function returns. Thus the box refuses an older number also after a crash.
    */
-  saveGrantGate(source: string, number: GrantNumber): void {
+  saveGrantGate(entry: GrantGateEntry): void {
+    const { source, number, pastStores } = entry;
     this.#synced(() => {
       this.#db
-        .prepare("INSERT INTO grant_gate VALUES (?, ?, ?) ON CONFLICT (source) DO UPDATE SET epoch = excluded.epoch, seq = excluded.seq")
-        .run(source, number.epoch, number.seq);
+        .prepare(
+          `INSERT INTO grant_gate (source, epoch, seq, store, past_stores) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (source) DO UPDATE SET epoch = excluded.epoch, seq = excluded.seq, store = excluded.store, past_stores = excluded.past_stores`,
+        )
+        .run(source, number.epoch, number.seq, number.store ?? null, pastStores.length === 0 ? null : JSON.stringify(pastStores));
     });
   }
 
-  /** This function reads the last applied number of each source of the box. */
-  grantGate(): Array<readonly [string, GrantNumber]> {
+  /** This function reads the last applied number and the replaced stores of each source of the box. */
+  grantGate(): GrantGateEntry[] {
     return this.#db
-      .prepare("SELECT source, epoch, seq FROM grant_gate ORDER BY source")
+      .prepare("SELECT source, epoch, seq, store, past_stores FROM grant_gate ORDER BY source")
       .all()
-      .map((row) => [String(row["source"]), { epoch: Number(row["epoch"]), seq: Number(row["seq"]) }] as const);
+      .map((row) => ({
+        source: String(row["source"]),
+        number: { epoch: Number(row["epoch"]), seq: Number(row["seq"]), ...(row["store"] === null ? {} : { store: String(row["store"]) }) },
+        pastStores: row["past_stores"] === null ? [] : (JSON.parse(String(row["past_stores"])) as string[]),
+      }));
   }
 
   /**
@@ -1400,8 +1461,13 @@ export class Store {
   #saveRooms(name: string, state: unknown): void {
     this.#synced(() => {
       if (state === null) this.#db.prepare("DELETE FROM rooms WHERE name = ?").run(name);
-      else this.#db.prepare("INSERT INTO rooms VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET state = excluded.state").run(name, JSON.stringify(state));
+      else this.#writeRooms(name, state);
     });
+  }
+
+  /** This function writes one row of the rooms, in the transaction of its caller. */
+  #writeRooms(name: string, state: unknown): void {
+    this.#db.prepare("INSERT INTO rooms VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET state = excluded.state").run(name, JSON.stringify(state));
   }
 
   #rooms(name: string): unknown {
@@ -2555,6 +2621,7 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["kind"] === null || row["kind"] === undefined ? {} : { kind: String(row["kind"]) }),
     ...(row["place_at"] === null || row["place_at"] === undefined ? {} : { placeAt: Number(row["place_at"]) }),
     ...(row["requeue"] === null || row["requeue"] === undefined ? {} : { requeue: String(row["requeue"]) }),
+    ...(row["chain_mb"] === null || row["chain_mb"] === undefined ? {} : { chainMb: JSON.parse(String(row["chain_mb"])) as Record<string, number> }),
   };
 }
 

@@ -25,7 +25,7 @@
  * This module has no clock and no input or output.
  */
 
-import { grantVerdict, isGrantNumber, type GrantNumber, type GrantVerdict } from "./grant-number.ts";
+import { grantVerdict, isGrantNumber, pastStoresAfter, type GrantNumber, type GrantVerdict } from "./grant-number.ts";
 
 /** The room of a box: the state that the box keeps across a restart. */
 export interface RoomState {
@@ -37,6 +37,8 @@ export interface RoomState {
   readonly attach: string;
   /** The number of the last applied order, or `null` before the first one. */
   readonly number: GrantNumber | null;
+  /** The replaced stores of the parent (H332). A late order of them does not apply. */
+  readonly pastStores?: readonly string[] | undefined;
   /** The limit of the last order, in MB. No new lease makes the held memory larger than this value. */
   readonly targetMb: number;
   /** The most memory that the leases can hold at this time, in MB. It is above the target only during a shrink. */
@@ -109,10 +111,11 @@ export function applyRoomOrder(state: RoomState, order: RoomOrder, heldMb: numbe
   if (!isGrantNumber(order.number)) throw new RangeError("The number of an order has an epoch and a sequence of 0 or more");
   if (!isRoomMb(order.limitMb)) throw new RangeError("The limit of an order must be a number of MB of 0 or more");
   if (order.box !== state.box || order.attach !== state.attach) return { state, verdict: "other" };
-  const verdict = grantVerdict(state.number, order.number);
+  const verdict = grantVerdict(state.number, order.number, state.pastStores);
   if (verdict !== "newer") return { state, verdict };
-  const { epoch, seq } = order.number;
-  return { state: { ...state, number: { epoch, seq }, targetMb: order.limitMb, limitMb: settledLimit(order.limitMb, state.limitMb, heldMb) }, verdict };
+  const { epoch, seq, store } = order.number;
+  const pastStores = pastStoresAfter(state.number, order.number, state.pastStores);
+  return { state: { ...state, number: { epoch, seq, ...(store === undefined ? {} : { store }) }, ...(pastStores.length === 0 ? {} : { pastStores }), targetMb: order.limitMb, limitMb: settledLimit(order.limitMb, state.limitMb, heldMb) }, verdict };
 }
 
 /** This function gives the report of a box. */

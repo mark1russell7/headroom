@@ -166,6 +166,7 @@ export type { BranchEnd, FinishedBranches, FinishedOwner, FinishedReport, Finish
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
 export { stuckNodes, waitCycles } from "./wait-graph.ts";
 export { userSeal, type Seal } from "./seal.ts";
+export { changeJournals, folderAt, JournalGapError, journalWrites, parseJournalRecords, WRITES_DEPTH, type ChangeJournal, type FolderWrites, type JournalPosition, type JournalWrites, type OpenJournal } from "./change-journal.ts";
 export { WAIT_CAUSES } from "./wait-causes.ts";
 export type { EndedWait, LeaseWait, WaitCause } from "./wait-causes.ts";
 export type { WaitCycle, WaitGraphNode } from "./wait-graph.ts";
@@ -187,7 +188,7 @@ export type { EndFacts, NoRunCause } from "./no-run.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
 export type { BrokerOptions, Capacity, CycleBreak, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, KindBreak, KindPeak, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView, ProgramStarts } from "./broker.ts";
 export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber } from "./grant-number.ts";
-export type { GrantAdmission, GrantNumber, GrantVerdict } from "./grant-number.ts";
+export type { GrantAdmission, GrantGateEntry, GrantNumber, GrantVerdict } from "./grant-number.ts";
 export type { RoomAnswer, RoomOrder, RoomReport, RoomState, RoomVerdict } from "./room-grant.ts";
 export type { BoxChange, BoxShare, ReportAnswer, ReportVerdict, RoomMove, RoomSharesView, ShareChange } from "./room-shares.ts";
 export { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, leaseTreeOrder, liveTempIds, unusedOf } from "./lease-tree.ts";
@@ -229,6 +230,8 @@ export {
 export type { CapHistory, CapLeaseRow, CapShareGate, CapWait, LeaseStarts, PoolLevelGate, PoolLevelHour, PoolsSample, RateErrors, ReplayPools, ReplayStartCap, StartSample, WaitPart, WaitSplit } from "./cap-replay.ts";
 export { comparePicks, recordedPicks, replayPicks } from "./pick-replay.ts";
 export type { LeasePick, PickComparison, PickDifference, PickWaits } from "./pick-replay.ts";
+export { LEASE_QUEUE, SchedulerQueue, schedulerState } from "./scheduler-queue.ts";
+export type { SchedulerAmounts, SchedulerCore, SchedulerJob, SchedulerLeases, SchedulerPolicy, SchedulerQueueOptions, SchedulerStateOptions } from "./scheduler-queue.ts";
 export {
   HEAD_BACKTEST_BASE_MS,
   HEAD_BACKTEST_DRAIN_MS,
@@ -1023,7 +1026,7 @@ export { commandProgram, imageName, KNOWN_WASTE_PAIRS, PairCounter } from "./sta
 export type { PairStart, RankedPair, WasteCaller, WasteFinding, WastePair } from "./start-pairs.ts";
 export {
   MEMORY_RESERVE_DEFAULT_MB, AWAY_AFTER_MIN_MS, PRESENCE_TIME_MAX_MS, Store, STORE_NAMESPACE } from "./store.ts";
-export type { Config, MemoryRow, NativeCheckCount, NativeCheckEntry, NativeCheckInput, NativeRefusalCount, NativeRefusalEntry, NativeRefusalInput, OwnerRow, PoolTagSnapshot, ReaderRow, ResourceRow, Sleep, StoreSyncs } from "./store.ts";
+export type { Config, MemoryRow, NativeCheckCount, NativeCheckEntry, NativeCheckInput, NativeRefusalCount, NativeRefusalEntry, NativeRefusalInput, OwnerRow, PoolTagSnapshot, ReaderRow, ResourceRow, Sleep, StoreIdentity, StoreSyncs } from "./store.ts";
 export {
   checkJobTemp,
   folderSizeMb,

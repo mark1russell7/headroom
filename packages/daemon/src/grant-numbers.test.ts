@@ -1,4 +1,4 @@
-import { Engine, Store, type GrantAdmission, type GrantNumberView, type Lease, type Sampler } from "@headroom/core";
+import { Engine, GrantGate, Store, type GrantAdmission, type GrantNumberView, type Lease, type Sampler } from "@headroom/core";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { trace } from "@opentelemetry/api";
 import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
@@ -10,12 +10,19 @@ import {
   GRANT_BEFORE_ATTRIBUTE,
   GRANT_EPOCH_METRIC,
   GRANT_MESSAGES_METRIC,
+  GRANT_NEW_STORE_EVENT,
   GRANT_NUMBER_ATTRIBUTE,
   GRANT_REFUSED_EVENT,
   GRANT_SEQUENCE_METRIC,
   GRANT_SOURCE_ATTRIBUTE,
+  GRANT_STORE_ATTRIBUTE,
   GRANT_VERDICT_ATTRIBUTE,
   grantNumberMetrics,
+  recordAdmission,
+  recordStoreStart,
+  STORE_START_ATTRIBUTE,
+  STORE_START_EVENT,
+  STORE_STARTS_METRIC,
 } from "./grant-numbers.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { GRANT_ADMISSION_SPAN, LEASE_DECISION_SPAN } from "./spans.ts";
@@ -78,11 +85,11 @@ describe("the procedures of the numbers", () => {
     const procedures = resourceProcedures(engine);
     const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
     stops.push(() => numberMetrics.stop());
-    expect(await call<GrantNumberView>(procedures, "resources.grantNumber", {})).toEqual({ epoch: 1, last: null });
+    expect(await call<GrantNumberView>(procedures, "resources.grantNumber", {})).toEqual({ epoch: 1, last: null, store: expect.any(String) as string, storeStart: "new" });
     const lease = await call<Lease>(procedures, "resources.lease", { holder: "a", job: "test", amounts: { memory: 500 } });
     expect(lease.state).toBe("granted");
     expect(lease.number).toEqual({ epoch: 1, seq: 2 });
-    expect(await call<GrantNumberView>(procedures, "resources.grantNumber", {})).toEqual({ epoch: 1, last: { epoch: 1, seq: 2 } });
+    expect(await call<GrantNumberView>(procedures, "resources.grantNumber", {})).toEqual({ epoch: 1, last: { epoch: 1, seq: 2 }, store: expect.any(String) as string, storeStart: "new" });
     const decision = (await capture.spans()).find((span) => span.name === LEASE_DECISION_SPAN);
     expect(decision?.attributes[GRANT_NUMBER_ATTRIBUTE]).toBe("1.2");
     const points = await capture.metricPoints();
@@ -96,7 +103,7 @@ describe("the procedures of the numbers", () => {
     const admit = (epoch: number, seq: number) => call<GrantAdmission>(procedures, "resources.admitGrant", { source: "rack", epoch, seq });
     expect((await admit(2, 5)).verdict).toBe("newer");
     expect(await admit(2, 5)).toMatchObject({ verdict: "same", applied: false });
-    expect(await admit(1, 9)).toEqual({ source: "rack", number: { epoch: 1, seq: 9 }, verdict: "older", applied: false, before: { epoch: 2, seq: 5 } });
+    expect(await admit(1, 9)).toEqual({ source: "rack", number: { epoch: 1, seq: 9 }, verdict: "older", applied: false, before: { epoch: 2, seq: 5 }, newStore: false });
     expect((await admit(3, 1)).applied).toBe(true);
     await expect(admit(-1, 0)).rejects.toThrow();
 
@@ -125,11 +132,35 @@ describe("the procedures of the numbers", () => {
     const second = engineOn(store);
     expect(second.grantNumber().epoch).toBe(2);
     expect(second.admitGrant("rack", { epoch: 4, seq: 1 }).verdict).toBe("older");
-    expect(second.grantSources()).toEqual([["rack", { epoch: 4, seq: 2 }]]);
+    expect(second.grantSources()).toEqual([{ source: "rack", number: { epoch: 4, seq: 2 }, pastStores: [] }]);
     const later = second.request({ holder: "b", job: "build", amounts: { memory: 500 } });
     expect(later.number?.epoch).toBe(2);
     expect(second.grantNumber().last?.epoch).toBe(2);
     expect(lease.number?.epoch).toBe(1);
+  });
+});
+
+describe("the store of a source and of this daemon", () => {
+  it("gives a log record for the first message of a new store, and names the store in the attributes", async () => {
+    const capture = captureTelemetry();
+    const gate = new GrantGate();
+    gate.admit("rack", { epoch: 9, seq: 1, store: "a" });
+    const admission = gate.admit("rack", { epoch: 1, seq: 1, store: "b" });
+    recordAdmission(admission, capture.meterProvider.getMeter("test"), capture.loggerProvider.getLogger("test"));
+    const records = await capture.logRecords();
+    expect(records.map((record) => record.eventName)).toEqual([GRANT_NEW_STORE_EVENT]);
+    expect(records[0]?.attributes).toMatchObject({ [GRANT_STORE_ATTRIBUTE]: "b", [GRANT_VERDICT_ATTRIBUTE]: "newer", [GRANT_BEFORE_ATTRIBUTE]: "9.1" });
+    await capture.shutdown();
+  });
+
+  it("counts each start of the daemon by its store, and gives a log record for a new and a restored store", async () => {
+    const capture = captureTelemetry();
+    const view = (storeStart: "kept" | "new" | "restored"): GrantNumberView => ({ epoch: 1, last: null, store: "a", storeStart });
+    for (const start of ["kept", "new", "restored"] as const) recordStoreStart(view(start), capture.meterProvider.getMeter("test"), capture.loggerProvider.getLogger("test"));
+    const points = (await capture.metricPoints()).filter((point) => point.name === STORE_STARTS_METRIC);
+    expect(points.map((point) => point.attributes[STORE_START_ATTRIBUTE]).sort()).toEqual(["kept", "new", "restored"]);
+    expect((await capture.logRecords()).map((record) => [record.eventName, record.severityText])).toEqual([[STORE_START_EVENT, "INFO"], [STORE_START_EVENT, "WARN"]]);
+    await capture.shutdown();
   });
 });
 

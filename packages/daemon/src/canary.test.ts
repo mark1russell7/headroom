@@ -24,10 +24,12 @@ import {
   CANARY_UNHELD_EVENT,
   CANARY_UNHELD_METRIC,
   canaryProcedure,
+  type CanaryDaemonHop,
   type CanaryHop,
   type CanaryOptions,
   type CanaryReading,
 } from "./canary.ts";
+import type { LinkReading } from "./room-link.ts";
 import { connectTo } from "./client.ts";
 import { startTestDaemon } from "./fixtures/test-daemon.ts";
 import { resourceProcedures } from "./procedures.ts";
@@ -49,7 +51,7 @@ interface Clock {
 /** A level of the path: a real engine, and the call of its procedures. `broken` makes a named procedure fail or hang. */
 interface Level {
   readonly engine: Engine;
-  readonly hop: CanaryHop;
+  readonly hop: CanaryDaemonHop;
   readonly calls: string[];
   broken: { readonly name: string; readonly how: "refuse" | "hang" } | null;
   alive: Set<number>;
@@ -231,7 +233,7 @@ describe("a hop with no answer counts as held (H336)", () => {
     const connect = one.hop.connect;
     // The daemon says that it released the lease, and it does not.
     let lies = true;
-    const hop: CanaryHop = { ...one.hop, connect: () => ({ call: async <T>(path: readonly string[], input: unknown): Promise<T> => (lies && path.at(-1) === "release" ? ({} as T) : ((await connect()?.call<T>(path, input)) as T)) }) };
+    const hop: CanaryDaemonHop = { ...one.hop, connect: () => ({ call: async <T>(path: readonly string[], input: unknown): Promise<T> => (lies && path.at(-1) === "release" ? ({} as T) : ((await connect()?.call<T>(path, input)) as T)) }) };
     const { canary } = canaryOf([{ ...one, hop }], clock);
     expect((await canary.round())[0]).toMatchObject({ outcome: "held", problem: "the lease of the canary is in the book after its release" });
     lies = false;
@@ -262,7 +264,7 @@ describe("a hop with no answer counts as held (H336)", () => {
     const clock = { at: START };
     const one = level("local", clock);
     const connect = one.hop.connect;
-    const hop: CanaryHop = { ...one.hop, connect: () => ({ call: async <T>(path: readonly string[], input: unknown): Promise<T> => {
+    const hop: CanaryDaemonHop = { ...one.hop, connect: () => ({ call: async <T>(path: readonly string[], input: unknown): Promise<T> => {
       if (path.at(-1) === "renew") clock.at += 1500;
       return (await connect()?.call<T>(path, input)) as T;
     } }) };
@@ -280,6 +282,33 @@ describe("a hop with no answer counts as held (H336)", () => {
     expect(one.calls.filter((name) => name === "lease")).toHaveLength(1);
     await canary.round();
     expect(one.calls.filter((name) => name === "lease")).toHaveLength(2);
+  });
+});
+
+describe("the level of a host above a box (H336)", () => {
+  const round = (more: Partial<LinkReading>): LinkReading => ({ parent: "node", box: "a", at: START, outcome: "settled", answerMs: 3, roundMs: 8, heardAt: START, problem: null, ...more });
+
+  it("takes the canary through the link: a settled room is a grant, and a silent host holds it", async () => {
+    const clock = { at: START };
+    let next = round({});
+    const hops: CanaryHop[] = [level("local", clock).hop, { name: "host", round: async () => next }];
+    const { canary, alerts, lines } = canaryOf([], clock, { hops });
+    expect((await canary.round())[1]).toMatchObject({ hop: "host", outcome: "ok", steps: { claim: 3, grant: 8 }, heldMb: 0, unheld: [] });
+    next = round({ answerMs: 1500, roundMs: 2000 });
+    expect((await canary.round())[1]).toMatchObject({ outcome: "slow", slow: ["claim"] });
+    // The leases of the box hold more than its new limit. That is a wait for jobs, not a fault of the host.
+    next = round({ outcome: "shrinking" });
+    expect((await canary.round())[1]).toMatchObject({ outcome: "waiting", steps: { claim: 3 }, heldMb: 0 });
+    expect(alerts.size).toBe(0);
+    next = round({ outcome: "silent", answerMs: null, problem: "no answer" });
+    expect((await canary.round()).map((each) => [each.hop, each.outcome, each.heldMb])).toEqual([["local", "ok", 0], ["host", "held", CANARY_MB]]);
+    next = round({ outcome: "refused", problem: "the parent has no share for this box" });
+    expect((await canary.round())[1]).toMatchObject({ outcome: "held", problem: "the parent has no share for this box" });
+    expect([...alerts.keys()]).toEqual(["canary:held:host"]);
+    next = round({});
+    await canary.round();
+    expect(alerts.size).toBe(0);
+    expect(lines).toHaveLength(2);
   });
 });
 

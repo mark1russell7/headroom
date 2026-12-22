@@ -12,8 +12,9 @@ import { existsSync, readdirSync, readFileSync, statfsSync, type Dirent } from "
 import { mkdir, readdir, realpath, rename, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
-import { diskSize, isLeaseId, KEEP_MARK, type DiskSpace } from "@headroom/core";
+import { diskSize, isLeaseId, KEEP_MARK, type DiskSpace, type OpenJournal } from "@headroom/core";
 import { changeLines, changeOf, type ReportChange } from "./disk-change.ts";
+import { driveWrites, writesLines, type DriveWrites, type SavedPosition } from "./disk-writes.ts";
 import { walk, Walker, type WalkResult } from "./disk-walk.ts";
 
 /** The time budget of the quick report, in ms. */
@@ -117,6 +118,8 @@ export interface ReportSummary {
   readonly partial: number;
   /** The change since the report before it. Absent for the first report. */
   readonly change?: ReportChange | undefined;
+  /** The new data and the older files that grew on each drive since the report before it. Absent with no change journal. */
+  readonly writes?: readonly Pick<DriveWrites, "mount" | "newMb" | "grownMb">[] | undefined;
 }
 
 /** The disk report. `~/.headroom/disk-report.json` keeps the last one. */
@@ -132,6 +135,10 @@ export interface DiskReport {
   readonly items: readonly ReportItem[];
   readonly deep: readonly DeepRoot[];
   readonly notes: readonly string[];
+  /** The positions of the change journals for the next report (H72). Absent on a platform with no journal. */
+  readonly journals?: readonly SavedPosition[] | undefined;
+  /** The folders that programs wrote since the report before it (H72). */
+  readonly writes?: readonly DriveWrites[] | undefined;
   readonly summary: ReportSummary;
 }
 
@@ -452,6 +459,8 @@ export interface ReportOptions {
   readonly notes?: readonly string[] | undefined;
   /** The report before this one. With it, the summary has the change of each drive. */
   readonly before?: DiskReport | null | undefined;
+  /** The reader of the change journals of the drives, or `null` for a platform with none. */
+  readonly journals?: OpenJournal | null | undefined;
 }
 
 const MBYTES = 1024 * 1024;
@@ -511,6 +520,12 @@ function itemOf(sizing: Sizing, platform: NodeJS.Platform): ReportItem {
   };
 }
 
+/** This function gives the sizes of the writes for the dashboard. A first read and a failed read give nothing. */
+function writesSummary(writes: readonly DriveWrites[] | undefined): Pick<ReportSummary, "writes"> {
+  const read = (writes ?? []).filter((each) => each.since !== null && each.problem === null);
+  return read.length === 0 ? {} : { writes: read.map(({ mount, newMb, grownMb }) => ({ mount, newMb, grownMb })) };
+}
+
 /** This function gives the summary of a report for the dashboard. */
 export function summaryOf(report: Omit<DiskReport, "summary">, change: ReportChange | null = null): ReportSummary {
   const top = [...report.items]
@@ -533,6 +548,7 @@ export function summaryOf(report: Omit<DiskReport, "summary">, change: ReportCha
     top,
     partial: report.items.filter((item) => item.partial).length,
     ...(change === null ? {} : { change }),
+    ...writesSummary(report.writes),
   };
 }
 
@@ -597,7 +613,9 @@ export async function runReport(options: ReportOptions): Promise<DiskReport> {
     deep,
     notes: options.notes ?? [],
   };
-  return { ...base, summary: summaryOf(base, changeOf(options.before ?? null, base)) };
+  const journals = options.journals ?? null;
+  const written = journals === null ? {} : await driveWrites({ open: journals, mounts: drives.map((each) => each.mount), before: options.before?.journals ?? [], at: base.at, now });
+  return { ...base, ...written, summary: summaryOf({ ...base, ...written }, changeOf(options.before ?? null, base)) };
 }
 
 /** This function gives the free space of each drive of a list, with `statfs`. A drive that cannot be read is not in the list. */
@@ -658,6 +676,7 @@ export function reportLines(report: DiskReport, savedTo: string | null): string[
   }
   if (shown.some((item) => linkedMb(item) > 0)) lines.push("The size of a place counts only its files with one link, because a delete gives back only these.");
   if (report.summary.change !== undefined) lines.push(...changeLines(report.summary.change));
+  lines.push(...writesLines(report.writes ?? []));
   const partial = report.items.filter((item) => item.partial).length;
   if (partial > 0) lines.push(`Partial places: ${partial}. The time ran out, so their sizes are lower limits. --deep gives more time.`);
   if (report.items.some((item) => item.id.startsWith("node_modules:"))) {

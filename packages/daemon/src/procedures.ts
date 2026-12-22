@@ -191,6 +191,7 @@ const AdmitGrantInput = z.object({
   source: z.string().min(1).max(200).describe("The broker that sent the message, for example the arbiter of the parent lease"),
   epoch: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).describe("The epoch of the message: the start of the daemon of the broker"),
   seq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).describe("The sequence of the message: the decision in its epoch"),
+  store: z.string().min(1).max(200).optional().describe("The id of the store of the broker, from its grantNumber. A new or a restored store has a new id"),
 });
 type AdmitGrantInput = z.infer<typeof AdmitGrantInput>;
 
@@ -1023,7 +1024,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .input(zodAdapter<Empty>(Empty))
     .output(anything<GrantNumberView>())
     .meta({
-      description: "Give the epoch of this start of the broker and the number of its last decision. Each lease also has the number of its last decision.",
+      description: "Give the epoch of this start of the broker, the number of its last decision and the id of its store. Each lease also has the number of its last decision.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false, idempotent: true },
@@ -1037,14 +1038,14 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<GrantAdmission>())
     .meta({
       description:
-        "Examine the number of a message of a broker. The box applies only a number above the last applied number of the source. It refuses an older number, and does not apply a copy again.",
-      args: ["source", "epoch", "seq"],
+        "Examine the number of a message of a broker. The box applies only a number above the last applied number of the source. It refuses an older number, and does not apply a copy again. The first number of a new or a restored store is newer, and a number of a replaced store is older.",
+      args: ["source", "epoch", "seq", "store"],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
     })
     .handler(async (input: AdmitGrantInput): Promise<GrantAdmission> =>
       inChildSpan(GRANT_ADMISSION_SPAN, {}, (span) => {
-        const admission = engine.admitGrant(input.source, { epoch: input.epoch, seq: input.seq });
+        const admission = engine.admitGrant(input.source, { epoch: input.epoch, seq: input.seq, store: input.store });
         span?.setAttributes(admissionAttributes(admission));
         recordAdmission(admission);
         return admission;

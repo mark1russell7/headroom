@@ -1,6 +1,7 @@
 /**
  * The rooms of the boxes as procedures, with their telemetry (H333, H335). A box is a broker whose room is a grant of its
- * parent. `resources.room*` are the calls of the box, and `resources.box*` are the calls of the parent.
+ * parent. `resources.room*` are the calls of the box, and `resources.box*` are the calls of the parent. A box reaches its
+ * parent over the face of the tailnet (`room-link.ts`), and there it can report only for itself.
  *
  * Each message is a span with its verdict, and adds 1 to a count by verdict. A refused order, a refused change and an ended
  * move also give a log record with the trace context of the call. The gauges give the limits, the counted memory and the
@@ -8,10 +9,14 @@
  */
 import { logs, metrics, SeverityNumber, type Attributes, type BatchObservableResult, type Meter } from "@opentelemetry/api";
 import { grantNumberText, type BoxChange, type Engine, type ReportAnswer, type RoomAnswer, type RoomOrder, type RoomReport, type RoomSharesView, type RoomState, type ShareChange } from "@headroom/core";
-import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
+import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
+import { boxOf } from "./caller.ts";
 import { readFailures, type ReadFailureReport } from "./read-failures.ts";
 import { GRANT_NUMBER_ATTRIBUTE, inChildSpan, SERVICE_NAME } from "./spans.ts";
+
+/** The path of the procedure that applies a report of a box. The face of the tailnet serves it to the boxes. */
+export const BOX_REPORT_PATH = ["resources", "boxReport"] as const;
 
 /** The name of the span of an order of the parent at its box. */
 export const ROOM_ORDER_SPAN = "room order";
@@ -131,13 +136,31 @@ export function changeShares(change: BoxChange["do"] | "move" | "cancel", box: s
   });
 }
 
+/** The refusal of a report that a box sent for another box. */
+export class OtherBoxError extends Error {
+  override readonly name = "OtherBoxError";
+  readonly code = "FORBIDDEN";
+  constructor(caller: string, box: string) {
+    super(`The box ${caller} can report only for itself, not for ${box}.`);
+  }
+}
+
+/** This function refuses a report for another box than the caller. The refusal is a count by verdict and a log record. */
+function ownReport(caller: string | undefined, report: RoomReport): RoomReport {
+  if (caller === undefined || caller === report.box) return report;
+  const error = new OtherBoxError(caller, report.box);
+  countMessage("report", "forbidden");
+  record(ROOM_REFUSED_EVENT, true, error.message, { [ROOM_BOX_ATTRIBUTE]: caller, [ROOM_VERDICT_ATTRIBUTE]: "forbidden" });
+  throw error;
+}
+
 const Empty = z.object({});
 type Empty = z.infer<typeof Empty>;
 
 const name = z.string().trim().min(1).max(200);
 const mb = z.number().min(0).max(1e9);
 const whole = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-const number = z.object({ epoch: whole, seq: whole });
+const number = z.object({ epoch: whole, seq: whole, store: name.optional().describe("The id of the store of the parent. A new or a restored store has a new id") });
 
 const AttachInput = z.object({ parent: name.describe("The name of the broker that gives the room"), box: name.describe("The name of this broker at its parent") });
 type AttachInput = z.infer<typeof AttachInput>;
@@ -174,13 +197,13 @@ type CancelMoveInput = z.infer<typeof CancelMoveInput>;
 const anything = <T>(): ReturnType<typeof zodAdapter<T>> => zodAdapter<T>(z.custom<T>(() => true));
 
 /** This function makes one procedure of the rooms. */
-function procedure<I, O>(path: string, input: z.ZodType<I>, effects: { readonly write: boolean; readonly destructive?: boolean; readonly idempotent?: boolean }, args: string[], description: string, handler: (value: I) => O): AnyProcedure {
+function procedure<I, O>(path: string, input: z.ZodType<I>, effects: { readonly write: boolean; readonly destructive?: boolean; readonly idempotent?: boolean }, args: string[], description: string, handler: (value: I, context?: ProcedureContext) => O): AnyProcedure {
   return createProcedure()
     .path(["resources", path])
     .input(zodAdapter<I>(input))
     .output(anything<O>())
     .meta({ description, args, output: "json", effects: { reads: ["headroom"], writes: effects.write ? ["headroom"] : [], destructive: effects.destructive ?? false, idempotent: effects.idempotent ?? true } })
-    .handler(async (value: I): Promise<O> => handler(value))
+    .handler(async (value: I, context?: ProcedureContext): Promise<O> => handler(value, context))
     .build() as AnyProcedure;
 }
 
@@ -195,8 +218,15 @@ export function roomProcedures(engine: Engine): AnyProcedure[] {
       return { room: null };
     }),
     procedure<RoomOrder, RoomAnswer>("roomApply", OrderInput, { write: true }, [], "Apply an order of the parent: a new limit with a number. A copy, an older number and an order for an earlier life change nothing. The answer has the report for the parent.", (input) => applyRoomOrder(engine, input)),
+    ...boxProcedures(engine),
+  ];
+}
+
+/** This function gives the calls of a parent: the shares of its boxes, their reports and the moves of room. */
+export function boxProcedures(engine: Pick<Engine, "rooms" | "reportRoom" | "setBox" | "moveRoom" | "cancelRoomMove">): AnyProcedure[] {
+  return [
     procedure<Empty, RoomSharesView>("boxes", Empty, { write: false }, [], "Give the boxes of this host: the limit and the counted memory of each one, the moves of room and the free memory.", () => engine.rooms()),
-    procedure<RoomReport, ReportAnswer>("boxReport", ReportInput, { write: true }, [], "Apply a report of a box. The answer has the order that the box must apply, or null when it has the last one.", (input) => reportRoom(engine, input)),
+    procedure<RoomReport, ReportAnswer>("boxReport", ReportInput, { write: true }, [], "Apply a report of a box. The answer has the order that the box must apply, or null when it has the last one.", (input, context) => reportRoom(engine, ownReport(boxOf(context?.principal), input))),
     procedure<BoxChange, ShareChange>("boxSet", BoxInput, { write: true }, [], "Change the share of a box. expect: a new box or a new size. limit: a new limit. stopped: the host stopped the box. started: take its memory back before its start.", (input) => changeShares(input.do, input.box, () => engine.setBox(input))),
     procedure<MoveInput, ShareChange>("boxMove", MoveInput, { write: true, idempotent: false }, ["from", "to", "mb"], "Move room from one box to another one. The first box shrinks and reports it, and then the second box grows. With no answer of the first box, no share grows.", (input) => changeShares("move", input.from, () => engine.moveRoom(input.from, input.to, input.mb))),
     procedure<CancelMoveInput, ShareChange>("boxMoveCancel", CancelMoveInput, { write: true, idempotent: false }, ["from"], "Cancel a move of room that waits for the shrink of its first box. That box gets its old limit again.", (input) => changeShares("cancel", input.from, () => engine.cancelRoomMove(input.from))),
