@@ -7,7 +7,7 @@ import type { GpuSample } from "./gpu.ts";
 import type { PowerEvent } from "./power.ts";
 import type { CallRead, PresenceRead } from "./presence.ts";
 import type { HeldProcess } from "./process-stop.ts";
-import type { KeyState } from "./reboot.ts";
+import type { WindowsReboot } from "./reboot.ts";
 import type { StdoutKind } from "./reap.ts";
 import type { ThermalRead } from "./thermal.ts";
 import type { StartTrace, StartTraceOptions } from "./trace.ts";
@@ -83,7 +83,7 @@ export interface Sampler {
    * has it: the target of the link `/proc/<pid>/exe`.
    */
   programPath?(pid: number): string | undefined;
-  /** This function gives the Windows services that run in a process (H266). Only Windows has it. */
+  /** This function gives the services that run in a process: the Windows services (H266), or the systemd service (H284). */
   servicesOfProcess?(pid: number): WindowsService[];
   /** The images of the registered services of the system, running or not. `headroom reap` keeps a process with such an image. */
   servicePrograms?(): string[];
@@ -119,10 +119,10 @@ export interface Sampler {
    */
   keepAwake?(reason: string | null): void;
   /**
-   * This function tells if a key of `HKEY_LOCAL_MACHINE` exists (H34). It only opens the key to read it, and closes it. A
-   * key that refuses the read exists. Only Windows has a registry.
+   * This function tells if an update waits for a reboot (H34, H284). Windows reads the keys of `REBOOT_KEYS`, and Linux
+   * reads the file `/var/run/reboot-required`. It gives `null` when the system has no answer.
    */
-  registryKey?(path: string): KeyState;
+  pendingReboot?(): WindowsReboot | null;
   /**
    * This function reads the time since the last input of the session and the notification state of the shell (H33). The
    * engine calls it at each tick. Each read is a few microseconds. Only Windows has it.

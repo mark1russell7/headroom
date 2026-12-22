@@ -153,7 +153,6 @@ import {
   poolLevels,
   poolsPoints,
   rebootBudget,
-  windowsReboot,
   type AutoDrainBudget,
   type Drain,
   type DrainStatus,
@@ -3477,12 +3476,12 @@ export class Engine {
     }
   }
 
-  /** This function reads the reboot keys of the registry, at most one time in 5 minutes (H34). */
+  /** This function reads if an update waits for a reboot, at most one time in 5 minutes (H34). */
   #windowsRebootRead(now: number): WindowsReboot | null {
     const sampler = this.#sampler;
-    if (sampler.registryKey === undefined) return null;
+    if (sampler.pendingReboot === undefined) return null;
     if (this.#windowsReboot !== null && now - this.#windowsReboot.at < REGISTRY_EVERY_MS) return this.#windowsReboot.value;
-    const value = windowsReboot((path) => sampler.registryKey?.(path) ?? "unknown");
+    const value = sampler.pendingReboot();
     this.#windowsReboot = { at: now, value };
     return value;
   }

@@ -46,7 +46,7 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `processStart` | GetProcessTimes | `core/src/windows.ts` | field 22 of /proc/\<pid\>/stat | done | - |
 | sampler | `holdProcess` | OpenProcess, GetProcessTimes and TerminateProcess on one handle | `core/src/windows.ts` | pidfd_open and pidfd_send_signal (linux-pidfd.ts) | done | - |
 | sampler | `programPath` | QueryFullProcessImageNameW | `core/src/windows-process-facts.ts` | /proc/\<pid\>/exe (H274) | done | - |
-| sampler | `servicesOfProcess` | OpenSCManagerW, EnumServicesStatusExW and QueryServiceConfigW | `core/src/windows-services.ts` | the systemd unit in /proc/\<pid\>/cgroup | gap | H284 |
+| sampler | `servicesOfProcess` | OpenSCManagerW, EnumServicesStatusExW and QueryServiceConfigW | `core/src/windows-services.ts` | the systemd service of the system manager in /proc/\<pid\>/cgroup | done | - |
 | sampler | `servicePrograms` | EnumServicesStatusExW and QueryServiceConfigW | `core/src/windows-services.ts` | the parent of a service is systemd, which lives, so a service is no orphan | not needed | - |
 | sampler | `bootedAt` | GetTickCount64 | `core/src/windows.ts` | os.uptime() | done | - |
 | sampler | `battery` | CallNtPowerInformation | `core/src/windows-power.ts` | /sys/class/power_supply | not needed | - |
@@ -55,7 +55,7 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `gpu` | CreateDXGIFactory1 and PDH GPU counters | `core/src/windows-gpu.ts` | no GPU on the VM | not needed | - |
 | sampler | `watchPower` | PowerRegisterSuspendResumeNotification and PowerSettingRegisterNotification | `core/src/windows-power.ts` | PrepareForSleep of logind | not needed | - |
 | sampler | `keepAwake` | PowerCreateRequest, PowerSetRequest and PowerClearRequest | `core/src/windows-power.ts` | systemd-inhibit | not needed | - |
-| sampler | `registryKey` | RegOpenKeyExW (the keys of a reboot that waits) | `core/src/windows.ts` | /var/run/reboot-required | gap | H284 |
+| sampler | `pendingReboot` | RegOpenKeyExW (the keys of a reboot that waits) | `core/src/windows.ts` | /var/run/reboot-required of Debian and Ubuntu | done | - |
 | sampler | `presence` | GetLastInputInfo and SHQueryUserNotificationState | `core/src/windows-presence.ts` | IdleHint of logind | not needed | - |
 | sampler | `calls` | RegEnumKeyExW and RegGetValueW (the use of the microphone) | `core/src/windows-presence.ts` | no calls on the VM | not needed | - |
 | sampler | `close` | PowerClearRequest and the end of the power watch | `core/src/windows-power.ts` | nothing to close | done | - |

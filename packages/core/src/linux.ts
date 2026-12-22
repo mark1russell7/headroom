@@ -5,11 +5,12 @@
 import { existsSync, readdirSync, readFileSync, readlinkSync, statfsSync, statSync } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { holdLinuxProcess } from "./linux-pidfd.ts";
+import { linuxReboot, linuxServices } from "./linux-system.ts";
 import { CLOCK_TICKS, parseBootTime, readBootTime, ticksToMs } from "./linux-clock.ts";
 import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
 import { MB, type Sampler } from "./sampler.ts";
-import type { DiskSpace, MemoryPressure, NetAdapter, ProcessInfo, ProcessLink, SystemMemory, TcpEndpoints, TcpTable } from "./types.ts";
+import type { DiskSpace, MemoryPressure, NetAdapter, ProcessInfo, ProcessLink, SystemMemory, TcpEndpoints, TcpTable, WindowsService } from "./types.ts";
 
 /** The reads of `/proc` that the search for the process of a socket uses (H272). A test gives a fake file system. */
 export interface ProcFiles {
@@ -467,7 +468,12 @@ export function linuxSampler(root = "/proc", sys = "/sys", alive: (pid: number) 
     return linuxProgramPath(pid, root);
   }
 
-  return { memory, processes, processTree, commandLine, processStart, holdProcess: (pid) => holdLinuxProcess(pid, processStart), programPath, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
+  /** This function gives the systemd service of a process, for `resources.peer` (H284). */
+  function servicesOfProcess(pid: number): WindowsService[] {
+    return linuxServices(pid, root, programPath);
+  }
+
+  return { memory, processes, processTree, commandLine, processStart, holdProcess: (pid) => holdLinuxProcess(pid, processStart), programPath, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, servicesOfProcess, bootedAt: () => Date.now() - uptime() * 1000, pendingReboot: () => linuxReboot(), close: () => {} };
 }
 
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */

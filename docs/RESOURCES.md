@@ -1189,7 +1189,7 @@ So a level of one pool is a warning only. The reboot advice and the start budget
 The alert `pool` or `pool:paged` comes only for an effect, on each pool that the rule names. The forecast alert reads the forecast of the two pools to the level of the automatic drain, because the drain then holds the heavy jobs. The texts say "warning level", not "alert level".
 
 **The start budget (H233, H278).** `machineStartRate()` gives the start rate that keeps the two pools under the level of the automatic drain for 24 hours. The room is the level less the two pools. The rate is the room divided by the bytes of one start and by 1,440 minutes. Before H278 the room was the room of the first pool to its warning level. With the automatic drain off, the start budget gives no rate, and `forecastCap()` keeps the step cap.
-- `windowsReboot()` reads the two keys of `REBOOT_KEYS` through a probe. The probe of the sampler is `registryKey()`: `RegOpenKeyExW` with the right to read values only. A key that refuses the read exists. A failed read is `unknown`.
+- `Sampler.pendingReboot()` tells if an update waits. On Windows, `windowsReboot()` reads the two keys of `REBOOT_KEYS` through a probe: `RegOpenKeyExW` with the right to read values only. A key that refuses the read exists. A failed read is `unknown`.
 - `drainWait()` gives the reason of a held lease, and `drainStatus()` the state of the drain. `drainLine()` and `drainAlerts()` give its status line and its alerts.
 - `nextClock()` gives the next time of a local clock for `--at` and `--until`.
 
@@ -1197,7 +1197,8 @@ The alert `pool` or `pool:paged` comes only for an effect, on each pool that the
 
 - Each pool has its level, its warning level, its growth over the last hour, its growth limit and its forecast to the warning level (H32).
 - The growth comes from the same hour as the pool alert. The hour starts after the start of the computer or the last wake, and needs 50 minutes of history.
-- The engine reads the registry at most one time in 5 minutes.
+- The engine reads the state of the updates at most one time in 5 minutes.
+- On Debian and Ubuntu, the file `/var/run/reboot-required` is the mark of a reboot that waits, and `reboot-required.pkgs` names the packages (H284). Another distribution gives no answer.
 
 **The drain.** The settings table keeps the drain as JSON under the name `drain`: `{ at, until, setAt, startedAt, readyAt }`.
 
@@ -1296,6 +1297,7 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 
 - `GetProcessTimes` gives the live start of the peer. A peer that ended before the walk gives the error `PEER_GONE`.
 - The holder can end between the read of the table and the read of its start, and a new process can get its process ID. Thus the table is `TCP_TABLE_OWNER_MODULE_ALL`. Each row has `liCreateTimestamp`, the time of the bind of the socket. It is not the start of the process. A live process that started more than 20 ms after the bind did not make the socket, so the call gives `PEER_GONE`.
+- `services` gives the Windows services of the peer and of its parent (H266). On Linux, it gives the systemd service from `/proc/<pid>/cgroup` (H284). Each child of a service is in its unit too, so a caller that trusts a service examines `account` too. A unit of the manager of a user gives no service, because each program of that user can give it any name.
 - A clock of the computer that goes back between the start of a program and its bind can also give `PEER_GONE`. The call fails closed.
 - The walk uses the process snapshot of the daemon. A peer that is younger than the snapshot, or an entry with a different start, starts one fresh read.
 - The fresh read is a Toolhelp snapshot and one call of `NtQuerySystemInformation`. It reads no memory and opens no process.

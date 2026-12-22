@@ -39,7 +39,7 @@ export interface Peer {
   /** True when the setting `rolesFile` is not set (H57). The role is then not known, which is different from no role. */
   readonly rolesUnknown?: true;
   /**
-   * The Windows services of the peer process and of its parent (H266). A parent counts only when it started before the
+   * The services of the peer process and of its parent: the Windows services (H266), or the systemd service (H284). A parent counts only when it started before the
    * peer. A process of no service has no field. A caller can trust a service, because only an administrator can change it.
    */
   readonly services?: readonly PeerService[];

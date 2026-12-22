@@ -33,7 +33,7 @@ import koffi from "koffi";
 import { DEFAULT_DYNAMIC_PORTS, parseDynamicPorts, parseIfTable, parseTcpEndpoints, parseTcpTable } from "./network.ts";
 import type { HeldProcess } from "./process-stop.ts";
 import { fileTimeMs, programName, titleOf } from "./owners.ts";
-import type { KeyState } from "./reboot.ts";
+import { windowsReboot, type KeyState } from "./reboot.ts";
 import { MB, type Sampler } from "./sampler.ts";
 import { parseResident, parseSystemProcesses, type ProcessTotals, type ResidentMemory } from "./system-information.ts";
 import { windowsStartTrace } from "./trace-windows.ts";
@@ -591,7 +591,7 @@ export function windowsSampler(): Sampler {
     gpu: readGpu,
     watchPower,
     keepAwake,
-    registryKey,
+    pendingReboot: () => windowsReboot(registryKey),
     presence: readPresence,
     calls: readCalls,
     close: closePower,

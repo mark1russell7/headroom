@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { utcClock } from "./clock-text.ts";
 import { isConditionWait } from "./conditions.ts";
 import { Engine, type EngineOptions } from "./engine.ts";
-import { drainHeavyWhy, drainHolds, drainLine, REBOOT_KEYS, rebootLines, type Drain, type KeyState } from "./reboot.ts";
+import { drainHeavyWhy, drainHolds, drainLine, REBOOT_KEYS, rebootLines, windowsReboot, type Drain, type KeyState } from "./reboot.ts";
 import type { Sampler } from "./sampler.ts";
 import { Store } from "./store.ts";
 
@@ -18,10 +18,11 @@ function sampler(bootedAt: number, keys: Record<string, KeyState>, reads: { coun
     memory: () => ({ totalMb: 28_000, availableMb: 12_000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 1200, kernelNonpagedMb: 4710 }),
     processes: () => [],
     bootedAt: () => bootedAt,
-    registryKey: (path) => {
-      reads.count += 1;
-      return keys[path] ?? "absent";
-    },
+    pendingReboot: () =>
+      windowsReboot((path) => {
+        reads.count += 1;
+        return keys[path] ?? "absent";
+      }),
     close: () => undefined,
   };
 }

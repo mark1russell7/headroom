@@ -47,11 +47,13 @@ export const REBOOT_KEYS: readonly RebootKey[] = [
   { name: "Component Based Servicing", path: "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending" },
 ];
 
-/** The reboot state of Windows, from the keys of `REBOOT_KEYS`. */
+/** The reboot state of the system updates: on Windows from the keys of `REBOOT_KEYS`, on Linux from `linuxReboot()`. */
 export interface WindowsReboot {
-  /** True when one key or more exists: an update waits for a reboot. */
+  /** The system of the state. Without it, the state is of Windows. */
+  readonly system?: "Linux";
+  /** True when one key or the mark of Linux exists: an update waits for a reboot. */
   readonly pending: boolean;
-  /** The names of the keys that exist, for example "Windows Update". */
+  /** The names of the keys that exist, for example "Windows Update", or on Linux the packages. */
   readonly sources: readonly string[];
 }
 
@@ -291,7 +293,8 @@ export function rebootAdvice(pools: readonly PoolBudget[], windows: WindowsReboo
   const found = poolEffects({ pools, auto: options.auto, failedStartsPerMinute: options.failedStartsPerMinute });
   const { auto, over } = found;
   const update = windows?.pending === true;
-  const tail = update ? " A Windows update waits for a reboot too." : "";
+  const named = windows?.system === "Linux" ? "system" : "Windows";
+  const tail = update ? ` A ${named} update waits for a reboot too.` : "";
   const [first] = over;
   const overText =
     first === undefined
@@ -308,7 +311,7 @@ export function rebootAdvice(pools: readonly PoolBudget[], windows: WindowsReboo
   if (forecast !== null && forecast.minutes <= horizon) {
     return { level: "soon", by: forecast.at, text: `Reboot within ${withinText(forecast.minutes)}: ${what} at ${clock(forecast.at)}.${tail}` };
   }
-  if (update) return { level: "update", by: null, text: "Reboot when it suits you: a Windows update waits for a reboot." };
+  if (update) return { level: "update", by: null, text: `Reboot when it suits you: a ${named} update waits for a reboot.` };
   const facts: string[] = [];
   if (overText !== null) facts.push(`${capital(overText)}, with no effect: no failed start, and the pools are under the level of the automatic drain.`);
   if (forecast !== null) facts.push(`${capital(what)} in ${spanText(forecast.minutes)}.`);
@@ -643,12 +646,13 @@ export function rebootLines(budget: RebootBudget, clock: (at: number) => string 
   if (cost !== null) lines.push(startCostText(cost));
   lines.push(...startBudgetLines(budget));
   const windows = budget.windows;
+  const system = windows?.system ?? "Windows";
   lines.push(
     windows === null
-      ? "Windows: headroom cannot read the reboot state of Windows."
+      ? "Updates: headroom cannot read if an update waits for a reboot."
       : windows.pending
-        ? `Windows: an update waits for a reboot (${windows.sources.join(", ")}).`
-        : "Windows: no update waits for a reboot.",
+        ? `${system}: an update waits for a reboot (${windows.sources.join(", ")}).`
+        : `${system}: no update waits for a reboot.`,
   );
   if (budget.bootedAt !== null && budget.uptimeMinutes !== null) lines.push(`Uptime: ${spanText(budget.uptimeMinutes)}, since ${utcDayClock(budget.bootedAt, clock)}.`);
   lines.push(budget.drain === null ? "Drain: none. `headroom drain --at 02:30` plans one." : `Drain: ${drainLine(budget.drain, clock) ?? ""}`);

@@ -177,17 +177,20 @@ export interface SessionInfo {
 export type ProcessLink = Pick<ProcessInfo, "pid" | "ppid" | "name" | "startedAt" | "unread">;
 
 /**
- * A Windows service that runs in a process, from the Service Control Manager (H266). Only an administrator can change
- * the program and the account of a service.
+ * A Windows service that runs in a process, from the Service Control Manager (H266), or the systemd service of the system
+ * manager on Linux (H284). Only an administrator can change the program and the account of a service.
+ *
+ * On Linux, each child of a service is in its unit too, and the program and the account are the ones of the process. Thus
+ * a caller that trusts a service examines the account too.
  */
 export interface WindowsService {
-  /** The name of the service, for example `Tailscale`. */
+  /** The name of the service, for example `Tailscale`, or `tailscaled.service` on Linux. */
   readonly name: string;
   /** The process of the service. */
   readonly pid: number;
   /** The program of the configuration of the service, or `null` when Windows refuses the read. */
   readonly program: string | null;
-  /** The account of the service, for example `LocalSystem`, or `null` when Windows refuses the read. */
+  /** The account of the service, for example `LocalSystem`, or `null` when Windows refuses the read. Linux: `root` or `uid 1001`. */
   readonly account: string | null;
 }
 
