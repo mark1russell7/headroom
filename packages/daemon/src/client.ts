@@ -129,12 +129,12 @@ export function isPeakFloorRefusal(error: unknown): error is Error {
   return error instanceof Error && (error as { code?: unknown }).code === PEAK_FLOOR_CODE;
 }
 
-/** The kinds of a key that a daemon of an older version does not know (H222). */
-const NEW_KINDS: ReadonlySet<string> = new Set(["git", "read"]);
+/** The kinds of a key that a daemon of an older version does not know. */
+const NEW_KINDS: ReadonlySet<string> = new Set(["push", "git", "read"]);
 
 /**
- * This function calls a procedure with the key of a job. A daemon of an older version does not know the light kinds, and
- * refuses the key with `VALIDATION_ERROR`. Then the function sends the kind `other`, the kind of these jobs before H222.
+ * This function calls a procedure with the key of a job. A daemon of an older version does not know the light kinds or
+ * the kind `push`, and refuses the key with `VALIDATION_ERROR`. Then the function sends the kind `other`, the kind of these jobs before.
  * Thus a git command does not fail between an update of the client and the restart of the daemon.
  */
 export async function callWithKey<T>(connection: Connection, path: readonly string[], input: Readonly<Record<string, unknown>> & { readonly key?: JobKey }): Promise<T> {

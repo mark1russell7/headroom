@@ -1083,10 +1083,10 @@ From H78, `headroom run` sends a typed key with the request. The client makes th
 
 | Field | Where it comes from |
 | --- | --- |
-| `kind` | The command: `install`, `test`, `typecheck`, `build`, `lint`, `browser` or `other`. A browser run is the run that takes the slot `browser`. A job name of one word gives the kind from its words, for example `h78-typecheck`. |
+| `kind` | The command: `install`, `test`, `typecheck`, `build`, `lint`, `browser`, `push` or `other`. A browser run is the run that takes the slot `browser`. A `git push` is `push`, also with `git -C <dir> push`. A job name of one word gives the kind from its words, for example `h78-typecheck`. |
 | `repo` | The git folder above the folder of the command. A worktree gives its main repository. |
 | `lock` | The first 16 hex characters of the SHA-256 of the nearest lockfile. |
-| `filter` | The `--filter` values of pnpm or the `--workspace` values of npm, else the folder of the package. |
+| `filter` | The `--filter` values of pnpm or the `--workspace` values of npm, else the folder of the package. A push has none, because it sends the whole repository. |
 | `warm` | True when `node_modules` is next to the lockfile. |
 | `packages` | The count of the packages of the lockfile. |
 | `command` | The command with no absolute paths, temporary folders or hex ids. |
@@ -1100,9 +1100,18 @@ The daemon goes down a ladder, and takes the first rung with runs:
 5. `kind`: the last 50 runs of the same kind.
 6. `none`: no run. The client asks for 1 GB, or for 256 MB for a light kind.
 
-The light kinds are `git` and `read` (H222). `git` is a command of git or gh, and `read` is a text reader, for example `grep` or `cat`. The kind is a part of the rungs `key` and `repo`. Thus the test runs of a repository do not size its `git commit`. A light kind does not use the rung `fit`. A line is light only when each of its programs is light. `git push`, `git clone` and `git gc` are not light, because a hook or a large pack can use much memory.
+The light kinds are `git` and `read` (H222). `git` is a command of git or gh, and `read` is a text reader, for example `grep` or `cat`. The kind is a part of the rungs `key` and `repo`. Thus the test runs of a repository do not size its `git commit`. A light kind does not use the rung `fit`. A line is light only when each of its programs is light. `git push`, `git clone` and `git gc` are not light, because a hook or a large pack can use much memory. A push has the kind `push`.
 
-At each rung but `fit`, the amount is the 90th percentile of the peaks, 10% more and 128 MB more. The amount rounds up to 64 MB, and is at least 256 MB. The rungs `job`, `key` and `repo` read the last 20 runs. When the lease limit stopped one of these runs, the amount is at least 1.5 times that limit. The line of the run names the rung and the count of runs:
+At each rung but `fit`, the amount is the 90th percentile of the peaks, 10% more and 128 MB more. The amount rounds up to 64 MB, and is at least 256 MB. The rungs `job`, `key` and `repo` read the last 20 runs. When the lease limit stopped one of these runs, the amount is at least 1.5 times that limit.
+
+The peak of a `git push` comes from the hook of its repository and from the change, not from the text of the command. Thus a push has two more rules:
+
+- It reads the rungs `key` and `repo` before the rung `job`, and takes the larger amount of the two. One light push does not lower the lease of the next push.
+- Its amount is at least the 95th percentile of those peaks and 30% more. With fewer than 20 runs, this percentile is the highest peak.
+
+The first push of a repository has no own peak. It takes the rungs after `repo`, or 1 GB. If its hook uses more, state the memory of that push with `--mem`.
+
+The line of the run names the rung and the count of runs:
 
 ```text
 headroom: --mem auto gives 832 MB, at the rung key: the peaks of 2 runs of the same key (kind, repository, lockfile and package) (the highest 600 MB).
@@ -1117,6 +1126,8 @@ headroom: --mem auto gives 1.0 GB: no read, because no run of this job, its key 
   ```
 
 - The commands `pnpm install`, `vitest run`, `tsc`, `playwright test` and `docker build` map to the same calls. Thus `pnpm exec vitest run a.test.ts` of a person uses the runs of the call above. A command with an option that the mapper does not know keeps its text as its key.
+- A daemon that does not know the kind `push` refuses the key. The client then sends the kind `other`, so the push starts. Restart the daemon to get the new kind.
+- Each suggestion has the span `memory suggestion` and adds 1 to the metric `headroom.memory.suggestions`, by kind and rung.
 - A daemon of before H78 ignores the key. A client of before H78 sends no key, and its runs stay at the rung `job`.
 - Step 4 of the store adds the table `lease_keys`. Each lease with a key writes its key, and the amount and the run time that the ladder gave at its request.
 - The expected run time of H178 and H184 also uses the key. It reads the runs of the job first, then of its key, of its repository and of its size class.

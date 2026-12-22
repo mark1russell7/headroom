@@ -237,6 +237,7 @@ const HELP = `headroom: the memory and job broker of this computer
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
                (kind, repository, lockfile and package), its repository, a fit on the count of packages, its kind.
+               A git push takes the larger amount of its key and its repository, and at least their p95 times 1.3.
                With no run: ${AUTO_DEFAULT_MB} MB (${LIGHT_DEFAULT_MB} MB for git, gh and the text readers), and the line says "no read". headroom report leases gives the measures.
                The floor of a command is the peak of its last run times 1.1. A lower --mem gets a refusal (exit 75),
                and --mem auto gives at least the floor. --below-peak "<reason>": start below the floor, and keep the reason.

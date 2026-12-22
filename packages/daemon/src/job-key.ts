@@ -41,10 +41,11 @@ export const NO_FACTS: FolderFacts = { repo: null, lock: null, packages: null, w
  * The order of the kinds for a line with more than one command. The kind of the line is the first kind of a part in this
  * order. The order goes from the kind with the highest median peak to the kind with the lowest. The medians come from
  * the 7316 leases with a peak in the 7 days before 2026-11-16, with the kind from the job text. They are: browser
- * 2707 MB, build 530 MB, test 460 MB, typecheck 414 MB, install 380 MB, lint 236 MB. `other` comes last, because it is no kind: a line
- * with a part of a known kind takes that kind. The light kinds are not in this order: `lightKind` finds them.
+ * 2707 MB, build 530 MB, test 460 MB, typecheck 414 MB, install 380 MB, lint 236 MB. `push` comes after
+ * them: a push peaks at 184 MB in the median. `other` comes last, because it is no kind: a line with a part of a known
+ * kind takes that kind. The light kinds are not in this order: `lightKind` finds them.
  */
-const KIND_ORDER: readonly JobKind[] = ["browser", "build", "test", "typecheck", "install", "lint", "other"];
+const KIND_ORDER: readonly JobKind[] = ["browser", "build", "test", "typecheck", "install", "lint", "push", "other"];
 
 /** The commands of a package manager that install packages. */
 const INSTALL_WORDS: ReadonlySet<string> = new Set(["install", "i", "ci", "add", "remove", "rm", "uninstall", "un", "update", "up", "upgrade", "fetch", "dedupe", "rebuild", "import"]);
@@ -66,8 +67,8 @@ const NODE_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-r", "--require", "--i
 
 /** The options of git before its command that take the next word as their value. */
 const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
-/** The commands of git that can use much memory: a large pack, or the checks of a push hook. They are not light. */
-const GIT_HEAVY: ReadonlySet<string> = new Set(["push", "clone", "gc", "repack", "fsck", "maintenance", "pack-objects", "index-pack", "filter-branch", "submodule", "bisect", "lfs"]);
+/** The commands of git that can use much memory: a large pack, or the checks of a push hook. They are not light. A push has its own kind. */
+const GIT_HEAVY: ReadonlySet<string> = new Set(["clone", "gc", "repack", "fsck", "maintenance", "pack-objects", "index-pack", "filter-branch", "submodule", "subtree", "bisect", "lfs"]);
 /** The programs that read text (H222). */
 const READERS: ReadonlySet<string> = new Set(["cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "findstr", "sed", "awk", "gawk", "wc", "sort", "uniq", "cut", "tr", "jq", "diff", "ls", "less"]);
 /** The shell words that do no work. They do not change the kind of a line. */
@@ -216,7 +217,11 @@ function programKind(words: readonly string[], depth = 0): JobKind {
   if (SCRIPT_HOSTS.has(name)) return scriptHostKind(rest, depth);
   if (BUILD_WITH_WORD.has(name)) return rest.includes("build") ? "build" : "other";
   if (name === "gh") return "git";
-  if (name === "git") return GIT_HEAVY.has(skipOptions(rest, GIT_VALUE_OPTIONS)[0] ?? "") ? "other" : "git";
+  if (name === "git") {
+    // Only the command `push` of git is a push: `git stash push` and `git subtree push` start with another command.
+    const command = skipOptions(rest, GIT_VALUE_OPTIONS)[0] ?? "";
+    return command === "push" ? "push" : GIT_HEAVY.has(command) ? "other" : "git";
+  }
   return PROGRAM_KINDS.get(name) ?? (READERS.has(name) ? "read" : "other");
 }
 
@@ -476,15 +481,17 @@ export function kindOfWords(argv: readonly string[]): JobKind {
 /**
  * This function gives the key of a command from the facts of its folder (H78). It is pure. With a typed call, the kind,
  * the filter and the text of the key come from that call. It is the call of `--key`, or the call that the command maps to.
+ * A git push sends the whole repository, so its key has no package filter: a push from each folder of a repository has one key.
  */
 export function jobKey(argv: readonly string[], facts: FolderFacts, call: JobCall | null = callOfCommand(argv)): JobKey {
   const text = argv.join(" ");
+  const kind = call?.kind ?? kindOfWords(argv);
   const filter = call === null ? filterOf(text) : call.filter === null ? null : [...new Set(call.filter)].sort().join(" ").slice(0, 1000);
   return {
-    kind: call?.kind ?? kindOfWords(argv),
+    kind,
     repo: facts.repo === null ? null : facts.repo.slice(0, 200),
     lock: facts.lock,
-    filter: filter ?? facts.folder,
+    filter: kind === "push" ? null : (filter ?? facts.folder),
     warm: facts.warm,
     packages: facts.packages,
     command: normalizeCommand(call === null ? text : callText(call)),

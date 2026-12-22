@@ -17,6 +17,9 @@
  * The kind is a field of the rungs `key` and `repo`. A git command has the kind `git`, and a text reader has the kind
  * `read` (H222). Thus the test runs of a repository do not size its git commands.
  *
+ * A git push is different. Its peak comes from the hook of its repository and from the change, not from its text. Thus a
+ * push with a repository takes the larger amount of the rungs `key` and `repo` before the rung `job`. See `PUSH_RULE`.
+ *
  * Each function of this file is pure. The reads come from the store in the daemon, and from a replay of the store in
  * `headroom report leases`. Thus the backtest and the daemon use the same rule.
  */
@@ -25,7 +28,7 @@ import { afterLimitStop } from "./limit-stop.ts";
 import { leastSquares, quantile, sd } from "@mark1russell7/rigor-statistics";
 
 /** The kinds of a job. The client finds the kind from the command. The core only compares it. */
-export const JOB_KINDS = ["install", "test", "typecheck", "build", "lint", "browser", "git", "read", "other"] as const;
+export const JOB_KINDS = ["install", "test", "typecheck", "build", "lint", "browser", "push", "git", "read", "other"] as const;
 
 /** The kind of a job, for example `test`. */
 export type JobKind = (typeof JOB_KINDS)[number];
@@ -144,6 +147,13 @@ export const LEGACY_RULE: AmountRule = { quantile: 0.9, factor: 1.25, spread: 0,
  */
 export const PEAK_RULE: AmountRule = { quantile: 0.9, factor: 1.1, spread: 0, addMb: 128, floorMb: 256, stepMb: 64 };
 
+/**
+ * The least amount of a git push: the 95th percentile of its peaks and 30% more. The peaks of a push vary with the checks
+ * that its hook starts. A push that reaches its memory limit stops with no clear error. Thus a push gets the larger
+ * amount of this rule and of the rule of each other job. With few runs, the 95th percentile is the highest peak.
+ */
+export const PUSH_RULE: AmountRule = { quantile: 0.95, factor: 1.3, spread: 0, addMb: 0, floorMb: 256, stepMb: 64 };
+
 /** The prediction of the memory of a job. */
 export interface MemoryPrediction {
   /** The amount in MB, or `null` at the rung `none`. */
@@ -209,21 +219,33 @@ export function fitPackages(runs: readonly SizedPeak[], packages: number, rule: 
  *
  * A limit stop in the runs of the rung raises the amount (H266). The job wanted more than its limit, and the peaks of
  * the other runs do not tell it. `capMb` is the most memory that a lease can get. It holds only the raised amount.
+ *
+ * For a git push with a repo, the rungs `key` and `repo` come before the rung `job`, and the larger amount of the two
+ * counts. Thus one light push of a new lockfile, or of the same text, does not lower the amount below the past pushes of the repo.
  */
 export function predictMemory(reads: PeakReads, key: JobKey | null | undefined, rule: AmountRule = PEAK_RULE, capMb: number = Number.POSITIVE_INFINITY): MemoryPrediction {
+  const push = key?.kind === "push";
   const of = (rung: Rung, peaks: readonly number[], from?: StopRung): MemoryPrediction | null => {
-    const mb = amountOf(peaks, rule);
-    if (mb === null) return null;
+    const base = amountOf(peaks, rule);
+    if (base === null) return null;
+    const mb = push ? Math.max(base, amountOf(peaks, PUSH_RULE) ?? 0) : base;
     const found = { mb, rung, runs: peaks.length, peakMb: Math.round(Math.max(...peaks)) };
     const limitStopMb = Math.max(0, ...(from === undefined ? [] : (reads.stops?.(from) ?? [])));
     const raised = limitStopMb === 0 ? 0 : Math.min(afterLimitStop(limitStopMb), capMb);
     return raised > mb ? { ...found, mb: raised, limitStopMb } : found;
   };
+  if (push && key?.repo !== null) {
+    const ofKey = of("key", reads.key(), "key");
+    const ofRepo = of("repo", reads.repo(), "repo");
+    const larger = (ofRepo?.mb ?? 0) > (ofKey?.mb ?? 0) ? ofRepo : ofKey;
+    if (larger !== null) return larger;
+  }
   const own = reads.own();
   const found = own.length > 0 ? of("job", own, "own") : of("job", reads.job(), "job");
   if (found !== null) return found;
   if (key !== null && key !== undefined) {
-    const keyed = key.repo === null ? null : (of("key", reads.key(), "key") ?? of("repo", reads.repo(), "repo"));
+    // The reads of a push came first, and they had no run.
+    const keyed = push || key.repo === null ? null : (of("key", reads.key(), "key") ?? of("repo", reads.repo(), "repo"));
     if (keyed !== null) return keyed;
     if (key.packages !== null && key.packages > 0 && !LIGHT_KINDS.has(key.kind)) {
       const sized = reads.sized();

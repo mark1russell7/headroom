@@ -37,6 +37,20 @@ describe("kindOf (H78)", () => {
     ["eslint .", "lint"],
     ["prettier --check .", "lint"],
     ["git status", "git"],
+    // A git push, before the kind other
+    ["git push", "push"],
+    ["git push -u origin feature", "push"],
+    ["git -C ../shop push origin HEAD:main", "push"],
+    ["git -c core.hooksPath=hooks --no-pager -C ../shop push", "push"],
+    ["/usr/bin/git push", "push"],
+    ["git.exe push", "push"],
+    ["git add . && git commit -m x && git push", "push"],
+    ['sh -c "cd ../shop && git push"', "push"],
+    ["pnpm test && git push", "test"],
+    ["git -C push status", "git"],
+    ["git stash push", "git"],
+    ["git subtree push --prefix docs origin pages", "other"],
+    ["git log push", "git"],
     // Node.js
     ["node --test src/", "test"],
     ["node --experimental-strip-types --test", "test"],
@@ -205,6 +219,12 @@ describe("jobKey (H78)", () => {
     expect(jobKey(["pnpm", "test"], facts)).toEqual({ kind: "test", repo: "shop", lock: "0123456789abcdef", filter: "packages/core", warm: false, packages: 900, command: "pnpm test" });
   });
 
+  it("gives one key to the pushes of a repository, from each package folder", () => {
+    const push = { kind: "push", repo: "shop", lock: "0123456789abcdef", filter: null };
+    expect(jobKey(["git", "push"], facts)).toMatchObject(push);
+    expect(jobKey(["git", "-C", "../..", "push", "origin", "x"], { ...facts, folder: "." })).toMatchObject(push);
+  });
+
   it("gives a key with null facts for a folder with no repository", () => {
     expect(jobKey(["pnpm", "install"], NO_FACTS)).toEqual({ kind: "install", repo: null, lock: null, filter: null, warm: null, packages: null, command: "pnpm.install" });
   });
@@ -257,7 +277,7 @@ describe("the light kinds (H222)", () => {
     ["rg --json x 2>&1", "read"],
     ["cat a.txt", "read"],
     // A push can start the checks of its hook, and these commands of git move a large pack.
-    ["git push origin main", "other"],
+    ["git push origin main", "push"],
     ["git gc", "other"],
     // One program that is not light makes the line not light.
     ["git pull && node tool.mjs", "other"],
