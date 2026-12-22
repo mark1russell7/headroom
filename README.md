@@ -1482,6 +1482,7 @@ Each minute, the daemon sends a small lease through the broker, as a job does. T
 - **No answer.** A call with no answer in 5 seconds makes the round `held`. The 16 MB count as held until a later round goes through.
 - **The leases with no holder.** After each round, the canary compares the book with the computer. It names a lease whose process ended, and a lease with no process and no heartbeat for 5 minutes. It finds each one in 7 minutes. It does not end the lease: the broker does that at the heartbeat limit.
 - **The readings.** The procedure `resources.canary` gives the last round. The metrics are `headroom.canary.step.duration`, `headroom.canary.rounds`, `headroom.canary.held` and `headroom.canary.unheld`. Each round has a trace. The dashboard shows an alert for a held level and for a lease with no holder.
+- **The host of a box.** A broker with a parent has a second level, `host`. The canary makes one round of the link there. The first answer is the claim, and the last order is the grant. A host that gives no answer or refuses the box makes the level `held`.
 - **The settings.** `headroom serve --canary 5m` changes the interval, and `--canary off` stops the canary. The reports of the history leave out its leases.
 
 ### The read-only daemon of a hypervisor node

@@ -12,7 +12,7 @@ import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTR
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
 import { withConnection } from "./caller.ts";
-import { Canary, canaryProcedure } from "./canary.ts";
+import { Canary, canaryProcedure, type CanaryHop } from "./canary.ts";
 import { answers, connectTo } from "./client.ts";
 import { CLIENT_TITLE, DeferredStarts, launchClient } from "./deferred.ts";
 import { DeferredFiles } from "./deferred-files.ts";
@@ -288,6 +288,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   };
   let canary: Canary | null = null;
   let link: RoomLink | null = null;
+  const hostHops: CanaryHop[] = [];
   const registry = daemonRegistry([
     ...resourceProcedures(engine, () => idle.pending(), deferred),
     ...nativeProcedures(nativeImages, refusalLog),
@@ -530,7 +531,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   if (parent instanceof Error) log(`headroom sends no report to a parent: ${parent.message}.`);
   else if (parent !== null) {
     link = new RoomLink({ engine, settings: parent, connection: parentConnection(parent), log });
-    if (link.start()) log(`headroom reports to its parent ${parent.parent} at ${parent.endpoint} as the box ${parent.box}`);
+    const started = link;
+    if (started.start()) {
+      log(`headroom reports to its parent ${parent.parent} at ${parent.endpoint} as the box ${parent.box}`);
+      // H336: the canary also goes through the level of the host.
+      hostHops.push({ name: "host", round: () => started.round() });
+    }
   }
   announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);
@@ -621,7 +627,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const canaryMs = options.canaryMs ?? CANARY_EVERY_MS;
   if (canaryMs > 0) {
     const own = connectTo({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: "" });
-    canary = new Canary({ hops: [{ name: "local", connect: () => own, isAlive: processIsAlive }], log, note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id) });
+    canary = new Canary({ hops: [{ name: "local", connect: () => own, isAlive: processIsAlive }, ...hostHops], log, note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id) });
     canary.start(canaryMs);
   }
 

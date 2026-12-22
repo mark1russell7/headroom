@@ -176,7 +176,7 @@ describe("a parent that gives no answer", () => {
     let fate: "ok" | "lost" = "ok";
     const lines: string[] = [];
     const notes = new Map<string, Omit<Alert, "since">>();
-    const engine = { attachRoom: box.attachRoom.bind(box), roomReport: box.roomReport.bind(box), applyRoom: box.applyRoom.bind(box), note: (alert: Omit<Alert, "since">) => void notes.set(alert.id, alert), endNote: (id: string) => void notes.delete(id) };
+    const engine = { attachRoom: box.attachRoom.bind(box), room: box.room.bind(box), roomReport: box.roomReport.bind(box), applyRoom: box.applyRoom.bind(box), note: (alert: Omit<Alert, "since">) => void notes.set(alert.id, alert), endNote: (id: string) => void notes.delete(id) };
     const link = linkOf(box, "a", direct(host, () => fate), { engine, now: () => now, log: (line) => lines.push(line) });
     await link.round();
     const room = box.room();
@@ -212,8 +212,12 @@ describe("a parent that gives no answer", () => {
     expect(other.start()).toBe(false);
     other.stop();
     expect(box.room()).toMatchObject({ parent: "node", box: "c" });
+    box.attachRoom("node", "c");
     box.detachRoom();
     expect(await link.round()).toMatchObject({ outcome: "refused", problem: "a person detached this broker from its parent" });
+    // The room of another parent is not the state of this link, so no report of it goes to this parent.
+    box.attachRoom("second", "c");
+    expect(await link.round()).toMatchObject({ outcome: "refused", answerMs: null, problem: "a person attached this broker to another parent" });
   });
 
   it("does not wait longer than its limit for a parent that hangs", async () => {

@@ -129,7 +129,7 @@ export interface LinkReading {
 }
 
 /** The part of the engine that the link uses. */
-export type LinkedEngine = Pick<Engine, "attachRoom" | "roomReport" | "applyRoom" | "note" | "endNote">;
+export type LinkedEngine = Pick<Engine, "attachRoom" | "room" | "roomReport" | "applyRoom" | "note" | "endNote">;
 
 /** The options of `RoomLink`. */
 export interface RoomLinkOptions {
@@ -240,6 +240,7 @@ export class RoomLink {
       let report = engine.roomReport();
       for (let sent = 0; sent < LINK_EXCHANGES; sent++) {
         if (report === null) return ended("refused", "a person detached this broker from its parent");
+        if (engine.room()?.parent !== settings.parent) return ended("refused", "a person attached this broker to another parent");
         const at = this.#now();
         const answer = await callWithin<ReportAnswer>(connection, BOX_REPORT_PATH, report, this.#options.callMs ?? LINK_CALL_MS);
         const tookMs = this.#now() - at;
