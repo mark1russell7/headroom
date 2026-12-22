@@ -8,7 +8,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { Engine } from "./engine.ts";
 import { removalArguments, windowsWords, type ChainLink, type RemovalStart } from "./removal-command.ts";
 import { examineRemoval, lookForLinks, removalText, type RemovalRecord } from "./removal-watch.ts";
@@ -97,7 +97,16 @@ describe.skipIf(!hasGit)("the watch of the worktree removals", () => {
     const seen: RemovalRecord[] = [];
     engine.onWorktreeRemoval((record) => seen.push(record));
     engine.tick();
-    return { engine, send: (each) => options?.onRemoval?.(each), seen, now };
+    // The look has a limit of 250 ms on the clock of the system. A stall of the computer must not end it, so the clock stands still.
+    const send = (each: RemovalStart): void => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+      try {
+        options?.onRemoval?.(each);
+      } finally {
+        clock.mockRestore();
+      }
+    };
+    return { engine, send, seen, now };
   };
   const notices = (engine: Engine) => engine.status().alerts.filter((alert) => alert.kind === "worktree");
 
@@ -156,14 +165,14 @@ describe.skipIf(!hasGit)("the watch of the worktree removals", () => {
     symlinkSync(guard, link, "junction");
     const runner = nodeRunner({ env });
     const trees = [
-      examineRemoval(start(0, "", join(base, "relative"), { command: "git -C app worktree remove ../app-wt/t" }), { runner }),
-      examineRemoval(start(0, "", app, { command: "git worktree remove t" }), { runner }),
+      examineRemoval(start(0, "", join(base, "relative"), { command: "git -C app worktree remove ../app-wt/t" }), { runner, clock: () => 0 }),
+      examineRemoval(start(0, "", app, { command: "git worktree remove t" }), { runner, clock: () => 0 }),
     ];
     expect(trees.map((record) => [pathKey(record.tree ?? ""), record.outcome])).toEqual([
       [pathKey(tree), "outside"],
       [pathKey(tree), "outside"],
     ]);
-    expect(examineRemoval(start(0, "", null, { command: "git worktree remove t" }), { runner })).toMatchObject({ tree: null, outcome: "unknown" });
+    expect(examineRemoval(start(0, "", null, { command: "git worktree remove t" }), { runner, clock: () => 0 })).toMatchObject({ tree: null, outcome: "unknown" });
   });
 
   it("stops the look at its budget, and gives the count as a lower bound", () => {
