@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "@mark1russell7/sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { oomKillsOf } from "./cgroup.ts";
 import { Engine } from "./engine.ts";
@@ -79,7 +79,7 @@ describe("the amount after a limit stop (H266)", () => {
     expect(engine.suggest("tests new", "shop", KEY).memoryMb).toBe(1920);
     // The replay of the report reads the same mark.
     const next = run("tests last", 1920, 1200);
-    const db = new DatabaseSync(file, { readOnly: true });
+    const db = openDatabase(file, { readOnly: true });
     const leases = keyedLeases(db, 0);
     db.close();
     const rows = replayLeases(leases, { rule: PEAK_RULE, ladder: true, defaultMb: 1024, since: 0, keyOf: (lease) => lease.keyed?.key ?? null });

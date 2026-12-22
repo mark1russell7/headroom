@@ -4,8 +4,7 @@
  * limited time, so `--db` can name a copy of an older store.
  */
 
-import { DatabaseSync } from "node:sqlite";
-import { countText, crashRanks, type CrashRanks } from "@headroom/core";
+import { countText, crashRanks, readResourceSamples, type CrashRanks } from "@headroom/core";
 
 /** The usage of the command. */
 export const CRASH_REPORT_USAGE = "headroom report crashes --crash <UTC time> [--crash <UTC time>] [--days 7] [--db <file>] [--json]";
@@ -19,15 +18,9 @@ export function crashTime(text: string): number | null {
 
 /** This function gives the rank test over the last `days` of samples in the file, counted back from the newest sample. */
 export function readCrashRanks(path: string, crashes: readonly number[], days: number): CrashRanks {
-  const db = new DatabaseSync(path, { readOnly: true });
-  try {
-    const rows = db
-      .prepare("SELECT at, used FROM resource_samples WHERE id = 'procs' AND used IS NOT NULL AND at >= (SELECT MAX(at) FROM resource_samples WHERE id = 'procs') - ? ORDER BY at")
-      .all(days * 86_400_000);
-    return crashRanks(rows.map((row) => ({ at: Number(row["at"]), perMinute: Number(row["used"]) })), crashes);
-  } finally {
-    db.close();
-  }
+  const samples = readResourceSamples(path, 0, Number.MAX_SAFE_INTEGER, ["procs"]).flatMap((row) => (row.used === null ? [] : [{ at: row.at, perMinute: row.used }]));
+  const from = (samples.at(-1)?.at ?? 0) - days * 86_400_000;
+  return crashRanks(samples.filter((sample) => sample.at >= from), crashes);
 }
 
 /** This function gives the lines of the command. */

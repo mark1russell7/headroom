@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "@mark1russell7/sqlite";
 import { describe, expect, it } from "vitest";
 import { Engine } from "./engine.ts";
 import { floorGrowths, floorMargin, floorWeek, type FloorRefusal } from "./floor-week.ts";
@@ -79,6 +79,6 @@ describe("the store of the refusals (H218)", () => {
     store.prune(now, now + 1, now);
     expect(store.floorRefusals(0)).toEqual([]);
     engine.close();
-    expect(floorRefusals(new DatabaseSync(":memory:"), 0)).toEqual([]);
+    expect(floorRefusals(openDatabase(":memory:"), 0)).toEqual([]);
   });
 });

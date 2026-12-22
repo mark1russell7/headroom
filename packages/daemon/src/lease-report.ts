@@ -460,7 +460,7 @@ export function floorWeekLines(week: FloorWeek): string[] {
  */
 export function nearLines(near: NearReplay): string[] {
   const measured = near.changed.flatMap((row) => (row.peakMb === null ? [] : [{ ...row, peakMb: row.peakMb }]));
-  const median = (values: readonly number[]): string => times(values.length === 0 ? null : quantile(values, 0.5));
+  const middle = (values: readonly number[]): string => times(values.length === 0 ? null : quantile(values, 0.5));
   const after = measured.map((row) => row.peakMb / row.nearMb);
   const stated = measured.flatMap((row) => (row.memoryMb === null || row.memoryMb === 0 ? [] : [row.peakMb / row.memoryMb]));
   const count = (source: string): number => near.changed.filter((row) => row.source === source).length;
@@ -470,8 +470,8 @@ export function nearLines(near: NearReplay): string[] {
     "The requests with no memory or no key (H217): the nearest key gives the amount.",
     `  ${near.noAmount} ${near.noAmount === 1 ? "lease" : "leases"} with no memory amount, ${near.noKey} with an amount and no key.`,
     `  The rule changes ${near.changed.length}: ${count("command")} from the same command, ${count("head")} from the same first words, ${count("auto")} from the ladder of --mem auto.`,
-    `  Of those with a peak, ${after.filter((ratio) => ratio > 1).length} of ${measured.length} used more than the amount of the rule (median peak/amount ${median(after)}).`,
-    `  With the stated amounts, ${stated.filter((ratio) => ratio > 1).length} of ${stated.length} used more (median peak/amount ${median(stated)}).`,
+    `  Of those with a peak, ${after.filter((ratio) => ratio > 1).length} of ${measured.length} used more than the amount of the rule (median peak/amount ${middle(after)}).`,
+    `  With the stated amounts, ${stated.filter((ratio) => ratio > 1).length} of ${stated.length} used more (median peak/amount ${middle(stated)}).`,
     ...(rows.length === 0
       ? []
       : table(

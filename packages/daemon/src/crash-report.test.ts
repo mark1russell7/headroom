@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { Store } from "@headroom/core";
 import { describe, expect, it } from "vitest";
 import { crashReportLines, crashTime, readCrashRanks } from "./crash-report.ts";
@@ -21,11 +20,10 @@ describe("headroom report crashes", () => {
     const dir = mkdtempSync(join(tmpdir(), "headroom-crashes-"));
     try {
       const path = join(dir, "headroom.db");
-      new Store(path).close();
-      const db = new DatabaseSync(path);
-      const add = db.prepare("INSERT INTO resource_samples (at, id, capacity, used, free) VALUES (?, 'procs', NULL, ?, NULL)");
-      for (let at = 0; at < 50; at += 1) add.run(START + at * MINUTE, 1000 + at * 10);
-      db.close();
+      const store = new Store(path);
+      const memory = { totalMb: 32_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 };
+      for (let at = 0; at < 50; at += 1) store.saveSample(START + at * MINUTE, memory, [], undefined, [{ id: "procs", capacity: null, used: 1000 + at * 10, free: null }]);
+      store.close();
       const ranks = readCrashRanks(path, [START + 48 * MINUTE + 6000, START - MINUTE], 7);
       expect(crashReportLines(ranks)).toEqual([
         "headroom report crashes: 50 samples of the start rate of the computer.",
