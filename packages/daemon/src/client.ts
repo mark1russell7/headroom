@@ -23,7 +23,12 @@ export interface Connection {
  */
 export interface AdmittedLease extends Lease {
   readonly traceparent?: string | undefined;
+  /** The line for the owner of a waiting lease whose size fitted in few of the recent samples. A daemon of an older version gives none. */
+  readonly lately?: string | undefined;
 }
+
+/** The time between two lines about the size of a waiting job. The first line comes at once. */
+const LATELY_EVERY_MS = 30 * 60_000;
 
 /** The propagator of the W3C trace context. It reads a `traceparent` with no propagator of the process. */
 const W3C = new W3CTraceContextPropagator();
@@ -125,12 +130,13 @@ export function isRestartError(error: unknown): boolean {
 
 /**
  * This function waits until a lease is no longer waiting, until the deadline, or until `stop` gives true. It writes each
- * new reason of the wait with `say`. When the daemon restarts, it connects again and continues to wait. `headroom run`
+ * new reason of the wait with `say`. When the size of the job fitted in few of the recent samples, it also writes that
+ * line at once, and again each 30 minutes. When the daemon restarts, it connects again and continues to wait. `headroom run`
  * and the walk guard of `headroom worktree` (h245) use it.
  */
 export async function waitForGrant(
   start: Connection,
-  lease: Lease,
+  lease: AdmittedLease,
   deadline: number,
   stop: () => boolean,
   say: (line: string) => void = (line) => console.error(line),
@@ -139,13 +145,18 @@ export async function waitForGrant(
   let connection = start;
   let current = lease;
   let said = "";
+  let latelyAt = Number.NEGATIVE_INFINITY;
   while (current.state === "waiting" && Date.now() < deadline && !stop()) {
     if (current.reason && current.reason !== said) {
       say(`headroom: ${current.job} ${current.reason}`);
       said = current.reason;
     }
+    if (current.lately !== undefined && Date.now() - latelyAt >= LATELY_EVERY_MS) {
+      say(`headroom: ${current.job}: ${current.lately}`);
+      latelyAt = Date.now();
+    }
     try {
-      current = await connection.call<Lease>(["resources", "wait"], { id: current.id, timeoutMs: Math.max(1000, Math.min(SHELL_WATCH_MS, deadline - Date.now())) });
+      current = await connection.call<AdmittedLease>(["resources", "wait"], { id: current.id, timeoutMs: Math.max(1000, Math.min(SHELL_WATCH_MS, deadline - Date.now())) });
     } catch (error) {
       if (!isRestartError(error)) throw error;
       // The new process of the daemon has a new token, and it keeps the lease.

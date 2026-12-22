@@ -5,6 +5,7 @@
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
 import { Broker, isActive, type Capacity, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
+import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-share.ts";
 import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
@@ -807,6 +808,8 @@ export class Engine {
   #capNotices = 0;
   /** H294: the time of the last notice of the start cap to each session, by session id. */
   readonly #capNoticeAt = new Map<string, number>();
+  /** The available memory of the samples of the last hours, and the minute of the read. A waiting job reads them often. */
+  #lately: { readonly minute: number; readonly availableMb: readonly number[] } | null = null;
   /** H294: the listeners of the ends of the holds of the start cap. */
   readonly #capListeners = new Set<(hold: StartCapHold) => void>();
   /** The expected start rate of a job with no runs and the time of its read (H197). The engine reads it again after 10 minutes. */
@@ -1272,6 +1275,24 @@ export class Engine {
     const request = redactRequest(input);
     this.#readPresence(this.#clock());
     return this.#broker.fits(request, this.capacity(), this.spawnClass(request.job, request.holder, request.spawnHeavy));
+  }
+
+  /**
+   * This function gives the share of the recent samples in which the memory of a waiting lease fitted, when the share is
+   * low. In each other case it gives `null`. An inner lease takes the room of its outer lease, so it gets no share. The
+   * read of the samples occurs at most one time each minute.
+   */
+  lowShareOf(lease: Lease): FitShare | null {
+    const memoryMb = Math.max(lease.amounts["memory"] ?? 0, lease.claim ?? 0);
+    if (lease.state !== "waiting" || memoryMb === 0) return null;
+    if (lease.parent !== undefined && this.#broker.get(lease.parent)?.state === "granted") return null;
+    const now = this.#now();
+    const minute = Math.floor(now / 60_000);
+    if (this.#lately?.minute !== minute) {
+      this.#lately = { minute, availableMb: this.#store.memorySince(now - FIT_SHARE_WINDOW_MS).map((row) => row.availableMb) };
+    }
+    const share = fitShare(this.#lately.availableMb, memoryMb, this.#reserveMb);
+    return share !== null && isLowShare(share) ? share : null;
   }
 
   /**
