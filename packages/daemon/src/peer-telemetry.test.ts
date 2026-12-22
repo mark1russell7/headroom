@@ -26,12 +26,12 @@ const row = (pid: number, startedAt?: number | null): TcpEndpoints => ({
   ...(startedAt === undefined ? {} : { startedAt }),
 });
 
-/** This function makes a sampler with one `node` process (12), the rows of a connection and the live start of the process. */
-function samplerOf(rows: readonly TcpEndpoints[] | null, live: number | undefined = START): Sampler {
+/** This function makes a sampler with one `node` process (12) or none, the rows of a connection and the live start of the process. */
+function samplerOf(rows: readonly TcpEndpoints[] | null, live: number | null = START): Sampler {
   return {
     memory: () => ({ totalMb: 28_000, availableMb: 20_000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
-    processes: () => (live === undefined ? [] : [{ pid: 12, ppid: 1, name: "node", startedAt: live, privateMb: 10, workingMb: 10 }]),
-    processStart: (pid) => (pid === 12 ? live : undefined),
+    processes: () => (live === null ? [] : [{ pid: 12, ppid: 1, name: "node", startedAt: live, privateMb: 10, workingMb: 10 }]),
+    processStart: (pid) => (pid === 12 && live !== null ? live : undefined),
     ...(rows === null ? {} : { tcpEndpoints: () => [...rows] }),
     close: () => undefined,
   };
@@ -43,7 +43,7 @@ const REFUSALS: Readonly<Record<PeerRefusal, { readonly sampler: Sampler; readon
   "two-holders": { sampler: samplerOf([row(12), row(13)]), code: "NO_CONNECTION" },
   "ended-during-read": { sampler: samplerOf([row(12, null)]), code: "PEER_GONE" },
   "new-process": { sampler: samplerOf([row(12, START - 60_000)]), code: "PEER_GONE" },
-  "ended-before-walk": { sampler: samplerOf([row(12, START)], undefined), code: "PEER_GONE" },
+  "ended-before-walk": { sampler: samplerOf([row(12, START)], null), code: "PEER_GONE" },
   "not-supported": { sampler: samplerOf(null), code: "NOT_SUPPORTED" },
 };
 
