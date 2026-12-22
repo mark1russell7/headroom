@@ -311,6 +311,8 @@ export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, 
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
 export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
 export { replayFloor } from "./replay.ts";
+export { FALSE_PAUSE_GATE, holdsPaceGate, PACE_FACTORS, paceMeasures, pauseMinutes, replayPace, startRuns } from "./pace-replay.ts";
+export type { PaceMeasures, PaceReplayOptions, PaceRow, StartRun } from "./pace-replay.ts";
 export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
 export { Engine, HISTORY_PARTS } from "./engine.ts";
 export { isChildOf, stopTree, TREE_STOP_READS, treeOrder } from "./stop-tree.ts";
