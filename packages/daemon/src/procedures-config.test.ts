@@ -50,6 +50,7 @@ describe("the procedure config.set", () => {
     for (const bad of [{ safeStopImages: [""] }, { safeStopImages: ["*.exe"] }, { safeStopImages: "a.exe" }, { safeStopDryRun: "on" }]) await expect(configSet(procedures, bad)).rejects.toThrow();
     const again = await configSet(procedures, { safeStopImages: null, safeStopDryRun: null });
     expect([again.safeStopImages, again.safeStopDryRun]).toEqual([["SystemSettings.exe"], false]);
+    each.close();
   });
 
   it("carries the memory reserve to the engine (H60)", async () => {

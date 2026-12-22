@@ -3,6 +3,8 @@
  * calls `tick()` every few seconds, and after each request and each release.
  */
 
+import { randomUUID } from "node:crypto";
+import type { HeadHold } from "./head-holds.ts";
 import { GRID_CACHE_MS, GRID_UNSET, gridAt, readGrid, type GridFacts, type GridNow } from "./grid.ts";
 import { checkNight, nightReserve, nightState, type NightState, type NightStatus } from "./night.ts";
 import { downloadOf, type NetworkCost } from "./network-cost.ts";
@@ -12,9 +14,12 @@ import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-
 import { KERNEL_JUMP_ID, KernelJumps, kernelJumpMessage, startedInJump, type KernelJumpCount } from "./kernel-jump.ts";
 import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
+import type { RoomAnswer, RoomOrder, RoomReport, RoomState } from "./room-grant.ts";
+import { RoomShares, type BoxChange, type ReportAnswer, type RoomSharesView, type ShareChange } from "./room-shares.ts";
 import { kindPeak, runKind } from "./young-hold.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
+import { GITHUB_NONE, type GithubFacts } from "./github-quota.ts";
 import { conditionWait, conditionWaits, FactsReader, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
 import { utcClock } from "./clock-text.ts";
 import { isAbsolute } from "node:path";
@@ -144,11 +149,15 @@ import {
 import { stopStarted } from "./process-stop.ts";
 import type { RemovalStart } from "./removal-command.ts";
 import { examineRemoval, isRepeat, REMOVAL_NOTICE_MS, removalAlert, REMOVALS_KEPT, type RemovalRecord } from "./removal-watch.ts";
+import type { FolderHolder } from "./worktree-finished.ts";
 import { nodeRunner, type WorktreeRunner } from "./worktrees.ts";
 import { stopTree, type TreeStop, type TreeStopMiss } from "./stop-tree.ts";
 import { itemClass, itemHoldWait, ItemRankBook, type ItemRanksState } from "./item-ranks.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { hourLow, robustTrend, swingOf, TREND_WINDOW_MS, type HourLow, type Reading, type RobustTrend, type Swing } from "./robust-trend.ts";
+import { DriveSpeeds, parseDriveWrites } from "./disk-speed.ts";
+import { DISK_TREND_WINDOW_MS, diskTrend, driveLoss, type DiskTrend, type DriveLoss, type FreeReading } from "./disk-trend.ts";
+import type { Step } from "./step.ts";
 import { driveTrend, fitTrend, forecastFrom, FORECAST_WINDOW_MS, lossRate, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
 import {
   DISK_HINT,
@@ -301,6 +310,12 @@ export interface EngineOptions {
   readonly rolesFile?: string | undefined;
   /** This function reads the usage file for `usage<N` (H31). The default reads the file. The engine keeps each read for 30 seconds. */
   readonly readUsage?: ((path: string) => UsageFacts) | undefined;
+  /**
+   * This function gives the last read of the GitHub quota for `github>=N` (H40), and can start the next read. The engine
+   * calls it only for a lease with the condition. With no such function, the lease waits, and its
+   * reason tells that the quota is not known.
+   */
+  readonly githubQuota?: (() => GithubFacts) | undefined;
   /** This function runs when a planned drain starts (H34). The daemon writes the resume plan (H13) in it. */
   readonly onDrainStart?: (() => void) | undefined;
   /**
@@ -363,6 +378,10 @@ export interface DiskStatus extends DiskSpace {
   readonly trend: RobustTrend | null;
   /** The range of the free space over the window of the trend. It is `null` with no reading. */
   readonly swing: Swing | null;
+  /** The least-squares fit of the last 6 hours, with its bursts. It decides no forecast. It is absent with less than 2 hours of readings. */
+  readonly fit?: DiskTrend | undefined;
+  /** The step of the free space in the last hour: more than half of the change in one minute. It is absent with none. */
+  readonly step?: Step | undefined;
 }
 
 /** A row of the tree of the active leases in the status (h321). */
@@ -796,8 +815,12 @@ const POOL_TAGS_EVERY_MS = 5 * 60_000;
 const POOL_TAGS_KEEP_MS = 2 * 60 * 60_000;
 /** The window of the pool tags of a call with no time: the last hour. The hour before is only for the lowest sizes. */
 const POOL_TAGS_WINDOW_MS = 60 * 60_000;
+/** The time between two writes of the drive bytes to the store. */
+const DRIVE_WRITES_SAVE_MS = 5 * 60_000;
 /** The window of the readings of the free space of the drives. */
 const DISK_KEEP_MS = 60 * 60_000;
+/** The time between two fits of the trend of a drive. One fit reads up to 6 hours of samples. */
+const DISK_TREND_MS = 5 * 60_000;
 /** The shortest time that the store keeps an ended lease, for `headroom job` (H26). With a shorter retention, the leases stay this long. */
 const LEASE_KEEP_MS = 7 * 24 * 3_600_000;
 /** H178: the engine keeps the expected run time of a job for this time. Thus a tick reads the store at most one time a minute for each job. */
@@ -871,6 +894,8 @@ export class Engine {
   readonly #broker: Broker;
   /** The gate of this box: the last applied number of each broker that sends grants to it. */
   readonly #gate = new GrantGate();
+  /** H333: the room of the last write to the store. */
+  #savedRoom: RoomState | null = null;
   /** H178: the expected run time of each job and holder, with the time of the read. */
   readonly #runTimes = new Map<string, { readonly at: number; readonly ms: number | null }>();
   /** H78: the key of each lease, or `null` for a lease with no key. */
@@ -1026,6 +1051,7 @@ export class Engine {
   #awake: string | null = null;
   /** The reader of the usage file for `usage<N` (H31), with its cache of 30 seconds. */
   readonly #usage: UsageReader;
+  readonly #githubQuota: () => GithubFacts;
   readonly #grid = new FactsReader<GridFacts>(readGrid, GRID_CACHE_MS);
   #gridFile: string | null;
   /** The facts of the conditions at one time, so one tick reads the settings one time (H31). It also keeps the limit of H47. */
@@ -1049,6 +1075,7 @@ export class Engine {
   readonly #capListeners = new Set<(hold: StartCapHold) => void>();
   readonly #cycleListeners = new Set<(cycle: CycleBreak) => void>();
   readonly #waitListeners = new Set<(wait: EndedWait) => void>();
+  readonly #headHoldListeners = new Set<(hold: HeadHold) => void>();
   /** The expected start rate of a job with no runs and the time of its read (H197). The engine reads it again after 10 minutes. */
   #firstRuns: { readonly at: number; readonly rate: number | null } | null = null;
   /** The cost of a start in the last window that the forecast of the kernel pools can use, with the end of that window. */
@@ -1064,6 +1091,11 @@ export class Engine {
   #trends = new Map<string, Trend>();
   /** The trend of each drive from the lowest use of each hour, by the id of the instance. */
   #driveTrends = new Map<string, RobustTrend | null>();
+  readonly #driveSpeeds: DriveSpeeds;
+  #driveWritesAt = Number.NEGATIVE_INFINITY;
+  /** The least-squares fit of each drive by its instance, for example `disk:C:`, and the time of the last fit. It decides no forecast. */
+  #diskTrends = new Map<string, DiskTrend>();
+  #diskTrendsAt = Number.NEGATIVE_INFINITY;
   /** The planned drain for a reboot (H34), from the settings. */
   #drain: Drain | null = null;
   readonly #onDrainStart: () => void;
@@ -1159,6 +1191,7 @@ export class Engine {
   constructor(options: EngineOptions) {
     this.#sampler = options.sampler;
     this.#store = options.store;
+    this.#driveSpeeds = new DriveSpeeds(parseDriveWrites(this.#store.driveWrites()));
     this.#now = options.now ?? Date.now;
     this.#reserveMb = options.reserveMb ?? this.#store.config().memoryReserveMb;
     this.#processors = options.processors ?? availableParallelism();
@@ -1192,6 +1225,7 @@ export class Engine {
     this.#safeStop = this.#safeStopConfig();
     this.#readSafeStops();
     this.#usage = new UsageReader(options.readUsage);
+    this.#githubQuota = options.githubQuota ?? (() => GITHUB_NONE);
     this.#broker = new Broker({
       now: this.#now,
       reserveMb: this.#reserveMb,
@@ -1237,6 +1271,9 @@ export class Engine {
     });
     if (!this.#readOnly) this.#broker.restore(this.#store.activeLeases());
     this.#gate.restore(this.#store.grantGate());
+    // H333: the room from the parent. A restart keeps the last grant, also with no word of the parent.
+    this.#savedRoom = this.#store.room();
+    this.#broker.restoreRoom(this.#savedRoom);
     // h289: the measured peaks of the granted leases. A restart does not start the long run of each lease again.
     this.#broker.restorePeaks(this.#store.leasePeaks());
     this.#broker.restoreWaits(this.#store.leaseWaits());
@@ -1311,6 +1348,30 @@ export class Engine {
   }
 
   /**
+   * This function gives the least-squares fit of each drive on its points of the last 6 hours. A fit has many draws, so only
+   * a reader starts it: the status, the metrics, or the text of an alert. It runs at most one time in 5 minutes.
+   */
+  #diskFits(now: number): ReadonlyMap<string, DiskTrend> {
+    if (now - this.#diskTrendsAt < DISK_TREND_MS) return this.#diskTrends;
+    this.#diskTrendsAt = now;
+    const from = now - DISK_TREND_WINDOW_MS;
+    const since = Math.max(from, this.#bootedAt, this.#resumedAt, this.#store.sleepsSince(from).at(-1)?.[1] ?? 0);
+    const trends = new Map<string, DiskTrend>();
+    for (const [id, list] of this.#trendPoints) {
+      if (!id.startsWith("disk:")) continue;
+      const trend = diskTrend(list.flatMap((each): FreeReading[] => (each[2] === null || each[0] < since ? [] : [[each[0], each[2]]])));
+      if (trend !== null) trends.set(id, trend);
+    }
+    this.#diskTrends = trends;
+    return trends;
+  }
+
+  /** This function gives the least-squares fit of each drive by its mount point, for the metrics. */
+  diskTrends(): ReadonlyMap<string, DiskTrend> {
+    return new Map([...this.#diskFits(this.#now())].map(([id, trend]) => [id.slice("disk:".length), trend]));
+  }
+
+  /**
    * This function fits the used part and the free part of each instance with points. The fit starts after the last wake. A
    * drive gets the trend of the lowest use of each hour, because the temporary files of one build move each point.
    */
@@ -1346,11 +1407,15 @@ export class Engine {
     return hourLow((this.#trendPoints.get(id) ?? []).flatMap((each): Reading[] => (each[1] === null || each[0] < since ? [] : [[each[0], each[1]]])), now);
   }
 
-  /** This function gives the history of a drive: its two readings, its trend and its range. */
-  #driveHistory(mount: string, now: number): { droppedMb: number; windowMinutes: number; trend: RobustTrend | null; swing: Swing | null } {
+  /** This function gives the history of a drive: its two readings, its step, its trend and its range. */
+  #driveHistory(mount: string, now: number): { droppedMb: number; windowMinutes: number; trend: RobustTrend | null; swing: Swing | null; step: Step | undefined } {
     const points = (this.#trendPoints.get(`disk:${mount}`) ?? []).flatMap((each): Reading[] => (each[2] === null ? [] : [[each[0], each[2]]]));
     const readings = (this.#diskReadings.get(mount) ?? []).map((each): Reading => [each.at, each.freeMb]);
-    return { ...this.#diskWindow(mount), trend: this.#driveTrends.get(`disk:${mount}`) ?? null, swing: swingOf([...points, ...readings], now) };
+    const { droppedMb, windowMinutes, step } = this.#diskWindow(mount);
+    return {
+      droppedMb, windowMinutes, step: step ?? undefined,
+      trend: this.#driveTrends.get(`disk:${mount}`) ?? null, swing: swingOf([...points, ...readings], now),
+    };
   }
 
   /** This function gives the trend of each drive and the lowest size of each kernel pool, for the metrics. */
@@ -1543,6 +1608,7 @@ export class Engine {
         this.#store.savePoolTags(now, read, this.#bootedAt);
       }
       this.#readDisks(now);
+      this.#readDriveSpeeds(now);
       this.#readNetwork(now);
       this.#readBattery();
       this.#readMeters();
@@ -1954,6 +2020,111 @@ export class Engine {
     return admission;
   }
 
+  /** This function gives the room that the parent of this broker gave it (H333), or `null` for a broker with no parent. */
+  room(): RoomState | null {
+    return this.#broker.room();
+  }
+
+  /**
+   * This function gives this broker a parent (H333). `box` is the name of this broker at its parent. The answer is the first
+   * report to the parent. Until its first order, the broker starts jobs only in the memory that its leases hold. A second
+   * call with the same names gives the report of the room as it is. A broker with another parent throws.
+   */
+  attachRoom(parent: string, box: string): RoomReport {
+    this.#changes("attachRoom");
+    const room = this.#broker.room();
+    if (room !== null && (room.parent !== parent || room.box !== box)) throw new RangeError(`This broker is the box ${room.box} of ${room.parent}. Detach it first.`);
+    if (room === null) this.#broker.attachRoom(parent, box, randomUUID());
+    return this.roomReport() as RoomReport;
+  }
+
+  /** This function takes the parent of this broker away (H333). The broker uses the memory of its computer again. */
+  detachRoom(): void {
+    this.#changes("detachRoom");
+    this.#broker.detachRoom();
+    this.#saveRoom();
+  }
+
+  /** This function applies an order of the parent (H333). The store has the new room before the answer tells it to the parent. */
+  applyRoom(order: RoomOrder): RoomAnswer {
+    this.#changes("applyRoom");
+    const before = this.#broker.room();
+    const answer = this.#broker.applyRoom(order);
+    if (!answer.applied) return answer;
+    try {
+      this.#saveRoom();
+    } catch (error) {
+      // A failed write applies nothing, so the retry of the order applies it.
+      this.#broker.restoreRoom(before);
+      throw error;
+    }
+    return answer;
+  }
+
+  /**
+   * This function gives the report of this broker for its parent (H333), or `null` for a broker with no parent. The store
+   * has the room before the parent hears it. Thus a restart after the report cannot give a higher limit again.
+   */
+  roomReport(): RoomReport | null {
+    const report = this.#broker.roomReport();
+    if (!this.#readOnly) this.#saveRoom();
+    return report;
+  }
+
+  /** This function writes the room to the store when it changed since the last write (H333). */
+  #saveRoom(): void {
+    const room = this.#broker.room();
+    if (room === this.#savedRoom) return;
+    this.#store.saveRoom(room);
+    this.#savedRoom = room;
+  }
+
+  /** This function gives the shares of the boxes of this broker (H333). */
+  rooms(): RoomSharesView {
+    return this.#roomShares().view();
+  }
+
+  /** This function applies a report of a box, and gives the order that the box must apply (H333). */
+  reportRoom(report: RoomReport): ReportAnswer {
+    this.#changes("reportRoom");
+    return this.#changeShares((shares) => shares.report(report, this.#clock()));
+  }
+
+  /** This function changes the share of a box (H333): a new box, a limit, a stop by the host or the next start. */
+  setBox(change: BoxChange): ShareChange {
+    this.#changes("setBox");
+    return this.#changeShares((shares) => {
+      if (change.do === "expect") return shares.expect(change.box, change.mb);
+      if (change.do === "limit") return shares.limit(change.box, change.mb);
+      return change.do === "stopped" ? shares.stopped(change.box) : shares.started(change.box);
+    });
+  }
+
+  /** This function starts a move of room from one box to another one (H335): the first box shrinks, then the second one grows. */
+  moveRoom(from: string, to: string, mb: number): ShareChange {
+    this.#changes("moveRoom");
+    return this.#changeShares((shares) => shares.move(from, to, mb, this.#clock()));
+  }
+
+  /** This function cancels a move that waits for the shrink of its first box (H335). */
+  cancelRoomMove(from: string): ShareChange {
+    this.#changes("cancelRoomMove");
+    return this.#changeShares((shares) => shares.cancelMove(from));
+  }
+
+  /** This function gives the shares from the store. The memory of the boxes is the memory of the computer less the reserve. */
+  #roomShares(): RoomShares {
+    return new RoomShares({ memoryMb: Math.max(0, this.#memory.totalMb - this.#reserveMb), epoch: this.#broker.grantNumber().epoch, state: this.#store.roomShares() ?? undefined });
+  }
+
+  /** This function changes the shares. The store has the change before the caller gets the answer, so no order can be lost by a crash. */
+  #changeShares<T>(change: (shares: RoomShares) => T): T {
+    const shares = this.#roomShares();
+    const result = change(shares);
+    this.#store.saveRoomShares(shares.state());
+    return result;
+  }
+
   /** This function gives the last applied number of each source of this box. */
   grantSources(): Array<readonly [string, GrantNumber]> {
     return this.#gate.entries();
@@ -2305,6 +2476,12 @@ export class Engine {
   onWaitEnd(listener: (wait: EndedWait) => void): () => void {
     this.#waitListeners.add(listener);
     return () => this.#waitListeners.delete(listener);
+  }
+
+  /** This function calls the listener at the end of each hold of the first request (h318). It gives a function that removes the listener. */
+  onHeadHold(listener: (hold: HeadHold) => void): () => void {
+    this.#headHoldListeners.add(listener);
+    return () => this.#headHoldListeners.delete(listener);
   }
 
   /** This function records a heartbeat of a lease. `processes` is the count of processes that its job started so far (H29). */
@@ -3358,7 +3535,7 @@ export class Engine {
    * This function gives the starts in one minute that the start cap expects of a lease at this time (H197). The metrics
    * compare it with the real rate of the run.
    */
-  expectedStartRate(lease: Pick<Lease, "spawn">): number {
+  expectedStartRate(lease: Pick<Lease, "spawn" | "startBudget">): number {
     const { spawnHeavy } = this.#store.config();
     return expectedRate(lease, this.#firstRunRate(this.#now()) ?? spawnHeavy, spawnHeavy, START_CAP_RATE_RULE);
   }
@@ -3616,8 +3793,8 @@ export class Engine {
     }
     this.#checkPoolForecast(now, first?.at ?? now);
     const disks: DiskInput[] = this.#disks.map((disk) => {
-      const { droppedMb, windowMinutes, trend, swing } = this.#driveHistory(disk.mount, now);
-      return { ...disk, droppedMb, windowMinutes, trend, swing };
+      const fit = (): DiskTrend | undefined => this.#diskFits(now).get(`disk:${disk.mount}`);
+      return { ...disk, ...this.#driveHistory(disk.mount, now), fit };
     });
     const found = detect(
       {
@@ -3815,6 +3992,24 @@ export class Engine {
     return { written: inMb(sums.get("writeBytes")), read: inMb(sums.get("readBytes")) };
   }
 
+  /** This function reads the counters of the drives (H37), and writes the bytes by day to the store each 5 minutes. */
+  #readDriveSpeeds(now: number): void {
+    if (!this.#sampler.driveCounters) return;
+    try {
+      this.#driveSpeeds.add(now, this.#sampler.driveCounters());
+    } catch {
+      return;
+    }
+    if (now - this.#driveWritesAt < DRIVE_WRITES_SAVE_MS) return;
+    this.#driveWritesAt = now;
+    this.#store.setDriveWrites(JSON.stringify(this.#driveSpeeds.writes()));
+  }
+
+  /** This function gives the speeds of the drives and their written bytes (H37). */
+  driveSpeeds(): DriveSpeeds {
+    return this.#driveSpeeds;
+  }
+
   /** This function reads the free space of the fixed drives, and keeps the readings of the last hour. */
   #readDisks(now: number): void {
     if (!this.#sampler.disks) return;
@@ -3854,16 +4049,9 @@ export class Engine {
     }
   }
 
-  /**
-   * This function gives the free space that a drive lost over the window, from the oldest to the newest reading.
-   * It also gives the length of the window. A loss is 0 when the free space grew.
-   */
-  #diskWindow(mount: string): { droppedMb: number; windowMinutes: number } {
-    const readings = this.#diskReadings.get(mount) ?? [];
-    const oldest = readings[0];
-    const newest = readings.at(-1);
-    if (!oldest || !newest || newest.at <= oldest.at) return { droppedMb: 0, windowMinutes: 0 };
-    return { droppedMb: Math.max(0, oldest.freeMb - newest.freeMb), windowMinutes: (newest.at - oldest.at) / 60_000 };
+  /** This function gives the free space that a drive lost over the last hour, with the step apart. */
+  #diskWindow(mount: string): DriveLoss {
+    return driveLoss((this.#diskReadings.get(mount) ?? []).map((each): FreeReading => [each.at, each.freeMb]));
   }
 
   /**
@@ -3872,14 +4060,15 @@ export class Engine {
    */
   #diskStatus({ mount, freeMb, totalMb }: DiskSpace): DiskStatus {
     const loss = lossRate(this.#trendPoints.get(`disk:${mount}`) ?? [], { since: Math.max(this.#bootedAt, this.#resumedAt) });
-    const { droppedMb, windowMinutes, trend, swing } = this.#driveHistory(mount, this.#now());
+    const now = this.#now();
+    const { droppedMb, windowMinutes, trend, swing, step } = this.#driveHistory(mount, now);
     return {
       mount, freeMb, totalMb,
       dropMbPerHour: Math.max(0, Math.round(loss?.rate ?? 0)),
       dropSpread: loss === null ? null : { low: Math.round(loss.low), high: Math.round(loss.high), samples: loss.samples },
       droppedMb: Math.round(droppedMb),
       windowMinutes: Math.round(windowMinutes),
-      trend, swing,
+      trend, swing, fit: this.#diskFits(now).get(`disk:${mount}`), step,
     };
   }
 
@@ -4117,6 +4306,8 @@ export class Engine {
     this.#trendPoints.clear();
     this.#trends = new Map();
     this.#driveTrends = new Map();
+    this.#diskTrends = new Map();
+    this.#diskTrendsAt = Number.NEGATIVE_INFINITY;
     this.#poolsTrend = null;
     // H34: the times of the automatic drain do not span the sleep.
     this.#autoHighSince = null;
@@ -4141,6 +4332,8 @@ export class Engine {
     if (this.#facts !== null && this.#facts.at === now) return this.#facts;
     const config = this.#store.config();
     const reader = this.#usage;
+    const readGithub = this.#githubQuota;
+    let github: GithubFacts | undefined;
     const tracker = this.#startTracker;
     let usage: UsageFacts | undefined;
     let starts: number | null | undefined;
@@ -4158,6 +4351,10 @@ export class Engine {
       get grid(): GridFacts {
         grid ??= readGridFacts();
         return grid;
+      },
+      get github(): GithubFacts {
+        github ??= readGithub();
+        return github;
       },
       get network(): NetworkCost | null {
         if (network === undefined) network = read();
@@ -4724,6 +4921,11 @@ export class Engine {
     return () => this.#removalListeners.delete(listener);
   }
 
+  /** This function gives the holder of the newest lease of each folder where a job ran (H72). The list of the finished worktrees names the owners from it. */
+  folderHolders(): FolderHolder[] {
+    return this.#store.folderHolders();
+  }
+
   /** This function gives the last `git worktree remove` commands that the trace saw since the start of the engine, the newest first. */
   worktreeRemovals(): readonly RemovalRecord[] {
     return this.#removals;
@@ -4787,6 +4989,7 @@ export class Engine {
     const waits = this.#broker.takeWaits();
     this.#store.saveLeaseWaits(waits.saved);
     for (const wait of waits.ended) for (const listener of this.#waitListeners) listener(wait);
+    for (const hold of this.#broker.takeHeadHolds()) for (const listener of this.#headHoldListeners) listener(hold);
     if (changed.length === 0) return changed;
     for (const lease of changed) this.#store.saveLease(lease);
     this.#trackCapHolds(changed);

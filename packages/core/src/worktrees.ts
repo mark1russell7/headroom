@@ -237,6 +237,81 @@ export interface ScanOptions {
    * stops: it starts no git command for the other trees, and it reads no orphans. Without it, the scan reads each tree.
    */
   readonly maxCandidates?: number | undefined;
+  /**
+   * The JSON file of the idle trees with changes. With it, `git status` runs one time for such a tree. It
+   * runs again after a new index, a new commit or a new top entry of the tree, and after {@link CHANGES_KEEP_MS}. Without
+   * the file, each scan asks git.
+   */
+  readonly changes?: string | undefined;
+}
+
+/** The time that an answer "this tree has changes" stays: 7 days. A person can undo a change with no new index. */
+export const CHANGES_KEEP_MS: number = 7 * 24 * 3_600_000;
+
+/** One tree of the file of {@link ScanOptions.changes}. The answer stays while the three facts of the tree stay the same. */
+interface ChangesEntry {
+  readonly at: number;
+  readonly head: string | null;
+  readonly indexMs: number | null;
+  readonly changedAt: number | null;
+}
+
+/**
+ * The idle trees with changes, in a file. It holds only the answer "changes". Thus an old answer can only keep a tree, and
+ * a removal asks git again. The answer "no changes" stays out, because a later edit in a subfolder changes none of the facts.
+ */
+class ChangesFile {
+  readonly #path: string;
+  readonly #runner: WorktreeRunner;
+  readonly #now: number;
+  readonly #entries = new Map<string, ChangesEntry>();
+  #changed = false;
+
+  constructor(path: string, runner: WorktreeRunner, now: number) {
+    this.#path = path;
+    this.#runner = runner;
+    this.#now = now;
+    try {
+      const value: unknown = JSON.parse(runner.readText(path) ?? "{}");
+      for (const [key, entry] of Object.entries((value ?? {}) as Record<string, ChangesEntry | null>)) {
+        const age = now - Number(entry?.at);
+        if (entry !== null && age >= 0 && age < CHANGES_KEEP_MS) this.#entries.set(key, entry);
+      }
+    } catch {
+      // The file is not valid JSON: each tree gets a new answer, and the end of the scan writes a new file.
+    }
+  }
+
+  #facts(tree: string, head: string | null, changedAt: number | null): Omit<ChangesEntry, "at"> {
+    const gitDir = gitDirOf(tree, this.#runner);
+    return { head, changedAt, indexMs: gitDir === null ? null : (this.#runner.stat(join(gitDir, "index"))?.mtimeMs ?? null) };
+  }
+
+  /** This function tells if the file has a valid answer "changes" for a tree. */
+  has(key: string, tree: string, head: string | null, changedAt: number | null): boolean {
+    const entry = this.#entries.get(key);
+    if (entry === undefined) return false;
+    const facts = this.#facts(tree, head, changedAt);
+    return facts.indexMs !== null && entry.indexMs === facts.indexMs && entry.head === head && entry.changedAt === changedAt;
+  }
+
+  /** This function takes a new answer of git. */
+  set(key: string, tree: string, head: string | null, changedAt: number | null, dirty: boolean | null): void {
+    if (dirty === true) this.#entries.set(key, { at: this.#now, ...this.#facts(tree, head, changedAt) });
+    else if (!this.#entries.delete(key)) return;
+    this.#changed = true;
+  }
+
+  /** This function writes the file when an answer changed. A failure costs only the saved answers. */
+  save(): void {
+    if (!this.#changed) return;
+    this.#changed = false;
+    try {
+      this.#runner.writeText(this.#path, `${JSON.stringify(Object.fromEntries(this.#entries))}\n`);
+    } catch {
+      // The next scan asks git again.
+    }
+  }
 }
 
 /** The gap between the starts of two git commands in a scan that the daemon starts: 500 ms, thus at most 2 git commands each second. */
@@ -1004,7 +1079,7 @@ function orphanCandidates(main: string, runner: WorktreeRunner): string[] {
 
 /**
  * This function finds the worktrees under the roots, and gives the state of each. It also finds the orphans. It reads
- * only: it changes no file.
+ * only: it changes no file other than the file of `changes`.
  */
 export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan> {
   const { roots } = options;
@@ -1061,6 +1136,15 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
     const asked = await unpushedByHead(main, unsure, runner);
     counts.set(pathKey(main, platform), asked === null ? null : new Map([...sure, ...asked]));
   };
+  const changes = options.changes === undefined ? null : new ChangesFile(options.changes, runner, now);
+  /** This function asks git for the changes of an idle tree, when the file of the changes has no answer. */
+  const changed = async (entry: PorcelainEntry, changedAt: number | null): Promise<boolean | null> => {
+    const key = pathKey(entry.path, platform);
+    if (changes?.has(key, entry.path, entry.head, changedAt) === true) return true;
+    const dirty = await dirtyOf(entry.path, runner);
+    changes?.set(key, entry.path, entry.head, changedAt, dirty);
+    return dirty;
+  };
   /** This function reads one tree and gives its state. */
   const read = async ({ entry, main }: { entry: PorcelainEntry; main: string }): Promise<Worktree> => {
     await gate();
@@ -1075,7 +1159,7 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
     if (live) unpushed = batch === null || batch === undefined ? await unpushedOf(path, runner) : entry.head === null ? null : (batch.get(entry.head) ?? null);
     const repo = repos.get(pathKey(main, platform));
     const clean = idle && repo !== undefined && files !== null ? cleanFromFiles(path, repo, files) : null;
-    const dirty = !idle ? null : clean !== null ? !clean : await dirtyOf(path, runner);
+    const dirty = !idle ? null : clean !== null ? !clean : await changed(entry, changedAt);
     // An active tree is active with each answer of git status. `false` keeps the reason "git status failed" out of its reasons.
     const { state, reasons } = classifyWorktree({ exists, prunable: entry.prunable, locked: entry.locked, dirty: live && !idle ? false : dirty, unpushed, changedAt, now, idleMs });
     return {
@@ -1106,6 +1190,7 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
         const group = await eachLimited(entries.slice(next, next + Math.min(4, max - found)), 4, read);
         next += group.length;
         some.push(...group);
+        changes?.save();
         for (const tree of group) {
           if (!cleanCandidate(tree) || (tree.state === "broken" && prunes.has(tree.main))) continue;
           if (tree.state === "broken") prunes.add(tree.main);
@@ -1123,6 +1208,7 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
   }
   for (const main of mains) await list(main);
   const trees = await eachLimited(entries, 4, read);
+  changes?.save();
   return { at: now, roots, mains, trees, orphans: await findOrphans(), errors };
 
   /** This function gives the folders that git does not know, after the list of each main checkout. */
@@ -1186,7 +1272,7 @@ export interface RemoveOptions extends SafetyContext {
    */
   readonly record?: string | undefined;
   /**
-   * The git reads that the trees of one run share (h242). For each main checkout, they are one `git worktree list` and one
+   * The git reads that the trees of one run share (h242). For each main checkout, they are one list of the worktrees and one
    * count of the commits on no remote. Without it, the removal reads both for its tree alone.
    */
   readonly reads?: WorktreeReads | undefined;
@@ -1212,6 +1298,8 @@ export interface WorktreeReads {
   list(main: string): Promise<readonly PorcelainEntry[] | null>;
   /** This function gives the count of the commits of a tree that are on no remote, or `null` when git failed. */
   unpushed(main: string, path: string): Promise<number | null>;
+  /** This function tells if a tree has changes, or gives `null` when git failed. Each call reads the tree again. */
+  dirty(main: string, path: string): Promise<boolean | null>;
 }
 
 /**
@@ -1238,22 +1326,42 @@ function headOfTree(path: string, runner: WorktreeRunner): string | null {
   return null;
 }
 
+/** This function gives the entries of `git worktree list` of a main checkout from git, or `null` when git failed. */
+async function listOf(main: string, runner: WorktreeRunner): Promise<readonly PorcelainEntry[] | null> {
+  const result = await runner.git(["-C", main, "worktree", "list", "--porcelain"]);
+  return result.code === 0 ? parsePorcelain(result.stdout) : null;
+}
+
 /**
- * This function gives the git reads of one run of the cleanup (h242). It reads `git worktree list` one time for each main
- * checkout. It counts the commits on no remote of all the trees of a main checkout with one `git rev-list`.
+ * This function gives the git reads of one run of the cleanup (h242). It reads the list of the worktrees one time for each
+ * main checkout. The facts come from the files of git, as in the scan (h245). git answers only what the files do not make
+ * sure. Then one `git rev-list` counts the commits on no remote of all the trees of a main checkout.
  *
- * A tree can change after the read, before its removal. The removal stays safe: it starts git status for each tree, and
- * `git worktree remove` with no `--force` refuses a tree with changes and a locked tree. The gap is a new commit in an
- * idle tree during the minutes of one run. The scan just before the run counted the same commits.
+ * With `alone`, the reads are for one tree: git then counts only the commits of that tree.
+ *
+ * A tree can change after the read, before its removal. The removal stays safe, because it reads the changes of each
+ * tree just before. Also, `git worktree remove` with no `--force` refuses a tree with changes and a locked tree. The gap is a new commit
+ * in an idle tree during the minutes of one run. The scan just before the run counted the same commits.
  */
-export function sharedReads(runner: WorktreeRunner, platform: NodeJS.Platform = process.platform): WorktreeReads {
+export function sharedReads(runner: WorktreeRunner, platform: NodeJS.Platform = process.platform, alone: boolean = false): WorktreeReads {
+  const files = gitFileAccess(runner);
+  const repos = new Map<string, GitRepoFiles>();
   const lists = new Map<string, Promise<readonly PorcelainEntry[] | null>>();
   const counts = new Map<string, Promise<Map<string, number> | null>>();
+  const repoOf = (main: string): GitRepoFiles | null => {
+    if (files === null) return null;
+    const key = pathKey(main, platform);
+    const repo = repos.get(key) ?? new GitRepoFiles(join(main, ".git"), files);
+    repos.set(key, repo);
+    return repo;
+  };
   const list = (main: string): Promise<readonly PorcelainEntry[] | null> => {
     const key = pathKey(main, platform);
     let read = lists.get(key);
     if (read === undefined) {
-      read = runner.git(["-C", main, "worktree", "list", "--porcelain"]).then((result) => (result.code === 0 ? parsePorcelain(result.stdout) : null));
+      const repo = repoOf(main);
+      const listed = repo === null || files === null ? null : worktreesFromFiles(main, repo, files);
+      read = listed === null ? listOf(main, runner) : Promise.resolve(listed);
       lists.set(key, read);
     }
     return read;
@@ -1267,6 +1375,9 @@ export function sharedReads(runner: WorktreeRunner, platform: NodeJS.Platform = 
       if (entries === null || entry === undefined || head === null) return unpushedOf(path, runner);
       // The list can be minutes old. When the tree has a new commit since, the count of its own rev-list decides.
       if (headOfTree(path, runner) !== head) return unpushedOf(path, runner);
+      const sure = repoOf(main)?.unpushed(head) ?? null;
+      if (sure !== null) return sure;
+      if (alone) return unpushedOf(path, runner);
       const key = pathKey(main, platform);
       let count = counts.get(key);
       if (count === undefined) {
@@ -1274,6 +1385,11 @@ export function sharedReads(runner: WorktreeRunner, platform: NodeJS.Platform = 
         counts.set(key, count);
       }
       return (await count)?.get(head) ?? unpushedOf(path, runner);
+    },
+    dirty: async (main, path) => {
+      // The reader of a repository keeps its refs, so a read just before a removal gets a new one.
+      const clean = files === null ? null : cleanFromFiles(path, new GitRepoFiles(join(main, ".git"), files), files);
+      return clean === null ? dirtyOf(path, runner) : !clean;
     },
   };
 }
@@ -1328,18 +1444,10 @@ async function deleteNodeModules(tree: string, context: SafetyContext): Promise<
 }
 
 /** This function gives the entry of a path in `git worktree list` of a main checkout. It gives `undefined` for no entry, and `null` when git failed. */
-async function listedEntry(main: string, path: string, context: SafetyContext, reads?: WorktreeReads): Promise<{ entry: PorcelainEntry | undefined; first: boolean } | null> {
+async function listedEntry(main: string, path: string, context: SafetyContext, reads?: Pick<WorktreeReads, "list">): Promise<{ entry: PorcelainEntry | undefined; first: boolean } | null> {
   const platform = context.platform ?? process.platform;
-  let entries: readonly PorcelainEntry[];
-  if (reads === undefined) {
-    const result = await context.runner.git(["-C", main, "worktree", "list", "--porcelain"]);
-    if (result.code !== 0) return null;
-    entries = parsePorcelain(result.stdout);
-  } else {
-    const shared = await reads.list(main);
-    if (shared === null) return null;
-    entries = shared;
-  }
+  const entries = await (reads === undefined ? listOf(main, context.runner) : reads.list(main));
+  if (entries === null) return null;
   let index = entries.findIndex((entry) => samePath(entry.path, path, platform));
   // H257: git lists a tree by the path it was added with. A tree added through a link (~/app -> D:/app) has a listed
   // path that is not its real path, so the real paths of the two sides decide when no path matches as written.
@@ -1387,7 +1495,8 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   };
   const unsafe = refusal(path, options);
   if (unsafe !== null) return refuse(unsafe);
-  const listed = await listedEntry(options.main, path, options, options.reads);
+  const reads = options.reads ?? sharedReads(runner, platform, true);
+  const listed = await listedEntry(options.main, path, options, reads);
   if (listed === null) return refuse(`git worktree list failed in ${options.main}.`);
   const record = options.record;
   const entries = record === undefined ? [] : readRemovals(record, runner);
@@ -1434,9 +1543,9 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   const named = hookRefusal(path, options, [listed.entry.path]);
   if (named !== null) return refuse(named);
   if (listed.entry.prunable || runner.stat(path)?.kind !== "dir") return refuse(`${path} is broken. headroom worktree clean prunes it.`);
-  const dirty = await dirtyOf(path, runner);
+  const dirty = await reads.dirty(options.main, path);
   if (dirty === null) return refuse(`git status failed in ${path}.`);
-  const unpushed = options.reads === undefined ? await unpushedOf(path, runner) : await options.reads.unpushed(options.main, path);
+  const unpushed = await reads.unpushed(options.main, path);
   if (unpushed === null) return refuse(`git could not count the commits of ${path} that are not on a remote.`);
   const commits = `${unpushed} ${unpushed === 1 ? "commit that is" : "commits that are"} not on a remote`;
   if (options.backup === false) {

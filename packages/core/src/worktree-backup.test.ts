@@ -16,7 +16,7 @@ import {
   type BackupTarget,
   type RepoVisibility,
 } from "./worktree-backup.ts";
-import { cleanWorktrees, endedRemovals, nodeRunner, readRemovals, removeWorktree, scanWorktrees, type CleanOptions, type CleanResult, type GitResult, type WorktreeRunner } from "./worktrees.ts";
+import { cleanWorktrees, endedRemovals, nodeRunner, pathKey, readRemovals, removeWorktree, scanWorktrees, type CleanOptions, type CleanResult, type GitResult, type WorktreeRunner } from "./worktrees.ts";
 
 const STAMP_AT = Date.UTC(2026, 11, 2, 9, 35, 0, 123);
 const REF: BackupTarget = { ref: "refs/backup/wt-removal/feat-x/20261202T093500Z", fallback: false };
@@ -258,7 +258,8 @@ describe.skipIf(!hasGit)("a backup before a removal, with real git", { timeout: 
     // The next run adds its removal to the same record.
     const rest = await cleanWorktrees(await scanWorktrees({ roots: [paths.root], runner, idleMs: 0, now: Date.now() + 60_000 }), { runner, dryRun: false, minFreeMb: 0, record, pauseMs: 0 });
     expect(rest.actions.map((action) => action.action)).toEqual(["remove"]);
-    expect(endedRemovals(record, runner).map((entry) => entry.path).sort()).toEqual([...trees].sort());
+    // git gives forward slashes on Windows, so the two sides compare as keys.
+    expect(endedRemovals(record, runner).map((entry) => pathKey(entry.path)).sort()).toEqual(trees.map((tree) => pathKey(tree)).sort());
   });
 
   it("pushes the commits of a tree with no changes as they are, and removes it with no --force", async () => {

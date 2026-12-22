@@ -2,7 +2,7 @@ import type { HeadView } from "@headroom/core";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { describe, expect, it } from "vitest";
-import { BACKFILLS_METRIC, HEAD_HELD_METRIC, HEAD_WAIT_METRIC, headMetrics } from "./head-metrics.ts";
+import { BACKFILLS_METRIC, HEAD_HELD_METRIC, HEAD_HOLD_END_ATTRIBUTE, HEAD_HOLD_METRIC, HEAD_OVERRUNS_METRIC, HEAD_WAIT_METRIC, headMetrics } from "./head-metrics.ts";
 
 /** A reader that collects when the test asks. */
 class TestReader extends MetricReader {
@@ -47,5 +47,25 @@ describe("the metrics of the hold of the first request (h316)", () => {
     failing.stop();
     metrics.stop();
     await capture.shutdown();
+  });
+
+  it("records the length of each ended hold, and its overruns past a reservation (h318)", async () => {
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    const metrics = headMetrics(() => ({ headWaitMs: 60_000, held: null, backfills: 0 }), provider.getMeter("test"));
+    metrics.ended({ leaseId: "a", ms: 90_000, end: "granted", overruns: 2 });
+    metrics.ended({ leaseId: "b", ms: 30_000, end: "granted", overruns: 0 });
+    metrics.ended({ leaseId: "c", ms: 5000, end: "displaced", overruns: 1 });
+    const { resourceMetrics } = await reader.collect();
+    const points = (name: string): { attributes: unknown; value: unknown }[] =>
+      resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics).filter((metric) => metric.descriptor.name === name).flatMap((metric) => metric.dataPoints.map((point) => ({ attributes: point.attributes, value: point.value })));
+    // No attribute has the id of a lease: that id has no limit of values.
+    expect(points(HEAD_HOLD_METRIC)).toMatchObject([
+      { attributes: { [HEAD_HOLD_END_ATTRIBUTE]: "granted" }, value: { count: 2, sum: 120 } },
+      { attributes: { [HEAD_HOLD_END_ATTRIBUTE]: "displaced" }, value: { count: 1, sum: 5 } },
+    ]);
+    expect(points(HEAD_OVERRUNS_METRIC)).toEqual([{ attributes: {}, value: 3 }]);
+    metrics.stop();
+    await provider.shutdown();
   });
 });

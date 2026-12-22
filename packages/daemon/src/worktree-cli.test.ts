@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { endedRemovals, nodeRunner } from "@headroom/core";
+import { endedRemovals, nodeRunner, type FolderHolder } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { worktreeLogPath, worktreeRemovalsPath } from "./paths.ts";
 import { cleanLines, readWorktreePlan, readWorktreeRecord, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
@@ -16,6 +16,8 @@ const hasGit = ((): boolean => {
     return false;
   }
 })();
+/** This function gives a text with forward slashes, the form that git gives on Windows. */
+const slashes = (text: string): string => text.replaceAll("\\", "/");
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 describe("headroom worktree clean --orphans", () => {
@@ -199,13 +201,15 @@ describe.skipIf(!hasGit)("headroom worktree remove (H257)", () => {
       vi.useRealTimers();
     }
     expect(existsSync(tree)).toBe(false);
-    expect(endedRemovals(worktreeRemovalsPath(), nodeRunner())).toMatchObject([{ path: tree, main: app, repo: "app", ok: true }]);
+    const ended = endedRemovals(worktreeRemovalsPath(), nodeRunner());
+    expect(ended.map((entry) => slashes(entry.path))).toEqual([slashes(tree)]);
+    expect(ended).toMatchObject([{ main: app, repo: "app", ok: true }]);
     expect(readWorktreeRecord()?.clean).toMatchObject({ removed: 1, failed: 0, remaining: 0 });
-    const lines = readFileSync(worktreeLogPath(), "utf8").trim().split("\n");
+    const lines = slashes(readFileSync(worktreeLogPath(), "utf8")).trim().split("\n");
     expect(lines).toHaveLength(3);
-    expect(lines[2]).toMatch(new RegExp(`^\\S+ remove ok ${escape(tree)} \\S`));
-    expect(lines[0]).toMatch(new RegExp(`^\\S+ remove-refused failed ${escape(tree)} \\S`));
-    expect(lines[1]).toMatch(new RegExp(`^\\S+ remove ok ${escape(tree)}`));
+    expect(lines[2]).toMatch(new RegExp(`^\\S+ remove ok ${escape(slashes(tree))} \\S`));
+    expect(lines[0]).toMatch(new RegExp(`^\\S+ remove-refused failed ${escape(slashes(tree))} \\S`));
+    expect(lines[1]).toMatch(new RegExp(`^\\S+ remove ok ${escape(slashes(tree))}`));
     // The plan has the count of the real starts of the dry run. The limit is 4 for the main checkout and 2 for each idle tree.
     for (let index = 0; index < 3; index++) git(app, "worktree", "add", "-q", "-b", `p${index}`, join(root, "app-wt", `p${index}`));
     // The trees are new, so they are active: the run reads them from the files of git and starts nothing.
@@ -330,5 +334,49 @@ describe("headroom worktree remove of a folder that git does not list", () => {
     expect(result.code).toBe(1);
     expect(result.text).toContain("It has no .git file, headroom has no record of a removal that it started there, and the folder is not empty (1 entry).");
     expect(existsSync(join(full, "a.txt"))).toBe(true);
+  });
+});
+
+describe("headroom worktree list --merged (H72)", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-merged-")));
+  afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+  const main = join(base, "app");
+  const done = join(base, "app-done");
+  const git = (folder: string, ...args: string[]): void =>
+    void execFileSync("git", ["-C", folder, "-c", "user.name=a", "-c", "user.email=a@example.com", ...args], { stdio: "ignore" });
+
+  /** This function runs the list with a daemon that knows one job, or with no daemon. */
+  const list = async (argv: string[], holders: readonly FolderHolder[] | null): Promise<{ code: number; lines: string[] }> => {
+    const lines: string[] = [];
+    const connection = { call: async (path: readonly string[]) => (path[1] === "folderHolders" ? holders : path[1] === "lease" ? { id: "l1", state: "granted" } : {}), close: () => undefined };
+    const code = await worktreeCommand(["list", "--merged", "--root", base, ...argv], {
+      output: { out: (text) => void lines.push(text), err: () => undefined },
+      runner: nodeRunner(),
+      cwd: base,
+      memory: async () => () => null,
+      commandLines: async () => [],
+      connect: () => (holders === null ? null : (connection as unknown as Connection)),
+      outerLease: "outer",
+    });
+    return { code, lines };
+  };
+
+  it("names the holder of the tree, and says so when no daemon answers", async () => {
+    mkdirSync(main);
+    git(main, "init", "-q", "-b", "main");
+    git(main, "commit", "-q", "--allow-empty", "-m", "first");
+    git(main, "update-ref", "refs/remotes/origin/main", "HEAD");
+    git(main, "worktree", "add", "-q", "-b", "done", done);
+    const known = await list([], [{ folder: done, holder: "session:shop", at: 1 }]);
+    expect(known.code).toBe(0);
+    expect(known.lines[0]).toBe("Worktrees with a finished branch: 1 (merged 1, gone 0).");
+    expect(known.lines[1]).toBe("session:shop: 1");
+    expect(known.lines[2]).toContain(`${slashes(done)}  done (merged, active, last change `);
+    const alone = await list([], null);
+    expect(alone.lines[1]).toBe("No known owner: 1");
+    expect(alone.lines).toContain("The daemon did not answer, so the list names no owner.");
+    const json = await list(["--json"], null);
+    expect(JSON.parse(json.lines.join("\n"))).toMatchObject({ holders: false, unknown: 0, owners: [{ holder: null, trees: [{ branch: "done", end: "merged" }] }] });
+    expect(existsSync(done)).toBe(true);
   });
 });

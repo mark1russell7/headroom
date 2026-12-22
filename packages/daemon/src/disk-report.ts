@@ -13,6 +13,7 @@ import { mkdir, readdir, realpath, rename, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import { diskSize, isLeaseId, KEEP_MARK, type DiskSpace } from "@headroom/core";
+import { changeLines, changeOf, type ReportChange } from "./disk-change.ts";
 import { walk, Walker, type WalkResult } from "./disk-walk.ts";
 
 /** The time budget of the quick report, in ms. */
@@ -63,6 +64,7 @@ export interface ReportItem {
   /** The drive of the first path, for example `D:`, or `null` when the drive is not known. */
   readonly drive: string | null;
   readonly class: PlaceClass;
+  /** The size of all the files. A file with more links counts one time over all the places. */
   readonly mb: number;
   readonly files: number;
   /** True when the time budget ran out. The size is then a lower limit. */
@@ -73,7 +75,7 @@ export interface ReportItem {
   readonly links: number;
   /** The folders and the files that the walk could not read, for example the folders of another user. */
   readonly errors: number;
-  /** The MB of the files with one link. Only the pnpm store gives it. */
+  /** The MB of the files with one link: the space that a delete of the place gives back. A report from before H72 has it only for the pnpm store. */
   readonly oneLinkMb?: number | undefined;
   readonly how?: string | undefined;
 }
@@ -96,7 +98,10 @@ export interface DeepRoot {
 export interface SummaryItem {
   readonly label: string;
   readonly drive: string | null;
+  /** The space that a delete of the place gives back. */
   readonly mb: number;
+  /** The size of the files with a link in more than one folder. Absent when the place has none. */
+  readonly linkedMb?: number | undefined;
   readonly class: PlaceClass;
   readonly partial: boolean;
 }
@@ -110,6 +115,8 @@ export interface ReportSummary {
   readonly top: readonly SummaryItem[];
   /** The count of places with a partial size. */
   readonly partial: number;
+  /** The change since the report before it. Absent for the first report. */
+  readonly change?: ReportChange | undefined;
 }
 
 /** The disk report. `~/.headroom/disk-report.json` keeps the last one. */
@@ -133,6 +140,23 @@ export interface DaemonFacts {
   readonly tempRoot: string | null;
   /** The ids of the active leases: granted or waiting. */
   readonly live: ReadonlySet<string>;
+}
+
+/** This function gives the space that a delete of a place gives back: its files with one link. */
+export function freeableMb(item: Pick<ReportItem, "mb" | "oneLinkMb">): number {
+  return item.oneLinkMb ?? item.mb;
+}
+
+/** This function gives the size of the files of a place that have a link in more than one folder. A size below 1 MB gives 0. */
+export function linkedMb(item: Pick<ReportItem, "mb" | "oneLinkMb">): number {
+  const linked = item.mb - freeableMb(item);
+  return linked >= 1 ? linked : 0;
+}
+
+/** This function gives the mark of a place with hard links, or "" when its files have one link. */
+function linkText(item: Pick<ReportItem, "mb" | "oneLinkMb">): string {
+  const linked = linkedMb(item);
+  return linked === 0 ? "" : ` (hard links: ${diskSize(linked)} more stays)`;
 }
 
 /** The text of each class in the report. */
@@ -426,6 +450,8 @@ export interface ReportOptions {
   readonly now?: (() => number) | undefined;
   readonly budgetMs?: number | undefined;
   readonly notes?: readonly string[] | undefined;
+  /** The report before this one. With it, the summary has the change of each drive. */
+  readonly before?: DiskReport | null | undefined;
 }
 
 const MBYTES = 1024 * 1024;
@@ -480,19 +506,34 @@ function itemOf(sizing: Sizing, platform: NodeJS.Platform): ReportItem {
     missing: results.every((result) => !result.exists),
     links: results.reduce((sum, result) => sum + result.links, 0),
     errors: results.reduce((sum, result) => sum + result.errors, 0),
-    ...(place.id === "pnpm-store" ? { oneLinkMb: oneLink / MBYTES } : {}),
+    oneLinkMb: oneLink / MBYTES,
     ...(place.how === undefined ? {} : { how: place.how }),
   };
 }
 
 /** This function gives the summary of a report for the dashboard. */
-export function summaryOf(report: Omit<DiskReport, "summary">): ReportSummary {
+export function summaryOf(report: Omit<DiskReport, "summary">, change: ReportChange | null = null): ReportSummary {
   const top = [...report.items]
     .filter((item) => !item.missing)
-    .sort((a, b) => b.mb - a.mb)
+    .sort((a, b) => freeableMb(b) - freeableMb(a))
     .slice(0, SUMMARY_SHOWN)
-    .map((item) => ({ label: item.label, drive: item.drive, mb: Math.round(item.mb), class: item.class, partial: item.partial }));
-  return { at: report.at, mode: report.mode, ms: report.ms, drives: report.drives, top, partial: report.items.filter((item) => item.partial).length };
+    .map((item) => ({
+      label: item.label,
+      drive: item.drive,
+      mb: Math.round(freeableMb(item)),
+      ...(linkedMb(item) === 0 ? {} : { linkedMb: Math.round(linkedMb(item)) }),
+      class: item.class,
+      partial: item.partial,
+    }));
+  return {
+    at: report.at,
+    mode: report.mode,
+    ms: report.ms,
+    drives: report.drives,
+    top,
+    partial: report.items.filter((item) => item.partial).length,
+    ...(change === null ? {} : { change }),
+  };
 }
 
 /** The most passes of a report over the places that are not done. */
@@ -556,7 +597,7 @@ export async function runReport(options: ReportOptions): Promise<DiskReport> {
     deep,
     notes: options.notes ?? [],
   };
-  return { ...base, summary: summaryOf(base) };
+  return { ...base, summary: summaryOf(base, changeOf(options.before ?? null, base)) };
 }
 
 /** This function gives the free space of each drive of a list, with `statfs`. A drive that cannot be read is not in the list. */
@@ -598,22 +639,25 @@ export function reportLines(report: DiskReport, savedTo: string | null): string[
     `Disk report (${report.mode}${report.drive === null ? "" : `, drive ${report.drive}`}): ${report.at.slice(0, 16).replace("T", " ")} UTC, ${seconds} s of ${report.budgetMs / 1000} s.${savedTo === null ? "" : ` Saved to ${savedTo}.`}`,
   ];
   if (report.drives.length > 0) lines.push(report.drives.map((drive) => `Drive ${drive.mount} has ${diskSize(drive.freeMb)} free of ${diskSize(drive.totalMb)}.`).join(" "));
-  const shown = [...report.items].filter((item) => !item.missing).sort((a, b) => b.mb - a.mb);
+  // H72: the size of a line is the space that a delete gives back. A file with a link outside its place gives nothing back.
+  const shown = [...report.items].filter((item) => !item.missing).sort((a, b) => freeableMb(b) - freeableMb(a));
   lines.push("", `${"SIZE".padStart(8)}  DRIVE  ${"PLACE".padEnd(56)} WHAT HAPPENS`);
   for (const item of shown.slice(0, LINES_SHOWN)) {
     const label = item.label.length > 56 ? `${item.label.slice(0, 55)}~` : item.label;
-    lines.push(`${sizeText(item.mb)}  ${(item.drive ?? "-").padEnd(5)}  ${label.padEnd(56)} ${whatText(item)}${item.partial ? " (partial)" : ""}`);
+    lines.push(`${sizeText(freeableMb(item))}  ${(item.drive ?? "-").padEnd(5)}  ${label.padEnd(56)} ${whatText(item)}${linkText(item)}${item.partial ? " (partial)" : ""}`);
   }
   if (shown.length > LINES_SHOWN) {
     const rest = shown.slice(LINES_SHOWN);
-    lines.push(`${sizeText(rest.reduce((sum, item) => sum + item.mb, 0))}         More places: ${rest.length}. --json gives each one.`);
+    lines.push(`${sizeText(rest.reduce((sum, item) => sum + freeableMb(item), 0))}         More places: ${rest.length}. --json gives each one.`);
   }
   const copies = report.items.filter((item) => item.id.startsWith("before-devdrive:"));
-  lines.push("", copies.length === 0 ? "Kept: no *.before-devdrive copy found." : `Kept until Mark decides: ${copies.map((item) => `${item.paths[0]} (${diskSize(item.mb)})`).join(", ")}.`);
+  lines.push("", copies.length === 0 ? "Kept: no *.before-devdrive copy found." : `Kept until Mark decides: ${copies.map((item) => `${item.paths[0]} (${diskSize(freeableMb(item))})`).join(", ")}.`);
   const store = report.items.find((item) => item.id === "pnpm-store");
   if (store?.oneLinkMb !== undefined && store.mb > 0) {
     lines.push(`pnpm store: ${Math.round((store.oneLinkMb / store.mb) * 100)}% of its size has one link. pnpm store prune counts these files as unused.`);
   }
+  if (shown.some((item) => linkedMb(item) > 0)) lines.push("The size of a place counts only its files with one link, because a delete gives back only these.");
+  if (report.summary.change !== undefined) lines.push(...changeLines(report.summary.change));
   const partial = report.items.filter((item) => item.partial).length;
   if (partial > 0) lines.push(`Partial places: ${partial}. The time ran out, so their sizes are lower limits. --deep gives more time.`);
   if (report.items.some((item) => item.id.startsWith("node_modules:"))) {

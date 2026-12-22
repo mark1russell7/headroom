@@ -16,6 +16,19 @@ headroom does three jobs:
 
 Version 0 works: the sampler, the leases, the daemon, the CLI and the service. Its leases are advisory. `docs/ROADMAP.md` gives the plan and the status of each item.
 
+### Linux and Windows
+
+headroom supports Linux and Windows (H271). The two platforms have the same leases, queue, dashboard and command line.
+
+| Part | Windows | Linux |
+| --- | --- | --- |
+| The memory limit of a job | a job object | a cgroup v2 scope of the systemd user manager |
+| The service of the daemon | a scheduled task | a systemd user unit, with linger |
+| The trace of the process starts | an event trace session | the process events of the kernel, from Linux 6.6 |
+| The peer of a connection | the TCP table of Windows | `/proc/net/tcp` |
+
+The GPU and the battery have readings on Windows only. CI runs the full test set on Ubuntu and on Windows. A test that needs one platform names it in its condition, and the gate `platform-tests.test.ts` refuses a skip with no platform.
+
 ## Use
 
 Register the daemon as a service of your user. It starts at login, and it starts again when it stops. It listens on `127.0.0.1:4730` and writes its address and token to `~/.headroom/daemon.json`.
@@ -55,6 +68,7 @@ headroom run --slot docker --mem 1g -- docker compose up -d mongo
 - The wait was 10 minutes until h316. A replay of one hour of real leases (85 leases, 8 pushes) measured the two values. With 1 minute, the 8 pushes waited 51.4 minutes in sum, against 140.3. The longest wait of a lease went from 40.0 to 25.9 minutes. The largest lease (3000 MB) waited 13.0 minutes, against 12.7.
 - A lease can run past its expected run. Then the start of the first lease moves later. The broker does not stop a lease that went first.
 - A job with no known run keeps the old head wait of 10 minutes. The rule cannot tell when that job ends.
+- Each hold of the first request adds its length to the metric `headroom.queue.head_hold.duration`. A reserved start that passes while the request waits adds one to `headroom.queue.head_hold.overruns`.
 
 - The expected run time of a job is the 90th percentile of its last 20 runs with an exit code. The runs of the same holder come first. A job with no such run has no expected run time.
 - When the ends of the granted leases give the first lease its room, the broker knows its expected start. A later lease goes first when its expected run ends before that start. It also goes first when it fits in the room that the first lease does not need.
@@ -230,6 +244,8 @@ The command `headroom starts` reads the file, so it needs no daemon:
 - `headroom starts <pid> --at <time>` gives the program, the command line, the exit and the parents of the pid of a dump.
 - `headroom starts --top --hours 1` ranks the starters of the last hour, by program and by the command line of the parent. `--hours 24` gives the day.
 - The ranking also gives the pairs of a program and its parent program. Each known wasteful pair shows with its cause, its fix and the callers of its parent.
+- `headroom starts --owners --hours 24` gives the starts of each owner against a budget of 60 starts a minute. It leaves out the starts of the harness: its `git` calls and its status line, each with its children.
+- Each owner over the budget shows with its programs and its callers, and the exit code is 3. `--budget <n>` changes the budget.
 - `headroom starts --slow --hours 24` gives the spread of the lag and of the commit time over the span (H199). It also lists each slow step of the writer with its cause. With `--gate`, the exit code is 0 only when the p99 lag of the span is 250 ms or less.
 - `headroom starts --daily --days 7` gives the starts of each UTC day, by the program of the parent and the program. The log keeps its rows 24 hours, but the counts of each day stay 400 days.
 - `headroom starts --match <text>` counts the starts of the last 24 hours whose command line holds the text, and the node starts among them. `--hours <n>` gives a shorter span.
@@ -286,11 +302,12 @@ A lease also waits while the computer starts too many processes. All 5 bugchecks
 
 - **The sum.** The starts of the computer in the last 2 minutes, plus the expected rate of this job. Each new lease also adds the part of its starts that the window does not hold yet.
 - **The cap.** The default is 3,500 starts a minute, and 1,822 in the first hour after a boot. `headroom config start-cap 2000@0,3000@60m` sets other steps. `off` turns the cap off, and `--clear` sets the default again.
-- **The expected rate.** The learned peak of the job (H47). A job with no runs counts as the 90th percentile of the last 200 first runs of other jobs.
+- **The expected rate.** The learned peak of the job (H47). A job with no runs counts as the 90th percentile of the last 200 first runs of other jobs. A stated `--starts N` bounds that value (H328).
 - **No wait.** A light job, at most 1 % of the cap, does not wait. After 10 minutes, a lease stops counting its own rate. Then it starts when the computer and the new leases are under the cap.
 - **A bound on the wait (H294).** The oldest lease that waited 5 minutes for the cap gets a pass and starts. The passes come one at a time, 2 minutes apart. With k leases in the line, each one starts at most 5 + 2 (k - 1) minutes after its wait started. No pass comes while the kernel pools are at the level of the automatic drain.
 - **A foreground run that cannot start in time.** The client asks the forecast of its wait for the cap. When the forecast is longer than `--wait`, the run ends at once with exit 75. Its line gives the forecast, the place in the line and the same command with `--detach`. A detached run keeps its place.
 - **The sources of the starts (H294).** After a lease waited 1 minute, the cap finds the sessions whose own commands start 10 % of the cap or more. Each one gets a notice at its next command, at most once in 5 minutes. The alert `start-cap` names these sessions in its field `sessions`.
+- **The gate of the head wait.** `headroom report head [--days 7] [--json]` replays each hour of the last days with head waits of 0, 1, 2, 5 and 10 minutes. Each lease has its predicted run and its real run. The gate compares each hour with the old wait of 10 minutes. The sum of the waits, their p95, the longest wait of the largest leases and the longest wait of a lease do not go up. The replay runs on eleven grids of ticks, and ranges that overlap are no result. The gate leaves out one grid at each end, because one grid can be an outlier. On a Linux computer with 24 GB, the wait of 1 minute **fails** in 2 of 85 hours. The sum of the waits goes from 130 to 272 minutes in one hour, and from 35 to 39 minutes in the other. In the fullest hour, the wait of 10 minutes makes a lease wait 16 minutes, against 6. The same report is the procedure `report.head`.
 - **The share of the cap in the waits.** `headroom report cap` replays the leases of some days. It splits each wait into the memory, the first request and the cap, and it gives the errors of the forecast.
 - A job that runs is not slowed or stopped. The cap changes no setting of the system.
 
@@ -375,6 +392,7 @@ On 2026-10-25, the available memory fell two times while no job used much memory
 - **The owners.** `system:search` and `system:defender` show the work of the indexer and the scanner in the lists of owners.
 - **The alert `reader` (H192).** An owner of the kind `system` or `other` can read 50 GB or more in the last hour. When less than 2 GB of memory is available then, a warning comes. The alert names the processes of the owner that read most in the last minute. For Windows Search and Defender, it also gives the next step. headroom does not stop them. The alert ends when the reads fall below 37.5 GB, or when more than 2.7 GB is available. `headroom config alerts readerMb 0` turns it off.
 - **The jobs.** Run jobs that read many files (a wide grep, a build of many repos) with `headroom run --slot files`. Only one job holds the slot `files` at a time.
+- **What fills the cache.** `headroom cache-split <file.csv>` reads a counter file of `typeperf`. It names the counter that is high while the cache rises, for example `\Cache\Pin Reads/sec`. `docs/RESOURCES.md` gives the command of the sample.
 - headroom does not trim the cache. A trim needs a privilege that the daemon does not have. `docs/RESOURCES.md` gives the commands for an admin shell.
 - **The owner records.** At the first read of a process, the daemon records its owner, its full command line and its start. It also records its parent with the start of the parent, and its session. The record keeps the owner after the parent ends.
 - **No secret in a stored text (H186).** Before the daemon stores or shows a command line or the name of a job, it puts the mark `[secret]` in place of each secret. An example: `curl -u admin:[secret] https://...`. The rest of the text does not change.
@@ -485,14 +503,17 @@ headroom tells the time until each resource reaches a limit, so the sessions act
 
 - **The fit**: the daemon fits a robust line to the points of each instance at each sample, one time each minute. The slope is the median of the slopes of all the pairs of points (Theil–Sen), so one outlier does not move it.
 - **The confidence**: Kendall's tau of the points, from 0 to 1. A fit below 0.5 gives no forecast. A fit also needs 30 minutes of points. A sleep, a restart of the computer or a gap of more than 5 minutes starts the fit again.
-- **The targets**: the limits of the alerts. A drive gets 20 GB free, 5 GB free and full. A kernel pool gets its warning level. The commit charge gets 90% of its limit. The memory gets 1 GB available. The TCP ports get 80% and 95%.
+- **A step**: when the largest change in one minute is more than half of the total change and stays, it is a step. The text names it, and the rate is the rate of the rest. The rule is the same for each resource. Example: `C: 227 GiB free of 756 GiB (410 MiB less each hour over 6 hours, a step of -15.5 GiB at 02:43 UTC)`.
+- **The bursts of a drive**: a drop of 1 GiB or more that comes back in 2 hours is a burst. The line and the alert of the drive give the bursts apart. Example: `C: 88 GiB free of 952 GiB (5 bursts, the largest 3 GiB, back in 13 min)`.
+- **The second fit of a drive**: after 2 hours of readings, the drive also gets a least-squares slope with no bursts and no step. Its 95% interval comes from a bootstrap with blocks of 30 minutes. `headroom status --json` gives it in the field `fit`, and the metric `headroom.disk.trend` exports it. It decides no forecast and no alert.
+- **The targets**: the limits of the alerts. A drive gets 25 GB free, 5 GB free and full. A kernel pool gets its warning level. The commit charge gets 90% of its limit. The memory gets 1 GB available. The TCP ports get 80% and 95%.
 - **The battery**: on battery, the forecast is the time left that Windows estimates, with no fit.
 - The processors, the network, the process starts and the slots have no forecast. A target more than 30 days away gives no forecast.
 
-`headroom forecast` lists the forecast of each instance to its nearest limit, for example `Drive D: 20 GB free in 4 days (at 1.1 GB an hour, confidence 0.65).` `--json` gives the data. `headroom status` adds the line `Forecast (24 h)` with the forecasts under 24 hours. Each card of the dashboard shows its forecast in one line, and `Status.resources` gives the field `forecast`.
+`headroom forecast` lists the forecast of each instance to its nearest limit, for example `Drive D: 25 GB free in 4 days (at 1.1 GB an hour, confidence 0.65).` `--json` gives the data. `headroom status` adds the line `Forecast (24 h)` with the forecasts under 24 hours. Each card of the dashboard shows its forecast in one line, and `Status.resources` gives the field `forecast`.
 
 - **Alerts** (kind `forecast`): a warning before a limit. A drive reaches its critical level within 24 hours, or the commit charge 90% within 30 minutes. The two kernel pools together reach the level of the automatic drain within 2 hours (H279). The forecast of one pool to its warning level gives no alert.
-- The message names the rate and the time, for example `Drive C: loses 4.1 GB an hour (interval: 3.9 GB to 4.4 GB an hour). At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC.` A drive message ends with the hint of H21.
+- The message names the rate and the time, for example `Drive C: loses 4.1 GiB an hour (interval: 3.9 GiB to 4.4 GiB an hour). At this rate, it has 5 GiB free in 3 h 10 min, at 06:40 UTC.` A drive message ends with the hint of H21.
 - A drive swings with the temporary files of the builds. So its forecast does not use the last minutes. It uses the lowest use of each hour, over 3 to 6 hours, and it gives nothing before 4 hours of readings. Thus space that comes back after some minutes gives no time to full.
 - The forecast alert of the non-paged pool names the owners with the most process starts. A pool alert names the pool tags that grow and do not fall back. A commit alert names the owners with the most private memory.
 - An active forecast alert ends past 1.25 times its horizon, so a small change of the rate does not end it and start it again.
@@ -524,6 +545,7 @@ headroom disk report                     # the known places, 30 seconds
 headroom disk report --drive C: --deep   # also the largest folders to depth 3, 3 minutes
 headroom disk clean                      # a dry run: what the cleanup deletes
 headroom disk clean --apply              # delete it, and log each delete
+headroom disk speed --rated-tb 600       # how busy each drive is, and the use of its write life
 ```
 
 - The report runs in the process of the command, not in the daemon. It sizes a fixed list of places: the free space of each drive and the temp folders.
@@ -532,6 +554,9 @@ headroom disk clean --apply              # delete it, and log each delete
 - It lists each `*.before-devdrive` copy and marks it `kept`. Only Mark decides about these copies.
 - `--deep` adds the largest folders under the home folder and the root of each drive other than the system drive, to depth 3.
 - The walk does not follow a symbolic link, a junction or another reparse point. A file with two hard links counts one time.
+- The size of a place counts only its files with one link, because a delete gives back only these. A place with more links gets the mark `hard links` with the rest of its size.
+- The report compares itself with the saved report before it. It gives the loss of each drive, the places that grew, and the loss that no place explains.
+- The gauges `headroom.disk.place.size` and `headroom.disk.report.change` give the same numbers from the saved report.
 - The quick report has 30 seconds, and `--deep` has 3 minutes. A place whose time runs out gets a lower limit, marked `partial`.
 - The report saves itself to `~/.headroom/disk-report.json`. The dashboard shows its time and its largest places. `--json` gives the full report.
 
@@ -547,6 +572,19 @@ headroom disk clean --apply              # delete it, and log each delete
 - `~/.headroom/disk-clean.log` gets one line for each delete: the time, the kind, the size and the path.
 - The disk alert and the disk forecast alert end with the hint `Run headroom disk report to see what uses the space.`
 
+### The speed and the write life of the drives (H37)
+
+`headroom disk speed` gives for each drive the busy time, the read rate and the write rate of the last minute. It also gives the written bytes of at most 30 days.
+
+- The maker of an SSD gives a rating in terabytes written, and the years of the warranty. `--rated-tb 600 --rated-years 5` compares the written bytes with it.
+- The answer gives the part of one rated year that one week uses, and the years until the rated bytes are written. It needs one day of readings.
+- Linux gives the counters of the whole device of a partition. Windows gives the counters of each volume, so add the volumes of one SSD.
+- The daemon reads the counters with the processes, with no program start. It saves the bytes of each day, so a restart loses no byte.
+- A sleep of the computer gives no rate. After a start of the computer, the counters begin at 0, and the daemon adds the new bytes.
+- The same answer is the procedure `disk.speed`. The metrics are `system.disk.io` and `system.disk.io_time`, by `system.device`.
+- A job has no limit of its disk rate. Windows does not support the disk rate control of a job object from version 1607 of Windows 10.
+- On Linux, the limit needs the `io` controller, which systemd does not give to the services of a user by default.
+
 ### The git worktrees of the sessions (H175)
 
 Agent sessions make a git worktree for each task. Each worktree has its own `node_modules`, from 0.15 GB to 0.35 GB. On 2026-11-08, 654 worktrees filled a drive of 195 GB.
@@ -556,6 +594,7 @@ On Windows, `git worktree remove` fails partway with "Filename too long". The pa
 ```sh
 headroom worktree list                     # the state of each worktree, with counts for each repository
 headroom worktree list --sizes             # also the size of node_modules
+headroom worktree list --merged            # the trees whose branch is merged or gone, by owner
 headroom worktree clean --dry-run          # the plan of the cleanup, also in ~/.headroom/worktree-plan.json
 headroom worktree clean                    # one batch: at most 20 trees
 headroom worktree clean --orphans --dry-run  # the build output of the idle orphans that the cleanup deletes
@@ -576,6 +615,13 @@ A walk of all the worktrees reads many files, and Windows keeps them in its file
 
 With no daemon, the command takes no lease, but it still waits for the end of a hold. `--holder <name>` sets the holder of the lease. `headroom worktree remove` acts on one tree, so it takes no guard.
 
+`headroom worktree list --merged` tells each owner which of its trees are finished (H72). It removes nothing.
+
+- `merged`: the default branch of the remote holds the last commit of the branch.
+- `gone`: the branch has an upstream that does not exist at the remote. Run `git fetch --prune` first, because the list reads only local refs.
+- The owner is the holder of the last lease whose job ran in the tree (`resources.folderHolders`).
+- A branch with no upstream that is not merged is only in a count, because git does not know if it ended.
+
 Each linked worktree has one state:
 
 | State | The condition | What `clean` does |
@@ -593,6 +639,9 @@ Each linked worktree has one state:
   - The commits come from the loose objects and the pack files. A walk of at most 5,000 commits from the remote refs counts the commits that are not on a remote.
   - A tree is clean when three facts are true. The cache tree of its index is the tree of HEAD. Each tracked file has the data of the index. Each other file matches a rule of `.gitignore` or `info/exclude`.
   - When the files do not make a fact sure, the scan asks git as before. For example, a file with new data can have the same content, so `git status` decides.
+  - An idle tree with changes gets `git status` one time. The answer stays in `~/.headroom/worktree-changes.json`.
+  - The scan asks again after a new index, a new commit or a new top entry of the tree, and after 7 days. A removal reads the changes again.
+  - The removal reads the same files just before it removes a tree. For a clean tree, it starts one git command: `git worktree remove`.
 - When git cannot give a fact, the tree is `keep`.
 - The removal keeps the local branch.
 
@@ -735,6 +784,7 @@ headroom run --when "starts<700" -- pnpm e2e
 | `online` | The network reaches the internet (H39). A computer that does not tell it counts as online. |
 | `night` | The quiet hours of the setting `night` (H42). With no hours, the job waits, and its reason gives the command. |
 | `grid<N` | The electric grid is in the cleanest N% of the hours of its file (H43). With no file or old data, the job waits. |
+| `github>=N` | The GitHub quota that all the sessions share has N calls or more left (H40). With no fresh read, the job waits. |
 
 - **The wait.** The lease waits until each condition holds and its amounts fit. A lease that waits for a condition does not hold the queue: later leases go before it.
 - **A power event.** When the charger goes in or out, Windows tells the daemon. The daemon reads the battery and runs the admission at once. Thus a lease that waits for `ac` starts in less than a second.
@@ -774,6 +824,14 @@ headroom fetches no data of the grid. Your own program writes a file, and `headr
 - Each point counts until the next point. The last point counts for 90 minutes.
 - The rank compares this hour with the points of the last 24 hours and the next 24 hours. It needs 12 points or more.
 - The points of a forecast let the reason name the next clean time.
+
+**The GitHub quota (H40).** The sessions of a computer use one login, so one loop can take the calls of all of them. `--when "github>=500"` waits for room.
+
+- The two budgets of GitHub count: the REST calls and the GraphQL points. The condition uses the lower one.
+- The read is `gh api rate_limit`, which GitHub does not count. The daemon makes it only for a job with the condition or for `headroom github`, at most one time in a minute.
+- `headroom github` shows the calls left, the time of the reset, and the starts of `gh` by session in the window.
+- GitHub does not tell which session made a call. One start of `gh` can make many calls, so the counts are a sign and not a measure.
+- A read that fails or is older than 5 minutes holds the job, and the reason tells why.
 
 **The usage data.** `usage<N` reads the usage file, at most one time in 30 seconds. The file has no default. `headroom config usage-file <path>` sets it, and `--clear` removes it. `headroom config roles-file <path>` sets the registry of the roles in the same way. The condition fails closed:
 
@@ -1093,7 +1151,7 @@ The alerts tell about a problem before the memory runs out. `headroom status` sh
 | `commit` | The commit charge is above 90% of its limit. |
 | `desktop` | More than 1000 processes run in the session. The desktop heap can run out, and new processes then fail at their start. |
 | `pool` | The kernel pools have an effect (H279): the two pools together are at the level of the automatic drain, or process starts fail with 0xC0000142 while the non-paged pool is above 3 GB or the paged pool above 4 GB. A pool level or a growth alone gives no alert. The alert names the size and the lowest size of the last hour. It gives a growth only when the lowest size grows against the hour before. It names the pool tags that grow in the same way, so a tag that falls back is absent. |
-| `disk` | A fixed drive has less than 20 GB free (a warning), or less than 5 GB free (critical). The alert leads with the trend and its interval, for example `It loses 102 MB an hour over 6 hours (98% interval: 100 MB to 104 MB).` The trend comes from the lowest use of each hour, so one build does not move it. Then the alert gives the range of the free space, and the difference of two readings as context. It names the 3 owners that wrote most in the last hour, each above 100 MB. The counters of a process have no drive. Thus on a computer with more than one fixed drive, the alert says `Most writes on all drives`. It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. A drive smaller than 100 GB uses 20% and 5% of its size. |
+| `disk` | A fixed drive has less than 25 GB free (a warning), or less than 5 GB free (critical). The alert leads with the trend and its interval, for example `It loses 102 MiB an hour over 6 hours (98% interval: 100 MiB to 104 MiB). That is 2.4 GiB a day, so the drive is full in 8.4 days.` The trend comes from the lowest use of each hour, so one build does not move it. Then the alert gives the range of the free space, and the difference of two readings as context. It names the 3 owners that wrote most in the last hour, each above 100 MB. The counters of a process have no drive. Thus on a computer with more than one fixed drive, the alert says `Most writes on all drives`. It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. The limit is 20% of the size on a drive under 125 GB, and 5% on a drive under 100 GB. |
 | `ports` | More than 80% of the dynamic TCP ports are in use (a warning), or more than 95% (critical). When no dynamic port is free, new connections fail. The alert names the 3 owners with the most connections, and the count in `TIME_WAIT`. |
 | `service` | A shared service does not answer for 2 checks in a row (one minute): critical for Docker and the MCP servers, a warning for a URL of the setting `health`. An answer after more than 1 second for 3 checks in a row is a warning. The id is `service:<name>`, for example `The Docker engine does not answer since 18:42 UTC (3 min). Containers such as Mongo and the test databases need it. headroom does not restart it.` An idle MCP server and an absent Docker engine give no alert. |
 | `expiry` | A certificate, a trust, a token or a key ends in less than 14 days (a warning), or in less than 3 days (critical). The alert stays after the end. It tells how to renew the record. The id is `expiry:<name>`. |
@@ -1386,6 +1444,31 @@ A box is a receiver of the messages of a broker, for example a broker whose room
 - The gate refuses an older number. The verdict is `older`. Thus a late message cannot undo a newer decision.
 
 The procedure `resources.grantNumber` gives the epoch and the number of the last decision. The procedure `resources.admitGrant` gives the verdict on the number of a message of a source. Each admission is a span `grant admission` and adds 1 to `headroom.grant.messages`, by verdict. A refusal also gives a log record `headroom.grant.refused` in the trace of its call. The gauges `headroom.grant.epoch` and `headroom.grant.sequence` give the numbers to the telemetry.
+
+### A room from a parent
+
+A broker with no parent uses the memory of its computer. A broker with a parent is a box: its room is a grant of the broker of the host. The host can move room from one box to another one. The sum of the limits is not above the memory of the host at any time.
+
+- **attach:** `resources.roomAttach` gives a broker its parent. The answer is a report for the host, with the memory that the leases hold. The box starts no new job in new room before its first order.
+- **grow, shrink:** the host answers each report with an order in `resources.boxReport`. The box applies it with `resources.roomApply`. An order has a number, a limit and the attach name of the box. The box refuses an older number, and an order for an earlier life.
+- **shrink done:** after a shrink, the box stops no job and starts no job above its new limit. Its report tells the limit that its leases still need. The host counts the memory of the box down only with this report.
+- **move:** `resources.boxMove` shrinks the first box. When the report of that box shows the lower limit, the second box grows. `resources.boxMoveCancel` cancels a move before that time.
+- **silence:** a box that hears nothing keeps its last grant, also across a restart. A box that the host does not hear keeps its count, so its memory goes to no other box.
+- **stop:** a box that the host stopped holds no memory. Before the host starts it again, `resources.boxSet` with `started` takes its memory back, or refuses the start.
+
+A lost message is not a fault, because each report gets the last order again. `resources.boxes` gives the limit and the counted memory of each box. The procedures are the messages. The loop that carries them between a host and its boxes is not part of the broker.
+
+Each order, report and change is a span. The counts `headroom.room.messages` and `headroom.room.changes` have the verdict of each one. The gauges `headroom.room.limit`, `headroom.room.box.memory`, `headroom.room.free` and `headroom.room.move.age` give the state. A refusal gives a log record `headroom.room.refused`, and an ended move gives `headroom.room.moved`.
+
+### The canary lease
+
+Each minute, the daemon sends a small lease through the broker, as a job does. The lease has 16 MB and the holder `headroom:canary`. The daemon calls its own HTTP face: the claim, the wait for the grant, the first heartbeat and the release.
+
+- **The targets.** The claim, the heartbeat and the release have a target of 1 second each. The grant has 10 seconds. A step above its target makes the round `slow`. A full queue makes it `waiting`, and the canary takes its request back.
+- **No answer.** A call with no answer in 5 seconds makes the round `held`. The 16 MB count as held until a later round goes through.
+- **The leases with no holder.** After each round, the canary compares the book with the computer. It names a lease whose process ended, and a lease with no process and no heartbeat for 5 minutes. It finds each one in 7 minutes. It does not end the lease: the broker does that at the heartbeat limit.
+- **The readings.** The procedure `resources.canary` gives the last round. The metrics are `headroom.canary.step.duration`, `headroom.canary.rounds`, `headroom.canary.held` and `headroom.canary.unheld`. Each round has a trace. The dashboard shows an alert for a held level and for a lease with no holder.
+- **The settings.** `headroom serve --canary 5m` changes the interval, and `--canary off` stops the canary. The reports of the history leave out its leases.
 
 ### The read-only daemon of a hypervisor node
 

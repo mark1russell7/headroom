@@ -8,6 +8,7 @@
 
 import type { ChildProcess } from "node:child_process";
 import { rm } from "node:fs/promises";
+import { killTree } from "../gateway.ts";
 import { processExists } from "../shell-gone.ts";
 
 /** One step of a cleanup. */
@@ -49,9 +50,25 @@ export async function withCleanup(body: () => Promise<void>, steps: readonly Cle
   throw new AggregateError(errors, `${result}\nThe cleanup failed: ${missed.map(textOfError).join("; ")}`, { cause: errors[0] });
 }
 
+/**
+ * This function tells if a child process runs. A child that a signal stopped has an `exitCode` of `null` too, so a check of
+ * `exitCode` alone takes it for a live one. The system gives the pid of an ended child to a new process.
+ */
+export function childRuns(child: ChildProcess): child is ChildProcess & { readonly pid: number } {
+  return child.exitCode === null && child.signalCode === null && child.pid !== undefined;
+}
+
+/**
+ * This function stops a child process and each process below it. It does nothing for a child that ended, because its pid can
+ * be the pid of a process of another test.
+ */
+export function endTree(child: ChildProcess, stop: (pid: number) => void = killTree): void {
+  if (childRuns(child)) stop(child.pid);
+}
+
 /** This function stops a child process, and waits for its exit for 10 seconds at most. */
 export async function endChild(child: ChildProcess, limitMs = 10_000): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
+  if (!childRuns(child)) return;
   const ended = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   child.kill();
   await Promise.race([ended, pause(limitMs)]);

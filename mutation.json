@@ -1,0 +1,25 @@
+{
+  "packages": {
+    "core": {
+      "dir": "packages/core",
+      "vitestConfig": "vitest.mutation.config.ts",
+      "mutate": [
+        "src/grant-number.ts",
+        "src/room-grant.ts",
+        "src/room-shares.ts",
+        "src/canary.ts"
+      ],
+      "gate": 90,
+      "parts": {
+        "numbers": [
+          "src/grant-number.ts",
+          "src/canary.ts"
+        ],
+        "rooms": [
+          "src/room-grant.ts",
+          "src/room-shares.ts"
+        ]
+      }
+    }
+  }
+}

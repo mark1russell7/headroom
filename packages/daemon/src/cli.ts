@@ -25,6 +25,7 @@
  * - `headroom disk clean [--apply] [--json]`: a dry run of the safe cleanup. With `--apply`, it deletes only disposable data (H21).
  * - `headroom worktree list | clean [--dry-run] [--orphans] | remove <path>`: the git worktrees of the sessions, and a safe removal (H175).
  * - `headroom expiry [--json]`: the certificates, the trusts, the tokens and the keys with their end and the time that is left.
+ * - `headroom github [--json]`: the quota of the GitHub API that the sessions share, and the starts of `gh` by owner (H40).
  * - `headroom services [--json]`: the health of Docker, the MCP servers of the gateway and the configured URLs (H27).
  * - `headroom peer <localPort> <remotePort> [--json]`: the process, the session and the role at the other end of a loopback connection (H46).
  * - `headroom reboot-plan [--json]`: the reboot budget: the kernel pools, a waiting Windows update, the uptime and a recommendation (H34).
@@ -41,6 +42,7 @@
  * - `headroom report pace [--days 7] [--json]`: the false pauses of the budget of the starts, for a job with no `--starts`.
  * - `headroom report pool [--days 7] [--level 0.99] [--zone Europe/Zurich] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
  * - `headroom report picks [--days 7] [--json]`: the real picks of the queue beside the picks of a replay of the same leases.
+ * - `headroom report head [--days 7] [--json]`: the replay of each hour with head waits of 0, 1, 2, 5 and 10 minutes, and the gate of the wait in force.
  * - `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--json]`: the replay of the start cap, the parts of each wait and the errors of the forecast.
  * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
@@ -61,6 +63,7 @@ import {
   createSampler,
   diskLevel,
   diskSize,
+  driveSize,
   forecastLine,
   forecastText,
   gpuLines,
@@ -166,6 +169,7 @@ import { mcpCommand } from "./gateway-cli.ts";
 import { diskCommand } from "./disk-cli.ts";
 import { clientArgs, detachedLine, detachedLogPath, noDaemonLine, requeueCommand, routeLine, startDetachedClient, tellParent, waitForDaemon, windowsRelayLaunch } from "./detach.ts";
 import { GPU_USAGE, gpuCommand } from "./gpu-cli.ts";
+import { CACHE_SPLIT_USAGE, cacheSplitCommand } from "./cache-split-cli.ts";
 import { SLOW_SAMPLE_IDS, STARTS_USAGE, startsCommand } from "./starts-cli.ts";
 import { HISTORY_USAGE, historyWindow, MEMORY_USAGE, memoryCommand, WINDOW_OPTIONS } from "./history-cli.ts";
 import { DOCKER_USAGE, dockerCommand } from "./docker-cli.ts";
@@ -207,12 +211,14 @@ import { ScopeSteps } from "./scope-steps.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
 import { MEMORY_LIMIT_CODE, memoryStopLine, memoryStopReason } from "./memory-stop.ts";
 import { PICK_REPORT_USAGE, pickReportCommand } from "./pick-report.ts";
+import { HEAD_REPORT_USAGE, headReportLines } from "./head-report.ts";
 import { POOL_REPORT_USAGE, poolReportLines } from "./pool-report.ts";
 import { CAP_REPORT_USAGE, capReportCommand } from "./cap-report.ts";
 import { printer } from "./print.ts";
 import { PACE_REPORT_USAGE, paceReportLines } from "./pace-report.ts";
-import { callPaceReport, callPoolReport } from "./reports.ts";
+import { callHeadReport, callPaceReport, callPoolReport } from "./reports.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
+import { GITHUB_USAGE, githubCommand } from "./github-quota.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
 import { SELF_MEMORY_USAGE, selfMemoryCommand } from "./self-memory.ts";
@@ -223,7 +229,7 @@ import * as service from "./service.ts";
 
 const HELP = `headroom: the memory and job broker of this computer
 
-  headroom serve [--port ${DEFAULT_PORT}] [--reserve 1024] [--background] [--log file]
+  headroom serve [--port ${DEFAULT_PORT}] [--reserve 1024] [--background] [--log file] [--canary 60s | --canary off]
   headroom serve --read-only [--port ${DEFAULT_PORT}] [--background] [--log file]
   headroom service install [--port ${DEFAULT_PORT}] [--reserve 1024]
   headroom service restart [--now] [--wait 60m] | stop | start | uninstall | status
@@ -297,6 +303,7 @@ const HELP = `headroom: the memory and job broker of this computer
                --when: the job waits until each condition holds. ac: plugged in. battery>=50: 50% or
                more, or plugged in. usage<80: the five-hour usage window of Claude is under 80%.
                starts<700: the computer starts fewer than 700 processes a minute (last 2 minutes).
+               github>=500: the GitHub quota that the sessions share has 500 calls or more left.
                --timing: a timing-sensitive job waits for AC power. Timing tests belong in CI.
                On battery below the floor (${BATTERY_FLOOR_DEFAULT}%), a heavy job waits: 2 GB or more, the slot
                browser, or spawn-heavy. --battery-ok: start it anyway.
@@ -373,6 +380,7 @@ const HELP = `headroom: the memory and job broker of this computer
                The cap on the process starts of the computer at the grant of a lease. A step is
                <perMinute>@<time after the boot>, for example 1822@0,3500@60m (the default). off: no cap.
   headroom presence [--json]                (Mark at the laptop: present, busy or away, and the history)
+  ${GITHUB_USAGE}   (the GitHub quota that the sessions share)
   ${EXPIRY_USAGE}                   (the certificates, trusts, tokens and keys with their end)
   ${SERVICES_USAGE}                 (Docker, the MCP servers and the URLs: ok, slow, down, idle)
   headroom dashboard                         (open the dashboard in the browser)
@@ -400,6 +408,8 @@ const HELP = `headroom: the memory and job broker of this computer
                --daily gives the starts of each UTC day (7 days, or --days N), by the program of the parent
                and the program. --by holder groups them by the owner of headroom status (session:<name>).
                The counts of a day stay for 400 days.
+  ${CACHE_SPLIT_USAGE}
+               Reads a counter file of typeperf. It tells which counter is high while the system file cache rises.
   ${DOCKER_USAGE}                  (each container: its owner, memory and cores; the VM and the disk use)
   ${PEAKS_USAGE}
                The memory peaks of each process and container of 512 MB or more, by minute, kept 7 days.
@@ -410,9 +420,10 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom disk clean [--apply] [--json]
                A dry run. --apply deletes only the temp folders of ended jobs, old trace files and,
                when safe, the unused pnpm packages. Each other large place goes to Mark.
-  headroom worktree list [--root <folder>]... [--idle 24h] [--sizes] [--json]
+  headroom worktree list [--root <folder>]... [--idle 24h] [--sizes] [--merged] [--json]
                The git worktrees under each root (default: the real folder of ~/git), with counts
                for each state and repository: active, removable, keep, broken and orphan.
+               --merged gives the trees whose branch is merged or gone, by owner. It removes nothing.
   headroom worktree clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--root <folder>]... [--json]
                Removes each idle tree whose work is on a remote. Deletes only node_modules of a kept tree.
                Prunes the broken trees. It does not delete a main checkout or an orphan. A run changes at most
@@ -554,7 +565,7 @@ function printStatus(status: DaemonStatus): void {
   const disks = status.disks ?? [];
   if (disks.length > 0) {
     const each = disks.map((disk) => {
-      return `${disk.mount} ${diskSize(disk.freeMb)} free of ${diskSize(disk.totalMb)}${driveChange(disk)}`;
+      return `${disk.mount} ${driveSize(disk.freeMb)} free of ${driveSize(disk.totalMb)}${driveChange(disk)}`;
     });
     console.log(`Disks: ${each.join(", ")}.`);
   }
@@ -2307,7 +2318,7 @@ async function main(argv: string[]): Promise<number> {
     case "serve": {
       const { values } = parseArgs({
         args: rest,
-        options: { port: { type: "string" }, reserve: { type: "string" }, background: { type: "boolean" }, log: { type: "string" }, "read-only": { type: "boolean" } },
+        options: { port: { type: "string" }, reserve: { type: "string" }, background: { type: "boolean" }, log: { type: "string" }, "read-only": { type: "boolean" }, canary: { type: "string" } },
       });
       if (values["read-only"]) {
         if (values.reserve !== undefined) throw new Error("--reserve has no use with --read-only: the read-only daemon grants nothing.");
@@ -2322,6 +2333,7 @@ async function main(argv: string[]): Promise<number> {
         reserveMb: values.reserve ? parseMemory(values.reserve) : undefined,
         mode: values.background ? "background" : "foreground",
         log: values.log ? fileLog(values.log) : undefined,
+        canaryMs: values.canary === undefined ? undefined : values.canary === "off" ? 0 : parseTime(values.canary),
       });
     }
     case "deploy":
@@ -2458,7 +2470,14 @@ async function main(argv: string[]): Promise<number> {
         printer.line(values.json === true ? JSON.stringify(pace, null, 2) : paceReportLines(pace).join("\n"));
         return 0;
       }
-      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (printer.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${PACE_REPORT_USAGE}\n       ${PICK_REPORT_USAGE}\n       ${CAP_REPORT_USAGE}\n       ${CRASH_REPORT_USAGE}`), 2);
+      // h318: the replay of the head wait over each hour.
+      if (positionals[0] === "head" && positionals.length === 1) {
+        if (!(Number.isInteger(days) && days >= 1 && days <= 31) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (printer.error(`Usage: ${HEAD_REPORT_USAGE}`), 2);
+        const head = await callHeadReport(connect(), { days }, { path: databasePath(), now: Date.now() });
+        printer.line(values.json === true ? JSON.stringify(head, null, 2) : headReportLines(head).join("\n"));
+        return 0;
+      }
+      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (printer.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${PACE_REPORT_USAGE}\n       ${HEAD_REPORT_USAGE}\n       ${PICK_REPORT_USAGE}\n       ${CAP_REPORT_USAGE}\n       ${CRASH_REPORT_USAGE}`), 2);
       const report = readLeaseReport(databasePath(), days, Date.now());
       printer.line(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
       return 0;
@@ -2513,6 +2532,8 @@ Usage: ${HISTORY_USAGE}`), 2);
           }
         },
       });
+    case "cache-split":
+      return cacheSplitCommand(rest);
     case "docker":
       return dockerCommand(rest, connect());
     case "peaks":
@@ -2527,6 +2548,8 @@ Usage: ${HISTORY_USAGE}`), 2);
       return configCommand(rest);
     case "expiry":
       return expiryCommand(rest, connect());
+    case "github":
+      return githubCommand(rest, connect());
     case "services":
       return servicesCommand(rest, connect());
     case "mcp":

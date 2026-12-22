@@ -16,7 +16,7 @@ import { appendFile, lstat, mkdir, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { diskSize, isDirectlyUnder, isLeaseId, KEEP_MARK, removeJobTemp, type JobPhase } from "@headroom/core";
 import { walk } from "./disk-walk.ts";
-import { BEFORE_DEVDRIVE, CLASS_TEXT, listFolder, runPnpm, runProgram, type DaemonFacts, type DiskReport, type PlaceClass } from "./disk-report.ts";
+import { BEFORE_DEVDRIVE, CLASS_TEXT, freeableMb, listFolder, runPnpm, runProgram, type DaemonFacts, type DiskReport, type PlaceClass } from "./disk-report.ts";
 
 /** The age of an old trace file: 7 days. */
 export const TRACE_AGE_MS: number = 7 * 24 * 3_600_000;
@@ -338,9 +338,9 @@ export async function planPrune(
 export function askList(report: DiskReport | null): AskItem[] {
   if (report === null) return [];
   return report.items
-    .filter((item) => !item.missing && item.class !== "clean" && item.class !== "live" && (item.mb >= ASK_MIN_MB || item.class === "kept"))
-    .sort((a, b) => b.mb - a.mb)
-    .map((item) => ({ label: item.label, paths: item.paths, mb: item.mb, partial: item.partial, class: item.class, how: item.how ?? null }));
+    .filter((item) => !item.missing && item.class !== "clean" && item.class !== "live" && (freeableMb(item) >= ASK_MIN_MB || item.class === "kept"))
+    .sort((a, b) => freeableMb(b) - freeableMb(a))
+    .map((item) => ({ label: item.label, paths: item.paths, mb: freeableMb(item), partial: item.partial, class: item.class, how: item.how ?? null }));
 }
 
 /** The options of the cleanup. The command gives the real ones, and the tests give fakes. */

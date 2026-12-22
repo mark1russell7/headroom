@@ -13,3 +13,11 @@ export function diskSize(mb: number): string {
   const gigabytes = mb / 1024;
   return gigabytes < 100 ? `${Number(gigabytes.toFixed(1))} GB` : `${Math.round(gigabytes)} GB`;
 }
+
+/**
+ * This function gives a size of a drive with the binary unit of its number: "512 MiB", "4.2 GiB" or "952 GiB". 1 GiB is
+ * 1024 MiB. `diskSize` gives the same number with the name GB.
+ */
+export function driveSize(mb: number): string {
+  return diskSize(mb).replace(/([MG])B$/, "$1iB");
+}

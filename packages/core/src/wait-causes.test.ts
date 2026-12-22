@@ -45,6 +45,22 @@ describe("the clocks of the waits", () => {
     );
   });
 
+  it("closes the row of a lease that goes back to the tick cause and ends at the same time", () => {
+    const clocks = new WaitClocks();
+    clocks.mark("a", 1000, "memory", 1000);
+    clocks.mark("a", 1000, "tick", 1000);
+    clocks.end("a", 1000, 1000, true);
+    const { saved, ended } = clocks.take();
+    expect(saved.filter((row) => row.since !== null)).toEqual([]);
+    expect(ended).toEqual([{ leaseId: "a", granted: true, ms: {} }]);
+  });
+
+  it("gives no row to a lease that starts at its first tick", () => {
+    const clocks = new WaitClocks();
+    clocks.end("a", 1000, 1000, true);
+    expect(clocks.take().saved).toEqual([]);
+  });
+
   it("adds no time when the clock of the computer goes back", () => {
     const clocks = new WaitClocks();
     clocks.mark("a", 1000, "memory", 1000);

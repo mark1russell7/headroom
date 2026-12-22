@@ -105,6 +105,16 @@ describe("the expected start rate of a lease (H197)", () => {
     expect(expectedRate(lease("a"), 160, 600)).toBe(160);
   });
 
+  it("bounds the rate of a job with no runs by its stated --starts, and not the rate of a job with own runs (H328)", () => {
+    expect(expectedRate(lease("a", { startBudget: 40 }), 160, 600)).toBe(40);
+    expect(expectedRate(lease("a", { startBudget: 40, spawn: spawn("declared", null) }), 160, 600)).toBe(40);
+    expect(expectedRate(lease("a", { startBudget: 40 }), 160, 600, "window")).toBe(20);
+    // A budget is a bound: a large one does not raise the rate of a job that the cap knows nothing about.
+    expect(expectedRate(lease("a", { startBudget: 3_000 }), 160, 600)).toBe(160);
+    expect(expectedRate(lease("a", { startBudget: 40, spawn: spawn("opted-out", null) }), 160, 600)).toBe(0);
+    expect(expectedRate(lease("a", { startBudget: 40, spawn: spawn("history", 240) }), 160, 600)).toBe(240);
+  });
+
   it("uses the rate over the window of the cap with the rule window, and the peak when a class has none", () => {
     const both = lease("a", { spawn: { ...spawn("history", 240), windowPerMinute: 70 } });
     expect(expectedRate(both, 160, 600, "window")).toBe(70);
@@ -279,6 +289,16 @@ describe("the start cap in the engine (H197)", () => {
     };
     return { engine, store, reads };
   }
+
+  it("starts a new job with a small --starts beside a busy computer, and holds the same job with no --starts (H328)", () => {
+    const { engine, reads } = setup();
+    engine.setConfig({ startCap: [{ afterMs: 0, perMinute: 1000 }] });
+    reads(12, 150);
+    // The computer starts 900 a minute, so the cap has room for 100.
+    expect(engine.request({ holder: "shop", job: "pnpm test one", amounts: {}, startBudget: 80, ...ttl }).state).toBe("granted");
+    expect(engine.request({ holder: "shop", job: "pnpm test two", amounts: {}, ...ttl }).state).toBe("waiting");
+    engine.close();
+  });
 
   it("holds a lease while the sum is above the cap, tells it in the status, and grants it when the computer is quieter", () => {
     const { engine, reads } = setup();

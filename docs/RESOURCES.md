@@ -232,7 +232,7 @@ The alerts of today go onto the rules with no change to their ids, kinds, messag
 | `pool` | `pool` (`pool:nonpaged`) | Check (H279): an effect of the pools. The two pools are at the level of the automatic drain, or failed starts come while the pool is above 3072 MB. A level or a growth alone gives no alert. |
 | `pool:paged` | `pool` (`pool:paged`) | Check (H279): the same effects, with the warning level 4096 MB. |
 | `desktop` | `desktop` | Level on used: above 1000 processes. |
-| `disk:<mount>` | `disk` | Level on free: a warning below 20 GB or 20%, critical below 5 GB or 5%. |
+| `disk:<mount>` | `disk` | Level on free: a warning below 25 GB or 20%, critical below 5 GB or 5%. |
 | `runaway:<pid>` | `memory` | Outlier: a process above 4096 MB, with no lease. Docker, the system and the kernel are not examined. |
 | `orphan:<pid>` | `memory` | Outlier: a process above 1024 MB with an owner of the kind `other`, whose parent stopped. |
 | `runaway:handles:<pid>` | `handles` | Trail (H48): a process above 100,000 handles, or a gain of more than 20,000 in 5 minutes. Critical above 500,000. Clear after 2 minutes under the line. |
@@ -318,6 +318,7 @@ The broker then has one rule for each id, with no name of a kind in it:
 - A granted lease can run past its expected run. In the replay, 28 of the 85 leases did, by up to 8 minutes. Each tick computes the hold again, so the start of the first request moves later. The broker does not stop a lease that went first. A gate holds the replay sums, and a property test holds the bound of the wait of each first request under generated queues (`head-wait.test.ts`).
 - A job with no known run keeps the old head wait of 10 minutes (`HEAD_WAIT_UNKNOWN_RUN_MS`). The rule cannot tell when that job ends, so it cannot tell if the job delays the first request. The replay of the long holds has no known runs. With one head wait of 1 minute for all jobs, its first 6 pushes waited up to 6 minutes, not 2.
 - The head view of the broker (`Broker.head()`) gives three values. They are the head wait in force, the first request that keeps its place and the count of the backfill starts. The daemon gives them as the metrics `headroom.queue.head_wait`, `headroom.queue.head_held` and `headroom.queue.backfills`. The lease decision span has the attribute `headroom.queue.head_wait_ms`.
+- A refusal of the peak floor is a decision, so its lease decision span has no error status. It has the attribute `headroom.lease.refusal` with the value `PEAK_FLOOR`. Each other error gives the span the status `error`, its kind in `error.type` and its text in `exception.message`.
 - Each estimate errs toward the first request. A granted lease with no known run time can end at any time, so its expected end is the time of the tick. A later request with no known run time has no end. Thus it goes first only in the extra room. From H184, this case comes only when the store has no run in the class and no run of each job.
 
 **Conditions (H31).** Some leases wait for a fact, not for an amount. `BrokerOptions.condition(lease)` gives the reason of the wait, or `null`. The broker has no name of a condition in it.
@@ -416,7 +417,7 @@ The enforce part works in the process of `headroom run`, not in the daemon. The 
 | `commit` (MB) | Capacity: the commit limit. Used: the commit charge. | The private bytes of `memory`. They are the commit of each process. | Level: used above 90%. | None. A memory lease covers it. | The memory limit of a job is a commit limit. |
 | `pool:nonpaged`, `pool:paged` (MB) | Used only. Windows tells no capacity. | By pool tag, not by process. A tag names its driver. | Check (H279): an effect only. The warning levels are 3 GB and 4 GB. | None. | None. Report only. |
 | `desktop` (count) | Used: the processes of the session, and the USER and GDI objects. | The processes of each owner. | Level: used above 1000 processes. | None. The `browser` slot limits the largest cause. | Later: `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`. |
-| `disk:<mount>` (MB) | One instance for each fixed drive. Capacity: the size. Free: the space for this user. | H20: the bytes that each owner writes, in MB/h. The counters do not name the drive, so the alert of a drive says `on all drives` when the computer has more than one. The field `drives` of a writer takes a count for each drive from a later source. | Level on free: a warning below 20 GB or 20%, critical below 5 GB or 5%. Outlier: an owner writes more than 20 GB in one hour. | Measured. Reserve: the critical limit. Gate: at critical, no job starts. | No quota. H19: `TEMP` and `TMP` of the job on `D:`. Report: the bytes written. |
+| `disk:<mount>` (MB) | One instance for each fixed drive. Capacity: the size. Free: the space for this user. | H20: the bytes that each owner writes, in MB/h. The counters do not name the drive, so the alert of a drive says `on all drives` when the computer has more than one. The field `drives` of a writer takes a count for each drive from a later source. | Level on free: a warning below 25 GB or 20%, critical below 5 GB or 5%. Outlier: an owner writes more than 20 GB in one hour. | Measured. Reserve: the critical limit. Gate: at critical, no job starts. | No quota. H19: `TEMP` and `TMP` of the job on `D:`. Report: the bytes written. |
 | `cpu` (cores) | H23. Capacity: the logical processors. Used: the cores in use, as a 1-minute average. | The processor time of each owner, of each leased job and of each process tree with no lease. | Level `cpu`: used above 85% (warning) or 95% (critical) for 5 minutes, clear after 2 minutes below. Outlier: a process tree above 4 cores for 10 minutes with no lease. | Counted. Reserve: 2 cores for Mark, from `headroom config cpu-reserve`. A configured pool `cpu` is a cap. | With `--limit`: a hard cap of the CPU rate on the job object. Without it: the weight 5 of 9. Report: the processor time and the peak cores. |
 | Slots: `browser`, `docker`, each name (count) | Capacity: configured with `headroom pool`, else 1. Used: the granted leases. | The holders of the granted leases. | Later: a lease that waits more than 30 minutes for a slot. | Counted. A command pattern takes a slot by itself, as `browser` does. | None on the job. The lease ends with its process. |
 | `net:in`, `net:out` (MB/s) | H24. The bytes of the physical and Wi-Fi adapters: `GetIfTable2`, `/proc/net/dev`. Used: the MB/s between two reads. Capacity: the sum of the link speeds, else `null`. | None. The bytes of each process need ETW and admin rights. | Later: a link that stays full. | None. Later: a slot for large downloads. | None. Report only. |
@@ -596,6 +597,13 @@ The walk uses `fs.promises.opendir` and `lstat`, 4 folders at the same time:
 - The first pass gives each place an equal part of half of the budget. The next passes give the rest of the time to the places that are not done.
 - The budget is 30 seconds, or 3 minutes with `--deep`. A place whose time runs out is `partial`, and its size is a lower limit.
 - `--deep` walks the home folder and the root of each drive other than the system drive. It gives the 20 largest folders of each root, to depth 3.
+
+**The size and the change (H72).** Two rules keep the report true on a drive with hard links:
+
+- The size of a line is `oneLinkMb`: the files with one link. A delete of the place gives back this size. `mb` is the size of all the files, and the difference is the mark `hard links`.
+- `disk-change.ts` compares a new report with the saved one. For each drive it gives the lost free space, the growth of each place (from `mb`) and the rest that no place explains.
+
+The comparison makes no walk of its own. A walk of a full drive raised the non-paged pool from 1.8 to 3.8 GB on 2026-11-07. A place that is partial in one of the reports has no growth.
 
 Each place has a class: `clean` (the cleanup removes it), `part` (only old trace files), `live`, `ask` (Mark decides), `kept` and `image`. The report saves itself to `~/.headroom/disk-report.json`. The procedure `disk.report` reads its summary for the card "What uses the space" of the dashboard.
 
@@ -917,6 +925,10 @@ On 2026-11-15 and 2026-11-16, 4 bugchecks stopped this computer, each with the c
 - The section `waste` gives each pair of `KNOWN_WASTE_PAIRS` (`start-pairs.ts`): a parent that starts a child with no need.
 - The first known pair is `tzutil.exe` under `gh.exe`. On Windows, `gh` with no `TZ` starts `tzutil.exe` two times.
 - For each known pair, `waste` gives the top callers: the command lines of the processes that started the parent. Thus a new caller shows by name.
+- `headroom starts --owners [--hours <n>] [--budget <n>]` gives the starts of each owner against a budget, by default 60 a minute.
+- The budget is for the mean of a window of 10 minutes. Thus a short burst gives no finding.
+- The budget leaves out the starts of the harness, because a session cannot cut them. These are the `git` calls of `claude.exe` and the shell of its status line, each with its children.
+- The exit code of `--owners` is 3 when an owner passes the budget. A scheduled job can use the command as a gate.
 - `headroom starts --daily [--days <n>] [--by program|holder]` gives the starts of each UTC day of the last 7 days or `n` days. The default `--by program` groups them by owner and program. The owner is the program of the parent, from the command line of the parent.
 - `headroom starts --match <text> [--hours <n>]` counts the starts of the last 24 hours or `n` hours whose command line holds the text. It also counts the starts of `node` among them. The match is case-sensitive, and an adoption does not count.
 - The JSON of `--match` has `node`, `all` and `span` (`from` and `to` as ISO times). The span starts at the oldest row when the log is younger than the span.
@@ -1141,7 +1153,7 @@ Mark approved this item on 2026-10-24. Each resource gets a time to a limit from
 
 | Kind | Targets |
 |---|---|
-| `disk` | 20 GB free and 5 GB free (20% and 5% on a small drive), and full |
+| `disk` | 25 GB free and 5 GB free (20% and 5% on a small drive), and full |
 | `pool` | the warning level of each pool: 3 GB non-paged, 4 GB paged. The forecast part gives them, because the kind has no level rule since H279. They start no alert. |
 | `commit` | 90% of the commit limit |
 | `memory` | 1 GB available |
@@ -1557,6 +1569,7 @@ All 5 bugchecks of 2026-11-15 to 2026-11-17 came at a high 10-minute start rate 
 
 - A job with `--no-spawn-heavy` counts as 0, and a job with `--spawn-heavy` counts as the spawn-heavy limit.
 - Each other job counts as the 90th percentile of the real peaks of the last 200 first runs. A first run is a run with no past runs at its request. The engine reads them again every 10 minutes. With no first runs, the value is the spawn-heavy limit.
+- A stated `--starts N` bounds these values (H328). A run with N starts has at most N of them in one minute. When the job has its own runs, their peak decides.
 - On 2026-11-17, the 5,592 first runs had a median of 18 and a 90th percentile of 150. Of them, 1.9 % went above 600. The last 200 gave 162.
 
 **Progress.** A light job, at most 1 % of the cap, does not wait: under the square law, it adds at most 2 % to the risk. A lease that waits longer than the head wait of H178 (10 minutes) stops counting its own rate. Then it starts when the computer and the new leases are under the cap. That alone is not a bound: see H294.
@@ -2015,6 +2028,26 @@ On 2026-10-25, the available memory fell two times, and the reaper of Claude Cod
 - The counter tracker of the engine also counts `readBytes` (`ReadTransferCount`). `CounterTracker.reads()` gives the owners that read most in the last hour.
 - The alert `cache`, a check rule of the kind `memory`. `cacheLevel()` in `resources.ts` gives its level. The limits are `cacheMb` (4096) and `cacheAvailableMb` (6144) of `AlertRules`.
 - The dashboard shows the alert on the memory card.
+
+**What fills the cache.** The size of the cache does not tell its cause. A sample of the counters of the object `Cache` can tell it, and it needs no administrator rights. This command takes 6 hours, with one row each 30 seconds:
+
+```text
+typeperf "\Memory\System Cache Resident Bytes" "\Cache\Copy Reads/sec" "\Cache\Pin Reads/sec" "\Cache\Data Maps/sec" "\Cache\Lazy Write Pages/sec" "\Cache\Dirty Pages" "\Process(System)\IO Data Bytes/sec" -si 30 -sc 720 -f CSV -o cache.csv
+```
+
+| Counter | What it counts |
+|---|---|
+| `Copy Reads/sec` | Reads of file data from the cache by programs |
+| `Pin Reads/sec` | Reads of metadata by the file system before a change |
+| `Data Maps/sec` | Pages that the file system maps into the cache to read them |
+| `Lazy Write Pages/sec`, `Dirty Pages` | Pages that wait for a write to the drive |
+
+`headroom cache-split cache.csv` then compares the windows of 10 minutes (`packages/core/src/cache-split.ts`):
+
+- The top windows are the tenth of the windows with the largest rise of the cache.
+- A counter is high in a window when its mean is above the 0.9 quantile of its means in the other windows.
+- The command names a cause only when the share of a counter is above 50% at the lower end of its Wilson interval. Thus a file with 3 top windows or fewer names no cause. A sample of 6 hours has 4 top windows, and a sample of 24 hours has 15.
+- The result is a relation in time and not a proof. When it names no cause, the next step is a file trace, and that needs an administrator.
 
 **What headroom does not do.** headroom does not trim or flush the cache. `SetSystemFileCacheSize` needs `SeIncreaseQuotaPrivilege`, and a flush of the memory lists needs `SeProfileSingleProcessPrivilege`. The daemon has the least privilege, and has neither of the two.
 

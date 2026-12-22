@@ -53,6 +53,8 @@ interface Clock {
   readonly ms: Map<WaitCause, number>;
   cause: WaitCause;
   since: number;
+  /** The open part has a row, so its end must close that row. A clock that starts has no row for its `tick` part. */
+  hasRow: boolean;
 }
 
 /** This function gives the cause of a resource with no sufficient room. */
@@ -86,6 +88,7 @@ export class WaitClocks {
     this.#close(leaseId, clock, now);
     clock.cause = cause;
     clock.since = Math.max(clock.since, now);
+    clock.hasRow = true;
     this.#save(leaseId, cause, clock.ms.get(cause) ?? 0, clock.since);
   }
 
@@ -103,7 +106,7 @@ export class WaitClocks {
    */
   restore(rows: Iterable<LeaseWait>): void {
     const all = [...rows];
-    for (const row of all) if (row.since !== null) this.#clocks.set(row.leaseId, { ms: new Map(), cause: row.cause, since: row.since });
+    for (const row of all) if (row.since !== null) this.#clocks.set(row.leaseId, { ms: new Map(), cause: row.cause, since: row.since, hasRow: true });
     for (const row of all) this.#clocks.get(row.leaseId)?.ms.set(row.cause, row.ms);
   }
 
@@ -115,7 +118,7 @@ export class WaitClocks {
   }
 
   #open(leaseId: string, requestedAt: number): Clock {
-    const clock: Clock = { ms: new Map(), cause: TICK_WAIT, since: requestedAt };
+    const clock: Clock = { ms: new Map(), cause: TICK_WAIT, since: requestedAt, hasRow: false };
     this.#clocks.set(leaseId, clock);
     return clock;
   }
@@ -125,7 +128,7 @@ export class WaitClocks {
     const ms = (clock.ms.get(clock.cause) ?? 0) + Math.max(0, now - clock.since);
     clock.ms.set(clock.cause, ms);
     // Most leases start at their first tick with no wait, and they get no row.
-    if (ms > 0 || clock.cause !== TICK_WAIT) this.#save(leaseId, clock.cause, ms, null);
+    if (ms > 0 || clock.hasRow) this.#save(leaseId, clock.cause, ms, null);
   }
 
   #save(leaseId: string, cause: WaitCause, ms: number, since: number | null): void {

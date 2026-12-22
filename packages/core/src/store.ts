@@ -13,6 +13,7 @@ import { addMissingColumns, migrate, openDatabase, syncedTransaction, transactio
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
 import { isActive, type GivenBack, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord, type ProgramStarts } from "./broker.ts";
+import { CANARY_HOLDER } from "./canary.ts";
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
 import type { MemoryPeak, PeakKind, PeakPoint, PeakSummary } from "./memory-peaks.ts";
@@ -35,6 +36,8 @@ import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
 import type { GrantNumber } from "./grant-number.ts";
+import type { RoomState } from "./room-grant.ts";
+import type { RoomSharesState } from "./room-shares.ts";
 import type { FloorRefusal } from "./floor-week.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, windowStartRate, type RunStarts, type SpawnClass } from "./spawn.ts";
@@ -44,6 +47,7 @@ import type { RatePoint } from "./starts.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
 import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource, type SizedPeak } from "./predict.ts";
 import { MEMORY, type Amounts, type McpServerSpec, type OwnerKind, type OwnerUsage, type PoolTag, type SessionLoad, type SystemMemory } from "./types.ts";
+import type { FolderHolder } from "./worktree-finished.ts";
 
 /** One stored memory sample. */
 export interface MemoryRow extends SystemMemory {
@@ -281,6 +285,10 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     addMissingColumns(db, "lease_keys", { test_set: "TEXT" });
   },
+  // H333: the room of this broker from its parent, and the shares of its own boxes.
+  (db) => {
+    db.exec(ROOMS_SCHEMA);
+  },
 ];
 
 /** The table of the refusals of the floor of a command (H218), with the signature of the command. */
@@ -334,6 +342,14 @@ CREATE TABLE IF NOT EXISTS lease_waits (
 const GRANT_NUMBERS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS grant_epoch (id INTEGER PRIMARY KEY CHECK (id = 1), epoch INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS grant_gate (source TEXT PRIMARY KEY, epoch INTEGER NOT NULL, seq INTEGER NOT NULL);
+`;
+
+/**
+ * The table of the rooms (H333). The row `own` has the room that the parent of this broker gave it. The row `shares` has the
+ * shares of the boxes of this broker. Each value is a JSON text.
+ */
+const ROOMS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS rooms (name TEXT PRIMARY KEY, state TEXT NOT NULL);
 `;
 
 /**
@@ -754,12 +770,12 @@ export interface PoolHistory {
  * the leases that ran with a memory amount, and the memory samples. It only reads. A lease inside another lease (h290) is not in it, because the
  * peak of its outer lease has its use. A database before step 4 of the schema has no keys, so each kind is `null`.
  */
-export function poolHistory(db: DatabaseSync, since: number, until: number): PoolHistory {
+export function poolHistory(db: DatabaseSync, since: number, until: number, options: PoolLeasesOptions = {}): PoolHistory {
   const memory = db
     .prepare("SELECT at, total_mb, available_mb FROM memory WHERE at >= ? AND at < ? ORDER BY at")
     .all(since, until)
     .map((row) => ({ at: Number(row["at"]), totalMb: Number(row["total_mb"]), availableMb: Number(row["available_mb"]) }));
-  return { leases: withCurves(db, poolLeases(db, since, until)), memory };
+  return { leases: withCurves(db, poolLeases(db, since, until, options)), memory };
 }
 
 /** This function adds the measured use to the leases of a history. A database before the table `lease_use` has no measure. */
@@ -772,24 +788,35 @@ function withCurves(db: DatabaseSync, leases: readonly PoolLease[]): PoolLease[]
   });
 }
 
+/** The options of `poolLeases`. */
+export interface PoolLeasesOptions {
+  /**
+   * True: the leases have their predicted runs and their outer leases, and the list has the inner leases and the leases
+   * that still run. A lease that still runs has the end `Infinity`. The default is false.
+   */
+  readonly queue?: boolean | undefined;
+}
+
 /**
  * This function reads the leases of a history of the grant policy (h296), the oldest request first. Each lease has no
- * parent and a memory amount. It was requested in the window, then granted and ended.
+ * parent and a memory amount. It was requested in the window, then granted and ended. With `queue`, the list is the
+ * whole queue of the window (h318). The canary leases are not in the list, because they are not work.
  */
-export function poolLeases(db: DatabaseSync, since: number, until: number): PoolLease[] {
+export function poolLeases(db: DatabaseSync, since: number, until: number, options: PoolLeasesOptions = {}): PoolLease[] {
+  const queue = options.queue === true;
   const hasKeys = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lease_keys'").get() !== undefined;
-  const kind = hasKeys ? "k.kind" : "NULL AS kind";
+  const kind = hasKeys ? "k.kind, k.predicted_ms" : "NULL AS kind, NULL AS predicted_ms";
   const join = hasKeys ? "LEFT JOIN lease_keys k ON k.lease_id = l.id" : "";
   const number = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
   return db
     .prepare(
       `SELECT l.id, l.job, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, l.priority, l.loan_ms, l.requested_at, l.granted_at,
-         l.ended_at, ${kind} FROM leases l ${join}
-       WHERE l.requested_at >= ? AND l.requested_at < ? AND l.granted_at IS NOT NULL AND l.ended_at IS NOT NULL AND l.parent IS NULL
-         AND json_extract(l.amounts, '$.memory') > 0
+         l.ended_at, l.parent, ${kind} FROM leases l ${join}
+       WHERE l.requested_at >= ? AND l.requested_at < ? AND l.granted_at IS NOT NULL ${queue ? "" : "AND l.ended_at IS NOT NULL AND l.parent IS NULL"}
+         AND json_extract(l.amounts, '$.memory') > 0 AND l.holder <> ?
        ORDER BY l.requested_at, l.id`,
     )
-    .all(since, until)
+    .all(since, until, CANARY_HOLDER)
     .map((row) => ({
       id: String(row["id"]),
       job: String(row["job"]),
@@ -800,7 +827,9 @@ export function poolLeases(db: DatabaseSync, since: number, until: number): Pool
       loanMs: number(row["loan_ms"]),
       requestedAt: Number(row["requested_at"]),
       grantedAt: Number(row["granted_at"]),
-      endedAt: Number(row["ended_at"]),
+      endedAt: number(row["ended_at"]) ?? Number.POSITIVE_INFINITY,
+      ...(queue ? { runMs: number(row["predicted_ms"]) } : {}),
+      ...(queue && row["parent"] !== null ? { parent: String(row["parent"]) } : {}),
     }));
 }
 
@@ -1345,6 +1374,41 @@ export class Store {
       .map((row) => [String(row["source"]), { epoch: Number(row["epoch"]), seq: Number(row["seq"]) }] as const);
   }
 
+  /**
+   * This function writes the room of this broker from its parent, or removes it with `null` (H333). The write is on the disk
+   * when the function returns, so a crash cannot lose a state that the parent heard.
+   */
+  saveRoom(state: RoomState | null): void {
+    this.#saveRooms("own", state);
+  }
+
+  /** This function reads the room of this broker from its parent (H333), or gives `null` for a broker with no parent. */
+  room(): RoomState | null {
+    return this.#rooms("own") as RoomState | null;
+  }
+
+  /** This function writes the shares of the boxes of this broker (H333). The write is on the disk when the function returns. */
+  saveRoomShares(state: RoomSharesState): void {
+    this.#saveRooms("shares", state);
+  }
+
+  /** This function reads the shares of the boxes of this broker (H333), or gives `null` when it has no box. */
+  roomShares(): RoomSharesState | null {
+    return this.#rooms("shares") as RoomSharesState | null;
+  }
+
+  #saveRooms(name: string, state: unknown): void {
+    this.#synced(() => {
+      if (state === null) this.#db.prepare("DELETE FROM rooms WHERE name = ?").run(name);
+      else this.#db.prepare("INSERT INTO rooms VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET state = excluded.state").run(name, JSON.stringify(state));
+    });
+  }
+
+  #rooms(name: string): unknown {
+    const row = this.#db.prepare("SELECT state FROM rooms WHERE name = ?").get(name);
+    return row === undefined ? null : JSON.parse(String(row["state"]));
+  }
+
   /** This function reads the settings. A setting that the store does not have is `null`. */
   config(): Config {
     const values = new Map<string, string>();
@@ -1415,10 +1479,30 @@ export class Store {
     else this.#db.prepare("INSERT INTO settings VALUES ('autoDrainHold', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(String(at));
   }
 
+  /** This function reads the written bytes of the drives by day (H37), as the text of `DriveSpeeds.writes`. */
+  driveWrites(): string | null {
+    const row = this.#db.prepare("SELECT value FROM settings WHERE name = 'driveWrites'").get();
+    return row === undefined ? null : String(row["value"]);
+  }
+
+  /** This function writes the written bytes of the drives by day (H37), so a restart of the daemon keeps them. */
+  setDriveWrites(text: string): void {
+    this.#db.prepare("INSERT INTO settings VALUES ('driveWrites', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(text);
+  }
+
   /** This function writes the planned drain to the settings (H34), so it continues after a restart of the daemon. `null` removes it. */
   setDrain(drain: Drain | null): void {
     if (drain === null) this.#db.prepare("DELETE FROM settings WHERE name = 'drain'").run();
     else this.#db.prepare("INSERT INTO settings VALUES ('drain', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(JSON.stringify(drain));
+  }
+
+  /** This function reads the holder of the newest lease of each folder where a job ran (H72). */
+  folderHolders(): FolderHolder[] {
+    // SQLite takes the holder from the row with the newest request.
+    return this.#db
+      .prepare("SELECT folder, holder, MAX(requested_at) AS at FROM leases WHERE folder IS NOT NULL GROUP BY folder ORDER BY folder")
+      .all()
+      .map((row) => ({ folder: String(row["folder"]), holder: String(row["holder"]), at: Number(row["at"]) }));
   }
 
   /** This function reads the leases that ended from a time to an end time, the newest first. By default, no end. */
@@ -2506,12 +2590,12 @@ export function readRolesFile(path: string): string | null {
  * reserve (h296). It opens the file read-only, so `headroom report pool` replays the history with no daemon. The reserve
  * is `null` when the store has no valid setting.
  */
-export function readPoolHistory(path: string, until: number): { readonly history: PoolHistory; readonly reserveMb: number | null } {
+export function readPoolHistory(path: string, until: number, options: PoolLeasesOptions = {}): { readonly history: PoolHistory; readonly reserveMb: number | null } {
   const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
   try {
     const row = db.prepare("SELECT value FROM settings WHERE name = 'memoryReserveMb'").get();
     const stored = row === undefined ? Number.NaN : Number(row["value"]);
-    return { history: poolHistory(db, 0, until), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
+    return { history: poolHistory(db, 0, until, options), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
   } finally {
     db.close();
   }
@@ -2528,7 +2612,7 @@ export function readCapHistory(path: string, until: number): CapHistory {
     const settings = new Map(db.prepare("SELECT name, value FROM settings").all().map((row) => [String(row["name"]), String(row["value"])]));
     const leases = db
       .prepare(
-        `SELECT id, job, holder, requested_at, granted_at, ended_at, processes, peak_starts_per_min, spawn FROM leases
+        `SELECT id, job, holder, requested_at, granted_at, ended_at, processes, peak_starts_per_min, spawn, start_budget FROM leases
          WHERE requested_at < ? AND granted_at IS NOT NULL AND ended_at IS NOT NULL ORDER BY requested_at, id`,
       )
       .all(until)
@@ -2542,6 +2626,7 @@ export function readCapHistory(path: string, until: number): CapHistory {
         processes: number(row["processes"]),
         peakStartsPerMin: number(row["peak_starts_per_min"]),
         spawn: row["spawn"] === null || row["spawn"] === undefined ? null : (JSON.parse(String(row["spawn"])) as SpawnClass),
+        ...(row["start_budget"] === null || row["start_budget"] === undefined ? {} : { startBudget: Number(row["start_budget"]) }),
       }));
     const pools = db
       .prepare("SELECT at, kernel_paged_mb, kernel_nonpaged_mb FROM memory WHERE at < ? ORDER BY at")

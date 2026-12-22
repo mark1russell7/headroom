@@ -19,6 +19,8 @@
  * A drive swings with the temporary files of the builds, so it does not use this fit. Its trend comes from the lowest use of
  * each hour, over 3 to 6 hours (`robust-trend.ts`).
  *
+ * A step does not change the rate: the fit moves the values before the step to the level after it. `step.ts` has the rule.
+ *
  * A forecast to a target also gives nothing in these cases:
  *
  * - The trend moves away from the target.
@@ -29,6 +31,7 @@
 import { minutesText } from "./power.ts";
 import type { RobustTrend } from "./robust-trend.ts";
 import type { ResourceKind, ResourceStatus, Unit } from "./resources.ts";
+import { findStep, stepText, withoutStep, type Step } from "./step.ts";
 import { diskSize, gb } from "./units.ts";
 
 /** One point of the history of a resource instance: the time, the used part and the free part, in the unit of its kind. */
@@ -63,6 +66,8 @@ export interface Forecast {
   readonly high?: number | undefined;
   /** `fit`: a fit of the history. `windows`: the time left of the battery that Windows estimates, with no fit. */
   readonly source: "fit" | "windows";
+  /** The step in the window of the fit. The rate does not hold it. */
+  readonly step?: Step | undefined;
 }
 
 /** The trend of one part of an instance: the result of a fit. */
@@ -83,6 +88,8 @@ export interface Trend {
   readonly spanMs: number;
   /** `true` when the points are the hourly lowest values of a series that swings. The forecast then starts at `at` and `value`. */
   readonly fromLow?: boolean | undefined;
+  /** The step in the window. The rate does not hold it. */
+  readonly step?: Step | undefined;
 }
 
 /** The options of a fit. Each field has a default. */
@@ -226,7 +233,9 @@ export function lossRate(points: readonly ResourcePoint[], options: FitOptions =
  * The comment of this module gives the rules.
  */
 export function fitTrend(points: readonly ResourcePoint[], on: Part, options: FitOptions = {}): Trend | null {
-  const values = segment(points, on, options);
+  const measured = segment(points, on, options);
+  const step = findStep(measured);
+  const values = withoutStep(measured, step);
   const first = values[0];
   const last = values.at(-1);
   if (first === undefined || last === undefined) return null;
@@ -243,7 +252,10 @@ export function fitTrend(points: readonly ResourcePoint[], on: Part, options: Fi
   const samples = (partSlopes(values) ?? [0]).map((each) => each * Math.sign(slope) * HOUR_MS);
   const low = Math.min(...samples);
   if (options.steady === true && !(low > 0)) return null;
-  return { on, rate: slope * HOUR_MS, confidence: round2(confidence), low, high: Math.max(...samples), at: last.t, value: last.v, points: values.length, spanMs };
+  return {
+    on, rate: slope * HOUR_MS, confidence: round2(confidence), low, high: Math.max(...samples), at: last.t, value: last.v, points: values.length, spanMs,
+    ...(step === null ? {} : { step }),
+  };
 }
 
 /**
@@ -261,7 +273,7 @@ export function forecastFrom(trend: Trend, target: ForecastTarget, now: number, 
   if (!(distance > 0)) return null;
   const at = Math.round(from + (distance / Math.abs(trend.rate)) * HOUR_MS);
   if (at - now > FORECAST_MAX_MS) return null;
-  return { minutes: Math.max(0, Math.round((at - now) / 60_000)), at, target, rate: round2(trend.rate), confidence: trend.confidence, low: round2(trend.low), high: round2(trend.high), source: "fit" };
+  return { minutes: Math.max(0, Math.round((at - now) / 60_000)), at, target, rate: round2(trend.rate), confidence: trend.confidence, low: round2(trend.low), high: round2(trend.high), source: "fit", ...(trend.step === undefined ? {} : { step: trend.step }) };
 }
 
 /**
@@ -278,19 +290,28 @@ export function spanText(minutes: number): string {
   return minutes >= 48 * 60 ? `${Math.round(minutes / 1440)} days` : minutesText(minutes);
 }
 
-/** This function gives a rate in one hour for a person, with no sign: "4.1 GB an hour", or "0.9 GB a day" for a slow rate. */
-export function rateText(rate: number, unit: Unit): string {
+/**
+ * This function gives a rate in one hour for a person, with no sign: "4.1 GB an hour", or "0.9 GB a day" for a slow rate.
+ * `size` gives the text of an amount in MB.
+ */
+export function rateText(rate: number, unit: Unit, size: (mb: number) => string = diskSize): string {
   const perHour = Math.abs(rate);
-  if (unit === "MB") return perHour >= 100 ? `${diskSize(perHour)} an hour` : `${diskSize(perHour * 24)} a day`;
+  if (unit === "MB") return perHour >= 100 ? `${size(perHour)} an hour` : `${size(perHour * 24)} a day`;
   if (unit === "count") return perHour >= 10 ? `${Math.round(perHour)} an hour` : `${Math.round(perHour * 24)} a day`;
   // A charge in Wh that changes in one hour is a power in W.
   if (unit === "Wh") return `${perHour.toFixed(1)} W`;
   return `${round2(perHour)} ${unit} an hour`;
 }
 
-/** This function gives the spread of a rate for a person: "3.9 GB to 4.4 GB an hour". An amount below 0 is 0. */
-export function spreadText(low: number, high: number): string {
-  return `${diskSize(Math.max(0, low))} to ${diskSize(Math.max(0, high))} an hour`;
+/** This function gives the spread of a rate for a person: "3.9 GB to 4.4 GB an hour". An amount below 0 is 0. `size` gives the text of an amount in MB. */
+export function spreadText(low: number, high: number, size: (mb: number) => string = diskSize): string {
+  return `${size(Math.max(0, low))} to ${size(Math.max(0, high))} an hour`;
+}
+
+/** This function gives an amount above 0 in a unit for a person. */
+function amountText(amount: number, unit: Unit): string {
+  if (unit === "MB") return diskSize(amount);
+  return unit === "count" ? String(Math.round(amount)) : `${round2(amount)} ${unit}`;
 }
 
 /** The fields of a resource status that the text of a forecast reads. */
@@ -341,7 +362,8 @@ export function forecastText(entry: ForecastEntry): string | null {
   const forecast = entry.forecast;
   if (phrase === null || forecast === undefined) return null;
   const why = forecast.source === "windows" ? "the estimate of Windows" : `at ${rateText(forecast.rate, entry.unit)}, confidence ${forecast.confidence.toFixed(2)}`;
-  return `${phrase} (${why}).`;
+  const step = forecast.step === undefined ? "" : `, without ${stepText(forecast.step, (amount) => amountText(amount, entry.unit))}`;
+  return `${phrase} (${why}${step}).`;
 }
 
 /**

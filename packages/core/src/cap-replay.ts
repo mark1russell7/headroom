@@ -33,6 +33,8 @@ export interface LeaseStarts {
   readonly processes: number;
   /** The spawn class of the lease at its request, from the runs that ended before. */
   readonly spawn: SpawnClass;
+  /** The stated start budget of the lease (`--starts N`), or no field with none. */
+  readonly startBudget?: number | undefined;
 }
 
 /** The facts of the start cap at one sample of the history. */
@@ -192,6 +194,11 @@ export class ReplayCap {
     return this.#options.starts.get(id)?.spawn;
   }
 
+  /** This function gives the stated start budget of a lease, or `undefined` with none. */
+  startBudgetOf(id: string): number | undefined {
+    return this.#options.starts.get(id)?.startBudget;
+  }
+
   /** This function moves the cap to a time: the samples, the boots and the kernel pools. */
   moveTo(now: number): void {
     const { samples, starts, boots = [] } = this.#options;
@@ -286,6 +293,8 @@ export interface CapLeaseRow {
   readonly peakStartsPerMin: number | null;
   /** The spawn class at the end of the run. It tells the option of the run, and the count of the runs before it. */
   readonly spawn: SpawnClass | null;
+  /** The stated start budget of the run (`--starts N`), or no field with none. */
+  readonly startBudget?: number | undefined;
 }
 
 /** One sample of the kernel pools, in MB. */
@@ -350,7 +359,7 @@ export function replayStartCap(history: CapHistory, rateRule: StartRateRule = "p
     const runs = (own.length > 0 ? own : before).slice(0, SPAWN_RUNS).map(rowStarts);
     const override = row.spawn?.source === "declared" ? true : row.spawn?.source === "opted-out" ? false : undefined;
     const spawn = learnSpawn(runs.map((run) => run.peak), history.heavyLimit, override, runs.map((run) => run.window));
-    starts.set(row.id, { processes: row.processes ?? 0, spawn });
+    starts.set(row.id, { processes: row.processes ?? 0, spawn, ...(row.startBudget === undefined ? {} : { startBudget: row.startBudget }) });
   }
   const boots = bootsOf(history.pools);
   const firsts = counted.filter(isFirstRun);
@@ -437,7 +446,7 @@ export function rateErrors(history: CapHistory, cap: ReplayStartCap, from: numbe
       const spawn = cap.starts.get(row.id)?.spawn;
       const prior = cap.samples[sample]?.prior?.[rule];
       if (spawn === undefined || !only(spawn) || (spawn.perMinute === null && prior === undefined)) return [];
-      return [{ expected: expectedRate({ spawn }, prior ?? 0, cap.heavyLimit, rule), real: rowStarts(row).window }];
+      return [{ expected: expectedRate({ spawn, startBudget: row.startBudget }, prior ?? 0, cap.heavyLimit, rule), real: rowStarts(row).window }];
     });
   };
   const read = (only: (spawn: SpawnClass) => boolean): RateErrors[] => START_RATE_RULES.flatMap((rule) => errorsOf(rule, pairsOf(rule, only)) ?? []);

@@ -16,6 +16,7 @@
  * - `NtQuerySystemInformation` of `ntdll.dll` also gives the use of the kernel pools by each pool tag.
  * - `GetGuiResources` of `user32.dll` gives the USER and GDI objects of the session.
  * - `GetLogicalDrives` and `GetDriveTypeW` give the fixed drives, and `statfs` gives their free space.
+ * - `DeviceIoControl` with `IOCTL_DISK_PERFORMANCE` gives the read bytes, the written bytes and the idle time of each drive (H37).
  * - `GetIfTable2` of `iphlpapi.dll` gives the byte counters of the adapters, and `GetExtendedTcpTable` gives the TCP connections (H24).
  * - `windows-power.ts` gives the battery, the Energy Meter, the power events and the power request (H30).
  * - `windows-gpu.ts` gives the GPU memory of each adapter and of each process, and the use of the engines (H36).
@@ -30,6 +31,7 @@
 import { execFileSync } from "node:child_process";
 import { statfsSync } from "node:fs";
 import koffi from "koffi";
+import { DISK_PERFORMANCE_SIZE, parseDiskPerformance, type DriveCounters } from "./disk-speed.ts";
 import { DEFAULT_DYNAMIC_PORTS, parseDynamicPorts, parseIfTable, parseTcpEndpoints, parseTcpTable } from "./network.ts";
 import type { HeldProcess } from "./process-stop.ts";
 import { fileTimeMs, programName, titleOf } from "./owners.ts";
@@ -370,6 +372,35 @@ function disks(): DiskSpace[] {
   return list;
 }
 
+const createFile = kernel32.func("intptr_t __stdcall CreateFileW(str16 name, uint32 access, uint32 share, void *security, uint32 disposition, uint32 flags, intptr_t template)");
+const deviceIoControl = kernel32.func("int __stdcall DeviceIoControl(intptr_t device, uint32 code, void *input, uint32 inputSize, _Out_ uint8_t *output, uint32 outputSize, _Out_ uint32 *returned, void *overlapped)");
+const IOCTL_DISK_PERFORMANCE = 0x70020;
+const FILE_SHARE_READ_WRITE = 0x3;
+const OPEN_EXISTING = 3;
+const INVALID_HANDLE = -1;
+
+/** This function reads the counters of each fixed drive (H37). The open asks for no access, so it needs no administrator. */
+function driveCounters(): DriveCounters[] {
+  const list: DriveCounters[] = [];
+  const mask = getLogicalDrives();
+  for (let bit = 0; bit < 26; bit++) {
+    if (((mask >>> bit) & 1) === 0) continue;
+    const mount = `${String.fromCharCode(65 + bit)}:`;
+    if (getDriveType(`${mount}\\`) !== DRIVE_FIXED) continue;
+    const handle = Number(createFile(`\\\\.\\${mount}`, 0, FILE_SHARE_READ_WRITE, null, OPEN_EXISTING, 0, 0));
+    if (handle === INVALID_HANDLE || handle === 0) continue;
+    try {
+      const buffer = Buffer.alloc(DISK_PERFORMANCE_SIZE);
+      if (deviceIoControl(handle, IOCTL_DISK_PERFORMANCE, null, 0, buffer, buffer.length, [0], null) === 0) continue;
+      const counters = parseDiskPerformance(buffer);
+      if (counters !== null) list.push({ mount, device: mount, ...counters });
+    } finally {
+      closeHandle(handle);
+    }
+  }
+  return list;
+}
+
 const iphlpapi = koffi.load("iphlpapi.dll");
 // GetIfTable2 allocates the table, and FreeMibTable frees it.
 const getIfTable2 = iphlpapi.func("uint32_t __stdcall GetIfTable2(_Out_ void **table)");
@@ -595,6 +626,7 @@ export function windowsSampler(): Sampler {
     poolTags,
     gui,
     disks,
+    driveCounters,
     network,
     networkCost,
     tcp,

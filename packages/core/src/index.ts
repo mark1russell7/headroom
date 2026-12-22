@@ -3,6 +3,8 @@
  * It uses no package of the client, so other programs can embed it.
  */
 
+export { CANARY_EVERY_MS, CANARY_FIND_MS, CANARY_HOLDER, CANARY_JOB, CANARY_MB, CANARY_QUIET_MS, CANARY_STEPS, CANARY_TARGETS_MS, CANARY_TTL_MS, slowSteps, unheldLeases } from "./canary.ts";
+export type { CanaryOutcome, CanaryStep, MachineFacts, UnheldCause, UnheldLease } from "./canary.ts";
 export { alertRulesOf, changeAlertRules, DEFAULT_ALERT_RULES, detect, diskLevel, diskSize } from "./alerts.ts";
 export type { Alert, AlertInput, AlertKind, AlertRules, AlertRulesChange, AlertSeverity, DiskInput } from "./alerts.ts";
 export { counterDelta, CounterTracker, TRAIL_MS } from "./counters.ts";
@@ -159,6 +161,8 @@ export {
   SECRET_FILE_PATTERNS,
   snapshotTree,
 } from "./worktree-backup.ts";
+export { finishedBranches, finishedTrees, holderOf } from "./worktree-finished.ts";
+export type { BranchEnd, FinishedBranches, FinishedOwner, FinishedReport, FinishedTree, FolderHolder } from "./worktree-finished.ts";
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
 export { stuckNodes, waitCycles } from "./wait-graph.ts";
 export { userSeal, type Seal } from "./seal.ts";
@@ -184,6 +188,8 @@ export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseE
 export type { BrokerOptions, Capacity, CycleBreak, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, KindBreak, KindPeak, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView, ProgramStarts } from "./broker.ts";
 export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber } from "./grant-number.ts";
 export type { GrantAdmission, GrantNumber, GrantVerdict } from "./grant-number.ts";
+export type { RoomAnswer, RoomOrder, RoomReport, RoomState, RoomVerdict } from "./room-grant.ts";
+export type { BoxChange, BoxShare, ReportAnswer, ReportVerdict, RoomMove, RoomSharesView, ShareChange } from "./room-shares.ts";
 export { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, leaseTreeOrder, liveTempIds, unusedOf } from "./lease-tree.ts";
 export type { DeadlockStep, Draw, DrawPart, DrawSource, TreeFacts, TreeLease, TreeRow, Waiter, WaitNode } from "./lease-tree.ts";
 export {
@@ -223,6 +229,23 @@ export {
 export type { CapHistory, CapLeaseRow, CapShareGate, CapWait, LeaseStarts, PoolLevelGate, PoolLevelHour, PoolsSample, RateErrors, ReplayPools, ReplayStartCap, StartSample, WaitPart, WaitSplit } from "./cap-replay.ts";
 export { comparePicks, recordedPicks, replayPicks } from "./pick-replay.ts";
 export type { LeasePick, PickComparison, PickDifference, PickWaits } from "./pick-replay.ts";
+export {
+  HEAD_BACKTEST_BASE_MS,
+  HEAD_BACKTEST_DRAIN_MS,
+  HEAD_BACKTEST_SLACK_MS,
+  HEAD_BACKTEST_TICKS_MS,
+  HEAD_BACKTEST_WAITS_MS,
+  HEAD_STARVATION_MEASURES,
+  HEAD_WAIT_MEASURES,
+  headBacktest,
+  headGate,
+  headHourMeasures,
+  fitUses,
+  headHours,
+  headValues,
+} from "./head-backtest.ts";
+export type { HeadHold, HeadHoldEnd } from "./head-holds.ts";
+export type { HeadGate, HeadGateOptions, HeadHour, HeadHourMeasures, HeadHourRow, HeadMeasure, HeadRise } from "./head-backtest.ts";
 export { curveAt, measuredShare, poolGate, poolReplay, poolRunMeasures, poolTables, REPLAY_DRAIN_MS, REPLAY_TICK_MS, RISK_MARGIN, tableOf, useAt } from "./pool-replay.ts";
 export type { PoolGate, PoolGateOptions, PoolLease, PoolMemorySample, PoolReplayOptions, PoolReplayRun, PoolRunMeasures, PoolTables, PoolTablesOptions, ReplayBroker, ReplayBrokerOptions, ReplayMinute, ReplayWait, StandingLease } from "./pool-replay.ts";
 export {
@@ -348,6 +371,8 @@ export type {
 } from "./conditions.ts";
 export { GRID_CACHE_MS, GRID_LAST_MS, GRID_POINTS_MIN, GRID_UNSET, GRID_WINDOW_MS, gridAt, gridProblem, nextClean, NO_GRID_WAIT, parseGrid, readGrid } from "./grid.ts";
 export type { GridFacts, GridNow, GridPoint } from "./grid.ts";
+export { budgetLeft, GITHUB_BUDGETS, GITHUB_FRESH_MS, GITHUB_NONE, GITHUB_READ_EVERY_MS, githubBudgetText, githubProblem, GithubQuotaReader, githubRoom, githubRoomText, parseRateLimit } from "./github-quota.ts";
+export type { GithubBudget, GithubBudgetName, GithubBudgets, GithubFacts, GithubRoom } from "./github-quota.ts";
 export { checkNight, NO_NIGHT, NO_NIGHT_WAIT, nightLine, nightReserve, nightState, parseNight } from "./night.ts";
 export type { NightState, NightStatus } from "./night.ts";
 export { CONNECTIVITY_HINT_SIZE, downloadOf, networkLine, parseConnectivityHint, parseRoutes } from "./network-cost.ts";
@@ -403,7 +428,12 @@ export { LEASELESS_GRACE_MS, LeaselessProcesses, NO_LEASELESS } from "./leaseles
 export type { Leaseless, LeaselessJob } from "./leaseless.ts";
 export { isChildOf, KEPT_REASON, stopTree, TREE_STOP_READS, treeOrder } from "./stop-tree.ts";
 export type { TreeStop, TreeStopMiss, TreeStopParts } from "./stop-tree.ts";
-export { gb } from "./units.ts";
+export { driveSize, gb } from "./units.ts";
+export { DISK_TREND_MIN_SPAN_MS, DISK_TREND_WINDOW_MS, diskBursts, diskTrend, driveLoss, driveNotes } from "./disk-trend.ts";
+export type { DiskBursts, DiskTrend, DriveLoss, FreeReading } from "./disk-trend.ts";
+export { DISK_PERFORMANCE_SIZE, DRIVE_WRITE_DAYS, DriveSpeeds, deviceNumbers, parseBlockStat, parseDiskPerformance, parseDriveWrites, writeLife } from "./disk-speed.ts";
+export type { DriveCounters, DriveSpeed, DriveWrites, WriteLife, WriteRating } from "./disk-speed.ts";
+export { findStep, stepText, withoutStep, type Step, type StepValue } from "./step.ts";
 export type {
   Alerts,
   CancelQuery,
@@ -931,7 +961,9 @@ export {
   matchStarts,
   msFiletime,
   openStartLog,
+  ownerStartBudget,
   parentsOf,
+  programStarts,
   rankStarters,
   slowStepCause,
   slowStepsBetween,
@@ -961,6 +993,7 @@ export type {
   DailyHolderStarts,
   DailyProgramStarts,
   DailyStarts,
+  ProgramOwnerStarts,
   ExitRow,
   LoggedStart,
   RankedStarter,
@@ -982,6 +1015,10 @@ export type {
   StartRanking,
   StartRow,
 } from "./start-log.ts";
+export { CACHE_SPLIT_TOP, CACHE_SPLIT_WINDOW_MS, parseTypeperf, splitCacheRises } from "./cache-split.ts";
+export type { CacheSplit, CacheSplitCounter, CounterFile } from "./cache-split.ts";
+export { isStatusLineShell, OWNER_START_BUDGET, OWNER_START_WINDOW_MS, OwnerStartCounter } from "./owner-start-budget.ts";
+export type { OwnerStart, OwnerStarter, OwnerStartFinding, OwnerStartReport, OwnerStartRow } from "./owner-start-budget.ts";
 export { commandProgram, imageName, KNOWN_WASTE_PAIRS, PairCounter } from "./start-pairs.ts";
 export type { PairStart, RankedPair, WasteCaller, WasteFinding, WastePair } from "./start-pairs.ts";
 export {

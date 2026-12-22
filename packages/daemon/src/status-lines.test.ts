@@ -5,9 +5,9 @@ import { diskDropText, drawText, driveChange, kernelPoolsLine, leaselessLine, le
 describe("the loss of a drive in `headroom status`", () => {
   it("gives a rate only with its spread, and only when each part of the hour lost space", () => {
     const steady = { dropMbPerHour: 2662, dropSpread: { low: 2150, high: 3277, samples: 3 }, droppedMb: 2600, windowMinutes: 60 };
-    expect(diskDropText(steady)).toBe(" (2.6 GB less each hour, 2.1 GB to 3.2 GB an hour over the parts of the last hour)");
+    expect(diskDropText(steady)).toBe(" (2.6 GiB less each hour, 2.1 GiB to 3.2 GiB an hour over the parts of the last hour)");
     const once = { dropMbPerHour: 0, dropSpread: { low: 0, high: 7800, samples: 3 }, droppedMb: 2662, windowMinutes: 60 };
-    expect(diskDropText(once)).toBe(" (2.6 GB less than 60 minutes ago)");
+    expect(diskDropText(once)).toBe(" (2.6 GiB less than 60 minutes ago)");
     expect(diskDropText({ ...once, droppedMb: 900 })).toBe("");
     expect(diskDropText({ dropMbPerHour: 0, dropSpread: null, droppedMb: 0, windowMinutes: 0 })).toBe("");
     // A daemon of an older version gives only a rate from two reads.
@@ -159,12 +159,20 @@ describe("the change of a drive in `headroom status`", () => {
   const trend = { perHour: 400, low: 300, high: 500, coverage: 0.98, hours: 6, tau: 1, at: 0, value: -4000, clear: true };
 
   it("gives a clear trend as a rate, and a difference of two readings only as a difference", () => {
-    expect(driveChange({ trend, droppedMb: 15_872, windowMinutes: 30 })).toBe(" (400 MB less each hour over 6 hours)");
-    expect(driveChange({ trend: { ...trend, perHour: -400 } })).toBe(" (400 MB more each hour over 6 hours)");
+    expect(driveChange({ trend, droppedMb: 15_872, windowMinutes: 30 })).toBe(" (400 MiB less each hour over 6 hours)");
+    expect(driveChange({ trend: { ...trend, perHour: -400 } })).toBe(" (400 MiB more each hour over 6 hours)");
     // One step of 15.5 GB is no rate.
-    expect(driveChange({ trend: { ...trend, clear: false }, droppedMb: 15_872, windowMinutes: 30 })).toBe(" (15.5 GB less than 30 minutes ago)");
+    expect(driveChange({ trend: { ...trend, clear: false }, droppedMb: 15_872, windowMinutes: 30 })).toBe(" (15.5 GiB less than 30 minutes ago)");
     expect(driveChange({ trend: null, droppedMb: 500, windowMinutes: 60 })).toBe("");
     expect(driveChange({})).toBe("");
+  });
+
+  it("names the step and the bursts after the trend, also with no clear trend", () => {
+    const step = { at: Date.UTC(2026, 10, 19, 2, 43), amount: -15_872 };
+    const fit = { mbPerHour: 0, lowPerHour: -10, highPerHour: 10, minutesToFull: null, spanMinutes: 360, at: 0, freeMb: 1, readings: 360, bursts: { count: 5, largestMb: 3072, backMinutes: 13 } };
+    expect(driveChange({ trend, step })).toBe(" (400 MiB less each hour over 6 hours, a step of -15.5 GiB at 02:43 UTC)");
+    expect(driveChange({ trend: { ...trend, clear: false }, fit })).toBe(" (5 bursts, the largest 3 GiB, back in 13 min)");
+    expect(driveChange({ step, fit })).toBe(" (a step of -15.5 GiB at 02:43 UTC, 5 bursts, the largest 3 GiB, back in 13 min)");
   });
 });
 

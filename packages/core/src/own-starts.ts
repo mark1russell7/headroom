@@ -27,7 +27,7 @@ const KEEP_MS = 3_600_000;
 const KEEP_MAX = 5000;
 
 /** The paths of the daemon that start a process because a session asked for it. Their starts are not in the budget. */
-export const ASKED_PATHS = ["detached job", "tool server"] as const;
+export const ASKED_PATHS = ["detached job", "tool server", "GitHub quota"] as const;
 
 /** The paths of the daemon that start a process with no request. */
 export const BACKGROUND_PATHS = ["worktree cleanup", "restart", "port range"] as const;

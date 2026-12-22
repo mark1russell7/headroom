@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*`, `disk.*` and `starts.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import { countedRequest } from "./floor-count.ts";
 import { countLimitStop } from "./limit-count.ts";
@@ -31,6 +31,7 @@ import { trace } from "@opentelemetry/api";
 import { tracedSuggestion } from "./suggest-telemetry.ts";
 import { MATCH_HOURS_DEFAULT, MATCH_HOURS_MAX, MATCH_TEXT_MAX, readStartsMatchInWorker, tracedStartsMatch, type StartsMatchAnswer, type StartsMatchInput } from "./starts-match.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
+import { roomProcedures } from "./rooms.ts";
 import { z } from "zod";
 
 const Amounts = z
@@ -1348,6 +1349,19 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<RemovalRecord[]> => [...engine.worktreeRemovals()])
     .build() as AnyProcedure;
 
+  const folderHolders = createProcedure()
+    .path(["resources", "folderHolders"])
+    .input(zodAdapter<Empty>(Empty))
+    .output(anything<FolderHolder[]>())
+    .meta({
+      description: "Give each folder where a job of a lease ran, with the holder and the time of its newest lease. The list of the finished worktrees names the owner of a tree from it.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (): Promise<FolderHolder[]> => engine.folderHolders())
+    .build() as AnyProcedure;
+
   const safeStopChanges = createProcedure()
     .path(["resources", "safeStopChanges"])
     .input(zodAdapter<Empty>(Empty))
@@ -1361,7 +1375,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopListChange[]> => engine.safeStopListChanges())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops, worktreeRemovals, safeStopChanges];
+  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops, worktreeRemovals, folderHolders, safeStopChanges, ...roomProcedures(engine)];
 }
 
 const RestartWhenIdleInput = z.object({
@@ -1428,11 +1442,23 @@ export function serviceProcedures(idle: IdleRestart, stop: CleanStop = () => 0):
   return [restartWhenIdle, stopDaemon];
 }
 
+const DiskSpeedInput = z.object({
+  ratedTerabytes: z.number().positive().max(1_000_000).optional().describe("The rated terabytes written of the drive, from its maker, for example 600. Default: no write life."),
+  ratedYears: z.number().positive().max(100).default(5).describe("The years of the warranty of the drive. Default: 5."),
+});
+type DiskSpeedInput = z.infer<typeof DiskSpeedInput>;
+
+/** The answer of `disk.speed`. `life` is `null` with no rating, or when the readings cover less than one day. */
+export interface DiskSpeedAnswer {
+  readonly drives: readonly (DriveSpeed & { readonly life: WriteLife | null })[];
+}
+
 /**
- * This function gives the procedures of the disk report (H21): `disk.report`. The command `headroom disk report` writes the
- * report in its own process. The daemon only reads the summary of the saved file, so the dashboard can show it.
+ * This function gives the procedures of the disks: `disk.report` (H21) and `disk.speed` (H37). The command
+ * `headroom disk report` writes the report in its own process. The daemon only reads the summary of the saved file, so the
+ * dashboard can show it. `disk.speed` gives the last readings of the engine.
  */
-export function diskProcedures(summary: () => ReportSummary | null): AnyProcedure[] {
+export function diskProcedures(summary: () => ReportSummary | null, speeds: () => readonly DriveSpeed[] = () => []): AnyProcedure[] {
   const report = createProcedure()
     .path(["disk", "report"])
     .input(zodAdapter<Empty>(Empty))
@@ -1446,7 +1472,26 @@ export function diskProcedures(summary: () => ReportSummary | null): AnyProcedur
     .handler(async (): Promise<ReportSummary | null> => summary())
     .build() as AnyProcedure;
 
-  return [report];
+  const speed = createProcedure()
+    .path(["disk", "speed"])
+    .input(zodAdapter<DiskSpeedInput>(DiskSpeedInput))
+    .output(anything<DiskSpeedAnswer>())
+    .meta({
+      description:
+        "Give for each drive the busy time, the read rate and the write rate of the last minute, the written bytes of at most 30 days, and with a rating of the maker the use of the write life.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async ({ ratedTerabytes, ratedYears }: DiskSpeedInput): Promise<DiskSpeedAnswer> => ({
+      drives: speeds().map((drive) => ({
+        ...drive,
+        life: ratedTerabytes === undefined || drive.writtenBytesPerDay === null ? null : writeLife(drive.writtenBytesPerDay, { terabytes: ratedTerabytes, years: ratedYears }),
+      })),
+    }))
+    .build() as AnyProcedure;
+
+  return [report, speed];
 }
 
 const StartsMatchProcedureInput = z.object({

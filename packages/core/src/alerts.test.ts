@@ -94,7 +94,7 @@ describe("detect", () => {
   it("warns about a drive with little free space", () => {
     const alerts = detect({ ...input([], {}), disks: [{ mount: "D:", freeMb: 12_600, totalMb: 200_000 }] });
     expect(alerts).toEqual([
-      { id: "disk:D:", kind: "disk", subject: "drive D:", pid: null, mb: 12_600, severity: "warning", rule: "level", message: "Drive D: has 12.3 GB free of 195 GB. Run `headroom disk report` to see what uses the space." },
+      { id: "disk:D:", kind: "disk", subject: "drive D:", pid: null, mb: 12_600, severity: "warning", rule: "level", message: "Drive D: has 12.3 GiB free of 195 GiB. Run `headroom disk report` to see what uses the space." },
     ]);
   });
 
@@ -102,9 +102,20 @@ describe("detect", () => {
     const disks = [{ mount: "C:", freeMb: 4300, totalMb: 974_848, droppedMb: 39_014, windowMinutes: 60 }, { mount: "D:", freeMb: 125_000, totalMb: 200_000 }];
     const alerts = detect({ ...input([], {}), disks });
     expect(alerts.map((alert) => [alert.id, alert.severity])).toEqual([["disk:C:", "critical"]]);
-    expect(alerts[0]?.message).toBe("Drive C: has 4.2 GB free of 952 GB. It is 38.1 GB less than one hour ago. Run `headroom disk report` to see what uses the space.");
+    expect(alerts[0]?.message).toBe("Drive C: has 4.2 GiB free of 952 GiB. It is 38.1 GiB less than one hour ago. Run `headroom disk report` to see what uses the space.");
     const recent = detect({ ...input([], {}), disks: [{ ...disks[0]!, windowMinutes: 12 }] });
-    expect(recent[0]?.message).toContain("It is 38.1 GB less than 12 minutes ago.");
+    expect(recent[0]?.message).toContain("It is 38.1 GiB less than 12 minutes ago.");
+  });
+
+  it("reads the least-squares fit of a drive only for the text of its alert, because a fit has many draws", () => {
+    let reads = 0;
+    const fit = (): undefined => {
+      reads += 1;
+    };
+    expect(detect({ ...input([], {}), disks: [{ mount: "C:", freeMb: 400_000, totalMb: 974_848, fit }] })).toEqual([]);
+    expect(reads).toBe(0);
+    expect(detect({ ...input([], {}), disks: [{ mount: "C:", freeMb: 4300, totalMb: 974_848, fit }] })).toHaveLength(1);
+    expect(reads).toBe(1);
   });
 
   it("names the 3 owners that wrote most in the last hour above 100 MB in a disk alert, and keeps its id and severity", () => {
@@ -120,12 +131,12 @@ describe("detect", () => {
     expect(alerts).toStrictEqual([
       {
         id: "disk:C:", kind: "disk", subject: "drive C:", pid: null, mb: 4300, severity: "critical", rule: "level",
-        message: "Drive C: has 4.2 GB free of 952 GB. It is 38.1 GB less than one hour ago. Most writes in the last hour: session:shop 31.2 GB, mcp:vex 2.1 GB, docker 400 MB. Run `headroom disk report` to see what uses the space.",
+        message: "Drive C: has 4.2 GiB free of 952 GiB. It is 38.1 GiB less than one hour ago. Most writes in the last hour: session:shop 31.2 GB, mcp:vex 2.1 GB, docker 400 MB. Run `headroom disk report` to see what uses the space.",
       },
     ]);
     // No owner above 100 MB: the message is the same as before.
     const quiet = detect({ ...input([], {}), disks, writes: writes.slice(4) });
-    expect(quiet[0]?.message).toBe("Drive C: has 4.2 GB free of 952 GB. It is 38.1 GB less than one hour ago. Run `headroom disk report` to see what uses the space.");
+    expect(quiet[0]?.message).toBe("Drive C: has 4.2 GiB free of 952 GiB. It is 38.1 GiB less than one hour ago. Run `headroom disk report` to see what uses the space.");
   });
 
   it("names no writer of C: in the alert of D: with a count for each drive, and says that a count is for all drives without it", () => {
@@ -135,10 +146,10 @@ describe("detect", () => {
       { owner: "session:shop", kind: "session" as const, mbPerMin: 20, mbLastHour: 1500, ...(split ? { drives: { "C:": 900, "D:": 600 } } : {}) },
     ];
     const message = (split: boolean): string => detect({ ...input([], {}), disks, writes: writes(split) }).find((alert) => alert.id === "disk:D:")?.message ?? "";
-    expect(message(true)).toBe("Drive D: has 14.7 GB free of 195 GB. Most writes to D: in the last hour: session:shop 600 MB. Run `headroom disk report` to see what uses the space.");
+    expect(message(true)).toBe("Drive D: has 14.7 GiB free of 195 GiB. Most writes to D: in the last hour: session:shop 600 MB. Run `headroom disk report` to see what uses the space.");
     expect(message(true)).not.toContain("browser");
     expect(message(false)).toBe(
-      "Drive D: has 14.7 GB free of 195 GB. Most writes on all drives in the last hour: browser 2.3 GB, session:shop 1.5 GB. headroom has no count for each drive, so these can be writes to another drive. Run `headroom disk report` to see what uses the space.",
+      "Drive D: has 14.7 GiB free of 195 GiB. Most writes on all drives in the last hour: browser 2.3 GB, session:shop 1.5 GB. headroom has no count for each drive, so these can be writes to another drive. Run `headroom disk report` to see what uses the space.",
     );
     // With a count for each drive and no writes to D:, the alert names no writer.
     const other = detect({ ...input([], {}), disks, writes: writes(true).slice(0, 1) }).find((alert) => alert.id === "disk:D:");
@@ -146,7 +157,9 @@ describe("detect", () => {
   });
 
   it("gives no disk alert above the limits, and scales the limits down on a small drive", () => {
-    expect(detect({ ...input([], {}), disks: [{ mount: "C:", freeMb: 265_000, totalMb: 774_000 }, { mount: "D:", freeMb: 20_481, totalMb: 200_000 }] })).toEqual([]);
+    expect(detect({ ...input([], {}), disks: [{ mount: "C:", freeMb: 265_000, totalMb: 774_000 }, { mount: "D:", freeMb: 25_600, totalMb: 200_000 }] })).toEqual([]);
+    // H72: the warning starts under 25 GB.
+    expect(diskLevel({ mount: "D:", freeMb: 25_599, totalMb: 200_000 })).toBe("warning");
     // A drive of 30 GB warns below 20% (6 GB) and is critical below 5% (1.5 GB).
     expect(diskLevel({ mount: "E:", freeMb: 8000, totalMb: 30_720 })).toBeNull();
     expect(diskLevel({ mount: "E:", freeMb: 5000, totalMb: 30_720 })).toBe("warning");

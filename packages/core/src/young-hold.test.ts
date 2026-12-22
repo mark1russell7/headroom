@@ -323,7 +323,7 @@ describe("the peaks of the kinds in the store", () => {
     }
     const read = openDatabase(path);
     expect(read.prepare("SELECT COUNT(*) AS rows, MIN(run_ms) AS run FROM kind_peaks").get()).toEqual({ rows: KIND_PEAKS_KEPT + 1, run: 2 * MIN });
-    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 32 });
+    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 33 });
     read.close();
   });
 });

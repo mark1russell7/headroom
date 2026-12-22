@@ -95,6 +95,30 @@ describe("headroom starts (H193)", () => {
     expect(text).toContain("Known waste: no start of a known wasteful pair.");
   });
 
+  it("holds each owner to a budget of starts, and exits with 3 when an owner passes it", () => {
+    const under = capture();
+    expect(startsCommand(["--owners"], path, under)).toBe(0);
+    expect(under.lines.join("\n")).toContain("session:client  (2 starts, 0 more of the harness)");
+    expect(under.lines.join("\n")).toContain("No owner is over the budget.");
+    expect(under.lines.join("\n")).toContain("1 starts have no owner in the log, so no budget counts them.");
+    const over = capture();
+    expect(startsCommand(["--owners", "--budget", "0.1", "--hours", "24"], path, over)).toBe(3);
+    expect(over.lines.join("\n")).toContain("Over the budget: session:client, 0.2 a minute from 2026-11-16 07:09 UTC. Windows over the budget: 1.");
+    const json = capture();
+    expect(startsCommand(["--owners", "--budget", "0.1", "--json"], path, json)).toBe(3);
+    expect(JSON.parse(json.lines.join("\n"))).toMatchObject({ budget: 0.1, unowned: 1, findings: [{ owner: "session:client", windows: 1 }] });
+  });
+
+  it("refuses --owners with another read, a wrong budget or a missing log", () => {
+    for (const args of [["--owners", "--top"], ["--owners", "--budget", "0"], ["--owners", "--hours", "25"], ["--budget", "5"], ["--owners", "31368"], ["--owners", "--gate"]]) {
+      const output = capture();
+      expect(startsCommand(args, path, output)).toBe(2);
+      expect(output.errors.join("\n")).toContain("--budget is more than 0.");
+    }
+    const none = capture();
+    expect(startsCommand(["--owners"], join(folder, "none.db"), none)).toBe(1);
+  });
+
   it("names each known wasteful pair with its cause, its fix and the callers of its parent", () => {
     const wasteful = join(folder, "waste.db");
     const writer = new StartLogWriter(wasteful, { now: () => T0 });
@@ -211,7 +235,7 @@ describe("the starts of each day", () => {
   });
 
   it("refuses wrong arguments", () => {
-    for (const args of [["--daily", "--days", "0"], ["--daily", "--days", "401"], ["--daily", "--days", "2.5"], ["--days", "3"], ["--daily", "--top"], ["--daily", "--hours", "2"], ["--daily", "12"], ["--daily", "--by", "x"], ["--by", "holder"], ["--daily", "--by", "holder", "--top"]]) {
+    for (const args of [["--daily", "--days", "0"], ["--daily", "--days", "401"], ["--daily", "--days", "2.5"], ["--days", "3"], ["--daily", "--top"], ["--daily", "--hours", "2"], ["--daily", "12"], ["--daily", "--by", "x"], ["--by", "holder"], ["--daily", "--by", "holder", "--top"], ["--daily", "--owners"]]) {
       const output = capture();
       expect(startsCommand(args, path, output)).toBe(2);
       expect(output.errors.join("\n")).toContain("Usage: headroom starts");
