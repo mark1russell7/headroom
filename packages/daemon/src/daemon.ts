@@ -18,6 +18,7 @@ import { openEarlyListener } from "./early-listener.ts";
 import { hookCheck } from "./hook-check.ts";
 import { hookFace } from "./hook-face.ts";
 import { McpGateway } from "./gateway.ts";
+import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
@@ -157,6 +158,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const monitor = new ServiceMonitor({ checks: () => serviceChecks(store.config().health, gateway.list(), undefined, [hook]) });
   // H38: the containers of Docker every 30 seconds, and the disk use of Docker every 10 minutes. The tick starts each read.
   const docker = new DockerReader({ get: dockerGet(), log });
+  // The end of the certificate of each address of the setting expiry. The tick starts each read that is due.
+  const certificates = new CertificateReader({ records: () => store.config().expiry });
   const sampler = await createSampler();
   const engine = new Engine({
     sampler,
@@ -164,6 +167,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     reserveMb: options.reserveMb,
     servers: () => gateway.pids(),
     services: () => monitor.list(),
+    certificates: () => certificates.last(),
     docker: () => docker.last(),
     sleepGapMs: SLEEP_GAP_MS,
     // H34: at the start of a planned drain, the daemon writes the resume plan (H13) again, for the reboot.
@@ -320,6 +324,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const unownedMetrics = ioMetrics(() => engine.unownedIo());
   // The starts that the trace of the process starts missed, by the reason.
   const missedMetrics = traceMetrics(() => engine.startMisses());
+  // The time that is left before the end of each certificate, trust, token and key.
+  const endMetrics = expiryMetrics(() => engine.expiries());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
@@ -365,6 +371,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       idle.tick();
       // A read of Docker is due every 30 seconds. The reader skips the poll while a read runs.
       docker.poll();
+      certificates.poll().catch((error: unknown) => log(`The read of the certificates failed: ${error instanceof Error ? error.message : String(error)}`));
     } catch (error) {
       log(`The tick failed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -429,6 +436,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     queueHeadMetrics.stop();
     unownedMetrics.stop();
     missedMetrics.stop();
+    endMetrics.stop();
     numberMetrics.stop();
     offInnerChange();
     leaseInnerMetrics.stop();

@@ -834,6 +834,19 @@ mcp:loom                 idle           -  16:02 (2.7 h)    -        -
 - `headroom config health --clear` makes the list empty. `headroom config health` shows the list.
 - headroom does not restart a service for its health. A person or the session that owns the service decides.
 
+### The things that expire
+
+A certificate, the trust of a package registry, a token and a key have an end date. When one ends, a job fails at a time that nobody expects. The setting `expiry` keeps a record of each one, by name:
+
+- `headroom config expiry <name> 2027-03-31` keeps an end date. A date with a time and a zone is also good. A date with no time ends at the start of the day in UTC.
+- `headroom config expiry <name> https://host:port` reads the end from the certificate of that server, each 6 hours. A new certificate then needs no change of the record.
+- `headroom config expiry <name> --clear` removes one record. The limit is 50 records.
+- A record holds no secret. Do not write a token or a key in it. An error of the command does not repeat a value that it refused.
+
+`headroom expiry` shows each record with its end and the time that is left, the nearest end first. `headroom status` shows the nearest end.
+
+The alert `expiry` starts 14 days before an end. It is critical from 3 days before the end, and it stays after the end until the record or the certificate has a later end. The limits are `expiryWarnDays` and `expiryCriticalDays`. The metric `headroom.expiry.time_left` gives the seconds that are left.
+
 On Windows, `headroom run` puts the job into a job object:
 
 - When the run ends, Windows stops each process that the job started and that still runs. Thus a test server or a search does not stay as an orphan. `--keep` turns this off, for a command that starts a service on purpose.
@@ -977,6 +990,7 @@ The alerts tell about a problem before the memory runs out. `headroom status` sh
 | `disk` | A fixed drive has less than 20 GB free (a warning), or less than 5 GB free (critical). The alert gives the free space that the drive lost in the last hour. It names the 3 owners that wrote most in the last hour, each above 100 MB, for example `Most writes in the last hour: session:shop 31.2 GB, mcp:vex 2.1 GB.` It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. A drive smaller than 100 GB uses 20% and 5% of its size. |
 | `ports` | More than 80% of the dynamic TCP ports are in use (a warning), or more than 95% (critical). When no dynamic port is free, new connections fail. The alert names the 3 owners with the most connections, and the count in `TIME_WAIT`. |
 | `service` | A shared service does not answer for 2 checks in a row (one minute): critical for Docker and the MCP servers, a warning for a URL of the setting `health`. An answer after more than 1 second for 3 checks in a row is a warning. The id is `service:<name>`, for example `The Docker engine does not answer since 18:42 UTC (3 min). Containers such as Mongo and the test databases need it. headroom does not restart it.` An idle MCP server and an absent Docker engine give no alert. |
+| `expiry` | A certificate, a trust, a token or a key ends in less than 14 days (a warning), or in less than 3 days (critical). The alert stays after the end. It tells how to renew the record. The id is `expiry:<name>`. |
 | `stop` | Another process stopped the daemon, or 2 clients of `headroom run` in 2 minutes. This alert is an event: it stays for 15 minutes. |
 
 On Windows, the daemon reads the kernel pool by pool tag every 5 minutes. A driver marks its allocations with a tag, so the tag that grows names the driver that leaks. The store keeps one snapshot for each hour for 7 days. It also keeps the first snapshot after the start of Windows.

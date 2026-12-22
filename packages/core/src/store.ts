@@ -15,6 +15,7 @@ import { isActive, type Lease, type LeaseState, type Loan, type LeasePeak, type 
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
 import type { MemoryPeak, PeakKind, PeakPoint, PeakSummary } from "./memory-peaks.ts";
+import { expiryRecordsOf, type ExpiryRecords } from "./expiry.ts";
 import { DEFAULT_HEALTH } from "./services.ts";
 import { BATTERY_FLOOR_DEFAULT, type LeaseConditions, type UnmetCondition } from "./conditions.ts";
 import { CPU_RESERVE_DEFAULT } from "./cpu.ts";
@@ -603,6 +604,8 @@ export interface Config {
    * setting, the list is empty and the monitor checks no URL.
    */
   readonly health: Readonly<Record<string, string>>;
+  /** The things that expire, by name: an end date, or the `https` address of a server with a certificate. The default is none. */
+  readonly expiry: ExpiryRecords;
   /**
    * The limit of a spawn-heavy job (H47): its peak process starts in one minute. A job above it does not run beside a
    * browser test. The default is 600.
@@ -1016,6 +1019,7 @@ export class Store {
     return {
       jobTemp: values.get("jobTemp") ?? null,
       health: healthOf(values.get("health")),
+      expiry: expiryRecordsOf(values.get("expiry")),
       spawnHeavy: spawnLimitOf(values.get("spawnHeavy")),
       batteryFloor: batteryFloorOf(values.get("batteryFloor")),
       usageFile: values.get("usageFile") ?? null,
@@ -1040,8 +1044,8 @@ export class Store {
   }
 
   /**
-   * This function sets one setting. `null` removes it. The value of `health`, `alerts`, `startCap`, `safeStopImages` and
-   * `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * This function sets one setting. `null` removes it. The value of `health`, `expiry`, `alerts`, `startCap`,
+   * `safeStopImages` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {

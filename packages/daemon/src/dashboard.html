@@ -420,6 +420,7 @@ function amount(v, unit) {
   if (unit === "state") return `${Math.round(v)} ms`;
   if (unit === "per minute") return `${Math.round(v).toLocaleString()} a minute`;
   if (unit === "W" || unit === "Wh") return `${Math.abs(v).toFixed(1)} ${unit}`;
+  if (unit === "days") return `${v} ${v === 1 ? "day" : "days"}`;
   if (unit === "%") return `${Math.round(v)}%`;
   const n = Number(v.toFixed(Math.abs(v) < 10 && v % 1 ? 1 : 0));
   return unit === "cores" ? `${n} ${n === 1 ? "core" : "cores"}` : String(n);
@@ -811,7 +812,7 @@ function renderReboot(st) {
 
 // ---- the resources: one card for each instance of Status.resources, from the model ----
 // The group of each kind, in the order of the page. A kind that the page does not know goes last, with its own name.
-const GROUPS = [["disk", "Disk"], ["memory", "Memory"], ["commit", "Memory"], ["cpu", "CPU"], ["thermal", "CPU"], ["gpu", "GPU"], ["battery", "Power"], ["power", "Power"], ["net", "Network"], ["ports", "Network"], ["service", "Services"], ["slot", "Slots"], ["pool", "Kernel"], ["desktop", "Kernel"], ["procs", "Kernel"], ["handles", "Kernel"]];
+const GROUPS = [["disk", "Disk"], ["memory", "Memory"], ["commit", "Memory"], ["cpu", "CPU"], ["thermal", "CPU"], ["gpu", "GPU"], ["battery", "Power"], ["power", "Power"], ["net", "Network"], ["ports", "Network"], ["service", "Services"], ["expiry", "Ends"], ["slot", "Slots"], ["pool", "Kernel"], ["desktop", "Kernel"], ["procs", "Kernel"], ["handles", "Kernel"]];
 const NAMES = {
   memory: "Memory", commit: "Commit charge", cpu: "CPU", desktop: "Processes of the session", "pool:nonpaged": "Non-paged pool", "pool:paged": "Paged pool",
   "net:in": "Network in", "net:out": "Network out", "ports:tcp": "Dynamic TCP ports", procs: "Process starts", "procs:traced": "Traced process starts", "procs:failed": "Failed process starts", handles: "Handles", battery: "Battery", power: "Power draw", thermal: "CPU speed and heat",
@@ -823,6 +824,7 @@ function gpuSub(g) {
 }
 function resName(r) {
   if (r.health?.title) { const t = r.health.title.replace(/^The /, ""); return t[0].toUpperCase() + t.slice(1); }
+  if (r.expiry) return r.expiry.name;
   // H36: a GPU adapter shows the name that DXGI gives it.
   if (r.gpu?.name) return `GPU: ${r.gpu.name}`;
   const part = r.id.includes(":") ? r.id.slice(r.id.indexOf(":") + 1) : "";
@@ -834,8 +836,8 @@ const alertOf = (a) => (a.id === "pool" ? "pool:nonpaged" : a.id === "churn" ? "
   : a.kind === "forecast" ? a.id.slice("forecast:".length) : a.id);
 // A resource with a capacity shows its free part. A kernel pool, the desktop or a rate (the network) shows its used part.
 function viewOf(r) {
-  const onFree = r.capacity != null && r.free != null && r.unit !== "MB/s";
-  return { onFree, k: onFree ? 2 : 1, word: r.kind === "battery" ? "charge" : r.kind === "thermal" ? "speed" : onFree ? "free" : "used", value: onFree ? r.free : r.used };
+  const onFree = r.kind === "expiry" || (r.capacity != null && r.free != null && r.unit !== "MB/s");
+  return { onFree, k: onFree ? 2 : 1, word: r.kind === "expiry" ? "left" : r.kind === "battery" ? "charge" : r.kind === "thermal" ? "speed" : onFree ? "free" : "used", value: onFree ? r.free : r.used };
 }
 
 /** The change in one hour: from the oldest point of the last hour that is 10 minutes old, else from the first point of the window. */
@@ -899,10 +901,11 @@ function resCard(r, st, points) {
   const big = hl ? h("div", { class: "big" }, h("b", { text: hl.state }), hl.latencyMs == null ? "" : `${hl.latencyMs} ms`)
     : bt ? h("div", { class: "big" }, h("b", { text: `${bt.percent}%` }), bt.ac ? (bt.charging ? "charging" : "plugged in") : "on battery")
     : th ? h("div", { class: "big" }, h("b", { text: pct(th.speed) }), th.throttled ? "of full speed: throttled" : th.limited ? "of full speed" : "full speed, no limit")
+    : r.expiry ? h("div", { class: "big" }, h("b", { text: u(r.free == null ? null : Math.abs(r.free)) }), r.free == null ? "no end known" : r.free < 0 ? "since the end" : "left")
     : onFree ? h("div", { class: "big" }, h("b", { text: u(r.free) }), `free of ${u(r.capacity)}`)
     : r.used != null ? h("div", { class: "big" }, h("b", { text: u(r.used) }), r.unit === "per minute" ? "on average over 10 minutes" : r.unit === "W" ? "for the whole computer" : "in use")
     : h("div", { class: "big" }, h("b", { text: u(r.capacity) }), "in total");
-  const sub = bt ? batteryLine(bt) : th ? heatLine(th) : hl ? [`${hl.state} since ${clock(hl.since)}`, hl.state === "ok" || !hl.error ? "" : hl.error].filter(Boolean).join(" · ") : [used == null ? (r.used == null ? "no measurement of the use yet" : "") : `${Math.round(used * 100)}% in use`, st.free?.[r.id] == null ? "" : `${u(Math.max(0, st.free[r.id]))} free for a lease`, r.gpu ? gpuSub(r.gpu) : "",
+  const sub = r.expiry ? [r.expiry.endsAt == null ? "" : `ends ${new Date(r.expiry.endsAt).toISOString().slice(0, 10)}`, r.expiry.source === "certificate" ? r.expiry.value : "", r.expiry.error || ""].filter(Boolean).join(" · ") : bt ? batteryLine(bt) : th ? heatLine(th) : hl ? [`${hl.state} since ${clock(hl.since)}`, hl.state === "ok" || !hl.error ? "" : hl.error].filter(Boolean).join(" · ") : [used == null ? (r.used == null ? "no measurement of the use yet" : "") : `${Math.round(used * 100)}% in use`, st.free?.[r.id] == null ? "" : `${u(Math.max(0, st.free[r.id]))} free for a lease`, r.gpu ? gpuSub(r.gpu) : "",
     // H49: the memory in use that no owner holds (mostly the pages that processes share).
     r.id === "memory" && st.unattributedMb != null ? `${mb(Math.max(0, st.unattributedMb))} unattributed` : ""].filter(Boolean).join(" · ");
   // H32: the forecast to the nearest limit. The battery line already gives the time left of Windows.

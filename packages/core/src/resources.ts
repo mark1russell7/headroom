@@ -27,6 +27,7 @@ import { startCapAlertText, type StartCapReading } from "./start-cap.ts";
 import { countText, STARTS_WINDOW_MS, topStartsText, type ProcessStarts } from "./starts.ts";
 import { heatHolds, heatMessage, heatOwners, type ThermalState } from "./thermal.ts";
 import { percentText, sourceText, type TracedStarts } from "./trace.ts";
+import { expiryText, type Expiry } from "./expiry.ts";
 import { gainAt, handlesText } from "./handles.ts";
 import type { ProcessRecord } from "./orphans.ts";
 import { effectSentences, poolEffects, poolLevels, type AutoDrainBudget, type PoolEffects, type PoolId } from "./reboot.ts";
@@ -52,14 +53,16 @@ export type ResourceKind =
   | "power"
   | "thermal"
   | "gpu"
-  | "handles";
+  | "handles"
+  | "expiry";
 
 /**
  * The unit of the amounts of a kind. The disk writes use MB/h, and the network uses MB/s. A kind in the unit `state` has
  * no amount (H27). Its measurement has a `health`, and its used part is the latency of the last check in ms. The process
  * starts use `per minute` (H29). The battery uses Wh, and the power uses W (H30). The speed of the CPU uses `%` (H35).
+ * A thing that expires uses `days`.
  */
-export type Unit = "MB" | "cores" | "count" | "MB/h" | "MB/s" | "state" | "per minute" | "Wh" | "W" | "%";
+export type Unit = "MB" | "cores" | "count" | "MB/h" | "MB/s" | "state" | "per minute" | "Wh" | "W" | "%" | "days";
 
 /** The processor times of the computer since its start (H23), in milliseconds, for all the processors together. */
 export interface CpuTimes {
@@ -104,6 +107,8 @@ export interface Readings {
   readonly tcp?: TcpTable | undefined;
   /** The health of each service after the last round of checks (H27). */
   readonly services?: readonly ServiceHealth[] | undefined;
+  /** The things that expire, with the time that is left. */
+  readonly expiries?: readonly Expiry[] | undefined;
   /** The process starts of the computer, of each owner and of each leased job, from the start tracker of the engine (H29). */
   readonly starts?: ProcessStarts | undefined;
   /** The automatic drain: its level, the two pools together, and the forecast to the level (H279). The pool alerts read it. */
@@ -163,6 +168,8 @@ export interface Measurement {
   readonly free: number | null;
   /** The health of a service (H27). Only a kind in the unit `state` has it. */
   readonly health?: ServiceHealth | undefined;
+  /** The end of a thing that expires, and its source. Only the kind `expiry` has it. */
+  readonly expiry?: Expiry | undefined;
   /** The power source, the charge, the rate and the time left of the battery (H30). Only the kind `battery` has it. */
   readonly battery?: BatteryState | undefined;
   /** The speed limits, the temperature and the throttle of the CPU (H35). Only the kind `thermal` has it. */
@@ -1347,6 +1354,29 @@ const SERVICE: Resource = {
   enforce: null,
 };
 
+/**
+ * The things that expire: a certificate, a trust, a token or a key. Each record of the setting `expiry` has one instance,
+ * `expiry:<name>`. The free part is the days that are left. It is below 0 after the end, and `null` with no known end.
+ */
+const EXPIRY: Resource = {
+  kind: "expiry",
+  unit: "days",
+  measure: {
+    read: ({ expiries }) => (expiries ?? []).map((expiry) => ({ id: `expiry:${expiry.name}`, capacity: null, used: null, free: expiry.daysLeft, expiry })),
+  },
+  attribute: null,
+  alert: {
+    rules: (limits) => [
+      {
+        type: "level", alert: "expiry", severity: true, on: "free", warning: { amount: limits.expiryWarnDays }, critical: { amount: limits.expiryCriticalDays },
+        text: ({ measurement }) => ({ subject: measurement.expiry?.name ?? measurement.id, mb: 0, message: measurement.expiry === undefined ? "" : expiryText(measurement.expiry) }),
+      },
+    ],
+  },
+  admit: null,
+  enforce: null,
+};
+
 /** The count of owners and jobs that the text of the churn alert names. */
 const CHURN_SHOWN = 3;
 
@@ -1802,7 +1832,7 @@ const SLOT: Resource = {
 
 /** The resource kinds by name, in the order of their measurements and their alerts. */
 export const RESOURCES: ReadonlyMap<ResourceKind, Resource> = new Map(
-  [MEMORY_RESOURCE, COMMIT, POOL, DESKTOP, DISK, CPU, NET, PORTS, SERVICE, PROCS, BATTERY, POWER, THERMAL, GPU, HANDLES, SLOT].map((resource) => [resource.kind, resource]),
+  [MEMORY_RESOURCE, COMMIT, POOL, DESKTOP, DISK, CPU, NET, PORTS, SERVICE, EXPIRY, PROCS, BATTERY, POWER, THERMAL, GPU, HANDLES, SLOT].map((resource) => [resource.kind, resource]),
 );
 
 /** This function gives the kind of an id: `disk:D:` gives `disk`, and `browser` gives `slot`. */

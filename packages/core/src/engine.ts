@@ -163,6 +163,7 @@ import {
 import { decideFloor, peakFloor, PeakFloorError, type PeakFloor } from "./peak-floor.ts";
 import { redactCommand, redactKey } from "./redact.ts";
 import { MB, type Sampler } from "./sampler.ts";
+import { checkExpiry, expiries, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
 import { checkHealth, type ServiceHealth } from "./services.ts";
 import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, startsSumConflict, windowRate, type SpawnClass } from "./spawn.ts";
 import { PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
@@ -216,6 +217,8 @@ export interface EngineOptions {
   readonly servers?: (() => ReadonlyMap<number, string>) | undefined;
   /** This function gives the health of each service after the last round of checks (H27). The default gives no service. */
   readonly services?: (() => readonly ServiceHealth[]) | undefined;
+  /** This function gives the last read of the certificate of each address of the setting `expiry`. The default gives no read. */
+  readonly certificates?: (() => ReadonlyMap<string, CertificateRead>) | undefined;
   /**
    * This function gives the new large files for the drives of the disk alerts. The default reads the home folder, the
    * downloads, the temporary folders and the root of each drive. It gives the 3 largest files above 1 GB of the last 2 hours.
@@ -388,6 +391,8 @@ export interface Status {
 export interface ConfigChange {
   readonly jobTemp?: string | null | undefined;
   readonly health?: Readonly<Record<string, string>> | null | undefined;
+  /** The things that expire: an end date or an `https` address, by name. `null` removes the setting. */
+  readonly expiry?: ExpiryRecords | null | undefined;
   /** The limit of a spawn-heavy job in starts a minute (H47). `null` gives the default of 600. */
   readonly spawnHeavy?: number | null | undefined;
   /** The battery floor in percent (H31): a whole number from 0 to 100. `null` gives the default of 25. */
@@ -697,6 +702,7 @@ export class Engine {
   readonly #leaseEndsDir: string | null;
   readonly #servers: () => ReadonlyMap<number, string>;
   readonly #services: () => readonly ServiceHealth[];
+  readonly #certificates: () => ReadonlyMap<string, CertificateRead>;
   readonly #listeners = new Set<(changed: readonly Lease[]) => void>();
   #memory: SystemMemory;
   #processes: readonly ProcessInfo[] = [];
@@ -916,6 +922,7 @@ export class Engine {
     this.#leaseEndsDir = options.leaseEndsDir ?? null;
     this.#servers = options.servers ?? (() => new Map());
     this.#services = options.services ?? (() => []);
+    this.#certificates = options.certificates ?? (() => new Map());
     this.#baseAlertRules = options.alertRules ?? DEFAULT_ALERT_RULES;
     this.#alertRules = this.#rulesWith(this.#store.config().alerts);
     this.#largeFiles = options.largeFiles ?? ((mounts) => largeFiles(largeFileDirs(mounts), this.#now() - FILES_SINCE_MS));
@@ -1105,6 +1112,7 @@ export class Engine {
       previousNetwork: this.#previousNetwork,
       tcp: this.#tcp,
       services: this.#services(),
+      expiries: this.expiries(),
       starts: this.#starts,
       battery: this.#battery,
       meters: this.#meters,
@@ -2076,13 +2084,14 @@ export class Engine {
 
   /**
    * This function changes the settings. `null` removes a setting. It refuses a temp root that is not an absolute folder, and
-   * a URL of `health` that is not http or https. It also refuses a limit of `spawnHeavy` that is not a whole number above 0,
+   * a URL of `health` that is not http or https. It refuses a record of `expiry` that is no date and no `https` address. It also refuses a limit of `spawnHeavy` that is not a whole number above 0,
    * and a bad change of the alert limits (`changeAlertRules`). With an error, it changes no setting.
    */
   setConfig(change: ConfigChange): Config {
     const alerts = change.alerts === undefined || change.alerts === null ? change.alerts : changeAlertRules(this.#store.config().alerts, change.alerts, this.#baseAlertRules);
     const jobTemp = change.jobTemp === undefined || change.jobTemp === null ? change.jobTemp : checkJobTemp(change.jobTemp);
     const health = change.health === undefined || change.health === null ? change.health : JSON.stringify(checkHealth(change.health));
+    const expiry = change.expiry === undefined || change.expiry === null ? change.expiry : JSON.stringify(checkExpiry(change.expiry));
     const limit = change.spawnHeavy;
     if (typeof limit === "number" && !(Number.isInteger(limit) && limit > 0)) throw new RangeError("The limit of spawn-heavy must be a whole number above 0");
     const floor = change.batteryFloor;
@@ -2120,6 +2129,7 @@ export class Engine {
     }
     if (jobTemp !== undefined) this.#store.setConfig("jobTemp", jobTemp);
     if (health !== undefined) this.#store.setConfig("health", health);
+    if (expiry !== undefined) this.#store.setConfig("expiry", expiry);
     if (limit !== undefined) this.#store.setConfig("spawnHeavy", limit === null ? null : String(limit));
     if (floor !== undefined) this.#store.setConfig("batteryFloor", floor === null ? null : String(floor));
     if (usageFile !== undefined) this.#store.setConfig("usageFile", usageFile);
@@ -2193,6 +2203,11 @@ export class Engine {
   /** This function gives the base limits with the differences `alerts` (H179). */
   #rulesWith(alerts: Partial<AlertRules>): AlertRules {
     return { ...this.#baseAlertRules, ...alerts };
+  }
+
+  /** This function gives each thing that expires with the time that is left, the nearest end first. */
+  expiries(): Expiry[] {
+    return expiries(this.#store.config().expiry, this.#certificates(), this.#now());
   }
 
   /** This function gives the health of each service after the last round of checks (H27). */
@@ -2555,7 +2570,7 @@ export class Engine {
     const found = detect(
       {
         memory: this.#memory, processes: this.#processes, ownerOf, kindOf, leases: this.#broker.leases(), poolHourAgoMb, pagedHourAgoMb,
-        load: this.#load, disks, writes: this.#writes, reads: this.#reads, readers: this.#readers, tcp: this.#tcp, services: this.#services(), starts: this.#starts,
+        load: this.#load, disks, writes: this.#writes, reads: this.#reads, readers: this.#readers, tcp: this.#tcp, services: this.#services(), expiries: this.expiries(), starts: this.#starts,
         // H279: the pool alerts read the effects of the reboot advice: the level of the automatic drain and the failed starts.
         autoDrain: this.#autoDrainBudget(now),
         battery: this.#battery, meters: this.#meters, cores: this.#cores, thermal: this.#thermal.state(now) ?? undefined, gpu: this.#gpu,
