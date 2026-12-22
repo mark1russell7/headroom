@@ -382,8 +382,8 @@ export function readFacts(folder: string): FolderFacts {
 }
 
 /**
- * This function gives the key of a command from the facts of its folder (H78). It is pure. The kind, the filter and the
- * text of the key come from the typed call when there is one: the call of `--key`, or the call that the command maps to.
+ * This function gives the key of a command from the facts of its folder (H78). It is pure. With a typed call, the kind,
+ * the filter and the text of the key come from that call. It is the call of `--key`, or the call that the command maps to.
  */
 export function jobKey(argv: readonly string[], facts: FolderFacts, call: JobCall | null = callOfCommand(argv)): JobKey {
   const text = argv.join(" ");

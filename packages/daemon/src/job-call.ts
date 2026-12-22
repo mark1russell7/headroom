@@ -102,7 +102,7 @@ interface CommandRule {
   readonly procedure: string;
   readonly kind: JobKind;
   readonly options: Readonly<Record<string, OptionRule>>;
-  /** The input of the words with no option: a list, or one text. `null` allows no such word. */
+  /** The input of the words with no option: a list, or one text. `null`: the command has no such word. */
   readonly words: { readonly input: string; readonly form: "value" | "list" } | null;
 }
 
