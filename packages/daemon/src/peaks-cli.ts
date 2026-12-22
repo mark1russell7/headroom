@@ -10,6 +10,7 @@ import { parseArgs } from "node:util";
 import { diskSize, utcMinutes, type PeakKind, type PeakPoint, type PeaksAnswer, type PeakSummary } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { parseMemory } from "./parse.ts";
+import { printerOutput } from "./print.ts";
 
 export const PEAKS_USAGE = "headroom peaks [--minutes <n>] [--min <amount>] [--lease <id>] [--key <key> [--container]] [--limit <n>] [--json]";
 
@@ -19,7 +20,7 @@ export interface PeaksOutput {
   readonly err: (text: string) => void;
 }
 
-const CONSOLE: PeaksOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: PeaksOutput = printerOutput;
 
 /** This function writes the hour and the minute of a time in UTC: "18:42". */
 const clock = utcMinutes;

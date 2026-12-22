@@ -16,6 +16,7 @@
 import { parseArgs } from "node:util";
 import { commandText, diskSize, ownSession, spanText, type ReapCandidate, type ReapEntry, type ReapGate, type ReapRefusal, type ReapResult, type SessionRef, type ShadowRow, type ShadowView, type VerdictResult } from "@headroom/core";
 import type { Connection } from "./client.ts";
+import { printerOutput } from "./print.ts";
 
 export const REAP_USAGE = "headroom reap [--kept] [--all] [--json] | headroom reap <pid> [--json] | headroom reap --shadow [--json] | headroom reap --right <pid> | headroom reap --wrong <pid> | headroom reap --log [--json]";
 
@@ -31,7 +32,7 @@ export interface ReapOutput {
   readonly err: (text: string) => void;
 }
 
-const CONSOLE: ReapOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: ReapOutput = printerOutput;
 
 /** This function writes a time as UTC to the minute: "2026-11-15 10:02Z". */
 export function when(at: number): string {

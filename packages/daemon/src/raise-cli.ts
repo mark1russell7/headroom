@@ -8,10 +8,11 @@ import { MIN_ID_PREFIX, PERSON_PRIORITY, type RaiseResult } from "@headroom/core
 import type { CancelOutput } from "./cancel-cli.ts";
 import type { Connection } from "./client.ts";
 import { NO_JOB } from "./job-cli.ts";
+import { printerOutput } from "./print.ts";
 
 export const RAISE_USAGE = "headroom raise <id> [--priority 100] [--json]";
 
-const CONSOLE: CancelOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: CancelOutput = printerOutput;
 
 /**
  * This function runs `headroom raise`. `by` is who raises: the holder of the caller, or "cli". It gives 0 when the lease has

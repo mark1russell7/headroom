@@ -522,7 +522,7 @@ for (const { kind, path } of JSON.parse(list)) {
   out[kind] = Number(db.prepare("PRAGMA user_version").get().user_version);
   db.close();
 }
-console.log(JSON.stringify(out));
+process.stdout.write(JSON.stringify(out) + "\\n");
 `;
 
 /** This function gives the store check of a release with this Node. */

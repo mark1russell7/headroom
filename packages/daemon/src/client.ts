@@ -8,6 +8,7 @@ import { defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, trace } from "@
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { Client, HttpTransport } from "@procedures/client";
 import { readDiscovery, type Discovery } from "./paths.ts";
+import { printer } from "./print.ts";
 import { READINGS_PATH } from "./readings.ts";
 import { SHELL_WATCH_MS } from "./shell-gone.ts";
 
@@ -172,7 +173,7 @@ export async function waitForGrant(
   lease: AdmittedLease,
   deadline: number,
   stop: () => boolean,
-  say: (line: string) => void = (line) => console.error(line),
+  say: (line: string) => void = (line) => printer.error(line),
   reconnect: () => Connection | null = connect,
 ): Promise<{ lease: Lease; connection: Connection }> {
   let connection = start;

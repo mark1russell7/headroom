@@ -22,6 +22,7 @@ import { hookCheck } from "./hook-check.ts";
 import { hookFace } from "./hook-face.ts";
 import { hookRunTime } from "./hook-run-time.ts";
 import { McpGateway } from "./gateway.ts";
+import { printer } from "./print.ts";
 import { toolsFace } from "./tools-face.ts";
 import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
@@ -154,7 +155,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const startedAt = Date.now();
   // Each line in a span (a procedure call or a call of the hook) has the trace ids of the span. Each line is also a log
   // record with the same trace context.
-  const log = withDiagnostics(withTraceIds(options.log ?? ((line: string) => console.log(line))));
+  const log = withDiagnostics(withTraceIds(options.log ?? ((line: string) => printer.line(line))));
   mkdirSync(headroomHome(), { recursive: true });
   const running = readDiscovery();
   if (running && running.pid !== process.pid && (await answers(running))) {

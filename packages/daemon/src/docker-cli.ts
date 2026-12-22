@@ -9,6 +9,7 @@
 import { parseArgs } from "node:util";
 import { diskSize, DOCKER_VM, utcClock, type DockerContainerStatus, type DockerStatus } from "@headroom/core";
 import type { Connection } from "./client.ts";
+import { printerOutput } from "./print.ts";
 import type { DaemonStatus } from "./procedures.ts";
 import { SET_ROLES_FILE } from "./status-lines.ts";
 
@@ -20,7 +21,7 @@ export interface DockerOutput {
   readonly err: (text: string) => void;
 }
 
-const CONSOLE: DockerOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: DockerOutput = printerOutput;
 
 /** This function writes cores with two decimals: "0.25". */
 const coresOf = (cores: number | null): string => (cores === null ? "-" : cores.toFixed(2));

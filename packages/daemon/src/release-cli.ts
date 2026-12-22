@@ -10,10 +10,11 @@ import type { HandReleaseResult, Lease } from "@headroom/core";
 import { NOT_CANCELLED, type CancelOutput } from "./cancel-cli.ts";
 import type { Connection } from "./client.ts";
 import { NO_JOB } from "./job-cli.ts";
+import { printerOutput } from "./print.ts";
 
 export const RELEASE_USAGE = "headroom release <name|id> [--holder <h>] [--json]";
 
-const CONSOLE: CancelOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: CancelOutput = printerOutput;
 
 /** This function writes a lease in one line: "pnpm test (3f2a9c1e) of shop". */
 function leaseText(lease: Lease): string {
