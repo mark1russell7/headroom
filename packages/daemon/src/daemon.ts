@@ -38,6 +38,7 @@ import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
+import { reportProcedures } from "./reports.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
 import { defaultRoots, readWorktreePlan, readWorktreeRecord, worktreeRulesKey } from "./worktree-cli.ts";
@@ -240,6 +241,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       return deferred.size;
     }),
     ...diskProcedures(() => readSummary(diskReportPath())),
+    ...reportProcedures({ path: databasePath }),
   ]);
 
   const token = randomBytes(32).toString("hex");

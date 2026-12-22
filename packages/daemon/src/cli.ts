@@ -135,7 +135,6 @@ import {
   type Suggestion,
   type TcpPorts,
 } from "@headroom/core";
-import { createPrinter } from "@mark1russell7/text/print";
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
 import { answers, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, jobTraceEnv, waitForGrant, type Connection } from "./client.ts";
@@ -172,7 +171,9 @@ import { autoSlots, BROWSER_SLOT } from "./slots.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
 import { runRefusal } from "./native-paths.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
-import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
+import { POOL_REPORT_USAGE, poolReportLines } from "./pool-report.ts";
+import { printer } from "./print.ts";
+import { callPoolReport } from "./reports.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
@@ -180,7 +181,6 @@ import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryLimitText, mem
 import * as service from "./service.ts";
 
 /** The printer of the output for a person. The new output of the CLI goes through it, not through `console`. */
-const printer = createPrinter({ out: process.stdout, err: process.stderr });
 
 const HELP = `headroom: the memory and job broker of this computer
 
@@ -517,7 +517,7 @@ function printStatus(status: DaemonStatus): void {
   if (cap !== null) console.log(cap);
   // H294: the pass of the start cap and the sources of the starts. A daemon of an older version gives none.
   const pass = status.startCap?.pass === undefined ? null : startCapPassLine(status.startCap.pass);
-  if (pass !== null) console.log(pass);
+  if (pass !== null) printer.line(pass);
   // H24: the network needs two reads of the adapters, so its first status after a start has no rate.
   const usedOf = (id: string): number | null => (status.resources ?? []).find((each) => each.id === id)?.used ?? null;
   const received = usedOf("net:in");
@@ -1017,7 +1017,7 @@ async function run(argv: string[]): Promise<number> {
   // h305: the claim of the lease. A wrong value stops the run here.
   const claim = claimOption(values.claim);
   if (claim !== null && typeof claim === "object") {
-    console.error(`headroom: ${claim.error}`);
+    printer.error(`headroom: ${claim.error}`);
     return 2;
   }
   const loanMs = loan;
@@ -1619,18 +1619,18 @@ const GRANT_POLICY_USAGE =
  * default: the rule of the holds. With no value, the command shows the policy and the pooled margin of the granted leases.
  */
 async function grantPolicyConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
-  if (extra || (clear && value !== undefined)) return (console.error(GRANT_POLICY_USAGE), 2);
+  if (extra || (clear && value !== undefined)) return (printer.error(GRANT_POLICY_USAGE), 2);
   if (value === undefined && !clear) {
     const view = await connection.call<PoolView>(["resources", "grant"], {});
     const shadow = view.policy.mode === "holds" ? ` (a shadow at ${policyText({ mode: "pooled", level: POOLED_LEVEL })})` : "";
-    console.log(`grant-policy: ${policyText(view.policy)}.`);
-    console.log(
+    printer.line(`grant-policy: ${policyText(view.policy)}.`);
+    printer.line(
       `pooled margin${shadow}: ${Math.round(view.marginMb)} MB for ${view.members} granted leases (mean growth ${Math.round(view.meanMb)} MB, SD ${Math.round(view.sdMb)} MB), and ${Math.round(view.dipsMb)} MB of dips below the peaks so far. The holds keep ${Math.round(view.holdsMb)} MB for the same leases.`,
     );
     return 0;
   }
   const policy = value === undefined ? null : parseGrantPolicy(value);
-  if (value !== undefined && policy === null) return (console.error(GRANT_POLICY_USAGE), 2);
+  if (value !== undefined && policy === null) return (printer.error(GRANT_POLICY_USAGE), 2);
   printConfig(await connection.call<Config>(["config", "set"], { grantPolicy: policy }));
   return 0;
 }
@@ -2061,7 +2061,7 @@ async function main(argv: string[]): Promise<number> {
             log: { type: "string" },
           },
         });
-        if (values.bound !== undefined && values["when-idle"] !== true) return (console.error("headroom service restart --bound needs --when-idle."), 2);
+        if (values.bound !== undefined && values["when-idle"] !== true) return (printer.error("headroom service restart --bound needs --when-idle."), 2);
         if (values["when-idle"] === true || values.cancel === true) {
           return service.restartWhenIdle({ cancel: values.cancel === true, boundMs: values.bound === undefined ? undefined : parseTime(values.bound) });
         }
@@ -2135,14 +2135,15 @@ async function main(argv: string[]): Promise<number> {
       // h296: the walk-forward replay of the grant policy of the memory.
       if (positionals[0] === "pool" && positionals.length === 1) {
         const level = Number(values.level ?? POOLED_LEVEL);
-        if (!(Number.isInteger(days) && days >= 2) || !isGrantPolicy({ mode: "pooled", level })) return (console.error(`Usage: ${POOL_REPORT_USAGE}`), 2);
-        const pool = readPoolReport(databasePath(), days, Date.now(), level);
-        console.log(values.json === true ? JSON.stringify(pool, null, 2) : poolReportLines(pool).join("\n"));
+        if (!(Number.isInteger(days) && days >= 2) || !isGrantPolicy({ mode: "pooled", level })) return (printer.error(`Usage: ${POOL_REPORT_USAGE}`), 2);
+        // The daemon replays in a worker thread. With no daemon, or with an older one, this process replays.
+        const pool = await callPoolReport(connect(), { days, level }, { path: databasePath(), now: Date.now() });
+        printer.line(values.json === true ? JSON.stringify(pool, null, 2) : poolReportLines(pool).join("\n"));
         return 0;
       }
-      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined) return (console.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}`), 2);
+      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined) return (printer.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}`), 2);
       const report = readLeaseReport(databasePath(), days, Date.now());
-      console.log(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
+      printer.line(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
       return 0;
     }
     case "history": {

@@ -18,6 +18,7 @@ import { answers, connect, connectTo, isNetworkError, type Connection } from "./
 import { killTree } from "./gateway.ts";
 import { headroomHome, logPath, readDiscovery, takePlannedStop, writePlannedStop } from "./paths.ts";
 import { stableCli } from "./deploy.ts";
+import { printer } from "./print.ts";
 import type { DaemonStatus, StopAnswer } from "./procedures.ts";
 import type { IdleRestartState, PendingRestart } from "./restart.ts";
 import { SERVICE_NAME, windowsArg, windowsTaskUser, type ServiceCommand } from "./service-definition.ts";
@@ -54,7 +55,7 @@ function exec(file: string, args: readonly string[], quiet: boolean = false): Ex
   const result = spawnSync(file, args, { encoding: "utf8", windowsHide: true });
   const out = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
   if (result.error) return { code: 127, out: result.error.message };
-  if (!quiet && out) console.log(out);
+  if (!quiet && out) printer.line(out);
   return { code: result.status ?? 1, out };
 }
 
@@ -76,8 +77,8 @@ function thisHost(): ServiceHost {
     planStop: writePlannedStop,
     unplanStop: () => void takePlannedStop(),
     startOutsideJob: (commandLine, cwd) => startOutsideJob(commandLine, cwd),
-    say: (line) => console.log(line),
-    fail: (line) => console.error(line),
+    say: (line) => printer.line(line),
+    fail: (line) => printer.error(line),
   };
 }
 
@@ -87,7 +88,7 @@ function manager(print: Partial<Pick<ServiceHost, "say" | "fail">> = {}): Servic
 }
 
 function unsupported(): number {
-  console.error(`headroom service supports Windows and Linux, not ${process.platform}.`);
+  printer.error(`headroom service supports Windows and Linux, not ${process.platform}.`);
   return 1;
 }
 
@@ -127,7 +128,7 @@ export interface RestartOptions {
    * process exits, and does not stop its process tree, because the helper is in that tree.
    */
   readonly after?: number | undefined;
-  /** This function prints the lines of the restart. The default is the console. */
+  /** This function prints the lines of the restart. The default is the output of the command. */
   readonly log?: ((line: string) => void) | undefined;
 }
 
@@ -225,8 +226,8 @@ export async function stopCleanly(pid: number, reason: string, parts: CleanStopP
  * as planned, so the next daemon does not report it as a stop by another process. It gives the exit code.
  */
 export async function restart(options: RestartOptions = {}): Promise<number> {
-  const say = options.log ?? ((line: string) => console.log(line));
-  const fail = options.log ?? ((line: string) => console.error(line));
+  const say = options.log ?? ((line: string) => printer.line(line));
+  const fail = options.log ?? ((line: string) => printer.error(line));
   const service = manager({ say, fail });
   if (service === null) return unsupported();
   const deadline = Date.now() + (options.waitMs ?? 3_600_000);
@@ -349,8 +350,8 @@ export async function restartWhenIdle(options: RestartWhenIdleOptions = {}): Pro
   const cancel = options.cancel === true;
   const connection = connect();
   if (!connection) {
-    if (cancel) return (console.log("headroom does not run, so no restart waits."), 0);
-    console.log("headroom does not run, so the normal restart starts.");
+    if (cancel) return (printer.line("headroom does not run, so no restart waits."), 0);
+    printer.line("headroom does not run, so the normal restart starts.");
     return restart({ now: true });
   }
   let state: IdleRestartState;
@@ -358,17 +359,17 @@ export async function restartWhenIdle(options: RestartWhenIdleOptions = {}): Pro
     state = await connection.call<IdleRestartState>(["service", "restartWhenIdle"], { cancel, ...(options.boundMs === undefined ? {} : { boundMs: options.boundMs }) });
   } catch (error) {
     if (isNetworkError(error)) {
-      if (cancel) return (console.log("The daemon does not answer, so no restart waits."), 0);
-      console.log("The daemon does not answer, so the normal restart starts.");
+      if (cancel) return (printer.line("The daemon does not answer, so no restart waits."), 0);
+      printer.line("The daemon does not answer, so the normal restart starts.");
       return restart({ now: true });
     }
-    console.error(`headroom: the daemon refused the request (${error instanceof Error ? error.message : String(error)}).`);
-    console.error("An older daemon has no --when-idle. Use: headroom service restart");
+    printer.error(`headroom: the daemon refused the request (${error instanceof Error ? error.message : String(error)}).`);
+    printer.error("An older daemon has no --when-idle. Use: headroom service restart");
     return 1;
   }
-  if (cancel) console.log(state.restarting ? "The restart started already." : "No restart waits for an idle queue.");
-  else if (state.restarting) console.log("headroom restarts.");
-  else console.log(whenIdleLine(state));
+  if (cancel) printer.line(state.restarting ? "The restart started already." : "No restart waits for an idle queue.");
+  else if (state.restarting) printer.line("headroom restarts.");
+  else printer.line(whenIdleLine(state));
   return 0;
 }
 
@@ -381,7 +382,7 @@ export async function stop(): Promise<number> {
   if (service === null) return unsupported();
   // h291: a clean stop first. Until the task is disabled, its trigger can start a new daemon, and `stop()` then kills that daemon.
   const pid = readDiscovery()?.pid ?? null;
-  if (pid !== null && processIsAlive(pid)) await stopCleanly(pid, "a stop of the service", { connection: connect(), exited, say: (line) => console.log(line) });
+  if (pid !== null && processIsAlive(pid)) await stopCleanly(pid, "a stop of the service", { connection: connect(), exited, say: (line) => printer.line(line) });
   return service.stop();
 }
 
@@ -408,7 +409,7 @@ export function uninstall(): number {
   if (running && processIsAlive(running.pid)) {
     try {
       process.kill(running.pid);
-      console.log(`The daemon (process ${running.pid}) stopped.`);
+      printer.line(`The daemon (process ${running.pid}) stopped.`);
     } catch {
       // The process stopped before the kill.
     }
@@ -423,10 +424,10 @@ export async function status(): Promise<number> {
   service.status();
   const running = readDiscovery();
   const live = running !== null && (await answers(running));
-  console.log(live && running ? `The daemon answers at ${running.endpoint} (process ${running.pid}).` : "The daemon does not answer.");
+  printer.line(live && running ? `The daemon answers at ${running.endpoint} (process ${running.pid}).` : "The daemon does not answer.");
   if (live && running) {
     const pending = (await connectTo(running).call<DaemonStatus>(["resources", "status"], {}).catch(() => null))?.restart;
-    if (pending) console.log(pendingLine(pending));
+    if (pending) printer.line(pendingLine(pending));
   }
   return live ? 0 : 1;
 }
