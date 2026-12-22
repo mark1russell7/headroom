@@ -3,6 +3,7 @@
  * tables of Windows and of the files of Linux, the throughput, and the use of the dynamic ports. The samplers do the reads.
  */
 
+import { fileTimeMs } from "./owners.ts";
 import { MB } from "./sampler.ts";
 import type { NetAdapter, NetRead, OwnerKind, PortRange, ProcessInfo, TcpConnection, TcpEndpoints, TcpState, TcpTable } from "./types.ts";
 
@@ -221,6 +222,10 @@ export function ipv6Text(bytes: ArrayLike<number>): string {
 const WINDOWS_STATES: Readonly<Record<number, TcpState>> = { 2: "listen", 5: "established", 11: "time-wait" };
 // One MIB_TCPROW_OWNER_PID: the state, the local address, the local port, the remote address, the remote port and the process.
 const TCP4_ROW = 24;
+// A row of MIB_TCPTABLE_OWNER_MODULE starts with the fields of the row with the process. Then come the time of the bind
+// (liCreateTimestamp, a FILETIME) and 16 numbers of the module. The table aligns its rows on 8 bytes.
+const MODULE_ROWS_AT = 8;
+const MODULE_FIELDS = 8 + 16 * 8;
 // One MIB_TCP6ROW_OWNER_PID: the local address (16 bytes), its scope, the local port, the remote address, its scope, the remote port, the state and the process.
 const TCP6_ROW = 56;
 
@@ -245,17 +250,20 @@ export function parseTcpTable(buffer: Buffer, v6: boolean): TcpConnection[] {
 }
 
 /**
- * This function reads the rows of one connection from a table of `GetExtendedTcpTable` with `TCP_TABLE_OWNER_PID_ALL`
- * (H46). It keeps the rows with this local port and this remote port, with their two addresses. The other rows make no object.
+ * This function reads the rows of one connection from a table of `GetExtendedTcpTable` with `TCP_TABLE_OWNER_MODULE_ALL`
+ * (H46). It keeps the rows with this local port and this remote port, with their two addresses and the time of the bind.
+ * The other rows make no object. A row with the time 0 has no `boundAt`.
  */
 export function parseTcpEndpoints(buffer: Buffer, v6: boolean, localPort: number, remotePort: number): TcpEndpoints[] {
-  const size = v6 ? TCP6_ROW : TCP4_ROW;
+  const fields = v6 ? TCP6_ROW : TCP4_ROW;
+  const size = fields + MODULE_FIELDS;
   const count = buffer.length < 4 ? 0 : buffer.readUInt32LE(0);
   const list: TcpEndpoints[] = [];
   for (let index = 0; index < count; index++) {
-    const at = 4 + index * size;
+    const at = MODULE_ROWS_AT + index * size;
     if (at + size > buffer.length) break;
     if (buffer.readUInt16BE(at + (v6 ? 20 : 8)) !== localPort || buffer.readUInt16BE(at + (v6 ? 44 : 16)) !== remotePort) continue;
+    const bound = buffer.readBigInt64LE(at + fields);
     list.push({
       localAddress: v6 ? ipv6Text(buffer.subarray(at, at + 16)) : buffer.subarray(at + 4, at + 8).join("."),
       localPort,
@@ -263,6 +271,7 @@ export function parseTcpEndpoints(buffer: Buffer, v6: boolean, localPort: number
       remotePort,
       state: WINDOWS_STATES[buffer.readUInt32LE(at + (v6 ? 48 : 0))] ?? "other",
       pid: buffer.readUInt32LE(at + (v6 ? 52 : 20)),
+      ...(bound > 0n ? { boundAt: fileTimeMs(bound) } : {}),
     });
   }
   return list;

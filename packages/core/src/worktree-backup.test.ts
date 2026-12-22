@@ -16,7 +16,7 @@ import {
   type BackupTarget,
   type RepoVisibility,
 } from "./worktree-backup.ts";
-import { nodeRunner, removeWorktree, type GitResult, type WorktreeRunner } from "./worktrees.ts";
+import { cleanWorktrees, endedRemovals, nodeRunner, readRemovals, removeWorktree, scanWorktrees, type CleanOptions, type CleanResult, type GitResult, type WorktreeRunner } from "./worktrees.ts";
 
 const STAMP_AT = Date.UTC(2026, 11, 2, 9, 35, 0, 123);
 const REF: BackupTarget = { ref: "refs/backup/wt-removal/feat-x/20261202T093500Z", fallback: false };
@@ -223,6 +223,42 @@ describe.skipIf(!hasGit)("a backup before a removal, with real git", { timeout: 
     // No push used a force, and the local branch stays.
     expect(forced(runner.calls)).toBe(false);
     expect(run(app, "branch", "--list", "feat/x").trim()).toMatch(/feat\/x/);
+  });
+
+  it("keeps the record of each removal of a cleanup that stops after its second tree, each with its backup ref", async () => {
+    const paths = setup("cancel");
+    const trees = [paths.tree, ...["y", "z"].map((name) => join(paths.root, "app-wt", name))];
+    for (const [index, tree] of trees.entries()) {
+      if (index > 0) run(paths.app, "worktree", "add", "-q", "-b", `feat/${index}`, tree);
+      writeFileSync(join(tree, "new.txt"), `work of tree ${index}\n`);
+    }
+    const runner = recording("public");
+    const record = join(paths.root, "..", "home", "removals.json");
+    const scan = await scanWorktrees({ roots: [paths.root], runner, idleMs: 0, now: Date.now() + 60_000 });
+    expect(scan.trees.map((tree) => tree.state)).toEqual(["keep", "keep", "keep"]);
+    // The cancel comes in the pause after the second tree.
+    let pauses = 0;
+    const sleep = async (): Promise<void> => {
+      pauses += 1;
+      if (pauses === 2) throw new Error("cancelled");
+    };
+    const clean = (options: Partial<CleanOptions>): Promise<CleanResult> => cleanWorktrees(scan, { runner, dryRun: false, minFreeMb: 0, record, now: () => STAMP_AT, ...options });
+    await expect(clean({ sleep })).rejects.toThrow("cancelled");
+    const ended = endedRemovals(record, runner);
+    const refs = remoteRefs(paths.origin);
+    expect(ended).toHaveLength(2);
+    for (const entry of ended) {
+      expect(entry).toMatchObject({ main: paths.app, repo: "app", endedAt: new Date(STAMP_AT).toISOString(), ok: true, backup: { remote: "origin", ref: expect.stringMatching(/^refs\/backup\/wt-removal\//) } });
+      expect(refs[entry.backup?.ref ?? ""]).toBe(entry.backup?.commit);
+      expect(existsSync(entry.path)).toBe(false);
+    }
+    expect(trees.filter((tree) => existsSync(tree))).toHaveLength(1);
+    // The record has no removal in flight, so an ended removal gives no later tree at its path a way past the checks.
+    expect(readRemovals(record, runner)).toEqual([]);
+    // The next run adds its removal to the same record.
+    const rest = await cleanWorktrees(await scanWorktrees({ roots: [paths.root], runner, idleMs: 0, now: Date.now() + 60_000 }), { runner, dryRun: false, minFreeMb: 0, record, pauseMs: 0 });
+    expect(rest.actions.map((action) => action.action)).toEqual(["remove"]);
+    expect(endedRemovals(record, runner).map((entry) => entry.path).sort()).toEqual([...trees].sort());
   });
 
   it("pushes the commits of a tree with no changes as they are, and removes it with no --force", async () => {

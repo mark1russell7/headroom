@@ -9,6 +9,9 @@
  * - the share of the leases with a peak over their request
  * - the 90th percentile of the wait of the install leases
  *
+ * It also splits the real wait of the leases by cause, for example the memory, the start cap or a conflict. The broker
+ * records the cause of each part of a wait.
+ *
  * It gives them for the leases as they ran, and for a walk-forward replay. The replay uses the rule of before H78 (the
  * base), and the ladder of H78 over a grid of amount rules.
  *
@@ -20,28 +23,41 @@
 import { DatabaseSync } from "node:sqlite";
 import {
   chooseRule,
+  FLOOR_MARGIN_LEVEL,
+  FLOOR_MARGIN_QUANTILE,
+  floorRefusals,
+  floorWeek,
   holdsGates,
   holdsOver,
   JOB_KINDS,
   RATIO_GATE,
   keyedLeases,
+  leaseWaitCauses,
   LEGACY_RULE,
   measureRows,
   PEAK_RULE,
   replayFloor,
   replayLeases,
+  replayNear,
   RUNGS,
+  START_CAP_SHORT_WAIT_REASON,
+  WAIT_CAUSES,
+  WAIT_ENDED_REASON,
   type AmountMeasures,
   type AmountRule,
+  type FloorRefusal,
   type FloorReplay,
   type FloorRow,
+  type FloorWeek,
   type JobKey,
   type JobKind,
   type KeyedLease,
+  type NearReplay,
   type ReplayRow,
+  type WaitCause,
 } from "@headroom/core";
 import { quantile } from "@mark1russell7/rigor-statistics";
-import { filterOf, kindOf, normalizeCommand } from "./job-key.ts";
+import { filterOf, headOf, kindOf, normalizeCommand } from "./job-key.ts";
 
 /** The amount of `--mem auto` at the rung `none`, in MB. The CLI uses the same value. */
 export const AUTO_DEFAULT_MB = 1024;
@@ -74,12 +90,102 @@ export interface ReplaySide {
   readonly holds: "both" | "over" | "ratio" | "none";
 }
 
+/** The part of one cause in the waits of the leases. */
+export interface WaitShare {
+  readonly cause: WaitCause;
+  readonly ms: number;
+  /** The part of the recorded wait, from 0 to 1. */
+  readonly share: number;
+  /** The count of the leases that waited for the cause. */
+  readonly leases: number;
+  /** The 90th percentile of the wait for the cause, in minutes, of the leases that waited for it. */
+  readonly p90Min: number;
+}
+
+/** The real waits of the leases with a grant, by cause. */
+export interface WaitSplit {
+  /** The count of the leases that waited and have a record of the causes. */
+  readonly leases: number;
+  /** The sum of the times from the request to the grant of those leases. */
+  readonly measuredMs: number;
+  /** The sum of the parts by cause of those leases. It is within 1% of `measuredMs`. */
+  readonly recordedMs: number;
+  /** The leases that waited and have no record, from a daemon of an older version. */
+  readonly unrecorded: { readonly leases: number; readonly ms: number };
+  /** The causes with a wait, the largest first. */
+  readonly causes: readonly WaitShare[];
+}
+
+/** The largest difference between the recorded parts and the measured waits, as a part of the measured waits. */
+export const WAIT_SPLIT_GATE = 0.01;
+
+/** This function splits the waits of the leases with a grant by cause. `waits` has the parts of each lease. */
+export function waitSplit(leases: readonly KeyedLease[], waits: ReadonlyMap<string, Partial<Record<WaitCause, number>>>): WaitSplit {
+  const waited = leases.filter((lease) => lease.grantedAt !== null && lease.grantedAt > lease.requestedAt);
+  const recorded = waited.filter((lease) => waits.has(lease.id));
+  const waitOf = (list: readonly KeyedLease[]): number => list.reduce((sum, lease) => sum + (lease.grantedAt ?? 0) - lease.requestedAt, 0);
+  const parts = WAIT_CAUSES.map((cause) => ({ cause, times: recorded.map((lease) => waits.get(lease.id)?.[cause] ?? 0).filter((ms) => ms > 0) }));
+  const sum = (times: readonly number[]): number => times.reduce((total, ms) => total + ms, 0);
+  const recordedMs = sum(parts.map((part) => sum(part.times)));
+  const measuredMs = waitOf(recorded);
+  return {
+    leases: recorded.length,
+    measuredMs,
+    recordedMs,
+    unrecorded: { leases: waited.length - recorded.length, ms: waitOf(waited) - measuredMs },
+    causes: parts
+      .filter((part) => part.times.length > 0)
+      .map(({ cause, times }) => ({ cause, ms: sum(times), share: sum(times) / recordedMs, leases: times.length, p90Min: quantile(times, 0.9, "higher") / 60_000 }))
+      .sort((a, b) => b.ms - a.ms),
+  };
+}
+
+/** The foreground runs of one UTC day that did not start. A foreground run is a run with no log file. */
+export interface ForegroundWaits {
+  /** The day, for example `2026-12-22`. */
+  readonly day: string;
+  /** The runs that ended with exit 75 after a wait of 60 seconds or more. */
+  readonly longWaits: number;
+  /** The minutes that those runs waited, in all. */
+  readonly minutes: number;
+  /** The runs that ended with exit 75 at once, because the forecast wait was longer than their `--wait`. */
+  readonly atOnce: number;
+}
+
+/** A foreground run that ends after this wait counts as a long wait. */
+export const LONG_FOREGROUND_WAIT_MS = 60_000;
+
+/**
+ * This function counts, for each UTC day of the window, the foreground runs that ended with exit 75. Each day of the window
+ * has a row, also with no such run. A run ends with exit 75 when its wait ends with no grant. Before the forecast of
+ * the start cap, each such run waited for its full `--wait`.
+ */
+export function foregroundWaits(leases: readonly KeyedLease[], since: number, until: number): ForegroundWaits[] {
+  const dayOf = (at: number): string => new Date(at).toISOString().slice(0, 10);
+  const days = new Map<string, { longWaits: number; minutes: number; atOnce: number }>();
+  for (let at = since; at < until; at += 86_400_000) days.set(dayOf(at), { longWaits: 0, minutes: 0, atOnce: 0 });
+  days.set(dayOf(until), { longWaits: 0, minutes: 0, atOnce: 0 });
+  for (const lease of leases) {
+    if (lease.logged === true || lease.grantedAt !== null || lease.endedAt === null || lease.requestedAt < since || lease.requestedAt > until) continue;
+    const day = days.get(dayOf(lease.requestedAt));
+    if (day === undefined) continue;
+    if (lease.reason === START_CAP_SHORT_WAIT_REASON) day.atOnce += 1;
+    else if (lease.reason === WAIT_ENDED_REASON && lease.endedAt - lease.requestedAt >= LONG_FOREGROUND_WAIT_MS) {
+      day.longWaits += 1;
+      day.minutes += (lease.endedAt - lease.requestedAt) / 60_000;
+    }
+  }
+  return [...days].map(([day, counts]) => ({ day, ...counts }));
+}
+
 /** The data of `headroom report leases`. */
 export interface LeaseReport {
   readonly days: number;
   readonly since: number;
   readonly until: number;
   readonly ran: { readonly all: RanMeasures; readonly byKind: Readonly<Record<string, RanMeasures>> };
+  /** The real waits of the window by cause. */
+  readonly waits: WaitSplit;
   /** The rule of before H78: the rung `job` and the 90th percentile and 25% more. */
   readonly base: ReplaySide;
   /** The ladder of H78 with the rule of `PEAK_RULE`. */
@@ -100,6 +206,12 @@ export interface LeaseReport {
    * version has none.
    */
   readonly floor?: FloorReplay | undefined;
+  /** The record of the floor in the window: the starts below it, the refusals and the factor from the data (H218). A report of an older version has none. */
+  readonly floorWeek?: FloorWeek | undefined;
+  /** The walk-forward replay of the rule for a request with no memory or no key (H217). A report of an older version has none. */
+  readonly near?: NearReplay | undefined;
+  /** The foreground runs of each day that did not start within their wait. A report of an older version has none. */
+  readonly foreground?: readonly ForegroundWaits[] | undefined;
 }
 
 /** This function gives the name of an amount rule, for example `p90×1.2+64MB floor128`. */
@@ -165,9 +277,10 @@ function groupBy<T>(list: readonly T[], keyOf: (item: T) => string): Map<string,
 
 /**
  * This function makes the report of the leases from the store (H78). `leases` holds each lease of the store, so the
- * replay sees the runs before the window. The window is the `days` before `until`.
+ * replay sees the runs before the window. The window is the `days` before `until`. `waits` has the parts of the wait of
+ * each lease by cause.
  */
-export function leaseReport(leases: readonly KeyedLease[], days: number, until: number): LeaseReport {
+export function leaseReport(leases: readonly KeyedLease[], days: number, until: number, waits: ReadonlyMap<string, Partial<Record<WaitCause, number>>> = new Map(), refusals: readonly FloorRefusal[] = []): LeaseReport {
   const since = until - days * 86_400_000;
   const window = leases.filter((lease) => lease.requestedAt >= since && lease.requestedAt <= until);
   const kindOfLease = (lease: KeyedLease): JobKind => replayKey(lease).kind;
@@ -201,6 +314,7 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
       all: ranMeasures(window),
       byKind: Object.fromEntries(JOB_KINDS.flatMap((kind) => (byKindRan.has(kind) ? [[kind, ranMeasures(byKindRan.get(kind) ?? [])]] : []))),
     },
+    waits: waitSplit(window, waits),
     base: base.side,
     current: current.side,
     chosen: picked === null ? null : (grid.find((side) => side.name === picked.name) ?? null),
@@ -208,6 +322,9 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
     byKind: measuresBy(current.rows, (row) => row.kind ?? "other", JOB_KINDS),
     grid,
     floor: replayFloor(history, since),
+    floorWeek: floorWeek(history, refusals, since, until),
+    near: replayNear(history, { since, keyOf: replayKey, headOf }),
+    foreground: foregroundWaits(window, since, until),
   };
 }
 
@@ -215,7 +332,8 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
 export function readLeaseReport(path: string, days: number, until: number): LeaseReport {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    return leaseReport(keyedLeases(db, 0), days, until);
+    const since = until - days * 86_400_000;
+    return leaseReport(keyedLeases(db, 0), days, until, leaseWaitCauses(db, since), floorRefusals(db, since));
   } finally {
     db.close();
   }
@@ -287,6 +405,8 @@ export function leaseReportLines(report: LeaseReport): string[] {
       ]),
     ),
     "",
+    ...waitLines(report.waits),
+    "",
     "Walk-forward replay: each request sees only the runs that ended before it. Measured or fitted: the rungs job, key, repo and fit.",
     "The gates: the upper end of the 95% Wilson interval of the over share is at most 5% (over 95%), and the request/peak sum is at most 1.5.",
     "The install wait of a replay is no read: the replay does not run the queue.",
@@ -323,8 +443,43 @@ export function leaseReportLines(report: LeaseReport): string[] {
         ? `  Of the rules that hold both gates, ${report.chosen.name} has the lowest request/peak sum.`
         : `  No rule of the grid holds both gates. Of the rules that hold the over gate, ${report.chosen.name} has the lowest request/peak sum.`,
     ...(report.floor === undefined ? [] : floorLines(report.floor)),
+    ...(report.floorWeek === undefined ? [] : floorWeekLines(report.floorWeek)),
+    ...(report.near === undefined ? [] : nearLines(report.near)),
+    ...(report.foreground === undefined ? [] : foregroundLines(report.foreground)),
   ];
   return lines;
+}
+
+/** The words of each cause in the report. */
+const CAUSE_WORDS: Readonly<Record<WaitCause, string>> = {
+  memory: "memory",
+  cpu: "CPU",
+  slot: "a slot or another resource",
+  "start-cap": "the start cap",
+  condition: "a condition, a drain or presence",
+  conflict: "a conflict with a job",
+  head: "the place of the first request",
+  inner: "the room of an inner job",
+  restart: "a restart of the daemon",
+  tick: "the first tick",
+};
+
+/** This function gives the section of the real waits by cause. */
+export function waitLines(split: WaitSplit): string[] {
+  const minutesOf = (ms: number): string => `${(ms / 60_000).toFixed(1)} min`;
+  const leases = (count: number): string => `${count} ${count === 1 ? "lease" : "leases"}`;
+  const old = split.unrecorded.leases === 0 ? [] : [`  ${leases(split.unrecorded.leases)} waited ${minutesOf(split.unrecorded.ms)} with no record of the cause (a daemon of an older version).`];
+  if (split.leases === 0) return ["The real wait by cause: no lease with a record waited.", ...old];
+  const off = Math.abs(split.recordedMs - split.measuredMs) / split.measuredMs;
+  return [
+    `The real wait by cause: ${leases(split.leases)} waited ${minutesOf(split.measuredMs)} from the request to the grant.`,
+    ...table(
+      ["cause", "wait", "share", "leases", "p90"],
+      split.causes.map((part) => [CAUSE_WORDS[part.cause], minutesOf(part.ms), percent(part.share), String(part.leases), minutes(part.p90Min)]),
+    ),
+    ...(off > WAIT_SPLIT_GATE ? [`  The parts differ from the measured wait by ${percent(off)}, above the limit of ${percent(WAIT_SPLIT_GATE)}. Do not use the shares.`] : []),
+    ...old,
+  ];
 }
 
 /** The most rows of each list of the floor section. */
@@ -357,6 +512,87 @@ export function floorLines(floor: FloorReplay): string[] {
     ...list(floor.raised),
     `  ${floor.below.length} ${floor.below.length === 1 ? "lease" : "leases"} started below the floor with a reason (--below-peak).`,
     ...floor.below.slice(-FLOOR_ROWS).map((row) => `  ${row.job.slice(0, 60)} (${row.holder.slice(0, 20)}): ${Math.round(row.memoryMb)} MB, floor ${row.floorMb} MB. Reason: ${row.reason ?? "none"}`),
+  ];
+}
+
+/**
+ * This function gives the section of the record of the floor (H218). The section has the starts below the floor with a
+ * reason, and the refusals with the next run of the same command. Its end is the factor from the data with its interval.
+ */
+export function floorWeekLines(week: FloorWeek): string[] {
+  const { starts, refusals, margin } = week;
+  const over = (list: readonly { readonly memoryMb: number; readonly peakMb: number | null }[]): readonly [number, number, string] => {
+    const ratios = list.flatMap((row) => (row.peakMb === null || row.memoryMb <= 0 ? [] : [row.peakMb / row.memoryMb]));
+    return [ratios.filter((ratio) => ratio > 1).length, ratios.length, times(ratios.length === 0 ? null : quantile(ratios, 0.5))];
+  };
+  const [startsOver, startsMeasured, startsMedian] = over(starts);
+  const [refusedOver, refusedMeasured, refusedMedian] = over(refusals.map((row) => ({ memoryMb: row.statedMb, peakMb: row.next?.peakMb ?? null })));
+  const mb = (value: number | null | undefined): string => (value === null || value === undefined ? "no read" : String(Math.round(value)));
+  const last = <T>(rows: readonly T[]): string[] => (rows.length > FLOOR_ROWS ? [`  (the last ${FLOOR_ROWS} of ${rows.length})`] : []);
+  const factor = (value: number | null): string => (value === null ? "no read" : value.toFixed(2));
+  return [
+    "",
+    `The floor in the window (H218): ${starts.length} ${starts.length === 1 ? "start" : "starts"} below it with a reason, ${refusals.length} ${refusals.length === 1 ? "refusal" : "refusals"}.`,
+    `  Starts with --below-peak: ${startsOver} of ${startsMeasured} with a peak used more than the amount (median peak/amount ${startsMedian}).`,
+    ...starts.slice(-FLOOR_ROWS).map((row) => `  ${row.job.slice(0, 60)} (${row.holder.slice(0, 20)}): ${mb(row.memoryMb)} MB, floor ${mb(row.floorMb)} MB, peak ${mb(row.peakMb)} MB. Reason: ${row.reason}`),
+    ...last(starts),
+    `  Refusals: the next run of the same command used more than the refused amount in ${refusedOver} of ${refusedMeasured} (median peak/refused amount ${refusedMedian}).`,
+    ...(refusals.length === 0
+      ? []
+      : table(
+          ["job (holder)", "refused MB", "floor MB", "next amount MB", "next peak MB"],
+          refusals.slice(-FLOOR_ROWS).map((row) => [`${row.job.slice(0, 60)} (${row.holder.slice(0, 20)})`, mb(row.statedMb), mb(row.floorMb), row.next === null ? "no run" : mb(row.next.memoryMb), row.next === null ? "no run" : mb(row.next.peakMb)]),
+        )),
+    ...last(refusals),
+    `  The factor of the floor is ${margin.current}, set by hand. It covers ${percent(margin.coveredNow)} of the next runs (${margin.pairs} pairs of runs, ${margin.commands} ${margin.commands === 1 ? "command" : "commands"}).`,
+    `  The factor from the data is ${factor(margin.proposed)}: it covers ${Math.round(FLOOR_MARGIN_QUANTILE * 100)}% of the next runs. Its ${Math.round(FLOOR_MARGIN_LEVEL * 100)}% interval goes from ${factor(margin.low)} to ${factor(margin.high)}.`,
+  ];
+}
+
+/**
+ * This function gives the section of the requests with no memory or no key (H217). The ratio of a lease is its peak over
+ * its amount, as in the floor section. It gives the ratio with the amount of the rule and with the stated amount.
+ */
+export function nearLines(near: NearReplay): string[] {
+  const measured = near.changed.flatMap((row) => (row.peakMb === null ? [] : [{ ...row, peakMb: row.peakMb }]));
+  const middle = (values: readonly number[]): string => times(values.length === 0 ? null : quantile(values, 0.5));
+  const after = measured.map((row) => row.peakMb / row.nearMb);
+  const stated = measured.flatMap((row) => (row.memoryMb === null || row.memoryMb === 0 ? [] : [row.peakMb / row.memoryMb]));
+  const count = (source: string): number => near.changed.filter((row) => row.source === source).length;
+  const rows = near.changed.slice(-FLOOR_ROWS);
+  return [
+    "",
+    "The requests with no memory or no key (H217): the nearest key gives the amount.",
+    `  ${near.noAmount} ${near.noAmount === 1 ? "lease" : "leases"} with no memory amount, ${near.noKey} with an amount and no key.`,
+    `  The rule changes ${near.changed.length}: ${count("command")} from the same command, ${count("head")} from the same first words, ${count("auto")} from the ladder of --mem auto.`,
+    `  Of those with a peak, ${after.filter((ratio) => ratio > 1).length} of ${measured.length} used more than the amount of the rule (median peak/amount ${middle(after)}).`,
+    `  With the stated amounts, ${stated.filter((ratio) => ratio > 1).length} of ${stated.length} used more (median peak/amount ${middle(stated)}).`,
+    ...(rows.length === 0
+      ? []
+      : table(
+          ["job (holder)", "stated MB", "rule MB", "source", "peak MB", "peak/amount"],
+          rows.map((row) => [
+            `${row.job.slice(0, 60)} (${row.holder.slice(0, 20)})`,
+            row.memoryMb === null ? "none" : String(Math.round(row.memoryMb)),
+            String(Math.round(row.nearMb)),
+            row.source,
+            row.peakMb === null ? "no read" : String(Math.round(row.peakMb)),
+            times(row.peakMb === null ? null : row.peakMb / row.nearMb),
+          ]),
+        )),
+    ...(near.changed.length > FLOOR_ROWS ? [`  (the last ${FLOOR_ROWS} of ${near.changed.length})`] : []),
+  ];
+}
+
+/** This function gives the section of the foreground runs that did not start within their wait. */
+export function foregroundLines(days: readonly ForegroundWaits[]): string[] {
+  return [
+    "",
+    "The foreground runs that ended with exit 75, by the UTC day of the request:",
+    ...table(
+      ["day", "after 60 s or more", "minutes of wait", "at once, by the forecast"],
+      days.map((each) => [each.day, String(each.longWaits), each.minutes.toFixed(1), String(each.atOnce)]),
+    ),
   ];
 }
 

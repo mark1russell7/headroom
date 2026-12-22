@@ -82,11 +82,22 @@ export interface TreeStopParts {
   readonly read: () => readonly ProcessLink[];
   /** The start of a live process, or `undefined` when it ended. A computer that cannot read a start gives no function. */
   readonly start?: ((pid: number) => number | undefined) | undefined;
-  /** The stop of one process. It throws when the stop fails. */
-  readonly stop: (pid: number) => void;
+  /**
+   * The stop of one process with the start of the read. It throws when the stop fails. It gives `false` when the process
+   * ended before the stop, or a new process has its ID.
+   */
+  readonly stop: (pid: number, startedAt: number | undefined) => boolean | void;
   /** The processes that the stop does not stop, for example the processes of the sessions and the daemon. */
   readonly keep: ReadonlySet<number>;
+  /**
+   * The check that the process with the ID of the client is the client. A process ID can go to a new process after the
+   * client ended. Without this check, the process ID decides.
+   */
+  readonly isClient?: ((link: ProcessLink) => boolean) | undefined;
 }
+
+/** The reason of a process that the stop kept. */
+export const KEPT_REASON = "a session, the daemon or the client of an active lease runs as this process";
 
 /** The count of reads of the tree: the first stop, and one more read for the children that started during it. */
 export const TREE_STOP_READS = 2;
@@ -95,7 +106,8 @@ export const TREE_STOP_READS = 2;
  * This function stops the client `root` and each process below it, in tree order (H238). The client goes last. A second
  * read stops the children that a process started after the first read. Before each stop, the start of the live process
  * must be the start of the read. Thus a process ID that went to a new process is not stopped. A kept process and its
- * subtree are not stopped: a stop of its parent can end it, so the stop names it in `missed`.
+ * subtree are not stopped: a stop of its parent can end it, so the stop names it in `missed`. When `isClient` refuses the
+ * process of `root`, the client ended, and nothing is stopped.
  */
 export function stopTree(root: number, parts: TreeStopParts): TreeStop {
   const stopped: number[] = [];
@@ -103,10 +115,10 @@ export function stopTree(root: number, parts: TreeStopParts): TreeStop {
   const done: ProcessLink[] = [];
   const first = parts.read();
   const client = first.find((link) => link.pid === root);
-  if (client === undefined) return { stopped, missed, clientFound: false };
+  if (client === undefined || parts.isClient?.(client) === false) return { stopped, missed, clientFound: false };
   const stopOne = (link: ProcessLink): void => {
     if (parts.keep.has(link.pid)) {
-      missed.push({ pid: link.pid, name: link.name, reason: "a session or the daemon runs as this process" });
+      missed.push({ pid: link.pid, name: link.name, reason: KEPT_REASON });
       return;
     }
     if (parts.start !== undefined && link.startedAt !== undefined) {
@@ -115,7 +127,7 @@ export function stopTree(root: number, parts: TreeStopParts): TreeStop {
       if (start === undefined || Math.abs(start - link.startedAt) > 1) return;
     }
     try {
-      parts.stop(link.pid);
+      if (parts.stop(link.pid, link.startedAt) === false) return;
       stopped.push(link.pid);
       done.push(link);
     } catch (error) {

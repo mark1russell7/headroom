@@ -84,7 +84,7 @@ describe("stopTree (H238)", () => {
     const kept = fake([JOB], { keep: [12] });
     const stop = stopTree(10, kept.parts);
     expect(kept.calls).toEqual([11, 10]);
-    expect(stop.missed).toEqual([{ pid: 12, name: "node", reason: "a session or the daemon runs as this process" }]);
+    expect(stop.missed).toEqual([{ pid: 12, name: "node", reason: "a session, the daemon or the client of an active lease runs as this process" }]);
     const failed = fake([JOB], { fail: 11 });
     const second = stopTree(10, failed.parts);
     expect(second.missed).toEqual([{ pid: 11, name: "sh", reason: "access is denied" }]);

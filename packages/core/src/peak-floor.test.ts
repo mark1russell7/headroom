@@ -85,10 +85,16 @@ describe("The floor of a command (H215)", () => {
   it("names the amount, the floor, the peak, the run and the two ways to start", () => {
     const text = floorRefusalText(500, peakFloor(RUN) as NonNullable<ReturnType<typeof peakFloor>>);
     expect(text).toBe(
-      "The lease of 500 MB is below the floor of 884 MB for this command. The last run of the same command used 803 MB at its peak " +
-        "(job visuals bundle of visuals, lease abcdef01, ended 2026-11-19 02:41Z). The floor is that peak times 1.1. " +
+      "The lease of 500 MB is below the floor of 884 MB for this command. The same command used 803 MB at its peak in the previous run " +
+        "(job visuals bundle, id abcdef01), of visuals, which ended 2026-11-19 02:41Z. The floor is that peak times 1.1. " +
         'Start it with --mem auto, or with --mem 884m or more. To start it below the floor, give the reason: --below-peak "<reason>".',
     );
+  });
+
+  it("has no text of the form lease and an id, because a refused job has no lease (H261)", () => {
+    for (const id of ["abcdef0123456789", "0123456789abcdef", "55978717-0000"]) {
+      expect(floorRefusalText(500, peakFloor({ ...RUN, id }) as NonNullable<ReturnType<typeof peakFloor>>)).not.toMatch(/lease [0-9a-f]{8}/);
+    }
   });
 
   it("gives one signature for two keys of one command, and ignores the lockfile and the package count", () => {

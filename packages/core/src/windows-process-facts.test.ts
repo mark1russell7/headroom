@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import { filetimeMs } from "./start-log.ts";
 
@@ -33,6 +34,20 @@ describe.runIf(windows)("the facts of a Windows process (H193)", () => {
       } finally {
         facts.closeProcess(handle);
       }
+    } finally {
+      child.kill();
+    }
+  });
+
+  it("reads the working folder of a child, and gives null for a pid with no process", async () => {
+    const facts = await import("./windows-process-facts.ts");
+    const cwd = realpathSync.native(tmpdir());
+    const child = spawn(process.execPath, ["-e", "process.stdout.write('up'); setTimeout(() => {}, 5000)"], { cwd, stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      await new Promise((resolve) => child.stdout.once("data", resolve));
+      // Windows keeps the folder with a backslash at its end.
+      expect(facts.workingFolder(child.pid ?? 0)?.replace(/\\$/, "").toLowerCase()).toBe(cwd.toLowerCase());
+      expect(facts.workingFolder(3)).toBeNull();
     } finally {
       child.kill();
     }

@@ -6,38 +6,61 @@
 
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { uptime as systemUptime } from "node:os";
-import { createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
+import { hostname, uptime as systemUptime } from "node:os";
+import { autoReapText, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
+import { withConnection } from "./caller.ts";
 import { answers } from "./client.ts";
 import { CLIENT_TITLE, DeferredStarts, launchClient } from "./deferred.ts";
+import { DeferredFiles } from "./deferred-files.ts";
 import { dashboardFace } from "./dashboard.ts";
 import { openEarlyListener } from "./early-listener.ts";
 import { hookCheck } from "./hook-check.ts";
 import { hookFace } from "./hook-face.ts";
+import { hookRunTime } from "./hook-run-time.ts";
 import { McpGateway } from "./gateway.ts";
+import { toolsFace } from "./tools-face.ts";
 import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
-import { announceDaemon, databasePath, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath } from "./paths.ts";
-import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
+import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
+import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
+import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
+import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
-import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
+import { grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics } from "./grant-metrics.ts";
+import { conditionMetrics } from "./condition-metrics.ts";
+import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
+import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
 import { headMetrics } from "./head-metrics.ts";
+import { kernelJumpMetrics } from "./kernel-jump-metrics.ts";
+import { readerMetrics } from "./reader-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { ioMetrics } from "./io-metrics.ts";
-import { traceMetrics } from "./trace-metrics.ts";
-import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
+import { missedStartMetrics } from "./trace-metrics.ts";
+import { cycleTelemetry } from "./cycle-telemetry.ts";
+import { restoreLine, restoreMetrics } from "./restore-metrics.ts";
+import { waitCauseMetrics } from "./wait-cause-metrics.ts";
+import { reapTelemetry } from "./reap-telemetry.ts";
+import { removalTelemetry } from "./removal-telemetry.ts";
+import { innerStopTelemetry, innerStopText } from "./inner-stop-telemetry.ts";
+import { NoRunNotices } from "./no-run-notices.ts";
+import { queueMetrics } from "./queue-metrics.ts";
+import { safeStopListTelemetry, safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
-import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
-import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
+import { selfMemoryMetrics } from "./self-memory.ts";
+import { stoppedMetrics, StoppedNotices } from "./stopped-notices.ts";
+import { daemonVersion, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
+import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures, startsProcedures, type RefusalLog } from "./procedures.ts";
+import { READ_SOURCE_ATTRIBUTE, type ReadFailureReport } from "./read-failures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
+import { reportProcedures } from "./reports.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
 import { defaultRoots, readWorktreePlan, readWorktreeRecord, worktreeRulesKey } from "./worktree-cli.ts";
@@ -48,7 +71,7 @@ import { launchClean, WorktreeSchedule } from "./worktree-schedule.ts";
 export const DEFAULT_PORT = 4730;
 
 /** A time between two ticks that counts as a sleep of the computer, also with no resume event (H30). The daemon ticks every 2 seconds. */
-const SLEEP_GAP_MS = 60_000;
+export const SLEEP_GAP_MS = 60_000;
 
 /** The time between two sweeps of the temp folders of the ended leases (H19). */
 const SWEEP_EVERY_MS = 10 * 60_000;
@@ -74,10 +97,10 @@ export function daemonRegistry(procedures: readonly AnyProcedure[]): ProcedureRe
 /**
  * This function gives the policy of the host of the daemon: the token, and a span for each procedure call. The span continues
  * the trace of the `traceparent` of the caller, and the handler runs in it. With no context of OpenTelemetry, the interceptor
- * makes no span of the API.
+ * makes no span of the API. The principal of each call has the ports of its connection, so a handler can prove its caller.
  */
 export function daemonPolicy(token: string): HostPolicy {
-  return hostPolicy({ token, interceptors: [tracingInterceptor({ onSpan: () => undefined })] });
+  return hostPolicy({ token, principalOf: withConnection, interceptors: [tracingInterceptor({ onSpan: () => undefined })] });
 }
 
 /** This function adds faces to the options of the host, and puts each of them on each listener of the host (H194). */
@@ -118,8 +141,9 @@ export const STOP_WORK_PHASE = "tear down dependencies";
 /** This function runs the daemon until a signal stops it. It gives the exit code. */
 export async function serve(options: ServeOptions = {}): Promise<number> {
   const startedAt = Date.now();
-  // Each line in a span (a procedure call or a call of the hook) has the trace ids of the span.
-  const log = withTraceIds(options.log ?? ((line: string) => console.log(line)));
+  // Each line in a span (a procedure call or a call of the hook) has the trace ids of the span. Each line is also a log
+  // record with the same trace context.
+  const log = withDiagnostics(withTraceIds(options.log ?? ((line: string) => console.log(line))));
   mkdirSync(headroomHome(), { recursive: true });
   const running = readDiscovery();
   if (running && running.pid !== process.pid && (await answers(running))) {
@@ -137,6 +161,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // 15 minutes after a bugcheck, and each hook call of each session got a refused connection.
   const requested = options.port ?? DEFAULT_PORT;
   const host = "127.0.0.1";
+  // The name of this computer: the attribute `host.name` of the resource, and the field `host` of the readings.
+  const computer = hostname();
   const early = await openEarlyListener({ port: requested, host });
   const earlyAt = process.uptime();
   // The time from the boot of the computer to the bind: a hook call before it gets a refused connection.
@@ -186,9 +212,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     // H202: a job that ends while no daemon answers keeps its exit in an end record.
     leaseEndsDir: leaseEndsDir(),
   });
+  // The end of a job whose client another process stopped goes to its holder: in the hook, in `headroom status` and in the log.
+  const stoppedNotices = new StoppedNotices({ note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id), log });
+  engine.onChange((changed) => stoppedNotices.changed(changed));
   if (unclean !== null) {
     const last = engine.history(Date.now() - 86_400_000).memory.at(-1)?.at;
-    const after = last === undefined ? "" : `, after ${new Date(last).toISOString().slice(11, 16)} UTC`;
+    const after = last === undefined ? "" : `, after ${utcClock(last)}`;
     engine.note({
       id: "stop:daemon",
       kind: "stop",
@@ -221,13 +250,30 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   });
   // H64: a detached job that waits is a row here, with no process. The client starts at the grant.
   const service = serviceCommand();
-  const deferred = new DeferredStarts({ leases: engine, launch: launchClient(service.node, service.cli, CLIENT_TITLE) });
+  // A file that only this user can read keeps each start through a crash. With no protection for the file, no file is written.
+  const keeper = await userSeal().then(
+    (seal) => new DeferredFiles(deferredStartsDir(), seal),
+    (error: unknown) => {
+      log(`The starts of the detached jobs stay in memory, so a crash loses them: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    },
+  );
+  const deferred = new DeferredStarts({ leases: engine, launch: launchClient(service.node, service.cli, CLIENT_TITLE), keeper, onKeepError: log });
+  // The end of a detached job with no run goes to its holder: in the hook, in `headroom status` and in the log.
+  const noRunNotices = new NoRunNotices({ note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id), log });
+  engine.onChange((changed) => noRunNotices.changed(changed));
   // H203: one cache of the native images of the folders, for the hook and for `headroom run`.
   const nativeImages = new NativeImages();
   // The gate of links between checkouts (H223) keeps its cache of links for the life of the daemon.
   const linkGate = new LinkGate();
   // H203: each refusal is a row of the store with its session, so the score of the gate tells a refusal from no command.
-  const refusalLog = { record: (entry: NativeRefusalInput) => engine.recordNativeRefusal(entry), counts: (from: number, to: number) => engine.nativeRefusalCounts(from, to) };
+  // Each check adds one to the count of its session, so the score is a rate and not only a count.
+  const refusalLog: RefusalLog = {
+    check: (entry) => engine.recordNativeCheck(entry),
+    record: (entry) => engine.recordNativeRefusal(entry),
+    counts: (from, to) => engine.nativeRefusalCounts(from, to),
+    checks: (from, to) => engine.nativeCheckCounts(from, to),
+  };
   const registry = daemonRegistry([
     ...resourceProcedures(engine, () => idle.pending(), deferred),
     ...nativeProcedures(nativeImages, refusalLog),
@@ -240,6 +286,11 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       return deferred.size;
     }),
     ...diskProcedures(() => readSummary(diskReportPath())),
+    // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
+    readingsProcedure(() => readingsOf(engine.status(), computer)),
+    // The count of the starts of a command line reads the start log in a worker thread.
+    ...startsProcedures(startLogPath()),
+    ...reportProcedures({ path: databasePath }),
   ]);
 
   const token = randomBytes(32).toString("hex");
@@ -247,13 +298,22 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     { id: `headroom-${process.pid}`, transports: [{ type: "http", port, host, basePath: "/api" }], registry, policy: daemonPolicy(token) },
     "headroom",
   );
-  // The export of the spans and the metrics, from `otel.env` in the folder of headroom. The early listener answers the hook
+  // The export of the spans, the metrics and the log records, from `otel.env` in the folder of headroom. The early listener answers the hook
   // during the load. A bad settings file does not stop the daemon: the daemon then keeps each span in the process.
   const spanExport = await exportProcessors(otelEnvPath());
   if (spanExport.problem !== undefined) log(`headroom does not export its spans: the settings file ${otelEnvPath()} is bad: ${spanExport.problem}`);
   if (spanExport.endpoint !== undefined) {
-    log(`headroom exports its spans${spanExport.meterProvider === undefined ? "" : " and metrics"} to ${spanExport.endpoint}`);
+    const signals = ["spans", ...(spanExport.meterProvider === undefined ? [] : ["metrics"]), ...(spanExport.loggerProvider === undefined ? [] : ["log records"])];
+    log(`headroom exports its ${signals.join(" and ")} to ${spanExport.endpoint}`);
   }
+  // The face of the tailnet: `readings.status` for the other hosts, from `tailnet.json`. With no file, the daemon serves only
+  // 127.0.0.1. A settings file that cannot be read, bad settings or an address that is on no network interface of this
+  // computer do not stop the daemon: the daemon logs the cause and opens no listener on the network.
+  const tailnet = readTailnetSettings(tailnetSettingsPath(), log);
+  const withTailnetFace = (options: ProcedureHostOptions): ProcedureHostOptions => (tailnet === null ? options : withTailnet(options, tailnet, token));
+  // The listener of the face is a part of the service, but its start does not fail. A port that another process has does not
+  // stop the daemon, the hook or the procedures on 127.0.0.1.
+  const tailnetPart = tailnet === null ? null : tailnetListener(tailnet, log);
   // The MCP gateway, the dashboard and the hook (H194) are faces on the same listener as the procedures: /mcp/<name>, / and
   // /hooks/pre-tool-use next to /api.
   const engineAt = process.uptime();
@@ -270,21 +330,19 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const started = await runProcedureHost({
     name: "headroom",
     mode: options.mode ?? "foreground",
-    declare: (svc) => {
+    declare: (svc, procedureHost) => {
       svc.onPhase(STOP_WORK_PHASE, () => stopWork());
+      tailnetPart?.declare(svc, procedureHost);
     },
-    host: withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
+    // The tools of headroom come before the gateway, because their path /mcp/headroom is below the path of the gateway.
+    host: withTailnetFace(withFaces(base, { tools: toolsFace({ version: daemonVersion() }), mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
         status: () => engine.status(),
         native: async (command, cwd, sessionId) => {
-          const long = await nativeLongPath(nativeImages, { command, cwd, budgetMs: HOOK_MEASURE_BUDGET_MS });
+          let session = "a session that headroom does not know";
+          const record: RefusalLog["record"] = (entry) => (session = engine.recordNativeRefusal(entry).session ?? session);
+          const long = await gateCheck(nativeImages, { command, cwd, budgetMs: HOOK_MEASURE_BUDGET_MS }, "hook", { sessionId }, { ...refusalLog, record });
           if (long === null) return null;
           const refusal = longPathRefusal(long);
-          let session = "a session that headroom does not know";
-          try {
-            session = engine.recordNativeRefusal(refusalRow(long, "hook", { sessionId })).session ?? session;
-          } catch {
-            // The store is not writable. The refusal goes on, and the line of the log still counts it.
-          }
           log(`The hook refused a command of ${session} for a long native path (H203): ${refusal.slice(0, 400)}`);
           return refusal;
         },
@@ -293,19 +351,38 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
           if (refusal !== null) log(`The hook refused a command for a link between checkouts (H223): ${refusal.slice(0, 400)}`);
           return refusal;
         },
+        // H209: the guard of foreground runs adds the time that past runs of the job or of its key took.
+        runTime: hookRunTime(engine),
+        // A session gets the jobs that stopped before their end, and its detached jobs that did not start, with the command
+        // that starts each one again.
         // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap. A session
         // with a job over its lease gets a notice too.
-        notice: (sessionId) => sessionNotice(engine, sessionId, log),
+        notice: (sessionId) => {
+          const holder = engine.sessionName(sessionId);
+          const stopped = holder === null ? null : stoppedNotices.take(holder);
+          if (stopped !== null) {
+            log(`The hook gave the notice of a stopped job to the session ${sessionId}.`);
+            return { kind: "job-stopped", text: stopped };
+          }
+          const noRun = holder === null ? null : noRunNotices.take(holder);
+          if (noRun !== null) {
+            log(`The hook gave the notice of a job that did not start to the session ${sessionId}.`);
+            return { kind: "no-run", text: noRun };
+          }
+          return sessionNotice(engine, sessionId, log);
+        },
       }),
-    }),
+    })),
     log,
     // The context of the traces and the metrics, with the resource of the daemon and the export. The last stop phase
     // flushes and stops it.
     telemetry: () =>
       startTelemetry({
         version: daemonVersion(),
+        hostName: computer,
         spanProcessors: spanExport.spanProcessors,
         ...(spanExport.meterProvider === undefined ? {} : { meterProvider: spanExport.meterProvider }),
+        ...(spanExport.loggerProvider === undefined ? {} : { loggerProvider: spanExport.loggerProvider }),
       }),
   });
   if (started.life.state !== "running") {
@@ -318,32 +395,98 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
 
   // H294: the metrics of the start cap come after the start of the telemetry, so they use its meter provider. Each pass
   // also goes to the log.
-  const capMetrics = startCapMetrics(() => engine.startCapStatus());
+  const capMetrics = startCapMetrics(() => engine.startCapStatus(), (lease) => engine.expectedStartRate(lease));
+  // The errors of the forecast of the cap: the start rate of each lease, and the kernel pools of each hour.
+  const offCapChange = engine.onChange((changed) => capMetrics.changed(changed));
+  const offPoolForecast = engine.onPoolForecast((error) => capMetrics.poolForecast(error));
+  // The first failed read of each kind of the grant gauges gives a line with the trace ids of its error record.
+  const gaugeReadFailed: ReadFailureReport = ({ name, message, id, attributes }) => {
+    log(`headroom cannot read the ${attributes?.[READ_SOURCE_ATTRIBUTE]} for its gauges: ${name}: ${message} (error record ${id})`);
+  };
   // h296: the pooled margin beside the room of the holds, also as a shadow under the rule of the holds.
-  const poolMetrics = grantMetrics(() => engine.grantPool());
+  const poolMetrics = grantMetrics(() => engine.grantPool(), undefined, gaugeReadFailed);
   // h308: the stated memory and the holds of the granted leases, beside the metrics of the grant policy.
-  const longHoldMetrics = holdMetrics(() => engine.holdView());
+  const longHoldMetrics = holdMetrics(() => engine.holdView(), undefined, gaugeReadFailed);
   // h316: the head wait in force, the first request that keeps its place and the backfill starts ahead of it.
   const queueHeadMetrics = headMetrics(() => engine.headView());
   // The part of the read and written bytes with no owner.
   const unownedMetrics = ioMetrics(() => engine.unownedIo());
   // The starts that the trace of the process starts missed, by the reason.
-  const missedMetrics = traceMetrics(() => engine.startMisses());
+  const missedMetrics = missedStartMetrics(() => engine.startMisses());
   // The processes that the daemon started itself, by its path.
   const ownMetrics = ownStartMetrics(() => ownStarts.read());
+  // The jumps of the kernel memory in RAM, and the size of the last one.
+  const jumpMetrics = kernelJumpMetrics(() => engine.kernelJumps());
+  const flaggedMetrics = readerMetrics(() => engine.flaggedReaders());
   // The time that is left before the end of each certificate, trust, token and key.
   const endMetrics = expiryMetrics(() => engine.expiries());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
+  // H39: the waiting leases of each condition, and the state of the network.
+  const conditionsMetrics = conditionMetrics(engine);
+  const trendsMetrics = trendMetrics(engine);
+  // Each young lease with a use above the hold of its kind is a count and a line of the log.
+  const breakMetrics = kindBreakMetrics();
+  const offKindBreak = engine.onKindBreak((event) => {
+    breakMetrics.broke(event);
+    log(kindBreakLine(event));
+  });
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   // h243: the counts of the lease trees go with the waits of the inner leases.
+  // The count of the jobs whose client ended with no release.
+  // The parts of the memory of the daemon itself, beside its samples in the store.
+  const offSelfMemoryMetrics = selfMemoryMetrics();
+  const offStoppedMetrics = stoppedMetrics(() => stoppedNotices.stopped);
+  // The readings of the computer for the sink: the memory, the stalls, the starts, the drives, the leases and the waits.
+  const readingsMetrics = readingMetrics(() => readingsOf(engine.status(), computer));
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
+  // The end of an outer lease stops the jobs of its inner leases: a span, the counts and a line in the log for each stop. The
+  // gauges give the job processes that run with no lease.
+  const innerStops = innerStopTelemetry(() => engine.leaseless());
+  const offInnerStop = engine.onInnerStop((event) => {
+    innerStops.record(event);
+    const line = innerStopText(event);
+    if (line !== null) log(line);
+  });
+  // The wait of each lease, and the count of the jobs that end with no run, by cause.
+  const queueWaitMetrics = queueMetrics(Date.now());
+  engine.onChange((changed) => queueWaitMetrics.changed(changed));
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
+  const offFault = engine.onFault(engineFaults());
+  const unread = unreadMetric(() => engine.unreadProcesses());
+  const traceCost = traceMetrics(() => engine.traceCost());
   const recordSafeStop = safeStopTelemetry();
   const offSafeStop = engine.onSafeStop((event) => {
     recordSafeStop(event);
     if (event.record !== null) log(safeStopText(event.record));
+  });
+  // Each cycle of waits that the broker ended: one trace and one count. The alert of the engine names the jobs.
+  const offCycle = engine.onCycle(cycleTelemetry());
+  // The parts of each ended wait by cause.
+  const offWaitEnd = engine.onWaitEnd(waitCauseMetrics());
+  // The detached jobs that waited when the daemon before this one stopped with no hand-off. This comes before the first tick.
+  const restores = deferred.restore();
+  restoreMetrics()(restores);
+  const restored = restoreLine(restores);
+  if (restored !== null) log(restored);
+  // H183: a trace for each result of the automatic reap, the gate with its counts, and a line in the log for each result.
+  const reapMetrics = reapTelemetry(engine);
+  const offAutoReap = engine.onAutoReap((event) => {
+    reapMetrics.record(event);
+    log(autoReapText(event));
+  });
+  // Each git worktree remove of the start trace: a trace, the counts, and a line in the log for a tree that held a link.
+  const recordRemoval = removalTelemetry();
+  const offRemoval = engine.onWorktreeRemoval((record) => {
+    recordRemoval(record);
+    if (record.links > 0) log(removalText(record));
+  });
+  // The lock on the list of the safe stop: a span, a count and a line in the log for each change and for each refusal.
+  const recordSafeStopList = safeStopListTelemetry();
+  const offSafeStopList = engine.onSafeStopList((event) => {
+    recordSafeStopList(event);
+    log(event.refused === null ? safeStopListText(event) : `The safe stop did not get ${event.added.join(", ")} from ${event.by ?? "a caller with no name"}: ${event.refused}.`);
   });
   const offCapHold = engine.onCapHold((hold) => {
     capMetrics.hold(hold);
@@ -439,19 +582,40 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     if (stopped) return;
     stopped = true;
     offCapHold();
+    offCapChange();
+    offPoolForecast();
     offSafeStop();
+    offCycle();
+    offWaitEnd();
+    offAutoReap();
+    reapMetrics.stop();
+    offRemoval();
+    offKindBreak();
+    offSafeStopList();
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();
     queueHeadMetrics.stop();
     unownedMetrics.stop();
     missedMetrics.stop();
+    jumpMetrics.stop();
+    flaggedMetrics.stop();
     endMetrics.stop();
     ownMetrics.stop();
     ownStarts.stop();
+    offFault();
+    unread.stop();
+    traceCost.stop();
     numberMetrics.stop();
+    conditionsMetrics.stop();
+    trendsMetrics.stop();
+    offSelfMemoryMetrics();
+    offStoppedMetrics();
     offInnerChange();
     leaseInnerMetrics.stop();
+    readingsMetrics.stop();
+    offInnerStop();
+    innerStops.stop();
     unwatch?.();
     clearInterval(timer);
     clearInterval(sweeper);

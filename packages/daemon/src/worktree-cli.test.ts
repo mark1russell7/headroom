@@ -2,10 +2,11 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
-import { nodeRunner } from "@headroom/core";
-import { worktreeLogPath } from "./paths.ts";
-import { cleanLines, readWorktreePlan, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { endedRemovals, nodeRunner } from "@headroom/core";
+import type { Connection } from "./client.ts";
+import { worktreeLogPath, worktreeRemovalsPath } from "./paths.ts";
+import { cleanLines, readWorktreePlan, readWorktreeRecord, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
 
 const hasGit = ((): boolean => {
   try {
@@ -112,6 +113,52 @@ describe("the lines of headroom worktree clean", () => {
   });
 });
 
+describe("the lines of a run that stopped its scan at --max (H263)", () => {
+  const scan = { at: 0, roots: [], mains: [], trees: [], orphans: [], errors: [] };
+  const base = { dryRun: false, stopped: "max" as const, remaining: 3, availableMb: null, freeBefore: {}, freeAfter: {} };
+  it("says that more trees are not read, and gives no exact count", () => {
+    const lines = cleanLines({ ...base, unread: true, actions: [{ path: "/r/a", repo: "a", state: "removable", action: "remove", ok: true, detail: "removed" }] }, { ...scan, unread: true }).join("\n");
+    expect(lines).toContain("more trees not read");
+    expect(lines).toContain("The run read no orphans.");
+    expect(lines).not.toMatch(/\d+ trees are for the next run/);
+    expect(lines).not.toContain("changed no tree");
+    expect(cleanLines({ ...base, unread: true, actions: [] }, { ...scan, unread: true }).join("\n")).toContain("Start it with no --max to read each tree.");
+  });
+  it("gives the exact count for a scan of each tree", () => {
+    expect(cleanLines({ ...base, actions: [] }, scan).join("\n")).toContain("3 trees are for the next run.");
+  });
+});
+
+describe.skipIf(!hasGit)("headroom worktree clean --max (H263)", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-max-")));
+  afterAll(() => {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
+  it("writes a plan for the whole scan only, and no plan for a part", async () => {
+    const empty = join(base, "empty.gitconfig");
+    writeFileSync(empty, "");
+    for (const [name, value] of Object.entries({ HEADROOM_HOME: join(base, "home"), GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" })) vi.stubEnv(name, value);
+    const root = join(base, "git");
+    mkdirSync(join(root, "app"), { recursive: true });
+    const git = (...args: string[]): string => execFileSync("git", args, { cwd: join(root, "app"), encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    git("commit", "-q", "--allow-empty", "-m", "first");
+    for (const name of ["a", "b", "c"]) git("worktree", "add", "-q", "-b", name, join(root, "app-wt", name));
+    const call = async (...argv: string[]): Promise<string> => {
+      const lines: string[] = [];
+      await worktreeCommand(["clean", "--dry-run", "--idle", "0s", "--root", root, ...argv], { output: { out: (text) => void lines.push(text), err: () => undefined }, runner: nodeRunner(), cwd: base, memory: async () => () => null, commandLines: async () => [], connect: () => null, outerLease: undefined });
+      return lines.join("\n");
+    };
+    const part = await call("--max", "1");
+    expect(part).toContain("more trees not read");
+    expect(part).not.toContain("The plan is in");
+    const whole = await call();
+    expect(whole).not.toContain("more trees not read");
+    expect(whole).toContain("The plan is in");
+  });
+});
+
 describe.skipIf(!hasGit)("headroom worktree remove (H257)", () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-remove-")));
   afterAll(() => {
@@ -143,8 +190,20 @@ describe.skipIf(!hasGit)("headroom worktree remove (H257)", () => {
     expect(await run(["remove", tree, "--root", join(base, "other")])).toBe(1);
     expect(await run(["remove", tree, "--root", root])).toBe(0);
     expect(existsSync(tree)).toBe(false);
+    // A cleanup writes the line of each tree and the entry of its removal. The daemon reads its counts from the last record.
+    git(app, "worktree", "add", "-q", "-b", "u", tree);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 48 * 3_600_000 });
+    try {
+      expect(await run(["clean", "--root", root, "--min-free-mem", "0m", "--pause", "0s"])).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(existsSync(tree)).toBe(false);
+    expect(endedRemovals(worktreeRemovalsPath(), nodeRunner())).toMatchObject([{ path: tree, main: app, repo: "app", ok: true }]);
+    expect(readWorktreeRecord()?.clean).toMatchObject({ removed: 1, failed: 0, remaining: 0 });
     const lines = readFileSync(worktreeLogPath(), "utf8").trim().split("\n");
-    expect(lines).toHaveLength(2);
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toMatch(new RegExp(`^\\S+ remove ok ${escape(tree)} \\S`));
     expect(lines[0]).toMatch(new RegExp(`^\\S+ remove-refused failed ${escape(tree)} \\S`));
     expect(lines[1]).toMatch(new RegExp(`^\\S+ remove ok ${escape(tree)}`));
     // The plan has the count of the real starts of the dry run. The limit is 4 for the main checkout and 2 for each idle tree.
@@ -205,5 +264,71 @@ describe.skipIf(!hasGit || process.platform !== "win32")("headroom worktree remo
     } finally {
       holder.kill();
     }
+  });
+});
+
+describe("headroom worktree remove of a folder that git does not list", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-empty-")));
+  beforeEach(() => void vi.stubEnv("HEADROOM_HOME", join(base, "home")));
+  afterAll(() => {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const root = join(base, "git");
+
+  const run = async (path: string, runner = nodeRunner(), connection: Connection | null = null): Promise<{ code: number; text: string; waits: number[] }> => {
+    const lines: string[] = [];
+    const waits: number[] = [];
+    const output: WorktreeOutput = { out: (text) => void lines.push(text), err: (text) => void lines.push(text) };
+    const code = await worktreeCommand(["remove", path, "--root", root], { output, runner, cwd: base, memory: async () => () => null, commandLines: async () => [], connect: () => connection, outerLease: undefined, treeProcesses: async () => [], sleep: async (ms) => void waits.push(ms) });
+    return { code, text: lines.join("\n"), waits };
+  };
+
+  it("removes an empty folder and exits with 0, also after a first delete that fails", async () => {
+    const left = join(root, "app-wt", "left");
+    mkdirSync(left, { recursive: true });
+    const first = await run(left);
+    expect(first.code).toBe(0);
+    expect(first.text).toContain("The folder is empty and has no links");
+    expect(existsSync(left)).toBe(false);
+    mkdirSync(left);
+    const real = nodeRunner();
+    let calls = 0;
+    const second = await run(left, {
+      ...real,
+      removeTree: (path) => {
+        calls += 1;
+        if (calls === 1) throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+        real.removeTree(path);
+      },
+    });
+    expect(second).toMatchObject({ code: 0, waits: [1000] });
+    expect(existsSync(left)).toBe(false);
+  });
+
+  it("refuses a folder where a job of the daemon runs, and a daemon that does not answer", async () => {
+    const left = join(root, "app-wt", "busy");
+    mkdirSync(left, { recursive: true });
+    const calls: string[] = [];
+    const daemon = (answer: () => unknown): Connection => ({ endpoint: "test", call: async <T>(path: readonly string[]) => (calls.push(path.join(".")), answer() as T) });
+    const busy = await run(left, nodeRunner(), daemon(() => ({ leases: [{ id: "ab12", job: "tests of app", state: "granted", folder: left }] })));
+    expect(busy.code).toBe(1);
+    expect(busy.text).toContain("tests of app (lease ab12, running");
+    const silent = await run(left, nodeRunner(), daemon(() => { throw new Error("no answer"); }));
+    expect(silent.code).toBe(1);
+    expect(silent.text).toContain("the daemon did not give the folders of its jobs (no answer)");
+    expect(existsSync(left)).toBe(true);
+    expect((await run(left, nodeRunner(), daemon(() => ({ leases: [] })))).code).toBe(0);
+    expect(calls).toEqual(["resources.status", "resources.status", "resources.status"]);
+  });
+
+  it("refuses a folder with one file, and names the condition that failed", async () => {
+    const full = join(root, "app-wt", "full");
+    mkdirSync(full, { recursive: true });
+    writeFileSync(join(full, "a.txt"), "a\n");
+    const result = await run(full);
+    expect(result.code).toBe(1);
+    expect(result.text).toContain("It has no .git file, headroom has no record of a removal that it started there, and the folder is not empty (1 entry).");
+    expect(existsSync(join(full, "a.txt"))).toBe(true);
   });
 });

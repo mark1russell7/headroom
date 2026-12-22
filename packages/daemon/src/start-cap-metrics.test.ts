@@ -1,4 +1,4 @@
-import type { StartCapHold, StartCapStatus } from "@headroom/core";
+import type { Lease, StartCapHold, StartCapStatus } from "@headroom/core";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { MeterProvider, MetricReader, type DataPoint, type Histogram } from "@opentelemetry/sdk-metrics";
 import { describe, expect, it } from "vitest";
@@ -7,6 +7,11 @@ import {
   START_CAP_NOTICES_METRIC,
   START_CAP_OLDEST_WAIT_METRIC,
   START_CAP_PASSES_METRIC,
+  START_CAP_POOL_ERROR_METRIC,
+  START_CAP_PROGRAMS_ATTRIBUTE,
+  START_CAP_RATE_ERROR_METRIC,
+  START_CAP_SIDE_ATTRIBUTE,
+  START_CAP_SOURCE_ATTRIBUTE,
   START_CAP_WAITING_METRIC,
   startCapMetrics,
 } from "./start-cap-metrics.ts";
@@ -32,6 +37,13 @@ const STATUS: StartCapStatus = {
 
 const HOLD: StartCapHold = { leaseId: "a", job: "pnpm e2e", holder: "shop", since: 1_000, until: 301_000, outcome: "passed", reason: "waits for the start cap" };
 
+/** This function gives the points of one histogram: the attributes, the count and the sum. */
+async function histogram(reader: TestReader, name: string): Promise<unknown[]> {
+  const { resourceMetrics } = await reader.collect();
+  const found = resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics).filter((metric) => metric.descriptor.name === name);
+  return found.flatMap((metric) => (metric.dataPoints as DataPoint<Histogram>[]).map((point) => [point.attributes, point.value.count, point.value.sum]));
+}
+
 /** This function gives the last value of each metric, by name, and the points of the histogram. */
 async function collect(reader: TestReader): Promise<{ values: Map<string, number>; holds: DataPoint<Histogram>[] }> {
   const { resourceMetrics } = await reader.collect();
@@ -51,7 +63,7 @@ describe("the metrics of the start cap (H294)", () => {
     const reader = new TestReader();
     const provider = new MeterProvider({ readers: [reader] });
     let status: StartCapStatus = STATUS;
-    const metrics = startCapMetrics(() => status, provider.getMeter("test"));
+    const metrics = startCapMetrics(() => status, () => 0, provider.getMeter("test"));
     metrics.hold(HOLD);
     // An open hold has no wait yet.
     metrics.hold({ ...HOLD, leaseId: "b", until: null, outcome: null });
@@ -71,13 +83,59 @@ describe("the metrics of the start cap (H294)", () => {
     await provider.shutdown();
   });
 
+  it("records each hold with the largest source of the starts, and no name of a session or a job", async () => {
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    const metrics = startCapMetrics(() => null, () => 0, provider.getMeter("test"));
+    metrics.hold({ ...HOLD, source: { kind: "session", programs: "claude.exe > git.exe" } });
+    metrics.hold({ ...HOLD, source: { kind: "jobs" } });
+    const points = await histogram(reader, START_CAP_HOLD_METRIC);
+    expect(points).toEqual([
+      [{ "headroom.start_cap.outcome": "passed", [START_CAP_SOURCE_ATTRIBUTE]: "session", [START_CAP_PROGRAMS_ATTRIBUTE]: "claude.exe > git.exe" }, 1, 300],
+      [{ "headroom.start_cap.outcome": "passed", [START_CAP_SOURCE_ATTRIBUTE]: "jobs" }, 1, 300],
+    ]);
+    expect(JSON.stringify(points)).not.toMatch(/shop|e2e/);
+    metrics.stop();
+    await provider.shutdown();
+  });
+
+  it("records the error of the expected rate of each lease at the end of its run, and the error of the kernel pools", async () => {
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    const expected = new Map([["high", 240], ["low", 20], ["none", 100]]);
+    const metrics = startCapMetrics(() => null, (lease) => expected.get(lease.id) ?? 0, provider.getMeter("test"));
+    const lease = (id: string, fields: Partial<Lease>): Lease => ({ id, requestedAt: 0, grantedAt: 1_000, endedAt: null, ...fields }) as unknown as Lease;
+    const learned = { heavy: false, source: "history", perMinute: 240, runs: 3 } as const;
+    metrics.changed([lease("high", { state: "waiting" })]);
+    metrics.changed([lease("high", { state: "granted", spawn: learned }), lease("low", { state: "granted" }), lease("none", { state: "granted" })]);
+    // A live class of the run does not change the rate that the cap expected at the grant.
+    expected.set("high", 5_000);
+    metrics.changed([lease("high", { state: "granted", spawn: { ...learned, source: "live", perMinute: 5_000 } })]);
+    const ended = { state: "released", endedAt: 61_000 } as const;
+    // 100 starts are 50 a minute over the 2 minutes of the cap. With no count, a run gives no error.
+    metrics.changed([lease("high", { ...ended, processes: 100, peakStartsPerMin: 180 }), lease("low", { ...ended, processes: 100, peakStartsPerMin: 180 }), lease("none", ended)]);
+    metrics.poolForecast({ forecastMb: 500, realMb: 300, errorMb: 200 });
+    metrics.poolForecast({ forecastMb: 100, realMb: 130, errorMb: -30 });
+    const rule = { "headroom.start_cap.rate.rule": "peak" };
+    expect(await histogram(reader, START_CAP_RATE_ERROR_METRIC)).toEqual([
+      [{ ...rule, [START_CAP_SIDE_ATTRIBUTE]: "over", "headroom.start_cap.rate.known": true }, 1, 190],
+      [{ ...rule, [START_CAP_SIDE_ATTRIBUTE]: "under", "headroom.start_cap.rate.known": false }, 1, 30],
+    ]);
+    expect(await histogram(reader, START_CAP_POOL_ERROR_METRIC)).toEqual([
+      [{ [START_CAP_SIDE_ATTRIBUTE]: "over" }, 1, 200],
+      [{ [START_CAP_SIDE_ATTRIBUTE]: "under" }, 1, 30],
+    ]);
+    metrics.stop();
+    await provider.shutdown();
+  });
+
   it("gives its metrics to the capture of the telemetry, with no observation after the stop or from a read that throws", async () => {
     const capture = captureTelemetry();
-    const stopped = startCapMetrics(() => STATUS, capture.meterProvider.getMeter("stopped"));
+    const stopped = startCapMetrics(() => STATUS, () => 0, capture.meterProvider.getMeter("stopped"));
     stopped.stop();
     const metrics = startCapMetrics(() => {
       throw new Error("no engine");
-    }, capture.meterProvider.getMeter("test"));
+    }, () => 0, capture.meterProvider.getMeter("test"));
     metrics.hold({ ...HOLD, outcome: "granted" });
     const points = await capture.metricPoints();
     expect(points).toEqual([{ name: START_CAP_HOLD_METRIC, attributes: { "headroom.start_cap.outcome": "granted" } }]);

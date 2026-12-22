@@ -5,8 +5,11 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { escapeAttribute as xml } from "@mark1russell7/text";
+import { renderTaskXml, systemdArg, windowsArg } from "@mark1russell7/service/host";
 import { headroomHome } from "./paths.ts";
+
+// The quotes of the arguments and the task of Windows come from the shared service host.
+export { systemdArg, windowsArg };
 
 /** The name of the scheduled task and of the systemd unit. */
 export const SERVICE_NAME = "headroom";
@@ -68,7 +71,7 @@ export function systemdArgs(line: string): string[] {
   const pattern = /"((?:[^"\\]|\\.)*)"|(\S+)/g;
   for (const match of line.matchAll(pattern)) {
     const value = match[1] === undefined ? (match[2] ?? "") : match[1].replace(/\\(.)/g, "$1");
-    args.push(value.replace(/%%/g, "%"));
+    args.push(value.replace(/%%/g, "%").replace(/\$\$/g, () => "$"));
   }
   return args;
 }
@@ -94,25 +97,6 @@ export function argsAfterCli(args: readonly string[]): string[] | null {
 }
 
 /**
- * This function quotes one argument for a Windows command line. Backslashes before a quote and at the end are doubled.
- * One pass over the characters keeps the time linear, also for a long run of backslashes.
- */
-export function windowsArg(arg: string): string {
-  if (arg !== "" && !/[\s"]/.test(arg)) return arg;
-  let quoted = '"';
-  let slashes = 0;
-  for (const char of arg) {
-    if (char === "\\") {
-      slashes += 1;
-      continue;
-    }
-    quoted += char === '"' ? `${"\\".repeat(slashes * 2 + 1)}"` : `${"\\".repeat(slashes)}${char}`;
-    slashes = 0;
-  }
-  return `${quoted}${"\\".repeat(slashes * 2)}"`;
-}
-
-/**
  * This function gives the user of the scheduled task: the domain and the name, with one backslash between them. With no
  * domain, it gives the name only. In a template, a single backslash escapes the dollar sign of the next placeholder.
  * Thus the code has two backslashes (h298).
@@ -121,78 +105,34 @@ export function windowsTaskUser(domain: string | undefined, name: string): strin
   return domain ? `${domain}\\${name}` : name;
 }
 
+/** The time between two starts of the task of Windows, in minutes. While the daemon operates, the task ignores the start. */
+const TASK_START_MINUTES = 2;
+
 /**
- * This function gives the definition of the scheduled task for a user, for example `HOST\name`. One trigger
- * starts the task at logon. A second trigger starts it every few minutes from the time of the install. When the
- * daemon runs, the task ignores the second start.
+ * This function gives the definition of the scheduled task for a user, for example `HOST\name`. The shared service host
+ * renders it. One trigger starts the task at logon. A second trigger starts it again every few minutes, when the daemon stopped.
  */
-export function windowsTaskXml(command: ServiceCommand, user: string, everyMinutes: number = 2, from: Date = new Date()): string {
-  const conhost = join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "conhost.exe");
-  const args = ["--headless", command.node, ...command.nodeOptions, command.cli, ...command.args].map(windowsArg).join(" ");
-  return `<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo>
-    <Description>headroom: the memory and job broker of this computer. https://github.com/mark1russell7/headroom</Description>
-    <URI>\\${SERVICE_NAME}</URI>
-  </RegistrationInfo>
-  <Triggers>
-    <LogonTrigger>
-      <Enabled>true</Enabled>
-      <UserId>${xml(user)}</UserId>
-    </LogonTrigger>
-    <TimeTrigger>
-      <Enabled>true</Enabled>
-      <StartBoundary>${from.toISOString().slice(0, 19)}Z</StartBoundary>
-      <Repetition>
-        <Interval>PT${everyMinutes}M</Interval>
-        <StopAtDurationEnd>false</StopAtDurationEnd>
-      </Repetition>
-    </TimeTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <UserId>${xml(user)}</UserId>
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
-    <IdleSettings>
-      <StopOnIdleEnd>false</StopOnIdleEnd>
-      <RestartOnIdle>false</RestartOnIdle>
-    </IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
-    <Hidden>false</Hidden>
-    <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>5</Priority>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>${xml(conhost)}</Command>
-      <Arguments>${xml(args)}</Arguments>
-      <WorkingDirectory>${xml(headroomHome())}</WorkingDirectory>
-    </Exec>
-  </Actions>
-</Task>
-`;
+export function windowsTaskXml(command: ServiceCommand, user: string, everyMinutes: number = TASK_START_MINUTES): string {
+  return renderTaskXml(
+    {
+      name: SERVICE_NAME,
+      description: "headroom: the memory and job broker of this computer. https://github.com/mark1russell7/headroom",
+      program: command.node,
+      args: [...command.nodeOptions, command.cli, ...command.args],
+      cwd: headroomHome(),
+      start: "logon",
+      restart: { after: { value: everyMinutes, unit: "min" } },
+      stateDir: headroomHome(),
+      console: "hidden",
+    },
+    { user, conhost: join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "conhost.exe") },
+  );
 }
 
-/** This function quotes one argument for the `ExecStart` line of a systemd unit. */
-export function systemdArg(arg: string): string {
-  const escaped = arg.replace(/%/g, "%%");
-  return /[\s"'\\]/.test(escaped) || escaped === "" ? `"${escaped.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : escaped;
-}
-
-/** This function gives the systemd user unit. */
+/**
+ * This function gives the systemd user unit. The shared service host does not render it: headroom needs `KillMode=process`,
+ * so a detached job lives across a restart of the daemon, and `Restart=on-failure`. The shared unit has no such options.
+ */
 export function systemdUnit(command: ServiceCommand): string {
   const exec = [command.node, ...command.nodeOptions, command.cli, ...command.args].map(systemdArg).join(" ");
   return `[Unit]

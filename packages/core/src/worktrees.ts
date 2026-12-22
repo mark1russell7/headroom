@@ -31,6 +31,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Alert } from "./alerts.ts";
 import { cleanFromFiles, GitRepoFiles, nodeGitFileAccess, worktreesFromFiles, type GitFileAccess, type GitFileStat } from "@procedures/git/repo-files";
+import { MEASURE_LIMIT, sourceFiles, type WalkLimit } from "./source-walk.ts";
 import { diskSize } from "./units.ts";
 import { backupStillMatches, backupWorktree, ghVisibility, type Backup, type RepoVisibility } from "./worktree-backup.ts";
 
@@ -84,6 +85,8 @@ export interface PathStat {
 export interface FolderMeasure {
   readonly bytes: number;
   readonly newestMs: number;
+  /** True when the measure stopped at its limit. Then the size and the time are lower limits. */
+  readonly partial?: boolean | undefined;
 }
 
 /** The access to git and to the file system. The tests replace it with a fixture. */
@@ -121,7 +124,7 @@ export interface WorktreeRunner {
   /** This function gives the free space of the drive of a path, in MB, or `null`. */
   freeMb(path: string): number | null;
   /** This function sizes a folder. Without it, the scan gives no sizes. */
-  measure?: ((path: string) => Promise<FolderMeasure>) | undefined;
+  measure?: ((path: string, limit?: WalkLimit) => Promise<FolderMeasure>) | undefined;
   /**
    * This function gives the visibility of the repository of a remote URL. The secret check of a backup uses it. Without it,
    * the visibility is `unknown`, and `unknown` counts as public.
@@ -185,6 +188,8 @@ export interface Orphan {
   readonly bytes: number | null;
   /** The newest time of change of a file outside `node_modules`, or `null`. */
   readonly newestMs: number | null;
+  /** True when a walk of the folder stopped at its limit. Then the size and the time are lower limits. */
+  readonly partial: boolean;
 }
 
 /** The result of a scan. */
@@ -196,6 +201,8 @@ export interface WorktreeScan {
   readonly orphans: readonly Orphan[];
   /** The main checkouts where `git worktree list` failed, with the message of git. */
   readonly errors: readonly string[];
+  /** True when the scan stopped at its limit of candidates (H263). The scan then has not all the trees, and it has no orphans. */
+  readonly unread?: boolean | undefined;
 }
 
 /** The options of a scan. */
@@ -225,6 +232,11 @@ export interface ScanOptions {
    * scan reads only these, so one batch walks the trees of one repository. The roots still set `inRoots` of each tree.
    */
   readonly mains?: readonly string[] | undefined;
+  /**
+   * The most candidates of the scan (H263). A candidate is a tree that a cleanup can change. At this count, the scan
+   * stops: it starts no git command for the other trees, and it reads no orphans. Without it, the scan reads each tree.
+   */
+  readonly maxCandidates?: number | undefined;
 }
 
 /** The gap between the starts of two git commands in a scan that the daemon starts: 500 ms, thus at most 2 git commands each second. */
@@ -267,7 +279,7 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
     removeTree: (path) => runner.removeTree(path),
     unlink: (path) => runner.unlink(path),
     freeMb: (path) => runner.freeMb(path),
-    measure: measure === undefined ? undefined : (path) => measure.call(runner, path),
+    measure: measure === undefined ? undefined : (path, limit) => measure.call(runner, path, limit),
     visibility: visibility === undefined ? undefined : (url) => visibility.call(runner, url),
     readAt: readAt === undefined ? undefined : (path, position, length) => readAt.call(runner, path, position, length),
     fileStat: fileStat === undefined ? undefined : (path) => fileStat.call(runner, path),
@@ -384,6 +396,38 @@ export interface SafetyContext {
    * it, so each push or commit of that checkout fails without it. Without them, the check reads the hooks of `mains`.
    */
   readonly hooks?: readonly HookFile[] | undefined;
+  /**
+   * This function gives the jobs that run or wait, each with its folder. A tree that holds the folder of a job is refused,
+   * because the job then loses its files, or it cannot start. No option skips this rule. Without it, there is no check.
+   */
+  readonly jobs?: (() => readonly JobFolder[]) | undefined;
+}
+
+/** One job that runs or waits, with the folder where it runs. */
+export interface JobFolder {
+  /** The name of the job. */
+  readonly job: string;
+  /** The ID of its lease. */
+  readonly id: string;
+  readonly folder: string;
+  readonly state: "waiting" | "granted";
+}
+
+/** This function gives the folders of the active jobs of a list of leases. A lease with no folder gives none. */
+export function jobFolders(leases: readonly { readonly job: string; readonly id: string; readonly state: string; readonly folder?: string | undefined }[]): JobFolder[] {
+  return leases.flatMap(({ job, id, state, folder }) => (folder !== undefined && (state === "waiting" || state === "granted") ? [{ job, id, folder, state }] : []));
+}
+
+/** This function gives the reason to refuse a tree that holds the folder of a job, or `null`. It compares the real paths too. */
+function jobRefusal(path: string, context: SafetyContext): string | null {
+  const platform = context.platform ?? process.platform;
+  const real = (each: string): string => context.runner.realPath?.(each) ?? each;
+  const forms = [path, real(path)];
+  const inTree = (folder: string): boolean => forms.some((form) => samePath(folder, form, platform) || isInside(form, folder, platform));
+  const held = (context.jobs?.() ?? []).filter(({ folder }) => inTree(folder) || inTree(real(folder)));
+  if (held.length === 0) return null;
+  const names = held.map(({ job, id, state, folder }) => `${job} (lease ${id}, ${state === "granted" ? "running" : "waiting"}, in ${folder})`);
+  return `${path} is the folder of ${held.length === 1 ? "a job" : `${held.length} jobs`}: ${names.join(", ")}. Wait for its end, or stop it with headroom cancel.`;
 }
 
 /** One git hook of a main checkout, with its text. */
@@ -469,7 +513,8 @@ function hookRefusal(path: string, context: Pick<SafetyContext, "hooks" | "mains
 
 /**
  * This function gives the reason to refuse an action on a path, or `null`. It refuses a path outside the roots and a root.
- * It also refuses a main checkout, a folder that holds one, and a folder with a `.git` folder.
+ * It also refuses a main checkout, a folder that holds one, and a folder with a `.git` folder. The last case is a folder
+ * that holds the folder of a job.
  */
 export function refusal(path: string, context: SafetyContext): string | null {
   const platform = context.platform ?? process.platform;
@@ -477,7 +522,7 @@ export function refusal(path: string, context: SafetyContext): string | null {
   if (!context.roots.some((root) => isInside(root, path, platform))) return `${path} is outside the roots (${context.roots.join(", ")}).`;
   if (context.mains.some((main) => samePath(main, path, platform) || isInside(path, main, platform))) return `${path} is a main checkout, or it holds one.`;
   if (context.runner.stat(join(path, ".git"))?.kind === "dir") return `${path} has a .git folder, so it is a main checkout.`;
-  return hookRefusal(path, context);
+  return jobRefusal(path, context) ?? hookRefusal(path, context);
 }
 
 /** This function finds the main checkouts directly under the roots: the folders with a `.git` folder. It skips the links. */
@@ -745,8 +790,16 @@ export function linksInto(target: string, links: readonly ModuleLink[], owner: s
   return links.filter((link) => (owner === null || !samePath(link.checkout, owner, platform)) && !inTarget(link.link) && (link.target === null || inTarget(link.target)));
 }
 
+/**
+ * This function gives the command that removes only a link, and not its target. On Linux, `rm` with no slash at the end
+ * of the path unlinks the link. With a slash, `rm -r` deletes the files of the target.
+ */
+export function unlinkCommand(link: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? `cmd /c rmdir "${link}", with no /s` : `rm "${link}", with no slash at the end`;
+}
+
 /** This function gives the text of a refusal for the links that a delete of `target` breaks. It names the first link. */
-export function linkRefusal(target: string, links: readonly ModuleLink[]): string {
+export function linkRefusal(target: string, links: readonly ModuleLink[], platform: NodeJS.Platform = process.platform): string {
   const first = links[0];
   if (first === undefined) return "";
   const what =
@@ -757,7 +810,7 @@ export function linkRefusal(target: string, links: readonly ModuleLink[]): strin
   const more = others === 0 ? "" : ` ${others} other ${others === 1 ? "link also points" : "links also point"} into ${target}.`;
   const fix =
     baseName(first.link) === "node_modules"
-      ? ` Remove only the link (on Windows: cmd /c rmdir "${first.link}", with no /s), then run the install of ${first.checkout}.`
+      ? ` Remove only the link (${unlinkCommand(first.link, platform)}), then run the install of ${first.checkout}.`
       : ` Run the install of ${first.checkout} first (for example pnpm install --frozen-lockfile --prefer-offline). Then its links point into its own node_modules.`;
   return `${what}${more}${fix}`;
 }
@@ -774,7 +827,7 @@ export function inboundRefusal(target: string, owner: string, context: Pick<Safe
   const read = context.linksOf ?? ((checkout: string): readonly ModuleLink[] => moduleLinks(checkout, context.runner));
   const links = repo.checkouts.filter((checkout) => !samePath(checkout, owner, platform)).flatMap((checkout) => read(checkout));
   const inbound = linksInto(target, links, owner, platform);
-  return inbound.length === 0 ? null : linkRefusal(target, inbound);
+  return inbound.length === 0 ? null : linkRefusal(target, inbound, platform);
 }
 
 /**
@@ -798,7 +851,7 @@ export function installLinkRefusal(folder: string, runner: WorktreeRunner, platf
     const link = each.kind === "link" ? each.path : runner.stat(store)?.kind === "link" ? store : null;
     if (link === null) continue;
     const target = runner.readLink(link);
-    const fix = ` Remove only the link (on Windows: cmd /c rmdir "${link}", with no /s), then run the install again.`;
+    const fix = ` Remove only the link (${unlinkCommand(link, platform)}), then run the install again.`;
     if (target === null) return `headroom cannot read the link ${link}, so it cannot tell where an install in ${folder} writes.${fix}`;
     const other = repoCheckouts(target, runner)?.top ?? null;
     if (other === null || (top !== null && samePath(other, top, platform))) continue;
@@ -852,28 +905,6 @@ export class LinkCache {
     this.#entries.set(pathKey(checkout), { at, stamps, links });
     return links;
   }
-}
-
-/** This function tells if a folder holds a file outside `node_modules` and `.git`, and gives the newest time of change of those files. */
-function sourceFiles(path: string, runner: WorktreeRunner): { files: number; newestMs: number | null } {
-  let files = 0;
-  let newestMs: number | null = null;
-  const stack = [path];
-  while (stack.length > 0) {
-    const folder = stack.pop() as string;
-    for (const entry of runner.entries(folder) ?? []) {
-      if (entry.name === "node_modules" || entry.name === ".git" || entry.kind === "link") continue;
-      const child = join(folder, entry.name);
-      if (entry.kind === "dir") {
-        stack.push(child);
-        continue;
-      }
-      files += 1;
-      const stat = runner.stat(child);
-      if (stat !== null && (newestMs === null || stat.mtimeMs > newestMs)) newestMs = stat.mtimeMs;
-    }
-  }
-  return { files, newestMs };
 }
 
 /** This function gives the result of a function for each item. At most `parallel` items wait at the same time. It keeps the order. */
@@ -993,7 +1024,8 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
   // process for each tree. git answers only what the files do not make sure.
   const files = gitFileAccess(runner);
   const repos = new Map<string, GitRepoFiles>();
-  for (const main of mains) {
+  /** This function lists the linked trees of a main checkout, and counts their commits on no remote. */
+  const list = async (main: string): Promise<void> => {
     await gate();
     known.add(pathKey(main, platform));
     const repo = files === null ? null : new GitRepoFiles(join(main, ".git"), files);
@@ -1003,7 +1035,7 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
       const result = await runner.git(["-C", main, "worktree", "list", "--porcelain"]);
       if (result.code !== 0) {
         errors.push(`${main}: ${result.stderr.trim() || `git worktree list ended with code ${result.code}`}`);
-        continue;
+        return;
       }
       listed = parsePorcelain(result.stdout);
     }
@@ -1024,12 +1056,13 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
     }
     if (unsure.length === 0) {
       if (heads.length > 0) counts.set(pathKey(main, platform), sure);
-      continue;
+      return;
     }
     const asked = await unpushedByHead(main, unsure, runner);
     counts.set(pathKey(main, platform), asked === null ? null : new Map([...sure, ...asked]));
-  }
-  const trees = await eachLimited(entries, 4, async ({ entry, main }): Promise<Worktree> => {
+  };
+  /** This function reads one tree and gives its state. */
+  const read = async ({ entry, main }: { entry: PorcelainEntry; main: string }): Promise<Worktree> => {
     await gate();
     const path = entry.path;
     const exists = runner.stat(path)?.kind === "dir";
@@ -1059,25 +1092,62 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
       inRoots: roots.some((root) => isInside(root, path, platform)),
       nodeModulesBytes: live && options.sizes === true ? await nodeModulesBytes(path, runner) : null,
     };
-  });
-  const orphans: Orphan[] = [];
-  for (const main of mains) {
-    for (const path of orphanCandidates(main, runner)) {
-      const key = pathKey(path, platform);
-      if (known.has(key)) continue;
-      known.add(key);
-      const dotGit = runner.stat(join(path, ".git"));
-      if (dotGit?.kind === "dir") continue;
-      await gate();
-      const source = sourceFiles(path, runner);
-      if (source.files === 0) continue;
-      const reason = dotGit === null ? "No .git, and git lists no worktree here" : "A .git file, but git lists no worktree here";
-      // h245: the size of an orphan is a walk of each file in it, also of its node_modules. Only --sizes asks for it.
-      const measured = runner.measure === undefined || options.sizes !== true ? null : await runner.measure(path);
-      orphans.push({ path, repo: baseName(main), main, reason, bytes: measured?.bytes ?? null, newestMs: source.newestMs });
+  };
+  if (options.maxCandidates !== undefined) {
+    const max = options.maxCandidates;
+    const some: Worktree[] = [];
+    let found = 0;
+    const prunes = new Set<string>();
+    for (const [at, main] of mains.entries()) {
+      const from = entries.length;
+      await list(main);
+      // One group has at most the count of the candidates that the scan still needs, so it reads no tree too many.
+      for (let next = from; next < entries.length; ) {
+        const group = await eachLimited(entries.slice(next, next + Math.min(4, max - found)), 4, read);
+        next += group.length;
+        some.push(...group);
+        for (const tree of group) {
+          if (!cleanCandidate(tree) || (tree.state === "broken" && prunes.has(tree.main))) continue;
+          if (tree.state === "broken") prunes.add(tree.main);
+          found += 1;
+        }
+        if (found < max) continue;
+        // A main checkout with no linked tree has no folder `.git/worktrees`, so the rest needs no git command to know it.
+        const unread = next < entries.length || mains.slice(at + 1).some((each) => (runner.entries(join(each, ".git", "worktrees")) ?? []).length > 0);
+        if (unread) return { at: now, roots, mains, trees: some, orphans: [], errors, unread: true };
+        break;
+      }
     }
+    // The scan read each tree. The end of the function finds the orphans.
+    return { at: now, roots, mains, trees: some, orphans: await findOrphans(), errors };
   }
-  return { at: now, roots, mains, trees, orphans, errors };
+  for (const main of mains) await list(main);
+  const trees = await eachLimited(entries, 4, read);
+  return { at: now, roots, mains, trees, orphans: await findOrphans(), errors };
+
+  /** This function gives the folders that git does not know, after the list of each main checkout. */
+  async function findOrphans(): Promise<Orphan[]> {
+    const orphans: Orphan[] = [];
+    for (const main of mains) {
+      for (const path of orphanCandidates(main, runner)) {
+        const key = pathKey(path, platform);
+        if (known.has(key)) continue;
+        known.add(key);
+        const dotGit = runner.stat(join(path, ".git"));
+        if (dotGit?.kind === "dir") continue;
+        await gate();
+        // Each walk has a limit of files and of time, so one large orphan does not fill the file cache.
+        const source = sourceFiles(path, runner);
+        // A walk that stopped before its first file proves nothing, so the folder stays in the list.
+        if (source.files === 0 && !source.partial) continue;
+        const reason = dotGit === null ? "No .git, and git lists no worktree here" : "A .git file, but git lists no worktree here";
+        // h245: the size of an orphan is a walk of each file in it, also of its node_modules. Only --sizes asks for it.
+        const measured = runner.measure === undefined || options.sizes !== true ? null : await runner.measure(path, MEASURE_LIMIT);
+        orphans.push({ path, repo: baseName(main), main, reason, bytes: measured?.bytes ?? null, newestMs: source.newestMs, partial: source.partial || measured?.partial === true });
+      }
+    }
+    return orphans;
+  }
 }
 
 /** The result of the removal of one worktree. */
@@ -1300,7 +1370,8 @@ async function listedEntry(main: string, path: string, context: SafetyContext, r
  *
  * Before step 3, the removal adds an entry for the tree to `record`. When the folder is gone, the entry goes. A run on a
  * path that git does not list can finish an earlier removal that stopped partway (H235). The conditions are in
- * {@link halfRemovedRefusal}. Each other path that git does not list gets a refusal.
+ * {@link halfRemovedRefusal}. An empty folder that git does not list goes too ({@link removeEmptyFolder}). Each other path
+ * that git does not list gets a refusal.
  */
 export async function removeWorktree(path: string, options: RemoveOptions): Promise<RemoveResult> {
   const runner = options.runner;
@@ -1327,12 +1398,17 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     const others = all.filter((entry) => !samePath(entry.path, path, platform));
     if (add === null && others.length === all.length) return;
     try {
-      runner.writeText(record, `${JSON.stringify([...others, ...(add === null ? [] : [add])], null, 2)}\n`);
+      runner.writeText(record, recordText([...endedRemovals(record, runner), ...others, ...(add === null ? [] : [add])]));
     } catch (error) {
       steps.push(`Could not write the record ${record}: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
   if (listed.entry === undefined) {
+    if (isEmptyFolder(path, runner)) {
+      const result = await removeEmptyFolder(path, options);
+      if (result.ok && options.dryRun !== true) keep(null);
+      return result;
+    }
     const half = halfRemovedRefusal(path, options.main, entries, options);
     if (half !== null) return refuse(`git does not list ${path} as a worktree of ${options.main}. ${half}`);
     steps.push("git does not list the tree, and headroom started its removal before. An earlier run stopped partway.");
@@ -1446,6 +1522,67 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   return { path, ok: gone, refused: null, steps, nodeModules: modules.removed, rest, ...withBackup, ...unlinked };
 }
 
+/** This function tells if a path is a folder with no entry. A link to a folder is not a folder here. */
+export function isEmptyFolder(path: string, runner: Pick<WorktreeRunner, "entries" | "stat">): boolean {
+  return runner.stat(path)?.kind === "dir" && runner.entries(path)?.length === 0;
+}
+
+/** This function gives the main checkout whose git folder names a path as a linked worktree, or `null`. It starts no git command. */
+export function mainNaming(path: string, mains: readonly string[], runner: WorktreeRunner, platform: NodeJS.Platform = process.platform): string | null {
+  return mains.find((main) => repoCheckouts(main, runner)?.checkouts.some((checkout) => !samePath(checkout, main, platform) && samePath(checkout, path, platform))) ?? null;
+}
+
+/**
+ * This function removes one empty folder that git does not list, for example the rest of a removal that stopped at the
+ * folder itself. An empty folder has no file and no link, so its delete loses nothing, and it needs no entry in the
+ * record of the removals. The rules of safety apply as before. A lock gets the waits of {@link DELETE_RETRY_MS}, also on
+ * Windows. The function reads the folder again before each try, and it stops when the folder has an entry.
+ */
+export async function removeEmptyFolder(path: string, options: Omit<RemoveOptions, "main">): Promise<RemoveResult> {
+  const runner = options.runner;
+  const platform = options.platform ?? process.platform;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const steps: string[] = [];
+  const refuse = (reason: string): RemoveResult => ({ path, ok: false, refused: reason, steps, nodeModules: [] });
+  const unsafe = refusal(path, options);
+  if (unsafe !== null) return refuse(unsafe);
+  if (!isEmptyFolder(path, runner)) return refuse(`${path} is not an empty folder.`);
+  const main = mainNaming(path, options.mains, runner, platform);
+  if (main !== null) return refuse(`${main} still names ${path} as a worktree. headroom worktree clean prunes it.`);
+  steps.push("git does not list the folder. The folder is empty and has no links, so its removal loses nothing.");
+  if (options.dryRun === true) {
+    steps.push("A dry run: the removal changed nothing.");
+    return { path, ok: true, refused: null, steps, nodeModules: [] };
+  }
+  const end = (ok: boolean): RemoveResult => ({ path, ok, refused: null, steps, nodeModules: [], rest: { before: 1, after: ok ? 0 : 1 } });
+  for (let tries = 1; ; tries += 1) {
+    let error: unknown = null;
+    try {
+      runner.removeTree(path);
+    } catch (thrown) {
+      error = thrown;
+    }
+    if (runner.stat(path) === null) {
+      steps.push(`The empty folder was deleted${tries === 1 ? "" : ` in ${tries} tries`}.`);
+      return end(true);
+    }
+    const code = errorCode(error);
+    const wait = DELETE_RETRY_MS[tries - 1];
+    if (code === null || !RETRY_CODES.has(code) || wait === undefined) {
+      steps.push(...deleteFailureSteps(path, error ?? new Error("the folder is still there after the delete"), platform, code !== null && RETRY_CODES.has(code) ? "folders" : "none"));
+      if (code === "EPERM" || code === "EBUSY") steps.push(...treeProcessSteps((await options.holders?.(path).catch(() => null)) ?? null));
+      steps.push(`The empty folder is still there after ${tries} ${tries === 1 ? "try" : "tries"}.`);
+      return end(false);
+    }
+    steps.push(`The delete of the empty folder stopped with ${code}. It tries again in ${wait / 1000} s.`);
+    await sleep(wait);
+    if (runner.stat(path) !== null && !isEmptyFolder(path, runner)) {
+      steps.push(`${path} is not empty any more, so the removal stops.`);
+      return end(false);
+    }
+  }
+}
+
 /** One entry of the record of the removals: a removal that this command started, after its checks of the tree (H235). */
 export interface RemovalEntry {
   readonly path: string;
@@ -1455,19 +1592,60 @@ export interface RemovalEntry {
   readonly at: string;
 }
 
-/** This function reads the record of the removals. A record that is missing or that it cannot read gives no entries. */
-export function readRemovals(record: string, runner: Pick<WorktreeRunner, "readText">): RemovalEntry[] {
+/**
+ * One removal of a cleanup that ended, in the same record. Its time has the name `endedAt`, not `at`. So no reader takes it
+ * for a removal in flight, and a later tree at the same path gets each check again.
+ */
+export interface EndedRemoval {
+  readonly path: string;
+  readonly main: string;
+  readonly repo: string;
+  /** The time of the end of the removal, as an ISO 8601 text. */
+  readonly endedAt: string;
+  readonly ok: boolean;
+  /** The backup of the tree at its remote. It is absent when the tree needed no backup. */
+  readonly backup?: Pick<Backup, "remote" | "ref" | "commit"> | undefined;
+}
+
+/** The count of the ended removals that the record keeps, the newest ones. */
+export const ENDED_REMOVALS_KEPT = 1000;
+
+/** This function reads the rows of the record of the removals. A record that is missing or that it cannot read gives no rows. */
+function recordRows(record: string, runner: Pick<WorktreeRunner, "readText">): Partial<Record<string, unknown>>[] {
   const text = runner.readText(record);
   if (text === null) return [];
   try {
     const value: unknown = JSON.parse(text);
     if (!Array.isArray(value)) return [];
-    return value.filter(
-      (entry): entry is RemovalEntry =>
-        typeof entry === "object" && entry !== null && typeof entry.path === "string" && typeof entry.main === "string" && typeof entry.at === "string",
-    );
+    return value.filter((entry) => typeof entry === "object" && entry !== null && typeof entry.path === "string" && typeof entry.main === "string");
   } catch {
     return [];
+  }
+}
+
+/** This function gives the text of the record of the removals. */
+function recordText(rows: readonly (RemovalEntry | EndedRemoval)[]): string {
+  return `${JSON.stringify(rows, null, 2)}\n`;
+}
+
+/** This function reads the removals in flight from the record. A record that is missing or that it cannot read gives no entries. */
+export function readRemovals(record: string, runner: Pick<WorktreeRunner, "readText">): RemovalEntry[] {
+  return recordRows(record, runner).filter((row): row is Partial<Record<string, unknown>> & RemovalEntry => typeof row["at"] === "string");
+}
+
+/** This function reads the ended removals of the cleanups from the record, the oldest first. */
+export function endedRemovals(record: string, runner: Pick<WorktreeRunner, "readText">): EndedRemoval[] {
+  return recordRows(record, runner).filter((row): row is Partial<Record<string, unknown>> & EndedRemoval => typeof row["endedAt"] === "string" && typeof row["ok"] === "boolean");
+}
+
+/** This function adds one ended removal to the record, with an atomic write. It gives the text of the error when the write fails, else `null`. */
+function addEnded(record: string, entry: EndedRemoval, runner: WorktreeRunner): string | null {
+  try {
+    const ended = [...endedRemovals(record, runner), entry].slice(-ENDED_REMOVALS_KEPT);
+    runner.writeText(record, recordText([...ended, ...readRemovals(record, runner)]));
+    return null;
+  } catch (error) {
+    return `Could not write the record ${record}: ${error instanceof Error ? error.message : String(error)}`;
   }
 }
 
@@ -1644,6 +1822,11 @@ function backupCandidate(tree: Worktree): boolean {
   return !tree.locked && tree.dirty !== null && tree.unpushed !== null && (tree.dirty || tree.unpushed > 0);
 }
 
+/** This function tells if a cleanup can change a tree of the roots (H263): it removes it, prunes it, or removes it with a backup. */
+function cleanCandidate(tree: Worktree): boolean {
+  return tree.inRoots && (tree.state === "removable" || tree.state === "broken" || (tree.state === "keep" && backupCandidate(tree)));
+}
+
 /** The most trees that one run of the cleanup changes: 20. */
 export const WORKTREE_BATCH_MAX = 20;
 
@@ -1679,6 +1862,17 @@ export interface CleanOptions {
    * throws, the run stops with `held`, and the next run examines the rest.
    */
   readonly gate?: (() => Promise<void>) | undefined;
+  /**
+   * The JSON file of the removals. The run adds each removal to it when the removal ends, so a cancel loses no record. A
+   * removal in flight has its entry there too, so `headroom worktree remove` can finish it (H235).
+   */
+  readonly record?: string | undefined;
+  /** The run calls this function after each action, for example for a log. A dry run also calls it. */
+  readonly onAction?: ((action: CleanAction) => void) | undefined;
+  /** This function gives the time of the end of a removal. The default is the clock of the computer. */
+  readonly now?: (() => number) | undefined;
+  /** This function gives the jobs that run or wait. The run skips a tree that holds the folder of one ({@link SafetyContext.jobs}). */
+  readonly jobs?: (() => readonly JobFolder[]) | undefined;
 }
 
 /**
@@ -1706,6 +1900,8 @@ export interface CleanResult {
   readonly stopped: CleanStop | null;
   /** The trees that the run did not examine because it stopped. The next run examines them. */
   readonly remaining: number;
+  /** True when the scan stopped at its limit of candidates (H263). Then `remaining` does not count the trees that the scan did not read. */
+  readonly unread?: boolean | undefined;
   /** The available memory in MB at the stop for memory, else `null`. */
   readonly availableMb: number | null;
   /** The free space of each drive of the roots before and after the cleanup, in MB. */
@@ -1757,7 +1953,7 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
     return links;
   };
   const hooks = options.hooks ?? readHooks(scan.mains, options.runner, options.platform);
-  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner: options.runner, platform: options.platform, linksOf, hooks };
+  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner: options.runner, platform: options.platform, linksOf, hooks, jobs: options.jobs };
   const reads = sharedReads(options.runner, options.platform);
   const limited = !options.dryRun;
   const max = options.max ?? WORKTREE_BATCH_MAX;
@@ -1766,6 +1962,19 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const freeBefore = freeSpace(scan.roots, options.runner);
   const actions: CleanAction[] = [];
+  /** This function keeps an action. A removal goes to the record at this time, and an error of that write goes to its line. */
+  const done = (action: CleanAction, main: string): void => {
+    let kept = action;
+    if (!options.dryRun && action.action === "remove" && options.record !== undefined) {
+      const { remote, ref, commit } = action.backup ?? {};
+      const backup = remote === undefined || ref === undefined || commit === undefined ? {} : { backup: { remote, ref, commit } };
+      const entry: EndedRemoval = { path: action.path, main, repo: action.repo, endedAt: new Date((options.now ?? Date.now)()).toISOString(), ok: action.ok, ...backup };
+      const failed = addEnded(options.record, entry, options.runner);
+      if (failed !== null) kept = { ...action, detail: `${action.detail} ${failed}` };
+    }
+    actions.push(kept);
+    options.onAction?.(kept);
+  };
   const pruned = new Set<string>();
   let changed = 0;
   let stopped: CleanStop | null = null;
@@ -1797,7 +2006,7 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
       continue;
     }
     if (!tree.inRoots) {
-      actions.push({ ...base, action: "skip", ok: true, detail: "outside the roots" });
+      done({ ...base, action: "skip", ok: true, detail: "outside the roots" }, tree.main);
       continue;
     }
     if (tree.state === "broken") {
@@ -1808,12 +2017,12 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
       }
       pruned.add(tree.main);
       if (options.dryRun) {
-        actions.push({ ...base, path: tree.main, action: "prune", ok: true, detail: "git worktree prune (dry run)" });
+        done({ ...base, path: tree.main, action: "prune", ok: true, detail: "git worktree prune (dry run)" }, tree.main);
         continue;
       }
       const result = await options.runner.git(["-C", tree.main, "worktree", "prune"]);
       changed += 1;
-      actions.push({ ...base, path: tree.main, action: "prune", ok: result.code === 0, detail: result.code === 0 ? "git worktree prune" : `git worktree prune failed: ${result.stderr.trim()}` });
+      done({ ...base, path: tree.main, action: "prune", ok: result.code === 0, detail: result.code === 0 ? "git worktree prune" : `git worktree prune failed: ${result.stderr.trim()}` }, tree.main);
       continue;
     }
     if (stopped !== null) {
@@ -1832,22 +2041,22 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
           continue;
         }
         granted = true;
-        const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads });
+        const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads, record: options.record });
         if (result.refused === null) {
           if (!options.dryRun) changed += 1;
-          actions.push({ ...base, action: "remove", ok: result.ok, detail: result.steps.join(" "), ...(result.backup === undefined ? {} : { backup: result.backup }), ...(result.unlinked === undefined ? {} : { unlinked: result.unlinked }) });
+          done({ ...base, action: "remove", ok: result.ok, detail: result.steps.join(" "), ...(result.backup === undefined ? {} : { backup: result.backup }), ...(result.unlinked === undefined ? {} : { unlinked: result.unlinked }) }, tree.main);
           continue;
         }
         kept = `Not removed: ${result.refused}`;
       }
       const folders = findNodeModules(tree.path, options.runner);
       if (folders.length === 0) {
-        if (granted) actions.push({ ...base, action: "skip", ok: true, detail: kept });
+        if (granted) done({ ...base, action: "skip", ok: true, detail: kept }, tree.main);
         continue;
       }
       if (options.dryRun) {
         const unsafe = refusal(tree.path, context) ?? inboundRefusal(tree.path, tree.path, context);
-        actions.push({ ...base, action: unsafe === null ? "node_modules" : "skip", ok: true, detail: unsafe ?? `delete ${folders.length} node_modules (dry run). ${kept}` });
+        done({ ...base, action: unsafe === null ? "node_modules" : "skip", ok: true, detail: unsafe ?? `delete ${folders.length} node_modules (dry run). ${kept}` }, tree.main);
         continue;
       }
       if (!granted && !(await proceed())) {
@@ -1857,19 +2066,20 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
       const result = await removeNodeModules(tree.path, context);
       if (result.refused === null) changed += 1;
       const detail = result.refused ?? `deleted ${result.removed.length} node_modules${result.failed.length > 0 ? `, ${result.failed.length} failed` : ""}. ${kept}`;
-      actions.push({ ...base, action: result.refused === null ? "node_modules" : "skip", ok: result.refused === null && result.failed.length === 0, detail });
+      done({ ...base, action: result.refused === null ? "node_modules" : "skip", ok: result.refused === null && result.failed.length === 0, detail }, tree.main);
       continue;
     }
     if (!(await proceed())) {
       remaining += 1;
       continue;
     }
-    const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads });
+    const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads, record: options.record });
     if (result.refused === null && !options.dryRun) changed += 1;
-    actions.push({ ...base, action: result.refused === null ? "remove" : "skip", ok: result.ok, detail: result.refused ?? result.steps.join(" "), ...(result.unlinked === undefined ? {} : { unlinked: result.unlinked }) });
+    done({ ...base, action: result.refused === null ? "remove" : "skip", ok: result.ok, detail: result.refused ?? result.steps.join(" "), ...(result.backup === undefined ? {} : { backup: result.backup }), ...(result.unlinked === undefined ? {} : { unlinked: result.unlinked }) }, tree.main);
   }
   const freeAfter = options.dryRun ? freeBefore : freeSpace(scan.roots, options.runner);
-  return { dryRun: options.dryRun, actions, stopped, remaining, availableMb, freeBefore, freeAfter };
+  // H263: a scan with a limit gave no more trees than the limit, so the run stops at its limit too.
+  return { dryRun: options.dryRun, actions, stopped: stopped ?? (scan.unread === true ? "max" : null), remaining, ...(scan.unread === true ? { unread: true } : {}), availableMb, freeBefore, freeAfter };
 }
 
 /** The time with no change after which `clean --orphans` deletes the build output of an orphan: 7 days. */
@@ -1999,6 +2209,8 @@ export function treeProcessSteps(found: readonly TreeProcess[] | null): string[]
 
 /** The options of `clean --orphans`. */
 export interface OrphanCleanOptions {
+  /** This function gives the jobs that run or wait. The run skips an orphan that holds the folder of one ({@link SafetyContext.jobs}). */
+  readonly jobs?: (() => readonly JobFolder[]) | undefined;
   readonly runner: WorktreeRunner;
   /**
    * The git hooks of the main checkouts, from {@link readHooks} (H257): a tree that a hook names is refused. The default
@@ -2107,7 +2319,7 @@ export async function cleanOrphans(scan: WorktreeScan, options: OrphanCleanOptio
     return links;
   };
   const hooks = options.hooks ?? readHooks(scan.mains, runner, platform);
-  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner, platform, linksOf, hooks };
+  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner, platform, linksOf, hooks, jobs: options.jobs };
   const freeBefore = freeSpace(scan.roots, runner);
   const actions: OrphanAction[] = [];
   let changed = 0;
@@ -2291,7 +2503,7 @@ export interface NodeRunnerOptions {
   /** The environment of git. The default is the environment of this process. */
   readonly env?: NodeJS.ProcessEnv | undefined;
   /** The size of a folder. Without it, the scan gives no sizes. */
-  readonly measure?: ((path: string) => Promise<FolderMeasure>) | undefined;
+  readonly measure?: ((path: string, limit?: WalkLimit) => Promise<FolderMeasure>) | undefined;
   /** The time limit of each git command. The default is 10 minutes. */
   readonly timeoutMs?: number | undefined;
 }
@@ -2332,6 +2544,38 @@ export function treeLinks(tree: string, runner: Pick<WorktreeRunner, "entries">)
     }
   }
   return links;
+}
+
+/** One link in a folder whose target is a folder outside it. */
+export interface OutsideLink {
+  readonly link: string;
+  /** The absolute path of the target, or `null` when the runner cannot read the link. */
+  readonly target: string | null;
+}
+
+/**
+ * This function walks a folder and gives each link, at any depth, to a folder outside it. A recursive delete that follows
+ * such a link deletes files outside the folder. The walk does not go into a link. It gives `null` after each folder that
+ * it read, so the caller can stop it or let other work go on. A link to a file is not in
+ * the answer, and also a link with a missing target. A delete can lose no file through such a link.
+ */
+export function* linksOutOf(folder: string, runner: WorktreeRunner, platform: NodeJS.Platform = process.platform): Generator<OutsideLink | null, void, void> {
+  const real = (path: string): string => runner.realPath?.(path) ?? path;
+  const forms = [folder, real(folder)];
+  const inFolder = (path: string): boolean => forms.some((form) => samePath(path, form, platform) || isInside(form, path, platform));
+  const stack = [folder];
+  while (stack.length > 0) {
+    const at = stack.pop() as string;
+    for (const entry of runner.entries(at) ?? []) {
+      const child = join(at, entry.name);
+      if (entry.kind === "dir") stack.push(child);
+      if (entry.kind !== "link") continue;
+      const target = runner.readLink(child);
+      if (target === null) yield { link: child, target };
+      else if (!inFolder(target) && !inFolder(real(target)) && (runner.stat(target)?.kind ?? "file") !== "file") yield { link: child, target };
+    }
+    yield null;
+  }
 }
 
 /**

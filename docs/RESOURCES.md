@@ -236,6 +236,7 @@ The alerts of today go onto the rules with no change to their ids, kinds, messag
 | `runaway:<pid>` | `memory` | Outlier: a process above 4096 MB, with no lease. Docker, the system and the kernel are not examined. |
 | `orphan:<pid>` | `memory` | Outlier: a process above 1024 MB with an owner of the kind `other`, whose parent stopped. |
 | `runaway:handles:<pid>` | `handles` | Trail (H48): a process above 100,000 handles, or a gain of more than 20,000 in 5 minutes. Critical above 500,000. Clear after 2 minutes under the line. |
+| `safe-stop-list:<time>` | none | A change of the list of the safe stop, not a rule of a resource. It stays for 24 hours. |
 | `safe-stop:<pid>:<start>` | none | An event of the safe stop, not a rule of a resource. It stays for 24 hours. |
 | `stop:*` | none | An event of the daemon, not a rule of a resource. It stays as it is. |
 
@@ -257,7 +258,7 @@ The broker has two modes:
 - **Measured**: the operating system gives the free part. The broker uses the measured free part, less the reserve, less the unspent part of each granted lease.
 - **Counted**: the store gives the capacity. The broker uses the capacity, less the sum of the granted amounts. A slot is counted.
 
-The unspent part of a lease is its hold less the part that its job uses at this time. A job that starts uses little memory, but it holds the rest of its amount. After 30 minutes of measures, the hold is not the amount (H187). It is the measured peak of the last 24 hours times 1.25, or the use at this time when that is more (H232). The part that a job uses is the memory of its process tree. The tree does not go into the process of another granted lease (h243). Thus a job with its own lease inside a leased job counts one time. An example is a driver that starts jobs with `headroom run`. This rule is the `MEMORY` special case of `Broker.free()` today. The model makes it the rule of each measured kind.
+The unspent part of a lease is its hold less the part that its job uses at this time. A job that starts uses little memory, but it holds the rest of its amount. After 30 minutes of measures, the hold is not the amount (H187). It is the measured peak of the last 24 hours times 1.25, or the use at this time when that is more (H232). A job that always ends in a few hours has a window of a quarter of its longest run, not of 24 hours (`peakWindow()`). The gauge `headroom.grant.short_windows` counts the leases with such a window. The part that a job uses is the memory of its process tree. The tree does not go into the process of another granted lease (h243). Thus a job with its own lease inside a leased job counts one time. An example is a driver that starts jobs with `headroom run`. This rule is the `MEMORY` special case of `Broker.free()` today. The model makes it the rule of each measured kind.
 
 ```ts
 /** How the broker compares a lease amount with an instance. */
@@ -330,12 +331,25 @@ The broker then has one rule for each id, with no name of a kind in it:
 - `Broker.cancel(id, by)` sets the state `cancelled`, the reason `cancelled by <by> (headroom cancel)` and the field `cancelledBy`. The store keeps it in the column `cancelled_by`. A lease that does not wait does not change.
 - `Engine.raise()` gives a waiting lease a higher priority. The time of the request does not change, so the lease keeps its wait. The procedure is `resources.raise`.
 - The priority 100 (`PERSON_PRIORITY`) is for a lease that a person waits on. It goes before each other lease with no parent, and it holds its place from its first tick.
+- A request of a person holder with no stated priority gets `PERSON_PRIORITY`. The setting `personHolders` gives the names. `null` is the default: the user name of the daemon. An empty list turns the rule off, and a broken value in the store reads as an empty list.
+- The memory reserve holds for each lease. The field `force` of a request is the one exception: the lease can use the memory of the reserve. Only a person holder can state it. The daemon gives the error `FORCE_REFUSED` to each other holder, and it keeps no lease.
+- The span of the request has the attributes `headroom.lease.person` and `headroom.lease.force`. The conditions of the lease show `--force` in `headroom status`.
 - `Engine.cancel()` finds the active leases by an id, a prefix of 8 or more characters, or a job, with an optional holder. More than one waiting match cancels none, unless `all` is true. The procedure is `resources.cancel`.
 - The wait of the client ends at the change. The client of `headroom run` then exits with code 75 and names who cancelled.
 - A lease with a process ends at the next tick after its process exits. The client of `headroom run` gives its process ID, so its lease ends within 2 seconds of its stop.
 - A lease with no process ends after its heartbeat limit with no call. A call of `resources.wait` counts as a heartbeat, because its client runs.
 - `Broker.restore()` gives each active lease from the store a new limit from the start of the daemon. No heartbeat came while the daemon was stopped.
 - A waiting lease from the store also ends after that limit when its client does not call `resources.wait` or `resources.renew`. A live process ID does not keep it. Windows can give the process ID of a stopped client to a new process. The reason is `NO_REJOIN_REASON`.
+
+**The causes of the waits.** `WaitClocks` in `wait-causes.ts` keeps one clock for each waiting lease. Each tick marks the cause of the wait, and the time since the last tick goes to the cause of the last tick. The grant or the end of the lease closes the clock. The store writes a row only when the cause changes, so a long wait for one cause has few writes. The open row has the start of its part, so a restart of the daemon loses no time.
+
+**The graph of the waits.** After the grants of each tick, `Broker.#waitGraph()` makes a node for each granted lease and for each waiting inner lease.
+
+- An outer lease has an edge to each active inner lease, because its job waits for the end of the inner job.
+- A waiting inner lease has an edge to each lease that holds the room that it is short of. It also has an edge to each lease that it conflicts with.
+- `stuckNodes()` removes each lease that the end of another lease can help. `waitCycles()` gives the cycles of the rest, from `stronglyConnectedComponents()` of `@mark1russell7/collections`.
+- For each cycle, the youngest lease with an unused hold gives back its measured amounts (the field `gaveBack` of the lease). It gets them again before a waiting lease gets a grant.
+- A cycle of only counted ids is a cycle of locks. The broker cancels its youngest waiting lease, because a job can be inside its lock.
 
 ### 5. Enforce
 
@@ -402,12 +416,12 @@ The enforce part works in the process of `headroom run`, not in the daemon. The 
 | `commit` (MB) | Capacity: the commit limit. Used: the commit charge. | The private bytes of `memory`. They are the commit of each process. | Level: used above 90%. | None. A memory lease covers it. | The memory limit of a job is a commit limit. |
 | `pool:nonpaged`, `pool:paged` (MB) | Used only. Windows tells no capacity. | By pool tag, not by process. A tag names its driver. | Check (H279): an effect only. The warning levels are 3 GB and 4 GB. | None. | None. Report only. |
 | `desktop` (count) | Used: the processes of the session, and the USER and GDI objects. | The processes of each owner. | Level: used above 1000 processes. | None. The `browser` slot limits the largest cause. | Later: `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`. |
-| `disk:<mount>` (MB) | One instance for each fixed drive. Capacity: the size. Free: the space for this user. | H20: the bytes that each owner writes, in MB/h. The counters do not name the drive. | Level on free: a warning below 20 GB or 20%, critical below 5 GB or 5%. Outlier: an owner writes more than 20 GB in one hour. | Measured. Reserve: the critical limit. Gate: at critical, no job starts. | No quota. H19: `TEMP` and `TMP` of the job on `D:`. Report: the bytes written. |
+| `disk:<mount>` (MB) | One instance for each fixed drive. Capacity: the size. Free: the space for this user. | H20: the bytes that each owner writes, in MB/h. The counters do not name the drive, so the alert of a drive says `on all drives` when the computer has more than one. The field `drives` of a writer takes a count for each drive from a later source. | Level on free: a warning below 20 GB or 20%, critical below 5 GB or 5%. Outlier: an owner writes more than 20 GB in one hour. | Measured. Reserve: the critical limit. Gate: at critical, no job starts. | No quota. H19: `TEMP` and `TMP` of the job on `D:`. Report: the bytes written. |
 | `cpu` (cores) | H23. Capacity: the logical processors. Used: the cores in use, as a 1-minute average. | The processor time of each owner, of each leased job and of each process tree with no lease. | Level `cpu`: used above 85% (warning) or 95% (critical) for 5 minutes, clear after 2 minutes below. Outlier: a process tree above 4 cores for 10 minutes with no lease. | Counted. Reserve: 2 cores for Mark, from `headroom config cpu-reserve`. A configured pool `cpu` is a cap. | With `--limit`: a hard cap of the CPU rate on the job object. Without it: the weight 5 of 9. Report: the processor time and the peak cores. |
 | Slots: `browser`, `docker`, each name (count) | Capacity: configured with `headroom pool`, else 1. Used: the granted leases. | The holders of the granted leases. | Later: a lease that waits more than 30 minutes for a slot. | Counted. A command pattern takes a slot by itself, as `browser` does. | None on the job. The lease ends with its process. |
 | `net:in`, `net:out` (MB/s) | H24. The bytes of the physical and Wi-Fi adapters: `GetIfTable2`, `/proc/net/dev`. Used: the MB/s between two reads. Capacity: the sum of the link speeds, else `null`. | None. The bytes of each process need ETW and admin rights. | Later: a link that stays full. | None. Later: a slot for large downloads. | None. Report only. |
 | `ports:tcp` (count) | H24. The TCP connections of IPv4 and IPv6: `GetExtendedTcpTable`, `/proc/net/tcp`. Capacity: the dynamic port range. Used: the connections with a local port in the range, in each state. | The connections of each owner, from the process of each row. `headroom ports` gives the listening ports of each owner. | Level on used: a warning above 80%, critical above 95%. | None. Later: a port lease for dev servers. | None. Report only. |
-| `procs` (per minute) | H29. The process starts in one minute, as an average over the last 10 minutes. Windows: exact, from the sequence number of the newest process. Elsewhere: a lower bound. Capacity: `null`. H188 adds `procs:traced`, the traced starts, and `procs:failed`, the traced starts that failed with `0xC0000142`. | The starts of each owner: its leased jobs (exact, from the job objects) and its own commands (a lower bound, the new processes of each read). | Level on used: a warning above 600 for 10 minutes (`churn`). | None. | None. Report only: the lease keeps `processes`. |
+| `procs` (per minute) | H29. The process starts in one minute, as an average over the last 10 minutes. Windows: exact, from the sequence number of the newest process. Linux: exact while the trace of H285 operates. Elsewhere: a lower bound. Capacity: `null`. H188 adds `procs:traced`, the traced starts, and `procs:failed`, the traced starts that failed with `0xC0000142`. | The starts of each owner: its leased jobs (exact, from the job objects) and its own commands (a lower bound, the new processes of each read). | Level on used: a warning above 600 for 10 minutes (`churn`). | None. | None. Report only: the lease keeps `processes`. |
 | `battery` (Wh) | H30. Capacity: the full charge. Free: the remaining charge, from `CallNtPowerInformation(SystemBatteryState)`. The measurement also has the power source, the charge state, the percent, the rate in W and the minutes left. No battery: no instance. Linux and macOS: no instance. | None. | Check: a warning below 30 minutes left, critical below 10 minutes or 10%. A warning when leased jobs run on battery. On AC power, no alert. | No amount. The conditions of H31 read the power source and the charge: `ac`, `battery>=N` and the battery floor. | EcoQoS for the processes of `headroom run` on battery, from the answer of the heartbeat. `--no-eco` turns it off. |
 | `power` (W) | H30. Used: the power of the whole computer, from the counter `\Energy Meter(*)\Power` (PDH). Capacity: `null`. No counter set: no instance. Linux and macOS: no instance. | An estimate: the CPU power, shared by the processor time of each owner. | None. The battery alert names the 3 owners with the most power. | None. | A power request keeps the computer awake on AC power while a lease is granted. |
 | `service:<name>` (state) | H27. One instance for each shared service: `service:docker`, `service:mcp:<server>` and each URL of the setting `health`. The measurement has the health: `ok`, `slow`, `down`, `idle` or `absent`. Used: the latency of the last check in ms. | None. | Health: down for 2 checks in a row, critical for Docker and the MCP servers, else a warning. Slow for 3 checks: a warning. | None. | None. headroom does not restart a service. |
@@ -798,6 +812,27 @@ H29 counts all the starts exactly, from the sequence numbers of Windows. An owne
 - The counter `headroom.daemon.starts` gives the processes that the daemon started itself. Its attributes are `headroom.daemon.path` and `headroom.daemon.asked`.
 - The counter `headroom.trace.missed_starts` has the attribute `headroom.trace.miss.reason`.
 
+**Linux (H285).** `trace-linux.ts` gives the same trace from the process events of the kernel (the process connector of netlink). `trace-linux-reader.ts` is its worker thread.
+
+- The kernel tells each fork, exec and exit of the computer. No process moves to a different cgroup, and no child can leave the trace. Thus `hold` has no effect.
+- The reader keeps the tree of the covered processes. It reads the name of a new process at its exec. A child with no exec keeps the name of its parent.
+- The daemon gets the exit code. A process that a signal stopped has 128 and the number of the signal.
+- The count of all the forks gives the exact rate of the computer (`processSequence`). New threads do not count.
+- From Linux 6.6, each user can read the events in the first network namespace. An older kernel needs `CAP_NET_ADMIN`, and a container has no events.
+- When the kernel gives no events, `headroom status` tells the reason. The rate is then a lower bound, as before.
+- The kernel drops events when the socket is full. The trace counts these losses, reads each process again and tells the losses in the status. The counts are then a lower bound.
+- A root gets its first event at most 200 ms after `cover`. A start before that time is in the count of the computer, but it has no owner.
+- The daemon records the losses in the metric `headroom.trace.losses`, and the processor time in `headroom.trace.cpu.time`. A trace that failed gives one record with the reason.
+
+The other form was a read of `cgroup.procs` of each lease. `trace-linux.test.ts` measures both forms with 400 starts of `/bin/true` in a loop. The numbers are from 2026-12-22, on Linux 6.12. The test reads the `children` file of the loop, because that computer had no cgroup for a lease. Both files list only the live processes.
+
+| Form | Starts found | Cost | Needs |
+| --- | --- | --- | --- |
+| Process events | 400 of 400, and 392 with their name | 0.08 ms of processor time for each start, and 24 MB for the thread | Linux 6.6, or `CAP_NET_ADMIN` |
+| A read each 250 ms | 0 of 400 | 0.006 ms of processor time for each read of `cgroup.procs`, 4 times a second for each lease | A lease in a cgroup |
+
+A read finds only the processes that live at that moment, and it gives no exit code. It also sees no process outside a lease. Thus headroom uses the process events.
+
 **The setting.** `headroom config start-trace <kinds>` sets the kinds, with commas.
 
 - `off` stops the trace and closes all the jobs. `--clear` sets the default again.
@@ -887,6 +922,9 @@ On 2026-11-15 and 2026-11-16, 4 bugchecks stopped this computer, each with the c
 - The budget leaves out the starts of the harness, because a session cannot cut them. These are the `git` calls of `claude.exe` and the shell of its status line, each with its children.
 - The exit code of `--owners` is 3 when an owner passes the budget. A scheduled job can use the command as a gate.
 - `headroom starts --daily [--days <n>] [--by program|holder]` gives the starts of each UTC day of the last 7 days or `n` days. The default `--by program` groups them by owner and program. The owner is the program of the parent, from the command line of the parent.
+- `headroom starts --match <text> [--hours <n>]` counts the starts of the last 24 hours or `n` hours whose command line holds the text. It also counts the starts of `node` among them. The match is case-sensitive, and an adoption does not count.
+- The JSON of `--match` has `node`, `all` and `span` (`from` and `to` as ISO times). The span starts at the oldest row when the log is younger than the span.
+- The procedure `starts.match` of the daemon gives the same answer. It reads the log in a worker thread, so the scan does not stop the event loop of the daemon.
 - `--by holder` groups them by the holder: the owner of `headroom status` (`session:<name>`, or the `--holder` of a lease) and its kind. The daemon decides the holder of each start with the rule of its process table (`TraceBook.add`). The reader thread then writes it on the row of the start.
 - The holder of a row matches on the job key, the pid and the time of the message. The writer keeps the row id of each start for 10 minutes. A new daemon starts with no row ids. Thus a job key that it uses again does not give a holder to a row of an older daemon.
 - A start with no holder counts under the holder `(not known)`. This is a row before step 6 of the file, or a start whose daemon stopped before the holder came.
@@ -930,7 +968,9 @@ The longest lag of the live log of H193 was 2,327 ms, and its longest commit too
 - The store has no sample of the disk I/O. Thus a slow disk shows only as a slow commit with a normal state of the memory and of the processors.
 - When the store cannot be read, the command gives the causes and says that the state of the system is not known.
 
-**Part 2.** After the deploy, the p99 of the lag over 24 hours decides the next step. If it is above 250 ms, a change brings it below that value, and a gate holds it. The prediction goes in the log before the read.
+**The gate.** `headroom starts --slow --gate` examines the p99 lag of the last 24 hours against 250 ms (`START_LOG_LAG_P99_MS`). The exit code is 0 only when the p99 is 250 ms or less. The histograms must cover 90 % of the span. Else the gate is `not-measured`, and the exit code is 1.
+
+**Part 2.** After the deploy, the p99 of the lag over 24 hours decides the next step. If it is above 250 ms, a change brings it below that value. The prediction goes in the log before the read.
 
 ### H30: battery and power
 
@@ -1010,13 +1050,17 @@ export interface Condition {
 |---|---|---|
 | `ac` | The power source is not the battery. No battery read counts as AC power. | `waits until the laptop is plugged in` |
 | `battery>=N` | AC power, no battery, or a charge of N% or more. N is 0 to 100. | `waits until the battery is at 50% or more, or plugged in (now 41%)` |
-| `usage<N` | Fresh usage data, and the five-hour window is under N%. N is 1 to 100. | `waits until the five-hour usage window is under 80% (now 91%, resets at 02:10)` |
+| `usage<N` | Fresh usage data, and the five-hour window is under N%. N is 1 to 100. | `waits until the five-hour usage window is under 80% (now 91%, resets at 02:10 UTC)` |
 | `starts<N` | The computer starts fewer than N processes in one minute, over the last 2 minutes. N is 1 to 100,000. | `waits until the computer starts fewer than 700 processes a minute (now 1,108)` |
 | `away` | Mark is away from the laptop (H33). No read of the presence counts as away. | `waits until Mark is away from the laptop (now at the laptop)` |
 | `cool` | No throttle of the CPU in the last 2 minutes (H35). No read of the speed counters counts as cool. | `waits until the CPU runs at full speed (now 62%, a power or heat limit)` |
+| `unmetered` | The network is not metered (H39). No read of the cost counts as not metered. | `waits until the network is not metered` |
+| `online` | The network reaches the internet (H39). No read counts as online. | `waits until the network is online` |
+| `night` | The quiet hours of the setting `night` (H42). No setting fails closed. | `waits until the quiet hours start at 22:00 (22:00-07:00)` |
+| `grid<N` | Data of the electric grid for this time, and fewer than N% of the points around it are cleaner (H43). N is 1 to 100. | `waits until the electric grid is in its cleanest 30% (now 308 g/kWh, 50% of the hours are cleaner, next at 10:00)` |
 
 - `parseWhen()` reads `--when`. A value can have a list with commas, and the option can come more than one time. A condition that comes twice counts one time.
-- An unknown name gives a `ConditionError` with the list of the known conditions. A planned name also names its item: `unmetered` (H39) and `night` (H42).
+- An unknown name gives a `ConditionError` with the list of the known conditions. The list of the planned names is empty at this time.
 - `headroom run` reads the conditions before it connects, so a wrong name stops the run with exit code 2. The broker reads them again at the request.
 - A later item adds a condition with one entry in `CONDITIONS` and one field in `ConditionFacts`. It removes the name from `PLANNED_CONDITIONS`.
 
@@ -1027,10 +1071,32 @@ export interface Condition {
 1. The conditions of `--when`.
 2. The conditions of `--timing`: `ac` and `cool` (H35). The reason adds `(--timing): timing numbers on battery or on a throttled CPU are wrong, so run timing tests in CI`.
 3. The battery floor, for a heavy lease without `--battery-ok`: `battery>=<floor>`. The reason names why the lease is heavy and tells about `--battery-ok`.
+4. The network, for a job with a big download and no `--any-network`: `online` and `unmetered` (H39).
 
 The first check that does not hold gives the reason. Each reason starts with "waits until" or "waits for", but not with "waits for memory". Thus the hook of the plugin does not count it.
 
 **The power events.** A power event of H30 sets the state of the engine. The daemon then asks for a tick at once, and that tick reads the battery and runs the admission. Thus a lease that waits for `ac` starts within a second after the charger goes in. Without an event, the battery read comes with the read of the processes, every 10 seconds.
+
+**The network (H39).** `network-cost.ts` has the two parsers and the rule that finds a download.
+
+- Windows: `GetNetworkConnectivityHint` gives the level and the cost. A fixed cost, a variable cost, a roaming connection and data over the limit are metered. The levels "none" and "local access" are offline.
+- Linux: a default route of IPv4 or IPv6 in `/proc/net` means online. The kernel gives no cost.
+- The engine reads the network at each tick with a waiting lease that needs it. Thus a lease starts within one tick after the change, and headroom registers no callback of Windows.
+- The key of the job (H78) tells the download. The lease keeps it in the field `download` of its conditions. A request with no key has no such rule.
+- The gauge `headroom.lease.condition.waiting` counts the waiting leases of each condition. The gauges `headroom.network.online` and `headroom.network.metered` give the state.
+
+**The quiet hours (H42).** `night.ts` reads the hours with the time windows of `@mark1russell7/algebra/clock`, so a change of the clock in spring or autumn is right.
+
+- The settings are `night` (two local times, no default) and `nightCores` (no default). The time zone is the zone of the computer.
+- With `nightCores`, the CPU reserve in the hours is the count of processors less these cores. The reserve of the presence (H33) applies when it is larger.
+- With `nightCores`, `ecoOf()` gives efficiency mode to each job in the hours, with the reason `the quiet hours keep the fans quiet`.
+- The gauge `headroom.night.active` is 1 in the hours.
+
+**The electric grid (H43).** `grid.ts` reads the file of the setting `gridFile`, at most one time in a minute. The file has the time and the grams of CO2 for each kWh of each point.
+
+- The daemon makes no request to the internet for it. The owner of the computer picks the provider, and a separate program writes the file.
+- The condition fails closed: no file, a wrong file, old data and fewer than 12 points in the window of 48 hours stop the job.
+- The gauge `headroom.grid.carbon_intensity` gives the value of this time.
 
 **The process starts.** `starts<N` lets a job wait for a quiet computer. On 2026-10-25, the browsers of shop failed with `0xC0000142` again, at approximately 1,108 starts in one minute.
 
@@ -1059,7 +1125,7 @@ The first check that does not hold gives the reason. Each reason starts with "wa
 
 - A condition that stops starts the record `unmet`: `{ condition, state, since, until: null }`.
 - A condition that holds again closes the record with `until`. A later stop starts a new record.
-- `headroom status` gives `runs without its condition: on battery since 01:20`. `headroom job` gives an open or a closed record.
+- `headroom status` gives `runs without its condition: on battery since 01:20 UTC`. `headroom job` gives an open or a closed record.
 
 **Status.** `headroom status` gives the conditions of each lease, for example `[when ac, --timing]`, and the reason of each waiting lease. `headroom run` gives `queued until the laptop is plugged in`. The JSON of `headroom job` gives `conditions` and `unmet`. The timeline of the dashboard draws the wait for a condition as a dashed line, up to `conditionsMetAt`. It draws the time without a condition as a red line on the run.
 
@@ -1096,6 +1162,20 @@ The processors, the network, the process starts, the services, the power, the de
 - The fit gives no trend with fewer than 10 points or with less than 30 minutes of points. A slope of 0 or a confidence below 0.5 also gives no trend.
 - The newer half of the window must move with the trend. Thus a single step, for example one download, or a trend that stopped gives no trend.
 
+**The spread of a rate.** The window has 3 equal parts, and the slope of each part is one sample of the rate. The low and the high of the spread are the smallest and the largest sample. With the option `steady`, a low of 0 or less gives no trend. A drive often loses space that a build gives back in some minutes. `lossRate()` gives the rate of the last hour and its spread to `Status.disks`. `headroom status` shows the clear trend of a drive first. With no clear trend, it shows the rate of the last hour, but only with a low above 0. Else it shows the lost amount and its time.
+
+**The fit of a drive.** The free space of a drive swings by GB in one minute, so `fitTrend()` is not for it. `robust-trend.ts` has the functions:
+
+- `hourLows()` gives the lowest use of each of the last 6 hours. An hour counts only when its readings cover 50 minutes. The points of the trend are thus one hour apart.
+- `robustTrend()` gives the Theil–Sen slope of 4 to 6 points, and the interval of Sen. The ranks of the interval come from the exact distribution of Kendall's S. With 6 points, the interval has a coverage of 98%. With 4 points, it is the full range of the slopes, with a coverage of 91%.
+- A trend is clear when its interval does not hold 0. One step, for example one download, gives no clear trend. Only a clear trend gives a forecast.
+- The forecast starts at the last lowest use, not at the measurement at this time.
+- `hourLow()` gives the lowest size of a kernel pool, or of a pool tag, and its growth against the hour before. The pool alerts and the reboot advice use it.
+
+The metric `headroom.drive.loss` gives the slope and the ends of the interval of each drive. The metric `headroom.pool.low` gives the lowest size of each kernel pool.
+
+The automatic drain keeps the fit of 60 minutes, because its horizon is 2 hours.
+
 `forecastFrom()` gives the time from a trend to a target, from the measurement at this time. It gives `null` in three cases:
 
 - The trend moves away from the target.
@@ -1104,18 +1184,18 @@ The processors, the network, the process starts, the services, the power, the de
 
 `forecast()` does both steps on the points of one instance.
 
-**The engine.** The engine adds no timer. The store gets one sample each minute. At each sample, the engine adds the measurement of each instance with a fit to a cache of the last hour. Then it fits each instance again.
+**The engine.** The engine adds no timer. The store gets one sample each minute. At each sample, the engine adds the measurement of each instance with a fit to a cache of the last hour. The cache of a drive and a kernel pool has 6 hours. Then it fits each instance again.
 
-- A start of the daemon reads the points of the last hour from the table `resource_samples`. The points start after the start of the computer and after the last sleep.
+- A start of the daemon reads the points of the same windows from the table `resource_samples`. The points start after the start of the computer and after the last sleep.
 - A wake empties the cache, so a fit does not span a sleep.
 - `status()` and each check of the alerts give the forecasts from the fits of the last sample and the measurement at that time.
-- The cache has approximately 8 instances of 60 points each.
+- The cache has approximately 4 instances of 60 points, and 4 instances of 360 points.
 
 **Status.** Each entry of `Status.resources` with a forecast gets the field `forecast`: `{ minutes, at, target, rate, confidence, source }`. It is the forecast to the nearest target. `target` is `{ on, amount, name }`, and `rate` is the change of the part of the target in one hour. A loss of free space has a negative rate.
 
 **Alert.** The kind `forecast` has a check rule in the alert part of three kinds. The id is `forecast:<instance>`, and the level is `warning`.
 
-- A drive reaches its critical level within 24 hours (`forecastDiskMs`). The message names the loss in one hour, the time, and the top writers of the last hour.
+- A drive reaches its critical level within 24 hours (`forecastDiskMs`). The message names the loss in one hour with its spread, the time, and the top writers of the last hour.
 - The two kernel pools together reach the level of the automatic drain within 2 hours (`forecastPoolMs`, H279). The forecast of one pool to its warning level gives no alert. The alert goes on the pools above their warning levels, else on the pool nearest to its warning level. The message of the non-paged pool names the owners with the most process starts. The engine adds the pool tags that grow.
 - The commit charge reaches 90% of its limit within 30 minutes (`forecastCommitMs`). The message names the owners with the most private memory.
 - An active forecast alert ends past 1.25 times its horizon, so a small change of the rate does not end it and start it again. The check rule reads the level of the active alert from the field `active` of the facts.
@@ -1153,7 +1233,7 @@ Mark approved the item on 2026-10-24. While Mark works at the laptop or is on a 
 **Admit.**
 
 - The condition `away` of H31 holds while the state is `away`. A computer with no read of the presence counts as away, as a computer with no battery counts as plugged in. `away` is no longer a planned name.
-- While Mark is `busy`, `presenceWait()` holds a new heavy lease. The reason is `waits while Mark is on a call (at most until 10:22, then in eco mode)`, or `presents`, or `uses a full-screen app`.
+- While Mark is `busy`, `presenceWait()` holds a new heavy lease. The reason is `waits while Mark is on a call (at most until 10:22 UTC, then in eco mode)`, or `presents`, or `uses a full-screen app`.
 - The wait ends `busyWaitMs` (20 minutes) after the request. Then the lease starts, and the job runs in efficiency mode.
 - A heavy lease is a lease of `heavyWhy()` of H31: 2 GB of memory or more, the slot `browser`, or spawn-heavy (H47). With `--ignore-presence`, the lease does not wait, and its job keeps its full speed.
 - The wait is a condition wait: its reason starts with `waits while`. The hook of the plugin and a restart for an idle queue do not count it. A running lease continues.
@@ -1167,7 +1247,7 @@ Mark approved the item on 2026-10-24. While Mark works at the laptop or is on a 
 - The room `cpu` has `lowestReserve: 0`. Thus a lease above the reserve of this time waits for Mark to leave, and the broker does not cancel it.
 - **Presence off.** `headroom config presence off` keeps the measure. The state then changes no admission, no efficiency mode and no reserve. The condition `away` still reads the state, because the job asks for it.
 
-**Status.** `Status.presence` gives the state, its start, its reason and the seconds since the last input. It also gives the kind of busy state, the devices of a call, `eco` and the history. `headroom status` gives one line, for example `You: on a call since 10:02. 2 heavy jobs wait.` `headroom presence [--json]` gives the state and the history.
+**Status.** `Status.presence` gives the state, its start, its reason and the seconds since the last input. It also gives the kind of busy state, the devices of a call, `eco` and the history. `headroom status` gives one line, for example `You: on a call since 10:02 UTC. 2 heavy jobs wait.` `headroom presence [--json]` gives the state and the history.
 
 **Settings.** `presence` (on), `awayAfterMs` (5 minutes, from 30 seconds to one day), `busyWaitMs` (20 minutes, from 0 to one day) and `presentReserve` (2 cores). `headroom config presence|away-after|busy-wait|present-reserve` changes them.
 
@@ -1203,8 +1283,18 @@ So a level of one pool is a warning only. The reboot advice and the start budget
 
 The alert `pool` or `pool:paged` comes only for an effect, on each pool that the rule names. The forecast alert reads the forecast of the two pools to the level of the automatic drain, because the drain then holds the heavy jobs. The texts say "warning level", not "alert level".
 
+**The set of tests of a start budget.** `testSetOf()` in `packages/daemon/src/job-key.ts` makes the field `testSet` of the key of a job of the kind `test` or `browser`. It is a hash of these parts:
+
+- The sorted words of the whole redacted command. The stored text ends at 500 characters, and a list of files can be longer.
+- The package filter.
+- The variables of the client whose names end in `SPAWN_HEAVY` or `SHARD`.
+
+The store keeps the mark in the column `lease_keys.test_set`. With a mark, `startBudgetOf()` reads only the runs of the same set at the rungs `own`, `job`, `key` and `repo`. The rung `kind` reads each set. When no rung before the kind has 3 runs, the budget is at least `START_BUDGET_NEW_TESTS`, at the rung `new-tests`. A row of an older client has no mark, so it does not count as a run of the set. The memory ladder does not read the mark. The span of each heartbeat has the budget in `headroom.start_budget.limit`, `.rung` and `.runs`.
+
+The set has one limit. A command with `--changed` does not name its files, so two runs of it have the same mark.
+
 **The start budget (H233, H278).** `machineStartRate()` gives the start rate that keeps the two pools under the level of the automatic drain for 24 hours. The room is the level less the two pools. The rate is the room divided by the bytes of one start and by 1,440 minutes. Before H278 the room was the room of the first pool to its warning level. With the automatic drain off, the start budget gives no rate, and `forecastCap()` keeps the step cap.
-- `windowsReboot()` reads the two keys of `REBOOT_KEYS` through a probe. The probe of the sampler is `registryKey()`: `RegOpenKeyExW` with the right to read values only. A key that refuses the read exists. A failed read is `unknown`.
+- `Sampler.pendingReboot()` tells if an update waits. On Windows, `windowsReboot()` reads the two keys of `REBOOT_KEYS` through a probe: `RegOpenKeyExW` with the right to read values only. A key that refuses the read exists. A failed read is `unknown`.
 - `drainWait()` gives the reason of a held lease, and `drainStatus()` the state of the drain. `drainLine()` and `drainAlerts()` give its status line and its alerts.
 - `nextClock()` gives the next time of a local clock for `--at` and `--until`.
 
@@ -1212,7 +1302,8 @@ The alert `pool` or `pool:paged` comes only for an effect, on each pool that the
 
 - Each pool has its level, its warning level, its growth over the last hour, its growth limit and its forecast to the warning level (H32).
 - The growth comes from the same hour as the pool alert. The hour starts after the start of the computer or the last wake, and needs 50 minutes of history.
-- The engine reads the registry at most one time in 5 minutes.
+- The engine reads the state of the updates at most one time in 5 minutes.
+- On Debian and Ubuntu, the file `/var/run/reboot-required` is the mark of a reboot that waits, and `reboot-required.pkgs` names the packages (H284). Another distribution gives no answer.
 
 **The drain.** The settings table keeps the drain as JSON under the name `drain`: `{ at, until, setAt, startedAt, readyAt }`.
 
@@ -1288,7 +1379,7 @@ Mark approved this item on 2026-10-24. When heat or a power limit slows the CPU,
 **Admit.** The condition `cool` of H31 holds when no read of the last 2 minutes was a throttle (`COOL_MS`). `--timing` waits for `ac` and `cool`. A computer with no read counts as cool.
 
 - A wait while the CPU is limited gives `waits until the CPU runs at full speed (now 62%, a power or heat limit)`.
-- A wait after a throttle gives `waits until the CPU runs at full speed for 2 minutes (the last throttle was at 14:05)`.
+- A wait after a throttle gives `waits until the CPU runs at full speed for 2 minutes (the last throttle was at 14:05 UTC)`.
 - A granted lease with `cool` gets the record `unmet`, for example `the CPU at 62% of its speed: a power or heat limit`.
 - Each read sets new facts, so the admission of the same tick tests `cool` on the new read.
 
@@ -1310,6 +1401,9 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 **The walk.** The peer of a call from a session is often not `claude.exe`. An example is a `node` script from the Bash tool of a session.
 
 - `GetProcessTimes` gives the live start of the peer. A peer that ended before the walk gives the error `PEER_GONE`.
+- The holder can end between the read of the table and the read of its start, and a new process can get its process ID. Thus the table is `TCP_TABLE_OWNER_MODULE_ALL`. Each row has `liCreateTimestamp`, the time of the bind of the socket. It is not the start of the process. A live process that started more than 20 ms after the bind did not make the socket, so the call gives `PEER_GONE`.
+- `services` gives the Windows services of the peer and of its parent (H266). On Linux, it gives the systemd service from `/proc/<pid>/cgroup` (H284). Each child of a service is in its unit too, so a caller that trusts a service examines `account` too. A unit of the manager of a user gives no service, because each program of that user can give it any name.
+- A clock of the computer that goes back between the start of a program and its bind can also give `PEER_GONE`. The call fails closed.
 - The walk uses the process snapshot of the daemon. A peer that is younger than the snapshot, or an entry with a different start, starts one fresh read.
 - The fresh read is a Toolhelp snapshot and one call of `NtQuerySystemInformation`. It reads no memory and opens no process.
 - The walk goes up at most 16 parents to the nearest `claude.exe`. Each parent must start at or before its child. A parent with no start stops the walk.
@@ -1318,7 +1412,7 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 
 **The session and the role.**
 
-- The session is the session file of `claude.exe` in `~/.claude/sessions`, with the same process ID. On Windows, `procStart` of the file must be the start of that `claude.exe`.
+- The session is the session file of `claude.exe` in `~/.claude/sessions`, with the same process ID. `procStart` of the file must be the start of that `claude.exe`. On Windows it is a FILETIME. On Linux it is the field 22 of `/proc/<pid>/stat`: the clock ticks after the start of the computer.
 - The role comes from the role registry. The registry has two sources: the role files and the old file `roles.json`.
 - The file of a role wins over the entry of that role in `roles.json`. The other roles come from `roles.json`.
 - The name of a role file without `.json` is the ID of its role. A file with a different `id` in it does not count.
@@ -1359,9 +1453,20 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 - Claude Code has the name `claude`, or the name of its version (H274). The native installer starts `~/.local/share/claude/versions/<version>` through the link `~/.local/bin/claude` ([the setup of Claude Code](https://code.claude.com/docs/en/setup)). The kernel gives a process the last part of the path that started it. Thus a start through the link gives the name `claude`. A start from the path of the version gives the name of the version, for example `2.1.312`.
 - Thus the walk also reads the link `/proc/<pid>/exe`. A path that ends in `/claude` or in `/claude/versions/<version>` shows Claude Code. The kernel adds ` (deleted)` after an update removes the program, and the walk ignores it. A name that looks like a version does not count alone. After the read of the path, the walk compares the live start of the process with the start in the list (H273).
 - Node.js 26 gives the name `node-MainThread` to its main thread, so a peer of `node` has this name.
-- The session files and the roles are the same as on Windows. A Linux session file gives no start, so a session matches only by its process ID.
+- The session files and the roles are the same as on Windows. The session file of a crashed session does not match a new program with its process ID, because the starts are different.
 - On a Linux VM with 16 processors on 2026-12-08, the read of the rows and the links took approximately 6 ms, with 262 processes. A call with a fresh read of the processes took approximately 23 ms.
 - H273 adds two reads of `stat` and one more read of each link for each holder, and one read of `/proc/stat`. H274 adds one read of the link `exe` for each process of the walk below Claude Code.
+
+**The refusals.** Each refusal of `resources.peer` has a reason. The counter `headroom.peer.refusals` has the reason in the attribute `headroom.peer.refusal` and the code in `error.type`. The span of the call has the same two attributes. The ports and the process IDs are in the message only.
+
+| Reason | Code | Cause |
+| --- | --- | --- |
+| `no-row` | `NO_CONNECTION` | No loopback connection with the two ports has a process. |
+| `two-holders` | `NO_CONNECTION` | More than one process holds a connection with the two ports. |
+| `ended-during-read` | `PEER_GONE` | The holder ended, or closed the socket, during the read of the socket. |
+| `new-process` | `PEER_GONE` | The holder ended, and a new process has its process ID. |
+| `ended-before-walk` | `PEER_GONE` | The holder ended before the walk to its session. |
+| `not-supported` | `NOT_SUPPORTED` | The platform gives no process for a connection. |
 
 **The command.** `headroom peer <localPort> <remotePort> [--json]` gives the answer for a check by hand. An error gives the exit code 3.
 
@@ -1480,6 +1585,7 @@ waits for the start cap: the computer starts 1,350 a minute and this job adds 60
 - The link comes from 5 cases. The start rate can be a symptom of the cause and not the cause.
 - **The test of H188.** When a system fails, it can stop new processes with `0xC0000142`, and the callers can start them again. No traced start failed with that code before 4 bugchecks (475 samples of `procs:failed` from 2026-11-17 00:44Z). The start log had none in 543,711 exits, also before the bugcheck of 22:48Z. Other NTSTATUS codes were in the log, so it can read such a code. The event logs of Windows had none too. Thus the high rate is not a retry storm of a system that fails. A decline that does not show as `0xC0000142` is not tested.
 - The values come from 5 hours of the start log. Derive them again when the log has 7 days.
+- `headroom report crashes --crash 2026-11-17T22:48:06Z` gives the rank of the start rate at a crash, and the chance of the ranks under a constant risk. Take each time from the dump of the crash. The time of the event log can name another sample. The store keeps its samples for a limited time, so `--db` reads a copy of an older store.
 - Only the leases wait. The starts of the sessions, the services and Docker go on. In the log, the leases made 14 % to 30 % of the starts. H294 tells the sessions with the most starts to slow down.
 - Without a read of the starts, no lease waits.
 
@@ -1500,9 +1606,50 @@ On 2026-12-12 at 01:25Z, 9 leases waited for the start cap. The computer started
 - The hook gives each source a notice at its next command, at most once in 5 minutes. The notice is the `additionalContext` of the answer of the hook, so the command goes on.
 - The alert `start-cap` names the sources in its text and in its field `sessions`, so a reader can route the alert to each session.
 
-**The records.** The table `start_cap_holds` keeps each hold. A row has the lease, its job and holder, the start and the end of the wait, the first reason and the outcome. The outcome is `passed`, `granted`, `ended` or `restart`. `history` gives the holds in the part `capHolds`. The daemon gives the metrics `headroom.start_cap.waiting`, `headroom.start_cap.oldest_wait`, `headroom.start_cap.passes`, `headroom.start_cap.notices` and `headroom.start_cap.hold.duration`, with the outcome as an attribute.
+**The records.** The table `start_cap_holds` keeps each hold. A row has the lease, its job and holder, the start and the end of the wait, the first reason and the outcome. The outcome is `passed`, `granted`, `ended`, `restart` or `refused`. `history` gives the holds in the part `capHolds`. The daemon gives the metrics `headroom.start_cap.waiting`, `headroom.start_cap.oldest_wait`, `headroom.start_cap.passes`, `headroom.start_cap.notices` and `headroom.start_cap.hold.duration`, with the outcome as an attribute.
+
+**The forecast of the wait.** On 2026-12-12, foreground runs waited their full `--wait` in this line and ended with exit 75. Thus the client asks `resources.startForecast` for its lease before it waits (`startCapForecast()` in `start-cap.ts`). The forecast is the shorter of two times:
+
+- The time of the pass of the lease: 5 minutes for the first place, and 2 minutes more for each later place.
+- The time until the new starts fit under the cap, when the measured rate alone is under it. Thus a short excess gives a short forecast.
+
+When the forecast is longer than `--wait`, the run gives up its place and ends with exit 75. The line gives the forecast, the place and the same command with `--detach`. A run waits as before when no forecast comes. The causes are no read of the starts, the kernel pools at the level of the drain, or a daemon of an older version. The hold of such a run has the outcome `refused` in the table and in the metric of the holds.
+
+`headroom report leases` counts, for each UTC day, the foreground runs that ended with exit 75 after a wait of 60 seconds or more. It also counts the runs that ended at once by the forecast. A run with a log file is not in the counts, because a detached run always has one. The days before the change are in the same table.
 
 **The gate.** `start-cap-pass.test.ts` is a model of the broker on the real engine. The sessions start 1,140 to 1,920 processes a minute, above the cap of 1,000, and 2 to 7 jobs arrive. Each job must start within 5 + 2 (k - 1) minutes plus one read. Without the pass, each job waits to the end of the model.
+
+### The accuracy of the start cap, and its replay
+
+A push can wait for many causes. The table `start_cap_holds` tells that a lease waited for the cap, but not what the wait was without the cap. Also, the forecast of the cap can be too high. Then a lease waits with no gain in safety.
+
+**The two rates of a run.** The learned peak of a job is its rate over 30 seconds, but the cap measures the computer over 2 minutes. A job of 10 seconds with 100 starts has a peak of 200 a minute. It adds only 50 a minute to the window of the cap. Thus the peak is at most 4 times too high for a short job. The store has the processes and the peak of each run. They give a safe upper limit of the rate over the window: the smaller of the peak and half of the processes.
+
+**The rule of the rate.** `START_CAP_RATE_RULE` in `start-cap.ts` sets the rate that the cap expects of a lease:
+
+- `peak` is the default. It is the rule of H197.
+- `window` uses the rate over the window of the cap, for the learned jobs and for the first runs.
+
+The cap is a safety guard, so the default stays `peak`. Change it only after the two gates of the report pass on the store of the computer. The value of the cap does not change with the rule.
+
+**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
+
+- **The split.** Each wait has four parts: the memory, the first request, the cap and other reasons. `--kind` counts only the jobs of one kind. The replay always has all the jobs.
+- **The gate of the cap share.** The share is the part of the waits under a hold of the cap. The share of the replay must be within 10 % of the real share. When each wait is a wait for the cap, the share is 1 for each cap. Thus compare the minutes of the report too.
+- **The gate of the kernel pools.** The report replays the same days with the rule `window`. The gate fails when the pools pass the level of the automatic drain in an hour that stayed under it.
+- **The errors of the rates.** For each rule, the report compares the expected rate with the rate of the run. It gives all the jobs and the jobs with no past run.
+- **The error of the pool forecast.** For each hour, the report compares the cost of the starts with the real growth of the kernel pools.
+
+A gate with no data gives `no read`, not a pass. The store keeps its samples for 7 days, so start the report in that time.
+
+**The limits of the replay.** The store has the starts of each run, not the time of each start. The replay spreads them evenly over the run. The start rate of the computer is an average over 10 minutes, so a short peak does not show.
+
+**The metrics.** `headroom.start_cap.hold.duration` also has the largest source of the starts at the end of the hold. The attribute `headroom.start_cap.source` is `jobs` or the kind of an owner. The attribute `headroom.start_cap.source.programs` is a pair of programs, for example `bash.exe > git.exe`. Two histograms give the errors of the forecast:
+
+- `headroom.start_cap.rate.error` is the error of the expected rate of each lease, in processes a minute.
+- `headroom.start_cap.pool_forecast.error` is the error of the forecast of the kernel pools in one hour, in MB.
+
+A histogram takes no negative value. The attribute `headroom.start_cap.error.side` is `over` for a forecast that was too high, and `under` for one that was too low.
 
 ### H36: the GPU of each process
 
@@ -1619,25 +1766,77 @@ A read with no count of handles or with no commit limit gives a keep. The gain o
 
 `headroom config safe-stop-dry-run on|off` sets the dry run, and off is the default. In a dry run, it writes the record `would-stop` and stops no process.
 
+**The lock on the list.** The module `safe-stop-list.ts` holds the rule. A program is new when the default list and the stored list do not have it. A new program needs an answered ask of the owner of the computer.
+
+- The setting `asksFolder` gives the folder of the asks, and it has no default. `headroom config asks-folder <path>` sets it. With no folder, each new program is refused.
+- `readSafeStopAsk()` reads the file `<id>.json`. It refuses an ID with a path, a file above 1 MB, a different ID in the file and a status other than `answered`.
+- `askAllows()` reads the answer. An answer with choices has a line `- <question> = <choice> — <text>` for each question. A doubt is a refusal.
+- One change cannot set the folder and use it. The check reads the stored folder.
+- A refusal has the error code `SAFE_STOP_ASK_REQUIRED`, and the engine changes no setting.
+- The step 22 of the store adds the table `safe_stop_changes`. One transaction writes the list and its record. No prune removes a record.
+- `config.set` takes the holder in `by` and the ID in `ask`. The record also has the path of the file and the name in `answeredBy`. The rule does not compare that name, because headroom does not know the owner.
+- The alert `safe-stop-list:<time>` tells each change for 24 hours, also after a restart of the daemon.
+- The span `safe stop list change` and the counter `headroom.safe_stop.list.changes` show each change and each refusal, with the result `kept` or `refused`. The log of the daemon has a line for each.
+
 **The record.** The step 18 of the store adds the table `safe_stops`. The store keeps its rows for 30 days, or for the history of the samples when it is longer. A row has the time, the image, the process ID, the start, the handles and their gain. It also has the free commit, the outcome and the reason. One process gets one record for each new outcome: `stopped`, `would-stop`, `failed` or `kept`.
 
 - `Status.safeStop` gives the list, the dry run, the lines and the last 5 records. The procedure `resources.safeStops` gives the records of the store, with a limit of rows.
 - The alert `safe-stop:<pid>:<start>` shows the last record of the process for 24 hours, also after a restart of the daemon. The daemon sends no message to a person.
 - Each new decision on a listed process is a span `safe stop decision`. Each call that stops a process is a child span `safe stop`. A decision that repeats gives no span. The metrics are `headroom.safe_stop.decisions` and `headroom.safe_stop.outcomes`.
 
+### The young hold of a kind
+
+**The problem.** A lease gets its long hold only after 30 minutes of measures. On 2026-12-12, the own peaks of the workers were 530 to 800 MB. The replay gives each worker a stated amount of 2400 MB. Their stated holds then block the first 6 pushes for up to 36 minutes.
+
+**The rule.** `runKind` gives the kind of a lease: the kind of `--kind`, or the parts of the key with the command of `commandKind`. `kindPeak` gives the 95th percentile of the last 50 own peaks of the kind, with the method `higher`. `youngHold` gives the hold:
+
+```text
+min(stated, max(peak of the kind * margin, floor, claim))
+```
+
+The margin is the margin of the long holds. The broker measures a new lease at the next tick, and the hold starts there. A use above the hold gives back the stated amount until the long hold starts.
+
+**The store.** The step 28 adds the column `kind` to the leases and the table `kind_peaks`. The step also fills the table from the leases of the history. It takes only runs with a correct own peak:
+
+- The lease started after the first request with a parent in the store. Before that time, the peak of an outer lease has the use of its inner jobs, and no row tells it.
+- The lease has no inner lease.
+
+A store with no such run starts with no known kind. Then each young lease holds its stated amount until its kind has 5 runs.
+
+**The gate.** `long-hold-replay.test.ts` and `head-wait-replay.test.ts` replay the pushes of 2026-12-12 with workers of 2400 MB. The peak of the kind is 800 MB. This table gives the waits in minutes:
+
+| Replay | Longest of the first 6 waits | Sum of the 8 waits |
+| --- | --- | --- |
+| No run times, no kind | 36 | 156.9 |
+| No run times, known kind | 1.5 | 27.3 |
+| Run times and head wait, no kind | 25.9 | 51.5 |
+| Run times and head wait, known kind | 0.5 | 31.5 |
+
+The last 2 pushes wait for measured memory, up to 15.6 minutes, so no hold can shorten that wait. The largest lease asks for 3000 MB. With the known kind, it waits 15.4 minutes, and without it 13.0 minutes.
+
 ### H183: headroom reap and the shadow log
 
 **The incident.** On 2026-11-15, a `grep.exe` read the transcript of a session. Its parent shell ended, and the process stayed. It held 1.5 GB of private memory for 3.5 hours. No session knew that the process was its process, and no rule of headroom stopped it.
 
-H183 gives the sessions a tool and a record. It stops no process by a rule.
+H183 gives the sessions a tool and a record. The automatic rule is off by default, and a gate keeps it closed until people read its record.
 
-**`headroom reap`.** The list has each process whose parent is proven gone by the rule of H182. A process with no record is not in the list, because no record proves its owner.
+**`headroom reap`.** The list has each process whose parent is proven gone by the rule of H182. A process with no record is not in the list, because no record proves its owner. On Linux, a read of a parent can fail while the parent runs, for example with `hidepid` or with too many open files. Then its child is not in the list. The metric `headroom.processes.unread` counts these parents.
 
 - Each row has the process ID, the private memory, the age, the session and the command line. The text shortens a long command line, and it keeps the start and the end.
 - By default, the list has only the processes of a session. `--all` also lists the orphans that no session started.
 - The process of a session is not in the list. `headroom reap` does not stop a session. A read of the session files can skip a file that Claude Code writes at that time. Thus the list and the stop also keep out each process named `claude` or `claude.exe`. They also keep out each live process that a session file named at an earlier read of the daemon.
 - A process with a session, a `claude` program, the daemon or a lease client below it is not in the list. `headroom reap` does not stop it. A stop of the process can end the processes below it. The result is `session` or `headroom`. A child that started before its parent has a parent ID that is in use again, so the walk skips that child.
-- The daemon and the client of each active lease are not in the list, and `headroom reap` does not stop them. The result is `headroom`. The parent of a client of `headroom run --detach` can end while its job runs, so the client can look like an orphan. `headroom release <id>` ends a lease.
+- The daemon and the client of each active lease are not in the list, and `headroom reap` does not stop them. The result is `headroom`. The parent of a client of `headroom run --detach` can end while its job runs, so the client can look like an orphan. `headroom cancel <id>` stops the job and ends its lease. `headroom release <id>` ends only a lease whose client does not run. For a job that runs, it changes nothing and names `headroom cancel`.
+- A program that no session can own is not in the list, and `headroom reap` does not stop it. The result is `kept`, with the reason. The next part gives the rule.
+
+**The programs that headroom keeps.** The parent link alone does not prove that a session owns a process. On 2026-11-19, the list had `OneDrive.Sync.Service` as an orphan of a session: its recorded parent started 1.6 s before it. Windows starts that program for the user. Thus the class of a process is a query over facts (`reap-kept.ts`). Each of these facts keeps the process:
+
+- **`service`**: its image is the image of a registered service, running or not. The Service Control Manager gives the list, and the daemon reads it again after 10 minutes. An interpreter, for example `node.exe`, runs the code of others, so its image does not name a service.
+- **`system`**: its image is in the Windows folder. This rule also keeps `findstr.exe`, `sort.exe` and `cmd.exe` of Windows.
+- **`user-app`**: its program is in the catalog `USER_APPS`: OneDrive, the AMD software, the editor or the browser. A browser in the folder of a test tool, for example `ms-playwright`, is a program of a session.
+- **`unreadable`**: the system refuses to show the image, for example of a process of another user.
+
+The same rule applies to the shadow log. A session stays the owner of such a process in the memory view. `headroom reap` lists the kept processes after the cases, and `headroom reap --kept --json` gives them as data (`resources.reapKept`). The metric `headroom.reap.requests` counts each `headroom reap <pid>` by its outcome and its class.
 
 **`headroom reap <pid>`.** A process ID has only the digits 0 to 9. The CLI refuses `0x10` and `1e3`. The CLI finds the session of the caller. `HEADROOM_HOLDER` is a free label, so `headroom reap` does not use it.
 
@@ -1648,31 +1847,55 @@ The daemon finds the running session of the record. When the record and the sess
 
 - **A process of the session that asks**: the running session of the record is the caller. The daemon stops the process and writes the stop to the reap log. When the record and the caller have the ID of a session, the IDs also decide.
 - Before the stop, the daemon reads the start of the live process. It must be the start of the last read and the start of the record. A new process with the same ID has a different start, so the daemon does not stop it. The result is `ended`.
+- The daemon then opens one handle to the process, reads the start again and stops the process on that handle. On Windows, the handle is from `OpenProcess`. On Linux, it is a pidfd (Linux 5.3 or later). A handle names one process, so the stop cannot reach a new process with the same ID. The safe stop and `headroom cancel` use the same stop.
 - When the daemon cannot compare the starts, it stops nothing, and the result is `ended`. This occurs when the sampler cannot read the start of a live process, or when the process ended. It also occurs when the last read has no start of the process. The sampler of Linux reads the start from the field 22 of `/proc/<pid>/stat`, after the start of the computer.
 - **A process of another session that runs**: the daemon does not stop it. It writes a request to the reap log and adds the alert `reap:<pid>:<start>` for 24 hours. The alert ends when the process ends.
-- The reap log in the store keeps each request. At its first read of the processes, a daemon that starts again reads the requests of the last 24 hours. It shows again the alert of each request whose process runs, with the time of the request.
+- The reap log in the store keeps each request. At its first read of the processes, a daemon that starts again reads the requests of the last 24 hours. It shows again the alert of each request whose process runs, with the time of the request. After a failed read, the daemon tries again at the next read of the processes.
 - **A process of a session that ended, or of no session**: the daemon does not stop it. This is also true when the caller has the name of that session. The record and the alert say that the process needs the owner of the machine.
 - headroom has no path that sends a notice to one session. The CLI prints the text of the request, and the alert shows it in `headroom alerts` and on the dashboard.
-- The daemon trusts the session that the CLI sends. A local caller can stop its own processes with the tools of the system, so the check prevents a mistake, not an attack.
+- The daemon proves the caller from the TCP connection of the request. It finds the process at the other end, then the nearest session above that process (see `resources.peer`).
+- A request that names another session than the proven session gets `wrong-caller`. The daemon stops nothing and records nothing.
+- Without a proof, a process of the named session gets no stop, and the result is `not-proven`. This occurs when a shell between the session and the CLI ended. A request to another session still goes to the reap log, with no name of the caller.
+- The proof is as strong as "the same user". A local caller can stop its own processes with the tools of the system, so the check prevents a mistake, not an attack.
 
-**The shadow log.** At each read of the processes, the daemon records each process that the automatic rule stops in a later version. A process matches when all of these are true:
+**The shadow log.** At each read of the processes, the daemon records each process that the automatic rule matches. A process matches when all of these are true:
 
 - Its parent is proven gone (H182).
 - Its program is of the reader class: `grep`, `rg`, `sort`, `findstr` or `cat`.
 - Its command line names a transcript or a scratchpad folder of a session: a path under `.claude/projects`, or a `scratchpad` folder under a `claude` folder.
 - It held more than 500 MB of private memory for more than 30 minutes. A read below the line starts the time again. A restart of the daemon and a sleep of the computer also start it again. The row of a process keeps the start of its last period above the line.
 - It is not a writer. A process whose standard output is a file is a writer. `sort -o <file>` is also a writer.
+- Its program is not a program that headroom keeps.
 
-**The writer test on Windows.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file. On Windows, the kind of the standard output of another process needs its table of handles. The daemon has no such read yet, so the kind is `unknown`, and only `sort -o` shows a writer. On Linux, a failed read of the link also gives `unknown`, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. An automatic mode must not stop a process with the kind `unknown` until this read exists.
+**The writer test on Windows.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file. On Windows, the kind of the standard output of another process needs its table of handles. The daemon has no such read yet, so the kind is `unknown`, and only `sort -o` shows a writer. On Linux, a failed read of the link also gives `unknown`, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. The automatic rule does not stop a process with the kind `unknown`. Thus on Windows it stops nothing until this read exists.
 
-**The setting `reapAuto`.** `headroom config reap-auto on|off` sets it, and off is the default. In this version, on stops no process. The code of an automatic stop is not written. A later version turns the automatic mode on only after 7 days of shadow log with no wrong case. The setting can turn it off.
+**The verdicts.** `headroom reap --right <pid>` says that a stop of the process is correct. `headroom reap --wrong <pid>` says that a stop does harm, for example because a program still reads its output. The procedure is `resources.reapVerdict`.
 
-**The tables.** The step 3 of the store adds two tables. The store keeps their rows for 30 days, or for the history of the samples when it is longer.
+- A session gives a verdict only on the cases of its own processes. A caller with no session is a person, and a person reads each case.
+- The last verdict counts. A session does not replace the verdict of a person.
+- Two processes in the log can have the same ID. The newest case with no verdict comes first.
+- The daemon trusts the session that the CLI sends, as `headroom reap <pid>` does.
+
+**The gate.** `reapGate()` in `reap.ts` decides if the automatic rule can stop a process. Each part must be true:
+
+- The log has a case, and its first case is 7 days old. An empty log proves nothing. The store removes a case 30 days after its last match, so an old proof ends.
+- Each case has a verdict. A case that the rule stopped needs none, or the first stop closes the gate.
+- No case is wrong. A wrong verdict on a stop of the rule also closes the gate.
+
+**The automatic rule.** `headroom config reap-auto on|off` sets it, and off is the default. The daemon stops a match of the shadow log only when the setting is on and the gate is open. It reads the gate before it writes the new cases of the same read.
+
+- The guards are the guards of the safe stop. They keep a session, the daemon, a client of a lease and a process above one of them. They also keep a new process with the same ID. The start of the process must also be the start of its record.
+- A process with the standard output `unknown` stays, because it can be a writer.
+- A stop goes to the reap log with the action `auto-stopped`, and to `headroom alerts` for 24 hours. The case in the shadow log gets the time of the stop.
+- A process that a guard kept has no verdict, so it closes the gate until somebody reads the case. A failed stop does the same.
+- Each new result is a span `automatic reap` with the process, the outcome and the reason. The span has no command line. The metrics are `headroom.reap.auto`, `headroom.reap.cases` and `headroom.reap.gate`.
+
+**The tables.** The step 3 of the store adds two tables. The step 22 adds the verdict and the time of an automatic stop to `reap_shadow`. The store keeps their rows for 30 days, or for the history of the samples when it is longer.
 
 - `reap_shadow` has one row for each process of the shadow log, by its process ID and its start. A row has the first and the last match and the count of the matches. It also has the private memory at the last match, its peak, the session, the command line and the kind of the standard output.
 - `reap_log` has one row for each stop and each request: the time, the process, its session, the session that asked, the action and the result.
 
-**The views.** `headroom reap --shadow` gives the rule and the rows of the shadow log. `headroom reap --log` gives the stops and the requests. `--json` gives the data of each view.
+**The views.** `headroom reap --shadow` gives the rule, the gate and the rows of the shadow log. `headroom reap --log` gives the stops and the requests. `--json` gives the data of each view.
 
 ### H38: Docker inside
 
@@ -1721,7 +1944,7 @@ The other protected processes counted as 0 until H49. The daemon has no admin ri
 - The disk use: images 33.1 GB (102), images with no container 26.2 GB (99), build cache 17.1 GB (6.6 GB not in use), volumes 2.4 GB (34). The alert `docker:images` starts.
 - The cost: the version, the list and one stats request took 45 to 65 ms. The CPU of the read in the daemon was below the resolution of the counter, 16 ms.
 - `GET /system/df` took 4.6 to 5.0 s in the engine, and 322 KB. The sizes of the images took 3.8 s of it. The parse took approximately 15 ms of CPU in the daemon, one time each 10 minutes.
-- `headroom docker` gives the times of its reads in the local clock, as the other commands do (H49).
+- `headroom docker` gives the times of its reads in UTC, as the other commands do.
 
 ### H49: the memory of each process
 
@@ -1841,15 +2064,29 @@ typeperf "\Memory\System Cache Resident Bytes" "\Cache\Copy Reads/sec" "\Cache\P
 
 **What headroom does not do.** headroom does not stop, pause or slow the reader. The owner of the machine does the next step, with the commands of H50.
 
+### The search programs that nobody waits for
+
+A search program can run after its parent ends, and no session knows that the process is its process. The engine looks for such programs at each read of the processes (`orphan-readers.ts`). The class has `grep`, `rg`, `find`, `findstr`, `sort`, `cat`, `fd`, `du`, `awk` and their variants.
+
+- **The orphan rule.** The parent of the program is proven gone for one minute.
+- **The rate rule.** The program reads `readerRateMb` (500) or more in each of the last 5 minutes. A live parent does not stop this rule. `headroom config alerts readerRateMb 0` turns it off.
+- **The notice.** Each program gets one alert of the kind `reader`, at most 10 at one time. The alert names the program, its command line, its reads each minute, its session and the next step. It goes to that session.
+- **The level.** The level is a warning. It is critical while the available memory is under the reserve.
+- **The owner.** The record of the process names the session. When the parent ended before the first read, the record has no session. Then the engine reads the row of the process and the rows of its parents in the log of the starts (`sessionOfStart`). The row must have the pid and the creation time of the process.
+- **The reap.** `headroom reap` uses the same owner. Thus a session can stop its own orphan when the parent ended before the first read. The session ID comes from the one running session with that name that started before the process.
+- **The metrics.** `headroom.readers.flagged` and `headroom.readers.notices` give the programs with a notice, by rule.
+
 ### H78: the key of a job and the memory ladder
 
 **The problem.** The amount of `--mem auto` came from the past runs of the same job name. In the 7 days before 2026-11-16, 6932 leases had a memory request and a peak. 40.9% of them asked for the default of 1024 MB. The requests were 2.12 times the peaks, and 5.1% of the leases used more than their request. Most job names are new: a `--job` name or a command with a new path.
 
-**The key.** The client of `headroom run` sends a `JobKey` with `resources.lease`, `resources.defer` and `resources.suggest`. The field `key` is optional, and the inputs are not strict, so a daemon of before H78 ignores it. `packages/daemon/src/job-key.ts` makes the key with `node:fs` only. It reuses `autoSlots` of `slots.ts` for the kind `browser`. The mapper lives in the CLI until H79 moves it to the procedure layer.
+**The key.** The client of `headroom run` sends a `JobKey` with `resources.lease`, `resources.defer` and `resources.suggest`. The field `key` is optional, and the inputs are not strict, so a daemon of before H78 ignores it. `packages/daemon/src/job-key.ts` makes the key with `node:fs` only. It reuses `autoSlots` of `slots.ts` for the kind `browser`. A client that knows its job sends a typed call with `--key`, and `job-call.ts` checks it. The same file maps five typed commands to the same calls.
 
 **The ladder.** `predictMemory` in `packages/core/src/predict.ts` is pure. It takes the reads of the store as functions, and calls a read only when each rung before it has no run. The rungs are `job`, `key`, `repo`, `fit`, `kind` and `none`. The core compares only the fields of the key with `IS`, so a `null` field matches only a `null` field. The rung `job` leaves out the runs with a key of another repository.
 
 **The amount.** `PEAK_RULE` is the 90th percentile of the peaks, 10% more and 128 MB more, rounded up to 64 MB, and at least 256 MB. `LEGACY_RULE` is the rule of before H78: the 90th percentile and 25% more. The fit uses `leastSquares` of `@mark1russell7/rigor-statistics` on the logs, and holds the count of packages in the range of its runs.
+
+**The push.** The kind `push` is a `git push`, with no package filter in its key. `predictMemory` reads the rungs `key` and `repo` of a push before the rung `job`, and takes the larger amount. The amount is at least `PUSH_RULE`: the 95th percentile of the peaks and 30% more. `PEAK_RULE` alone gives less than that for a peak above 640 MB. The gate is `push-lease.test.ts`: it fails when the lease of a push is below that amount. `suggest-telemetry.ts` gives the span and the counter of each suggestion.
 
 **The store.** Step 4 adds the table `lease_keys` (one row for each lease with a key) and its index `lease_keys_ladder` on `(kind, repo, filter, warm, lock)`. The row keeps the key, and the amount, the rung, the runs and the run time of the ladder at the request. `prune` removes the rows of the leases that it removes.
 
@@ -1864,6 +2101,53 @@ typeperf "\Memory\System Cache Resident Bytes" "\Cache\Copy Reads/sec" "\Cache\P
 - No rule of the grid held both gates. The lowest ratio at the over gate was 2.06. Within one job, the peaks vary much: the rung `job` alone gave 1.69 at 4.3% over.
 - The leases of before H78 have no key. Thus the replay tests only the rungs `job` and `kind`. The target of 90% measured or fitted has no read until the leases with a key fill the rungs `key`, `repo` and `fit`.
 - The wait of the install leases of a replay is no read, because the replay does not run the queue. As the leases ran, its 90th percentile was 2.95 minutes.
+
+### The rank file of the work items
+
+The core knows no plan. It reads one file with ranks, as it reads the registry of the roles.
+
+- `item-ranks.ts` parses the file and gives the class of an item (`itemClass`) and the wait of a memory hold (`itemHoldWait`). `ItemRankBook` reads the file again when its time or its size changes.
+- The broker option `itemClass` puts the class before the priority in the order of the waiting leases. The inner leases stay first.
+- The hold operates as a condition of the lease, so a held lease keeps no place and delays no later lease.
+- `Lease.item` comes from the request, or from the outer lease. The store keeps it (step 20 of the store).
+- `Engine.itemClassOf(lease)` gives the class for the span `lease decision`.
+
+## The memory of the daemon
+
+The first target of the daemon was less than 60 MB. A read on Linux with Node 26.15 shows that it is not practical. Node alone needs 63 MB in RAM, and the modules of the daemon add 72 MB.
+
+The table gives the memory in RAM after each step of the start, in one process:
+
+| Step | RAM | Change |
+| --- | --- | --- |
+| Node with no module | 63 MB | |
+| `node:sqlite` | 65 MB | +2 MB |
+| The core of headroom | 100 MB | +35 MB |
+| The context of the telemetry | 103 MB | +3 MB |
+| The client of the procedures | 125 MB | +22 MB |
+| The host of the procedures | 132 MB | +7 MB |
+| The daemon | 135 MB | +3 MB |
+
+One minute after its start, a daemon had 133 MB in RAM:
+
+| Part | RAM | What it is |
+| --- | --- | --- |
+| Program files | 59 MB | The pages of the Node program. Each other Node process shares them. |
+| Heap in use | 39 MB | The live objects and the code of the modules. |
+| Native | 24 MB | The stacks, SQLite and the stripper of the TypeScript types. |
+| Buffers | 8 MB | The memory of buffers outside the heap. |
+| Free heap | 2 MB | The pages that V8 keeps for the next objects. |
+
+The store counts the private memory, not the RAM. The same daemon had 153 MB there.
+
+- The new target is less than 160 MB of private memory one minute after the start. The target of the growth is 0 MB a day.
+- The stripper of the types is the largest part that a change can remove. A process that strips all sources of headroom grows by 40 MB. The compile cache of Node (`NODE_COMPILE_CACHE`) keeps the result. In a daemon, a warm cache saved 8 MB and 0.3 s of the start. The daemon does not use it at this time.
+
+The read stays available:
+
+- `headroom service memory` and the procedure `daemon.memory` give the parts and the samples of a window.
+- The dashboard has the card "The daemon itself", with a chart of the samples.
+- The gauge `headroom.daemon.memory` gives each part, with the attribute `headroom.daemon.memory.part`.
 
 ## Decisions
 
@@ -1954,3 +2238,5 @@ A command line or the name of a job can hold a token, a password or a key. Examp
 - A test puts fixture secrets in each path and holds that no fixture secret reaches any table.
 - A test fails when a table gets a new column with the name `command` or `job` that is not in `COMMAND_COLUMNS`.
 - That test reads only `headroom.db`, and the start log keeps its texts in its own file. Thus a test of its own puts fixture secrets through its writer and its step 2.
+
+**The start of a detached job that waits.** This start has the environment of the job as it is, because the job needs it. Thus it does not go to the store. `DeferredFiles` in `deferred-files.ts` writes it to its own file, with the mode 600, in a folder with the mode 700. On Windows, `userSeal` in `seal.ts` seals the bytes with the Data Protection API. The file exists only while the job waits. The daemon deletes it at the grant, at the end of the lease and at a clean stop. The counter `headroom.deferred.restores` counts the files that a new daemon found, by result: `restored`, `ended` or `unreadable`.

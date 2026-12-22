@@ -189,6 +189,8 @@ export class OwnerRecords {
    * - A process in `refused` is below an orphan whose record names a false starter or session (H212). The record of the
    *   orphan gets the owner of `ownerOf` and no session. Each record below it loses that session.
    * - A record goes to the store when its process is one minute old.
+   * - A process whose details the sampler could not read keeps its record, and so do its children. A new record below it has
+   *   no parent, and it gets the parent at a later read.
    */
   observe(
     now: number,
@@ -201,9 +203,10 @@ export class OwnerRecords {
     const byPid = new Map(processes.map((info) => [info.pid, info]));
     const live = new Set<string>();
     const save: ProcessRecord[] = [];
+    const unread = new Set(processes.flatMap((info) => (info.unread === true ? [info.pid] : [])));
     for (const info of processes) {
-      // The idle process is not a process.
-      if (info.pid === 0) continue;
+      // The idle process is not a process. A process with no details in this read keeps the record that it has.
+      if (info.pid === 0 || info.unread === true) continue;
       const key = processKey(info);
       live.add(key);
       const owner = baseOwner(ownerOf.get(info.pid) ?? "other");
@@ -223,7 +226,7 @@ export class OwnerRecords {
         };
         this.#records.set(key, record);
         this.#stored.set(key, "absent");
-      } else if (refused.has(info.pid) || !isOrphan(info, byPid, record)) {
+      } else if (refused.has(info.pid) || (!unread.has(info.ppid) && !isOrphan(info, byPid, record))) {
         const wrong = refused.has(info.pid) && record.session === (refused.get(info.pid) ?? null);
         const sessionPart = wrong ? { session: null, sessionId: null } : sessionFields(record, session);
         const next: ProcessRecord = { ...record, owner, ...sessionPart, ...(record.ppid === 0 ? parentFields(info, byPid) : {}) };
@@ -241,7 +244,7 @@ export class OwnerRecords {
     }
     const ended: ProcessRecord[] = [];
     for (const [key, record] of this.#records) {
-      if (live.has(key)) continue;
+      if (live.has(key) || unread.has(record.pid)) continue;
       this.#records.delete(key);
       if (this.#stored.get(key) !== "absent") ended.push(record);
       this.#stored.delete(key);
@@ -255,6 +258,8 @@ export class OwnerRecords {
  * it runs and started at or before the process. Otherwise the start is 0.
  */
 function parentFields(info: ProcessInfo, byPid: ReadonlyMap<number, ProcessInfo>): ParentRecord {
+  // A parent with no details runs, but its start is not known. The start 0 tells that the parent ended.
+  if (byPid.get(info.ppid)?.unread === true) return { ppid: 0, parentCreated: 0 };
   const start = parentOf(info, byPid)?.startedAt;
   return { ppid: Math.max(0, info.ppid), parentCreated: start === undefined ? 0 : Math.round(start) };
 }

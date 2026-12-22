@@ -16,16 +16,21 @@
  *   the limit gets a refusal. This applies also under `headroom run` and with a lot of free memory. See `native-paths.ts`.
  * - The gate of links between checkouts (H223) comes next. It refuses an install that writes the links of another
  *   checkout, and a delete that breaks them. The refusal names the link. See `link-gate.ts`.
- * - H294: a call that goes on can get a notice of the start cap for its session. The answer then has
- *   `hookSpecificOutput.additionalContext` and no permission decision.
+ * - H294: a call that goes on can get a notice for its session. The notice tells of the start cap, a job that stopped, or
+ *   a detached job that did not start. The answer then has `hookSpecificOutput.additionalContext` and no permission
+ *   decision.
+ * - Each call is a child of the span that the session gives, or it has a link to the first call of its session. See
+ *   `hook-trace.ts`.
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { hostNameOf, isLoopbackHost } from "@procedures/client";
-import type { HostFaceFactory } from "@procedures/peer";
+import { incomingContext } from "@mark1russell7/otel-ts/context";
 import { runInIncomingSpan } from "@mark1russell7/otel-ts/incoming-span";
-import { SpanStatusCode, trace } from "@opentelemetry/api";
-import { denied, hookOutput, noticed, type Status } from "./hook-rating.ts";
+import type { HostFaceFactory } from "@procedures/peer";
+import { isSpanContextValid, SpanStatusCode, trace } from "@opentelemetry/api";
+import { denied, hookOutput, noticed, type RunPart, type RunTime, type Status } from "./hook-rating.ts";
+import { HookTraces } from "./hook-trace.ts";
 import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync, SERVICE_NAME } from "./spans.ts";
 
 /** The path of the route of the hook. */
@@ -52,16 +57,24 @@ export interface HookFaceOptions {
    */
   readonly links?: ((command: string, cwd: string | null, sessionId: string | null) => Promise<string | null>) | undefined;
   /**
-   * The notice for a session, or `null`: the start cap (H294), or a job over its lease. A call that goes on gets it as
-   * more context. A failure gives no notice. The function keeps the rate limit of the notices.
+   * The notice for a session, or `null`. It tells of a job that stopped before its end or a detached job that did not
+   * start. It also tells of the start cap (H294) or a job over its lease. A call that goes on gets it as more context.
+   * A failure gives no notice. The function keeps the rate limit of the notices.
    */
   readonly notice?: ((sessionId: string) => HookNotice | null) | undefined;
+  /**
+   * The expected run time of a `headroom run` of a command line in its folder (H209), or `null` with no past run. The guard
+   * of foreground runs adds it to the wait of the run. A failure adds nothing.
+   */
+  readonly runTime?: ((run: RunPart, command: string, cwd: string) => RunTime | null) | undefined;
+  /** The most sessions that the route keeps a trace root for. The default is `SESSION_ROOTS` of `hook-trace.ts`. */
+  readonly sessionRoots?: number | undefined;
 }
 
 /** A notice of the daemon for the session of a hook event. */
 export interface HookNotice {
   /** The kind, for the attribute `headroom.hook.notice` of the span. */
-  readonly kind: "start-cap" | "over-lease";
+  readonly kind: "start-cap" | "over-lease" | "job-stopped" | "no-run";
   readonly text: string;
 }
 
@@ -90,8 +103,23 @@ function readBody(req: IncomingMessage, limit: number): Promise<string | null> {
   });
 }
 
+/**
+ * This function reads the expected run time of a job for the guard of foreground runs (H209). A failure gives `null`. The
+ * active span, `headroom.hook.rating`, gets the time in ms and the count of the past runs.
+ */
+function safeRunTime(read: () => RunTime | null): RunTime | null {
+  try {
+    const time = read();
+    if (time !== null) trace.getActiveSpan()?.setAttributes({ "headroom.hook.run_time.ms": time.ms, "headroom.hook.run_time.runs": time.runs });
+    return time;
+  } catch (error) {
+    trace.getActiveSpan()?.recordException(error instanceof Error ? error : String(error));
+    return null;
+  }
+}
+
 /** This function gives the verdict for the body of one request: the status code and the JSON text of the answer. */
-export function hookAnswer(body: string, status: () => Status | null): { readonly code: number; readonly json: string } {
+export function hookAnswer(body: string, status: () => Status | null, runTime?: HookFaceOptions["runTime"]): { readonly code: number; readonly json: string } {
   let event: unknown;
   try {
     event = JSON.parse(body === "" ? "{}" : body);
@@ -105,26 +133,33 @@ export function hookAnswer(body: string, status: () => Status | null): { readonl
       return null;
     }
   };
-  return { code: 200, json: JSON.stringify(hookOutput(event, safeStatus)) };
+  const cwd = (event as { cwd?: unknown } | null)?.cwd;
+  // With no folder in the event, the key of the job has no repository, so the guard counts only the wait.
+  const read = runTime === undefined || typeof cwd !== "string" || cwd === "" ? undefined : (run: RunPart, command: string): RunTime | null => safeRunTime(() => runTime(run, command, cwd));
+  return { code: 200, json: JSON.stringify(hookOutput(event, safeStatus, read)) };
 }
 
 /**
  * This function gives the verdict for the body of one request. The gates come before the rating of memory: first the
  * gate of long native paths (H203), then the gate of links between checkouts (H223). A failure of a gate lets the command go on.
  * The rating and each gate are child spans of the active span, so the trace of a hook shows where its time goes.
+ * `onSession` gets the session ID of each event that is JSON, or `null` when the event has none.
  */
 export async function hookVerdict(
   body: string,
-  options: Pick<HookFaceOptions, "status" | "native" | "links" | "notice">,
+  options: Pick<HookFaceOptions, "status" | "native" | "links" | "notice" | "runTime">,
+  onSession: (sessionId: string | null) => void = () => undefined,
 ): Promise<{ readonly code: number; readonly json: string }> {
-  const rated = inChildSpan(HOOK_RATING_SPAN, {}, () => hookAnswer(body, options.status));
+  const rated = inChildSpan(HOOK_RATING_SPAN, {}, () => hookAnswer(body, options.status, options.runTime));
   type Gate = NonNullable<HookFaceOptions["native"]>;
   const gates: (readonly [string, Gate])[] = [];
   if (options.native !== undefined) gates.push(["native-paths", options.native]);
   if (options.links !== undefined) gates.push(["links", options.links]);
-  if (rated.code !== 200 || (gates.length === 0 && options.notice === undefined)) return rated;
+  if (rated.code !== 200) return rated;
   const event = JSON.parse(body === "" ? "{}" : body) as { tool_input?: { command?: unknown }; cwd?: unknown; session_id?: unknown } | null;
   const sessionId = typeof event?.session_id === "string" && event.session_id !== "" ? event.session_id : null;
+  onSession(sessionId);
+  if (gates.length === 0 && options.notice === undefined) return rated;
   const command = event?.tool_input?.command;
   if (typeof command !== "string" || command.trim() === "") return withNotice(rated, sessionId, options.notice);
   const cwd = typeof event?.cwd === "string" && event.cwd !== "" ? event.cwd : null;
@@ -170,6 +205,7 @@ function withNotice(
 
 /** This function gives the face of the hook for the host of the daemon. */
 export function hookFace(options: HookFaceOptions): HostFaceFactory {
+  const traces = new HookTraces(options.sessionRoots);
   return () => ({
     handler: (req: IncomingMessage, res: ServerResponse): boolean => {
       const url = new URL(req.url ?? "/", "http://localhost");
@@ -194,8 +230,15 @@ export function hookFace(options: HookFaceOptions): HostFaceFactory {
             return;
           }
           // The verdict is a span in the trace of the caller, thus each line of the log of a refusal has its trace id.
-          // The span continues the trace of the caller, and it takes no baggage from it.
-          const { code, json } = await runInIncomingSpan(`POST ${HOOK_PATH}`, req.headers, () => hookVerdict(body, options), { tracer: trace.getTracer(SERVICE_NAME) });
+          const caller = trace.getSpanContext(incomingContext(req.headers));
+          const joined = caller !== undefined && isSpanContextValid(caller);
+          const tracer = trace.getTracer(SERVICE_NAME);
+          const { code, json } = await runInIncomingSpan(
+            `POST ${HOOK_PATH}`,
+            req.headers,
+            () => hookVerdict(body, options, (sessionId) => traces.record(trace.getActiveSpan(), joined, sessionId)),
+            { tracer },
+          );
           answer(res, code, json, "application/json");
         },
         () => {

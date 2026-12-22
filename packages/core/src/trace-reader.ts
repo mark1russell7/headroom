@@ -19,15 +19,20 @@
  * The reader names a process only while the process is there. So for each packet set of the port, it first opens all the
  * new processes, and then reads the facts of each (H213). A slow read of one command line does not lose the next process.
  *
- * It imports no module of the engine: only types, the process reads of Windows, the reasons of a miss and the start log.
+ * It also sends each `git worktree remove` to the daemon, at once, with its working folder and its parents. The daemon then
+ * looks for links in the tree (`removal-watch.ts`). That look is not in this thread, because it delays the next rows.
+ *
+ * It imports no module of the engine. It imports only types, the process reads of Windows, the command line of a removal,
+ * the reasons of a miss and the start log.
  */
 
 import { parentPort, receiveMessageOnPort, workerData, type MessagePort } from "node:worker_threads";
 import koffi from "koffi";
+import { removalArguments, type ChainLink, type RemovalStart } from "./removal-command.ts";
 import { filetimeMs, START_LOG_CHECKPOINT_EVERY_MS, START_LOG_PRUNE_EVERY_MS, START_LOG_REUSE_MS, StartLogWriter, type ExitRow, type StartLogStats, type StartOwner, type StartRow } from "./start-log.ts";
 import { missReason } from "./start-misses.ts";
 import type { TraceBatch, TraceEvent } from "./trace.ts";
-import { closeProcess, commandLine, createTime, exitCode, imagePath, openError, openQuery, parentPid } from "./windows-process-facts.ts";
+import { closeProcess, commandLine, createTime, exitCode, imagePath, openError, openQuery, parentPid, workingFolder } from "./windows-process-facts.ts";
 
 /** The data of the worker. */
 interface ReaderData {
@@ -69,6 +74,8 @@ const ENTRIES = 128;
 const WAIT_TIMEOUT = 258;
 /** The most parents whose command lines the reader keeps. */
 const PARENTS_KEPT = 4096;
+/** The most parents of a `git worktree remove` that the reader names. */
+const CHAIN_DEPTH = 8;
 
 const data = workerData as ReaderData;
 const entries = new Uint8Array(ENTRY_SIZE * ENTRIES);
@@ -126,8 +133,40 @@ function parentFacts(ppid: number | null, created: bigint | null, log: boolean):
   }
 }
 
-/** This function reads the facts of a new process, and keeps a handle to it. It gives the event and the row of the log. */
-function started(key: number, pid: number, at: number, log: boolean): { readonly event: TraceEvent; readonly row: StartRow | null } {
+/**
+ * This function gives the parents of a process, the nearest first. Windows gives the ID of an ended process to a new one, so
+ * the chain stops at a parent that started after its child.
+ */
+function parentChain(ppid: number | null, created: bigint | null): ChainLink[] {
+  const chain: ChainLink[] = [];
+  let next = ppid;
+  let child = created;
+  while (next !== null && next !== 0 && child !== null && chain.length < CHAIN_DEPTH) {
+    const handle = openQuery(next);
+    if (handle === 0) break;
+    try {
+      const start = createTime(handle);
+      if (start === null || start > child) break;
+      const path = imagePath(handle);
+      chain.push({ pid: next, name: path === null ? null : path.slice(path.lastIndexOf("\\") + 1), command: commandLine(handle) });
+      child = start;
+      next = parentPid(handle);
+    } finally {
+      closeProcess(handle);
+    }
+  }
+  return chain;
+}
+
+/** The facts of a new process: its event, its row of the log and its removal of a worktree, when it is one. */
+interface Started {
+  readonly event: TraceEvent;
+  readonly row: StartRow | null;
+  readonly removal: RemovalStart | null;
+}
+
+/** This function reads the facts of a new process, and keeps a handle to it. */
+function started(key: number, pid: number, at: number, log: boolean): Started {
   const old = held.get(pid);
   if (old !== undefined) closeProcess(old.handle);
   held.delete(pid);
@@ -139,7 +178,7 @@ function started(key: number, pid: number, at: number, log: boolean): { readonly
   if (handle === 0) {
     const miss = missReason({ error });
     const row = log ? { at, key, pid, ppid: null, created: null, image: null, command: null, parentCommand: null, reuseMs: reuse(at), miss } : null;
-    return { event: { type: "start", key, pid, ppid: null, name: null, at, miss }, row };
+    return { event: { type: "start", key, pid, ppid: null, name: null, at, miss }, row, removal: null };
   }
   const holder = { handle, created: null as bigint | null };
   held.set(pid, holder);
@@ -148,7 +187,9 @@ function started(key: number, pid: number, at: number, log: boolean): { readonly
   // The starts of the process and of its parent let the book tell a parent from a new process with the same ID.
   const created = createTime(handle);
   holder.created = created;
-  const command = log ? commandLine(handle) : null;
+  const name = path === null ? null : path.slice(path.lastIndexOf("\\") + 1);
+  // With no log, only git needs its command line.
+  const command = log || name?.toLowerCase() === "git.exe" ? commandLine(handle) : null;
   const miss = missReason({ image: path, ...(log ? { command } : {}), exitCode: () => exitCode(handle) });
   const parent = parentFacts(ppid, created, log);
   const event: TraceEvent = {
@@ -156,15 +197,16 @@ function started(key: number, pid: number, at: number, log: boolean): { readonly
     key,
     pid,
     ppid,
-    name: path === null ? null : path.slice(path.lastIndexOf("\\") + 1),
+    name,
     at,
     created: created === null ? null : filetimeMs(created),
     parentCreated: parent.created === null ? null : filetimeMs(parent.created),
     miss,
   };
-  if (!log) return { event, row: null };
+  const removal = command !== null && removalArguments(command) !== null ? { at, pid, command, folder: workingFolder(pid), chain: parentChain(ppid, created) } : null;
+  if (!log) return { event, row: null, removal };
   const reuseMs = reuse(created === null ? at : filetimeMs(created));
-  return { event, row: { at, key, pid, ppid, created, image: path, command, parentCommand: parent.command, reuseMs, miss } };
+  return { event, row: { at, key, pid, ppid, created, image: path, command, parentCommand: parent.command, reuseMs, miss }, removal };
 }
 
 /** This function reads the exit code of an ended process and closes its handle. It gives the event and the creation time. */
@@ -237,6 +279,7 @@ function run(): void {
   let starts: StartRow[] = [];
   let exits: ExitRow[] = [];
   let owners: StartOwner[] = [];
+  let removals: RemovalStart[] = [];
   /** The time of the oldest message whose row waits for its commit. */
   let waitingSince: number | null = null;
   const opened = logStats(log);
@@ -260,6 +303,7 @@ function run(): void {
       else if (message === MESSAGE_NEW_PROCESS) {
         const read = started(key, pid, at, log.writer !== null);
         batch.push(read.event);
+        if (read.removal !== null) removals.push(read.removal);
         if (read.row !== null) {
           starts.push(read.row);
           waitingSince ??= at;
@@ -272,6 +316,12 @@ function run(): void {
           waitingSince ??= at;
         }
       } else if (message === MESSAGE_ACTIVE_PROCESS_ZERO) batch.push({ type: "empty", key, at });
+    }
+    // git can delete the tree in some milliseconds, so a removal does not wait for the commit or for the next batch.
+    if (removals.length > 0) {
+      port.postMessage({ events: batch, removals, cpuMs: cpuMs() } satisfies TraceBatch);
+      batch = [];
+      removals = [];
     }
     // The owners come after the events of their starts. An owner of a row that is not written yet waits for the row in the writer.
     const ownerPort = data.owners;

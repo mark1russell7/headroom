@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { sha256Hex } from "@mark1russell7/rigor-generators";
 import { afterEach, describe, expect, it } from "vitest";
-import { countPackages, filterOf, jobFolder, jobKey, keyOfRun, kindOf, memoryAutoLine, NO_FACTS, normalizeCommand, readFacts, type FolderFacts } from "./job-key.ts";
+import { countPackages, filterOf, jobFolder, jobKey, keyOfRun, kindOf, memoryAutoLine, NO_FACTS, normalizeCommand, readFacts, testSetOf, type FolderFacts } from "./job-key.ts";
 
 describe("kindOf (H78)", () => {
   it.each([
@@ -36,7 +36,21 @@ describe("kindOf (H78)", () => {
     ["tsup", "build"],
     ["eslint .", "lint"],
     ["prettier --check .", "lint"],
-    ["git status", "other"],
+    ["git status", "git"],
+    // A git push, before the kind other
+    ["git push", "push"],
+    ["git push -u origin feature", "push"],
+    ["git -C ../shop push origin HEAD:main", "push"],
+    ["git -c core.hooksPath=hooks --no-pager -C ../shop push", "push"],
+    ["/usr/bin/git push", "push"],
+    ["git.exe push", "push"],
+    ["git add . && git commit -m x && git push", "push"],
+    ['sh -c "cd ../shop && git push"', "push"],
+    ["pnpm test && git push", "test"],
+    ["git -C push status", "git"],
+    ["git stash push", "git"],
+    ["git subtree push --prefix docs origin pages", "other"],
+    ["git log push", "git"],
     // Node.js
     ["node --test src/", "test"],
     ["node --experimental-strip-types --test", "test"],
@@ -193,6 +207,7 @@ describe("readFacts and keyOfRun (H78)", () => {
       warm: true,
       packages: 2,
       command: "sh -c cd packages/core && pnpm test",
+      testSet: testSetOf("sh -c cd packages/core && pnpm test", "packages/core", process.env),
     });
   });
 });
@@ -202,11 +217,56 @@ describe("jobKey (H78)", () => {
 
   it("takes the filter of the command before the package folder", () => {
     expect(jobKey(["pnpm", "--filter", "x", "test"], facts)).toMatchObject({ kind: "test", filter: "x" });
-    expect(jobKey(["pnpm", "test"], facts)).toEqual({ kind: "test", repo: "shop", lock: "0123456789abcdef", filter: "packages/core", warm: false, packages: 900, command: "pnpm test" });
+    expect(jobKey(["pnpm", "test"], facts)).toEqual({ kind: "test", repo: "shop", lock: "0123456789abcdef", filter: "packages/core", warm: false, packages: 900, command: "pnpm test", testSet: testSetOf("pnpm test", "packages/core", {}) });
+  });
+
+  it("gives one key to the pushes of a repository, from each package folder", () => {
+    const push = { kind: "push", repo: "shop", lock: "0123456789abcdef", filter: null };
+    expect(jobKey(["git", "push"], facts)).toMatchObject(push);
+    expect(jobKey(["git", "-C", "../..", "push", "origin", "x"], { ...facts, folder: "." })).toMatchObject(push);
   });
 
   it("gives a key with null facts for a folder with no repository", () => {
-    expect(jobKey(["pnpm", "install"], NO_FACTS)).toEqual({ kind: "install", repo: null, lock: null, filter: null, warm: null, packages: null, command: "pnpm install" });
+    expect(jobKey(["pnpm", "install"], NO_FACTS)).toEqual({ kind: "install", repo: null, lock: null, filter: null, warm: null, packages: null, command: "pnpm.install" });
+  });
+});
+
+describe("the set of tests of a key", () => {
+  const facts: FolderFacts = { repo: "shop", lock: null, packages: null, warm: true, folder: "packages/core" };
+  const setOf = (argv: readonly string[], env: Record<string, string> = {}, from: FolderFacts = facts) => jobKey(argv, from, undefined, env).testSet;
+  const one = ["npx", "vitest", "run", "src/a.test.ts"];
+
+  it("changes with the files, the package and the variables that select tests", () => {
+    const marks = [
+      setOf(one),
+      setOf([...one, "src/b.test.ts"]),
+      setOf(["npx", "vitest", "run"]),
+      setOf(one, {}, { ...facts, folder: "packages/site" }),
+      setOf(one, { SHOP_SPAWN_HEAVY: "1" }),
+      setOf(one, { CI_TEST_SHARD: "1/3" }),
+      setOf(one, { CI_TEST_SHARD: "2/3" }),
+    ];
+    for (const mark of marks) expect(mark).toMatch(/^[0-9a-f]{16}$/);
+    expect(new Set(marks).size).toBe(marks.length);
+  });
+
+  it("stays the same for another order of the files, another worktree and another variable", () => {
+    const two = setOf([...one, "src/b.test.ts"]);
+    expect(setOf(["npx", "vitest", "run", "src/b.test.ts", "src/a.test.ts"])).toBe(two);
+    expect(setOf([...one, "src/b.test.ts"], { PATH: "/bin", SHOP_SPAWN_HEAVY: "" })).toBe(two);
+    expect(setOf(["npx", "vitest", "run", "/work/one/a.test.ts"])).toBe(setOf(["npx", "vitest", "run", "/work/two/a.test.ts"]));
+  });
+
+  it("reads the whole command, also past the 500 characters of the stored text", () => {
+    const many = Array.from({ length: 60 }, (_, index) => `src/part-${index}.test.ts`);
+    const [short, long] = [jobKey(["vitest", "run", ...many], facts), jobKey(["vitest", "run", ...many, "src/last.test.ts"], facts)];
+    expect(long.command).toBe(short.command);
+    expect(long.testSet).not.toBe(short.testSet);
+  });
+
+  it("is on the jobs that run tests only", () => {
+    expect(setOf(["pnpm", "playwright", "test"])).toMatch(/^[0-9a-f]{16}$/);
+    for (const argv of [["pnpm", "build"], ["pnpm", "typecheck"], ["git", "push"]]) expect(jobKey(argv, facts, undefined, { SHOP_SPAWN_HEAVY: "1" })).not.toHaveProperty("testSet");
   });
 });
 
@@ -243,5 +303,36 @@ describe("memoryAutoLine (H78)", () => {
     expect(memoryAutoLine({ memoryMb: 1152, runs: 1, peakMb: 900 } as never, null, 1024, mb)).toBe(
       "headroom: --mem auto gives 1152 MB, at the rung job: the peaks of 1 run of this job (the highest 900 MB).",
     );
+  });
+});
+
+describe("the light kinds (H222)", () => {
+  it.each([
+    ["git commit -m a", "git"],
+    ["git -C /srv/app log --oneline", "git"],
+    ["gh pr view 12 --json state", "git"],
+    ['cd app && git add . && git commit -m "a; b | pnpm test"', "git"],
+    ["git log | head -5", "git"],
+    ["grep -r x src | wc -l", "read"],
+    ["rg --json x 2>&1", "read"],
+    ["cat a.txt", "read"],
+    // A push can start the checks of its hook, and these commands of git move a large pack.
+    ["git push origin main", "push"],
+    ["git gc", "other"],
+    // One program that is not light makes the line not light.
+    ["git pull && node tool.mjs", "other"],
+    ["git add .\npnpm test", "other"],
+    ["cat list | xargs node", "other"],
+    ["git commit -m $(make text)", "other"],
+    ["git pull && pnpm test", "test"],
+    ["echo done", "other"],
+  ])("gives %j the kind %s", (text, kind) => {
+    expect(kindOf(text)).toBe(kind);
+  });
+
+  it("reads the words of a command with no shell, so the text of a message does not count", () => {
+    expect(jobKey(["git", "commit", "-m", "run pnpm test; then build"], NO_FACTS).kind).toBe("git");
+    expect(jobKey(["pnpm", "test"], NO_FACTS).kind).toBe("test");
+    expect(jobKey(["git log | head"], NO_FACTS).kind).toBe("git");
   });
 });

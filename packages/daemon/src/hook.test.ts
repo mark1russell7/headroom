@@ -308,7 +308,9 @@ describe("the hook of the plugin (H194)", () => {
     expect(entry?.hooks).toHaveLength(1);
     expect(hook["type"]).toBe("http");
     expect(hook["url"]).toBe(`http://127.0.0.1:${DEFAULT_PORT}${HOOK_PATH}`);
-    expect(hook["headers"]).toEqual({ [HOOK_HEADER]: HOOK_CLIENT });
+    expect(hook["headers"]).toEqual({ [HOOK_HEADER]: HOOK_CLIENT, traceparent: "$TRACEPARENT" });
+    // Claude Code puts only a variable of this list into a header.
+    expect(hook["allowedEnvVars"]).toEqual(["TRACEPARENT"]);
   });
 
   it("waits at most 1 second and has no onFailure, so a failed request lets the tool call go on", () => {
@@ -592,11 +594,11 @@ describe("the guard of a headroom run that waits in the foreground (H208)", () =
   it("reads each run of a line with the options of the command line tool", () => {
     expect(runParts("git status")).toEqual([]);
     expect(runParts("headroom run --job a --wait 90s -- x && headroom run --detach --job b -- y")).toEqual([
-      { detach: false, waitMs: 90_000, job: "a", limitMs: null },
-      { detach: true, waitMs: 30 * 60_000, job: "b", limitMs: null },
+      { detach: false, waitMs: 90_000, job: "a", limitMs: null, words: ["x"] },
+      { detach: true, waitMs: 30 * 60_000, job: "b", limitMs: null, words: ["y"] },
     ]);
     // foreground-guard-gap-1129: the wrappers in front of a run, and the shortest limit of two timeout wrappers.
-    expect(runParts("timeout 10m timeout 90 headroom run --job c -- z")).toEqual([{ detach: false, waitMs: 30 * 60_000, job: "c", limitMs: 90_000 }]);
+    expect(runParts("timeout 10m timeout 90 headroom run --job c -- z")).toEqual([{ detach: false, waitMs: 30 * 60_000, job: "c", limitMs: 90_000, words: ["z"] }]);
     expect(skipWrappers(["env", "-u", "X", "A=1", "nohup", "headroom", "run"])).toEqual({ at: 5, limitMs: null });
     expect(skipWrappers(["timeout", "0", "headroom"])).toEqual({ at: 2, limitMs: null });
     // Without --, parseArgs of the tool reads --detach after the command as an option. The run has no --job, so the tool refuses it.

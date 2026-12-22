@@ -56,14 +56,19 @@ const SC_MANAGER_ENUMERATE_SERVICE = 0x4;
 const SC_ENUM_PROCESS_INFO = 0;
 const SERVICE_WIN32 = 0x30;
 const SERVICE_ACTIVE = 0x1;
+/** The running services and the stopped services. */
+const SERVICE_STATE_ALL = 0x3;
 const SERVICE_QUERY_CONFIG = 0x1;
 const ERROR_MORE_DATA = 234;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 /** The size of the first buffer of the list of the services. A larger list gets a second call with the size that Windows needs. */
 const LIST_BYTES = 128 * 1024;
 
-/** This function gives the name and the process ID of each running service of its own process or of a shared process. */
-function runningServices(manager: number): { readonly name: string; readonly pid: number }[] {
+/**
+ * This function gives the name and the process ID of each service of its own process or of a shared process. `state`
+ * selects the running services or all the services. A stopped service has the process ID 0.
+ */
+function listServices(manager: number, state: number): { readonly name: string; readonly pid: number }[] {
   let bytes = LIST_BYTES;
   for (let attempt = 0; attempt < 3; attempt++) {
     const buffer = koffi.alloc("uint8_t", bytes);
@@ -71,7 +76,7 @@ function runningServices(manager: number): { readonly name: string; readonly pid
       const needed = [0];
       const returned = [0];
       const resume = [0];
-      const ok = enumServices(manager, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_ACTIVE, buffer, bytes, needed, returned, resume, null);
+      const ok = enumServices(manager, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, state, buffer, bytes, needed, returned, resume, null);
       if (ok === 0) {
         const error = getLastError();
         if (error !== ERROR_MORE_DATA) throw new Error(`EnumServicesStatusExW failed with the error ${error}`);
@@ -125,12 +130,31 @@ export function servicesOfProcess(pid: number): WindowsService[] {
   if (manager === 0) throw new Error(`OpenSCManagerW failed with the error ${getLastError()}`);
   try {
     const services: WindowsService[] = [];
-    for (const entry of runningServices(manager)) {
+    for (const entry of listServices(manager, SERVICE_ACTIVE)) {
       if (entry.pid !== pid) continue;
       const config = configOf(manager, entry.name);
       services.push({ name: entry.name, pid, program: config?.program ?? null, account: config?.account ?? null });
     }
     return services;
+  } finally {
+    closeService(manager);
+  }
+}
+
+/**
+ * This function gives the images of all the registered services, running or not, each one time. A service that Windows does
+ * not show has no image here. A failure of the Service Control Manager throws.
+ */
+export function servicePrograms(): string[] {
+  const manager = Number(openManager(null, null, SC_MANAGER_ENUMERATE_SERVICE));
+  if (manager === 0) throw new Error(`OpenSCManagerW failed with the error ${getLastError()}`);
+  try {
+    const programs = new Set<string>();
+    for (const { name } of listServices(manager, SERVICE_STATE_ALL)) {
+      const program = configOf(manager, name)?.program;
+      if (program) programs.add(program);
+    }
+    return [...programs];
   } finally {
     closeService(manager);
   }

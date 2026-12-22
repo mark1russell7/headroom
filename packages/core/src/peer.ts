@@ -34,12 +34,17 @@ export interface Peer {
   readonly sessionId?: string;
   /** The name of the session, as the owner `session:<name>` uses it. */
   readonly session?: string;
+  /**
+   * True when the walk found a live `claude.exe` with no session file. The check of the resolver decides it, so it also holds
+   * for a Claude Code process whose name is its version, for example `2.1.312`. An anonymous peer has no field.
+   */
+  readonly noSessionFile?: true;
   /** The role of the session, from the role files and `roles.json` of the registry. It is absent when no role matches. */
   readonly role?: string;
   /** True when the setting `rolesFile` is not set (H57). The role is then not known, which is different from no role. */
   readonly rolesUnknown?: true;
   /**
-   * The Windows services of the peer process and of its parent (H266). A parent counts only when it started before the
+   * The services of the peer process and of its parent: the Windows services (H266), or the systemd service (H284). A parent counts only when it started before the
    * peer. A process of no service has no field. A caller can trust a service, because only an administrator can change it.
    */
   readonly services?: readonly PeerService[];
@@ -53,14 +58,38 @@ export interface PeerService extends WindowsService {
 /** The error codes of `resources.peer`. */
 export type PeerErrorCode = "NO_CONNECTION" | "PEER_GONE" | "NOT_SUPPORTED";
 
+/**
+ * The reason of a refusal of `resources.peer`. It is one of these words, so a count for each reason stays small.
+ *
+ * - `no-row`: no loopback connection with the two ports has a process.
+ * - `two-holders`: more than one process holds a connection with the two ports.
+ * - `ended-during-read`: the holder ended, or closed the socket, during the read of the socket.
+ * - `new-process`: the holder ended, and a new process has its process ID.
+ * - `ended-before-walk`: the holder ended before the walk to its session.
+ * - `not-supported`: the platform gives no process for a connection.
+ */
+export type PeerRefusal = "no-row" | "two-holders" | "ended-during-read" | "new-process" | "ended-before-walk" | "not-supported";
+
+/** The error code of each reason. The code is a part of the API. The reason is for the telemetry. */
+const REFUSAL_CODES: Readonly<Record<PeerRefusal, PeerErrorCode>> = {
+  "no-row": "NO_CONNECTION",
+  "two-holders": "NO_CONNECTION",
+  "ended-during-read": "PEER_GONE",
+  "new-process": "PEER_GONE",
+  "ended-before-walk": "PEER_GONE",
+  "not-supported": "NOT_SUPPORTED",
+};
+
 /** An error of `resources.peer`. The procedure host sends its `code` to the caller. */
 export class PeerError extends Error {
   readonly code: PeerErrorCode;
+  readonly reason: PeerRefusal;
 
-  constructor(code: PeerErrorCode, message: string) {
+  constructor(reason: PeerRefusal, message: string) {
     super(message);
     this.name = "PeerError";
-    this.code = code;
+    this.code = REFUSAL_CODES[reason];
+    this.reason = reason;
   }
 }
 
@@ -275,7 +304,7 @@ export interface PeerSources {
   readonly freshProcesses: () => readonly ProcessLink[];
   /** The start of a live process, or `undefined` when it ended or is protected. Without it, the snapshot decides. */
   readonly processStart?: ((pid: number) => number | undefined) | undefined;
-  /** The path of the program of a live process, or `undefined` (H274). Linux gives it. Without it, only the name shows Claude Code. */
+  /** The path of the program of a live process, or `undefined` (H274). Without it, only the name shows Claude Code. */
   readonly programPath?: ((pid: number) => string | undefined) | undefined;
   /** The Windows services of a process (H266). Without it, a peer has no services. */
   readonly servicesOfProcess?: ((pid: number) => readonly WindowsService[]) | undefined;
@@ -380,7 +409,8 @@ export class PeerResolver {
    *    `NO_CONNECTION`. Rows of two processes also give `NO_CONNECTION`, because the call fails closed.
    * 2. It finds the peer process with its live start. A peer that ended gives `PEER_GONE`. On Linux, the row has the
    *    start of the process that held the socket (H273). A different live start shows a new process with the same
-   *    process ID, so it also gives `PEER_GONE`.
+   *    process ID, so it also gives `PEER_GONE`. On Windows, the row has the time of the bind. A live start after the
+   *    bind shows a new process.
    * 3. It walks up at most 16 parents to the nearest `claude.exe`. Each parent must start at or before its child.
    * 4. It gives the session of that `claude.exe` and the role of the session. Without a `claude.exe`, the peer is anonymous.
    *
@@ -388,7 +418,7 @@ export class PeerResolver {
    */
   resolve(input: PeerInput): Peer {
     const read = this.#sources.tcpEndpoints;
-    if (read === undefined) throw new PeerError("NOT_SUPPORTED", "This platform gives no process for a TCP connection, so headroom finds no peer");
+    if (read === undefined) throw new PeerError("not-supported", "This platform gives no process for a TCP connection, so headroom finds no peer");
     const owner = ownerOf(read(input.remotePort, input.localPort), input);
     const pid = owner.pid;
     const snapshot = this.#sources.processes();
@@ -447,7 +477,7 @@ export class PeerResolver {
       list = this.#sources.freshProcesses();
       peer = find(list, pid, start);
     }
-    if (peer === undefined) throw new PeerError("PEER_GONE", `The process ${pid} of the connection ended before the walk`);
+    if (peer === undefined) throw new PeerError("ended-before-walk", `The process ${pid} of the connection ended before the walk`);
     const byPid = new Map(list.map((info) => [info.pid, info]));
     const up = byPid.get(peer.ppid);
     const parent = up !== undefined && startedFirst(up, peer) ? up.pid : undefined;
@@ -495,7 +525,7 @@ export class PeerResolver {
     if (claude === undefined || !this.#alive(claude)) return { pid: chain.pid, exe: chain.exe, via: [chain.pid] };
     const peer: Peer = { pid: chain.pid, exe: chain.exe, via: [...chain.via] };
     const session = this.#sessionOf(claude);
-    if (session === undefined) return peer;
+    if (session === undefined) return { ...peer, noSessionFile: true };
     const role = roleOf(session, this.#sources.roles());
     const unknown = this.#sources.rolesState?.() === "roles unknown";
     return {
@@ -560,7 +590,15 @@ interface Owner {
   readonly pid: number;
   /** The start from the row: a number, `null` for a holder that ended during the read, or `undefined` for a row with no start. */
   readonly startedAt: number | null | undefined;
+  /** The first bind of a socket of the holder, or `undefined` for a row with no such time. */
+  readonly boundAt: number | undefined;
 }
+
+/**
+ * The most time that the start of a holder can be after its bind. Windows reads the two times from clocks that can differ by
+ * one tick of 15.6 ms.
+ */
+const BIND_MARGIN_MS = 20;
 
 /**
  * This function gives the process of the client row of a connection, or an error that fails closed. Two rows of one
@@ -568,31 +606,41 @@ interface Owner {
  */
 function ownerOf(rows: readonly TcpEndpoints[], input: PeerInput): Owner {
   const owners = new Map<number, number | null | undefined>();
+  let boundAt: number | undefined;
   for (const row of rows) {
     if (row.pid === 0 || row.state === "listen" || !isLoopback(row.localAddress) || !isLoopback(row.remoteAddress)) continue;
     const start = row.startedAt;
     owners.set(row.pid, !owners.has(row.pid) || owners.get(row.pid) === start ? start : null);
+    if (row.boundAt !== undefined) boundAt = Math.min(boundAt ?? row.boundAt, row.boundAt);
   }
   const [owner] = owners;
-  if (owner === undefined) throw new PeerError("NO_CONNECTION", `No loopback connection from the port ${input.remotePort} to the port ${input.localPort} has a process`);
-  if (owners.size > 1) throw new PeerError("NO_CONNECTION", `The processes ${[...owners.keys()].join(", ")} each hold a connection from the port ${input.remotePort} to the port ${input.localPort}`);
-  return { pid: owner[0], startedAt: owner[1] };
+  if (owner === undefined) throw new PeerError("no-row", `No loopback connection from the port ${input.remotePort} to the port ${input.localPort} has a process`);
+  if (owners.size > 1) throw new PeerError("two-holders", `The processes ${[...owners.keys()].join(", ")} each hold a connection from the port ${input.remotePort} to the port ${input.localPort}`);
+  return { pid: owner[0], startedAt: owner[1], boundAt };
 }
 
 /**
  * This function gives the start of the peer (H273). A row with no start, as on Windows, takes the live start.
  *
+ * - A row of Windows has the time of the bind. A live process that started after the bind did not make the socket. The
+ *   holder ended, and the new process has its process ID.
  * - A row with a start names the process that held the socket. The live start must be equal to it.
  * - A different live start, or no live start, shows that the holder ended. A new process can have its process ID.
  * - A holder that ended during the read of the socket has the start `null`. Each of these cases gives `PEER_GONE`.
  */
 function peerStart(owner: Owner, live: number | undefined, verified: boolean): number | undefined {
-  if (owner.startedAt === undefined) return live;
-  if (owner.startedAt === null) {
-    throw new PeerError("PEER_GONE", `The process ${owner.pid} of the connection ended, or closed the socket, during the read of the socket`);
+  if (owner.startedAt === undefined) {
+    if (owner.boundAt !== undefined && live !== undefined && live > owner.boundAt + BIND_MARGIN_MS) {
+      throw new PeerError("new-process", `The process ${owner.pid} started after the bind of the socket, so the holder of the connection ended. A new process has the process ID ${owner.pid}`);
+    }
+    return live;
   }
-  if (verified && (live === undefined || !sameStart(live, owner.startedAt))) {
-    throw new PeerError("PEER_GONE", `The process ${owner.pid} of the connection ended after the read of the socket. A new process can have the process ID ${owner.pid}`);
+  if (owner.startedAt === null) {
+    throw new PeerError("ended-during-read", `The process ${owner.pid} of the connection ended, or closed the socket, during the read of the socket`);
+  }
+  if (verified && live === undefined) throw new PeerError("ended-before-walk", `The process ${owner.pid} of the connection ended after the read of the socket`);
+  if (verified && !sameStart(live, owner.startedAt)) {
+    throw new PeerError("new-process", `The process ${owner.pid} of the connection ended after the read of the socket. A new process has the process ID ${owner.pid}`);
   }
   return owner.startedAt;
 }

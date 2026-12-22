@@ -110,7 +110,7 @@ describe("headroom starts (H193)", () => {
   });
 
   it("refuses --owners with another read, a wrong budget or a missing log", () => {
-    for (const args of [["--owners", "--top"], ["--owners", "--budget", "0"], ["--owners", "--hours", "25"], ["--budget", "5"], ["--owners", "31368"]]) {
+    for (const args of [["--owners", "--top"], ["--owners", "--budget", "0"], ["--owners", "--hours", "25"], ["--budget", "5"], ["--owners", "31368"], ["--owners", "--gate"]]) {
       const output = capture();
       expect(startsCommand(args, path, output)).toBe(2);
       expect(output.errors.join("\n")).toContain("--budget is more than 0.");
@@ -171,7 +171,7 @@ describe("headroom starts (H193)", () => {
   });
 
   it("refuses wrong arguments", () => {
-    for (const args of [[], ["abc"], ["--top", "--hours", "25"], ["--top", "12"], ["12", "--at", "never"], ["--nope"], ["--top", "--slow"], ["--slow", "--hours", "0"], ["--slow", "12"]]) {
+    for (const args of [[], ["abc"], ["--top", "--hours", "25"], ["--top", "12"], ["12", "--at", "never"], ["--nope"], ["--top", "--slow"], ["--slow", "--hours", "0"], ["--slow", "12"], ["--gate"], ["--top", "--gate"]]) {
       const output = capture();
       expect(startsCommand(args, path, output)).toBe(2);
       expect(output.errors.join("\n")).toContain("Usage: headroom starts");
@@ -235,7 +235,7 @@ describe("the starts of each day", () => {
   });
 
   it("refuses wrong arguments", () => {
-    for (const args of [["--daily", "--days", "0"], ["--daily", "--days", "401"], ["--daily", "--days", "2.5"], ["--days", "3"], ["--daily", "--top"], ["--daily", "--hours", "2"], ["--daily", "12"], ["--daily", "--by", "x"], ["--by", "holder"], ["--daily", "--by", "holder", "--top"]]) {
+    for (const args of [["--daily", "--days", "0"], ["--daily", "--days", "401"], ["--daily", "--days", "2.5"], ["--days", "3"], ["--daily", "--top"], ["--daily", "--hours", "2"], ["--daily", "12"], ["--daily", "--by", "x"], ["--by", "holder"], ["--daily", "--by", "holder", "--top"], ["--daily", "--owners"]]) {
       const output = capture();
       expect(startsCommand(args, path, output)).toBe(2);
       expect(output.errors.join("\n")).toContain("Usage: headroom starts");
@@ -300,6 +300,46 @@ describe("the slow steps of the start log (H199)", () => {
         "No step of the writer was slow (above 500 ms).",
       ].join("\n"),
     );
+  });
+});
+
+describe("the gate of the lag of the start log", () => {
+  /** This function writes a log with commits over `hours`, each with a start that has this lag, and gives its path. */
+  const logWith = (hours: number, lagMs: number): string => {
+    const file = join(folder, `gate-${hours}-${lagMs}.db`);
+    let now = T0 - hours * 3600 * S;
+    const writer = new StartLogWriter(file, { now: () => now });
+    for (; now <= T0; now += 600 * S) {
+      writer.write([row(now, 4 + (now % 40_000), null, "C:\\a.exe", "a", { created: msFiletime(now - lagMs) })], []);
+    }
+    writer.close();
+    return file;
+  };
+  const run = (file: string, ...more: string[]) => {
+    const output = capture();
+    const code = startsCommand(["--slow", "--gate", ...more], file, output, { now: () => T0 + S, samples: () => [] });
+    return { code, text: output.lines.join("\n") };
+  };
+
+  it("holds with a p99 of 60 ms over a day, and fails with a p99 of 400 ms", () => {
+    const good = run(logWith(24, 60));
+    expect(good.text).toMatch(/The gate of the lag holds: the p99 is (59|60|61) ms, and the limit is 250 ms\. The histograms cover \d+ % of the span\./);
+    expect(good.code).toBe(0);
+    const late = logWith(24, 400);
+    const bad = run(late);
+    expect(bad.text).toMatch(/The gate of the lag fails: the p99 is (39\d|40\d) ms, above the limit of 250 ms\./);
+    expect(bad.code).toBe(1);
+    const json = run(late, "--json");
+    expect(JSON.parse(json.text)).toMatchObject({ gate: { state: "above", limitMs: 250 } });
+    expect(json.code).toBe(1);
+  }, 30_000);
+
+  it("does not pass on 2 good hours of a day, and holds for the span of these hours", () => {
+    const file = logWith(2, 60);
+    const day = run(file);
+    expect(day.text).toContain("The gate of the lag is not measured. The histograms cover 8 % of the span.");
+    expect(day.code).toBe(1);
+    expect(run(file, "--hours", "2").code).toBe(0);
   });
 });
 

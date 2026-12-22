@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Lease } from "./broker.ts";
-import { findJobs, jobState } from "./job-state.ts";
+import { findJobs, jobState, type LeaseSource, leaseSource, matchLeases } from "./job-state.ts";
 import { Store } from "./store.ts";
 
 const HOUR = 3_600_000;
@@ -33,6 +33,17 @@ function storeOf(leases: readonly Lease[]): Store {
 }
 
 describe("jobState", () => {
+  it("gives the starts of the job by program, as the lease keeps them", () => {
+    const programs = [
+      { program: "git.exe", starts: 212 },
+      { program: "conhost.exe", starts: 90 },
+    ];
+    const counted = lease("3f2a9c1e-0000-4000-8000-000000000002", { processes: 302, programs });
+    expect(jobState(counted, NOW).programs).toEqual(programs);
+    // The store keeps the counts, so `findJobs` gives them after a restart.
+    expect(findJobs(storeOf([counted]), { query: "shop-e2e" }, NOW)[0]?.programs).toEqual(programs);
+  });
+
   it("gives the state of an exited job with its exit code, its times and its log", () => {
     const state = jobState(lease("3f2a9c1e-0000-4000-8000-000000000001", { exitCode: 1, log: "D:\\logs\\e2e.log", processes: 9800 }), NOW);
     expect(state).toEqual({
@@ -54,6 +65,8 @@ describe("jobState", () => {
       // H47: no peak from a lease of an older version, and the average over the 6 minutes of the run.
       peakStartsPerMin: null,
       averageStartsPerMin: 1633,
+      // A lease with no count by program gives null.
+      programs: null,
       spawn: null,
       log: "D:\\logs\\e2e.log",
       // H31: a job with no conditions.
@@ -74,6 +87,30 @@ describe("jobState", () => {
     expect(expired).toMatchObject({ state: "exited", exitCode: null, signal: null, reason: "the process exited" });
     const cancelled = jobState(lease("c", { state: "cancelled", grantedAt: null, peakMb: null, reason: "the wait ended" }), NOW);
     expect(cancelled).toMatchObject({ state: "exited", exitCode: null, waitedMs: 18 * 60_000, ranMs: null });
+  });
+});
+
+describe("matchLeases", () => {
+  const leases = [
+    lease("aaaa1111-1", { job: "bbbb2222", requestedAt: NOW - 3 }),
+    lease("bbbb2222-1", { job: "e2e", requestedAt: NOW - 2 }),
+    lease("bbbb2222-2", { job: "e2e", requestedAt: NOW - 1, holder: "vex" }),
+  ];
+
+  it("gives the same leases from the store and from a list of leases, for each form of a reference", () => {
+    const store = storeOf(leases);
+    const list = leaseSource(leases);
+    for (const reference of ["aaaa1111", "aaaa1111-1", "aaaa111", "bbbb2222", "bbbb2222-2", "e2e", " e2e ", "", "none"]) {
+      for (const options of [{}, { holder: "vex" }, { limit: 1 }, { since: NOW }]) {
+        const ids = (source: LeaseSource): string[] => matchLeases(source, reference, options).map((each) => each.id);
+        expect(ids(list), `${reference} ${JSON.stringify(options)}`).toEqual(ids(store));
+      }
+    }
+    // The prefix of two ids is no id, so it is the name of a job. With a holder, it names one lease.
+    expect(matchLeases(list, "bbbb2222").map((each) => each.id)).toEqual(["aaaa1111-1"]);
+    expect(matchLeases(list, "bbbb2222", { holder: "vex" }).map((each) => each.id)).toEqual(["bbbb2222-2"]);
+    expect(matchLeases(list, "e2e").map((each) => each.id)).toEqual(["bbbb2222-2", "bbbb2222-1"]);
+    store.close();
   });
 });
 

@@ -1,24 +1,41 @@
 /**
- * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
+ * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*`, `disk.*` and `starts.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, JOB_KINDS, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
+import { countedRequest } from "./floor-count.ts";
+import { countLimitStop } from "./limit-count.ts";
+import { nearRequest } from "./near-request.ts";
+import { connectionOf } from "./caller.ts";
 import type { DeferredStarts } from "./deferred.ts";
+import { REQUEUE_MAX } from "./detach.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
-import { longPathRefusal, nativeLongPath, refusalRow, type NativeImages } from "./native-paths.ts";
+import { gateCheck, longPathRefusal, nativeLongPath, type NativeGateLog, type NativeImages } from "./native-paths.ts";import { TOOLS_NAME } from "./tools-face.ts";
+
 import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, type PendingRestart } from "./restart.ts";
 import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { recordLowShare } from "./fit-share-telemetry.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
-import { GRANT_ADMISSION_SPAN, inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
+import { MemoryLimitInput, recordMemoryLimit } from "./memory-limit.ts";
+import { PEER_META, PeerInput } from "./peer-face.ts";
+import { recordPeer } from "./peer-telemetry.ts";
+import { recordReap } from "./reap-telemetry.ts";
+import { ScopeStepsInput } from "./scope-steps.ts";
+import { recordScope } from "./scope-telemetry.ts";
+import { GRANT_ADMISSION_SPAN, inChildSpan, itemAttributes, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes, startBudgetAttributes } from "./spans.ts";
+import { DAY_MINUTES, selfMemory, type SelfMemory } from "./self-memory.ts";
 import { trace } from "@opentelemetry/api";
+import { tracedSuggestion } from "./suggest-telemetry.ts";
+import { MATCH_HOURS_DEFAULT, MATCH_HOURS_MAX, MATCH_TEXT_MAX, readStartsMatchInWorker, tracedStartsMatch, type StartsMatchAnswer, type StartsMatchInput } from "./starts-match.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
 
-const Amounts = z.record(z.string().min(1).max(64), z.number().min(0)).describe("The amounts: memory in MB, cpu in processors, or a slot of a named pool");
+const Amounts = z
+  .record(z.string().min(1).max(200), z.number().min(0))
+  .describe("The amounts: memory in MB, cpu in processors, a slot of a named pool, or 1 of turn:<name>, the ordered slot of one queue");
 
 /**
  * The typed key of a job (H78). The client of `headroom run` reads it from the command and the files of its folder.
@@ -26,13 +43,19 @@ const Amounts = z.record(z.string().min(1).max(64), z.number().min(0)).describe(
  */
 const JobKeyInput = z
   .object({
-    kind: z.enum(JOB_KINDS).describe("The kind of the job: install, test, typecheck, build, lint, browser or other"),
+    kind: z.enum(JOB_KINDS).describe("The kind of the job: install, test, typecheck, build, lint, browser, push, git, read or other"),
     repo: z.string().min(1).max(200).nullable().describe("The name of the git repository of the job, or null outside a repository"),
     lock: z.string().regex(/^[0-9a-f]{16}$/).nullable().describe("The first 16 hex characters of the SHA-256 of the lockfile, or null with no lockfile"),
     filter: z.string().min(1).max(1000).nullable().describe("The sorted --filter values, else the package folder from the repository root, or null"),
     warm: z.boolean().nullable().describe("True when node_modules is at the root of the workspace, or null with no root"),
     packages: z.number().int().nonnegative().nullable().describe("The count of the packages of the lockfile, or null with no lockfile"),
     command: z.string().max(500).describe("The command with no absolute paths, temporary names or hex ids"),
+    testSet: z
+      .string()
+      .regex(/^[0-9a-f]{16}$/)
+      .nullable()
+      .optional()
+      .describe("The mark of the set of tests of a test job, 16 hex characters. The start budget of the job comes only from the runs of the same set."),
   })
   .describe("The typed key of the job (H78). The ladder of --mem auto matches it. A client of before H78 sends none.");
 
@@ -40,7 +63,7 @@ const LeaseInput = z.object({
   holder: z.string().min(1).max(200).describe("The holder: a session or a role, for example shop"),
   job: z.string().min(1).max(500).describe("The name of the job, for example pnpm test"),
   amounts: Amounts,
-  priority: z.number().int().min(-100).max(100).optional().describe("A higher priority goes first (default: 0)"),
+  priority: z.number().int().min(-100).max(100).optional().describe("A higher priority goes first (default: 100 for a holder of personHolders, else 0)"),
   pid: z.number().int().positive().optional().describe("The process that holds the lease. The lease ends when it exits."),
   ttlMs: z.number().int().positive().max(86_400_000).optional().describe("Without a pid: the heartbeat limit in ms (default: 300000)"),
   log: z.string().min(1).max(1000).optional().describe("The absolute path of the log file of the job"),
@@ -60,6 +83,8 @@ const LeaseInput = z.object({
     .boolean()
     .optional()
     .describe("True: a heavy job does not wait while Mark is busy, and gets no efficiency mode while Mark is at the laptop (H33)"),
+  anyNetwork: z.boolean().optional().describe("True: a job with a big download starts also on a metered or offline network (H39)"),
+  force: z.boolean().optional().describe("True: the lease can use the memory reserve. Only a holder of personHolders can ask for it. The lease still waits for free memory."),
   cpuCap: z
     .number()
     .positive()
@@ -109,10 +134,33 @@ const LeaseInput = z.object({
     .describe(
       "The claim of the lease in MB of memory, with --claim (h305): the most memory that the job and its inner jobs use at one time. The lease starts when the claim fits and holds it. An inner job in the claim never waits for memory.",
     ),
+  waitedMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(WAITED_MAX_MS)
+    .optional()
+    .describe("The time in ms that the job waited for an outside result before this request, with --waited. The age counts in the order of the queue."),
+  item: z
+    .string()
+    .min(1)
+    .max(ITEM_ID_MAX)
+    .regex(ITEM_ID)
+    .optional()
+    .describe("The work item of the job as <group>/<id>, with --item. The rank file of the items (config items-file) orders the waiting leases by it. A lease with no item is last."),
+  kind: z
+    .string()
+    .trim()
+    .min(1)
+    .max(KIND_MAX_LENGTH)
+    .optional()
+    .describe(
+      "The kind of the job, with --kind. Without it, the command of the key with no variable arguments gives the kind. A young lease of a kind with 5 or more past runs holds the 95th percentile of the own peaks of the kind times the margin, not its stated memory.",
+    ),
 });
 type LeaseInput = z.infer<typeof LeaseInput>;
 
-const FitsInput = LeaseInput.pick({ amounts: true, priority: true, spawnHeavy: true, when: true, timing: true, batteryOk: true, duringDrain: true, ignorePresence: true, loanMs: true, parent: true, claim: true }).extend({
+const FitsInput = LeaseInput.pick({ amounts: true, priority: true, spawnHeavy: true, when: true, timing: true, batteryOk: true, duringDrain: true, ignorePresence: true, force: true, loanMs: true, parent: true, claim: true, waitedMs: true, item: true }).extend({
   holder: LeaseInput.shape.holder.optional().describe(`The holder of the lease to test (default: ${FITS_DEFAULT})`),
   job: LeaseInput.shape.job.optional().describe(`The job of the lease to test. Its past runs give its expected run time (default: ${FITS_DEFAULT}, with no runs).`),
 });
@@ -120,14 +168,15 @@ type FitsInput = z.infer<typeof FitsInput>;
 
 const DeferInput = LeaseInput.omit({ pid: true, ttlMs: true }).extend({
   log: z.string().min(1).max(1000).describe("The absolute path of the log file of the job"),
+  requeue: z.string().min(1).max(REQUEUE_MAX).optional().describe("The command that queues the job again. The notice of a job that did not start gives it to the holder, with its secrets redacted."),
   start: z
     .object({
       args: z.array(z.string().max(32_000)).max(1000),
       cwd: z.string().min(1).max(4000),
       env: z.record(z.string().max(32_767), z.string().max(32_767)),
-      waitMs: z.number().int().positive(),
+      waitMs: z.number().int().positive().optional().describe("The longest wait in ms, from --wait. Without it, the job waits while its holder runs."),
     })
-    .describe("The start of the client at the grant (H64). The daemon does not write it to the store or to its log."),
+    .describe("The start of the client at the grant (H64). The daemon does not write it to the store or to its log. While the job waits, a file that only this user can read keeps it."),
 });
 type DeferInput = z.infer<typeof DeferInput>;
 
@@ -152,12 +201,18 @@ const WaitInput = IdInput.extend({
 });
 type WaitInput = z.infer<typeof WaitInput>;
 
+const GiveBackInput = IdInput.extend({
+  reason: z.string().min(1).max(200).default("an outside result").describe("The outside result that the job waits for, for example the CI run of a pull request"),
+});
+type GiveBackInput = z.infer<typeof GiveBackInput>;
+
 const Usage = z
   .object({
     peakMb: z.number().min(0).optional().describe("The peak memory of the job in MB"),
     writtenMb: z.number().min(0).optional().describe("The MB that the job wrote"),
     cpuMs: z.number().min(0).optional().describe("The processor time of the job in ms"),
     tempMb: z.number().min(0).optional().describe("The size of the temp folder of the job in MB, before its removal"),
+    limitStopMb: z.number().positive().optional().describe("The memory of the lease in MB, when its limit stopped the job"),
   })
   .strict();
 
@@ -168,11 +223,14 @@ const ReleaseInput = IdInput.extend({
   exitCode: z.number().int().optional().describe("The exit code of the job"),
   signal: z.string().min(1).max(32).optional().describe("The signal that stopped the job, for example SIGTERM"),
   processes: z.number().int().min(0).optional().describe("The processes that the job started, from its job object"),
+  memoryLimit: MemoryLimitInput.optional().describe("The memory limit of the job: its source (--limit, --loan or the past runs), its amount in MB, and if the job reached it (H177)"),
+  scope: ScopeStepsInput.optional().describe("The steps of the cgroup of the lease on Linux since the last call: the start and each run of busctl and systemctl (H287)"),
 });
 type ReleaseInput = z.infer<typeof ReleaseInput>;
 
 const RenewInput = IdInput.extend({
   processes: z.number().int().min(0).optional().describe("The processes that the job started so far, from its job object"),
+  scope: ScopeStepsInput.optional().describe("The steps of the cgroup of the lease on Linux since the last call: the start and each run of busctl and systemctl (H287)"),
 });
 type RenewInput = z.infer<typeof RenewInput>;
 
@@ -184,6 +242,7 @@ const RaiseInput = z.object({
 type RaiseInput = z.infer<typeof RaiseInput>;
 
 const CancelInput = z.object({
+  query: z.string().min(1).max(500).optional().describe("A job reference: the id of a lease, a prefix of 8 or more characters of it, or the name of a job. Give query, id or job"),
   id: z.string().min(1).max(100).optional().describe("The id of a waiting lease, or its first 8 characters or more"),
   job: z.string().min(1).max(500).optional().describe("The name of the job of a waiting lease"),
   holder: z.string().min(1).max(200).optional().describe("Only the leases of this holder"),
@@ -191,6 +250,13 @@ const CancelInput = z.object({
   by: z.string().min(1).max(200).default("cli").describe("Who cancels: the holder of the caller (default: cli)"),
 });
 type CancelInput = z.infer<typeof CancelInput>;
+
+const ReleaseByHandInput = z.object({
+  query: z.string().min(1).max(500).describe("The id of a lease, a prefix of 8 or more characters of it, or the name of a job"),
+  holder: z.string().min(1).max(200).optional().describe("Only the leases of this holder"),
+  by: z.string().min(1).max(200).default("cli").describe("Who releases: the holder of the caller (default: cli)"),
+});
+type ReleaseByHandInput = z.infer<typeof ReleaseByHandInput>;
 
 const JobInput = z.object({
   query: z.string().min(1).max(500).describe("The id of a lease, a prefix of 8 or more characters of it, or the name of a job"),
@@ -241,6 +307,9 @@ const ConfigSetInput = z.object({
     .nullable()
     .optional()
     .describe("The battery floor in percent (H31): on battery below it, a new heavy lease waits. 0 turns it off. null gives the default: 25."),
+  night: z.string().min(3).max(20).nullable().optional().describe("The quiet hours in local time (H42), for example 22:00-07:00. null removes them, and the condition night then waits."),
+  nightCores: z.number().positive().max(1024).nullable().optional().describe("The cores that the leases get together in the quiet hours (H42). null gives no limit."),
+  gridFile: z.string().min(1).max(1000).nullable().optional().describe("The file with the carbon intensity of the electric grid for grid<N (H43): an absolute path. null removes it, and grid<N then waits."),
   usageFile: z
     .string()
     .min(1)
@@ -255,6 +324,13 @@ const ConfigSetInput = z.object({
     .nullable()
     .optional()
     .describe("The registry of the roles for the owners of Docker projects and for peers (H57). The folder roles next to it holds the role files. It has no default. null removes the setting, and the roles are then unknown."),
+  itemsFile: z
+    .string()
+    .min(1)
+    .max(1000)
+    .nullable()
+    .optional()
+    .describe("The rank file of the work items: it orders the waiting leases, and it can hold large leases back. It has no default. null removes the setting."),
   memoryReserveMb: z
     .number()
     .int()
@@ -316,14 +392,36 @@ const ConfigSetInput = z.object({
     .boolean()
     .nullable()
     .optional()
-    .describe("The automatic reap (H183). In this version true stops no process: the daemon only writes the shadow log. null gives the default: false."),
+    .describe("The automatic reap (H183). true: the daemon stops a process of the shadow log, only when its gate is open. null gives the default: false."),
+  learnedLimit: z
+    .boolean()
+    .nullable()
+    .optional()
+    .describe("The learned memory limit (H177). true: --mem auto with a measured run of the job also gives a hard memory limit, which can stop the job. null gives the default: false."),
   safeStopImages: z
     .array(z.string().min(1).max(255))
     .max(SAFE_STOP_IMAGES_MAX)
     .nullable()
     .optional()
     .describe(
-      "The images that the safe stop can stop, for example [\"SystemSettings.exe\"]. headroom stops such a process when it holds more than 2,000,000 handles and 10 % or less of the commit is free. Add an image only with a decision of the owner of the computer, because a stop loses unsaved work. [] turns the safe stop off. null gives the default: SystemSettings.exe.",
+      "The images that the safe stop can stop, for example [\"SystemSettings.exe\"]. headroom stops such a process when it holds more than 2,000,000 handles and 10 % or less of the commit is free. A new image needs ask: the ID of an answered ask in which the owner of the computer approves it, because a stop loses unsaved work. [] turns the safe stop off. null gives the default: SystemSettings.exe.",
+    ),
+  asksFolder: z
+    .string()
+    .min(1)
+    .max(1000)
+    .nullable()
+    .optional()
+    .describe("The folder with one file <id>.json for each ask of the owner. The safe stop reads an answered ask from it. It has no default. null removes the setting, and the safe stop then gets no new image."),
+  by: z.string().min(1).max(200).optional().describe("The holder that makes the change. The record of a change of safeStopImages keeps it."),
+  ask: z.string().min(1).max(SAFE_STOP_ASK_ID_MAX).optional().describe("The ID of the answered ask that approves each new image of safeStopImages"),
+  personHolders: z
+    .array(z.string().min(1).max(200))
+    .max(PERSON_HOLDERS_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "The holders that are persons, for example [\"ana\"]. A lease of such a holder goes to the front of the queue, and only such a holder can use force. [] turns the class off. null gives the default: the user of the daemon.",
     ),
   safeStopDryRun: z
     .boolean()
@@ -378,9 +476,20 @@ const ReapInput = z.object({
     .object({ name: z.string().min(1), id: z.string() })
     .nullable()
     .default(null)
-    .describe("The session that asks: its name and the ID of its session file. A process of this session gets a stop. null: no session."),
+    .describe("The session that asks: its name and the ID of its session file. The daemon proves it from the connection of the request, and refuses the name of another session. null: the session of the connection."),
 });
 type ReapInput = z.infer<typeof ReapInput>;
+
+const ReapVerdictInput = z.object({
+  pid: z.number().int().positive().describe("The process ID of a case of the shadow log. The newest case with no verdict comes first"),
+  verdict: z.enum(["right", "wrong"]).describe("right: a stop of the process is correct. wrong: a stop does harm, and the gate of the automatic reap stays closed"),
+  caller: z
+    .object({ name: z.string().min(1), id: z.string() })
+    .nullable()
+    .default(null)
+    .describe("The session that read the case: its name and the ID of its session file. null: a person with no session."),
+});
+type ReapVerdictInput = z.infer<typeof ReapVerdictInput>;
 
 const HistoryInput = z.object({
   minutes: z.number().int().positive().max(10_080).default(60).describe("The length of the history in minutes, up to the end (default: 60)"),
@@ -433,14 +542,6 @@ const SuggestInput = z.object({
 });
 type SuggestInput = z.infer<typeof SuggestInput>;
 
-const Port = z.number().int().min(1).max(65_535);
-
-const PeerInput = z.object({
-  localPort: Port.describe("The local port that the site sees: the port of its listener"),
-  remotePort: Port.describe("The remote port that the site sees: the port of the client"),
-});
-type PeerInput = z.infer<typeof PeerInput>;
-
 const Time = z.number().int().min(0).max(8_640_000_000_000_000);
 
 const DrainInput = z
@@ -451,6 +552,11 @@ const DrainInput = z
   })
   .strict();
 type DrainInput = z.infer<typeof DrainInput>;
+
+const DaemonMemoryInput = z.object({
+  minutes: z.number().int().min(1).max(7 * DAY_MINUTES).default(DAY_MINUTES).describe("The window of the samples in minutes (default: 1440, one day)"),
+});
+type DaemonMemoryInput = z.infer<typeof DaemonMemoryInput>;
 
 const Empty = z.object({}).strict();
 type Empty = z.infer<typeof Empty>;
@@ -541,10 +647,12 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     })
     .handler(async (input: LeaseInput): Promise<AdmittedLease> =>
       inChildSpan(LEASE_DECISION_SPAN, {}, (span) => {
-        const decided = engine.request({
+        // H217: a request with no memory or no key gets the memory of its nearest key.
+        const near = nearRequest(engine, input);
+        const decided = countedRequest(false, () => engine.request({
           holder: input.holder,
           job: input.job,
-          amounts: input.amounts,
+          amounts: near === null ? input.amounts : { ...input.amounts, memory: near.memoryMb },
           priority: input.priority,
           pid: input.pid,
           ttlMs: input.ttlMs,
@@ -555,6 +663,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           batteryOk: input.batteryOk,
           duringDrain: input.duringDrain,
           ignorePresence: input.ignorePresence,
+          anyNetwork: input.anyNetwork,
+          force: input.force,
           cpuCap: input.cpuCap,
           key: input.key,
           folder: input.folder,
@@ -563,10 +673,13 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           startBudget: input.startBudget,
           parent: input.parent,
           claim: input.claim,
-        });
-        span?.setAttributes(decisionAttributes(decided));
+          waitedMs: input.waitedMs,
+          item: input.item,
+          kind: input.kind,
+        }));
+        span?.setAttributes({ ...decisionAttributes(decided), ...itemAttributes(decided, engine.itemClassOf(decided)) });
         // The job start is a child of the decision, because the decision admitted the job.
-        return admitted(decided);
+        return near === null ? admitted(decided) : { ...admitted(decided), near };
       }),
     )
     .build() as AnyProcedure;
@@ -594,9 +707,12 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
         batteryOk: input.batteryOk,
         duringDrain: input.duringDrain,
         ignorePresence: input.ignorePresence,
+        force: input.force,
         loanMs: input.loanMs,
         parent: input.parent,
         claim: input.claim,
+        waitedMs: input.waitedMs,
+        item: input.item,
       }),
     )
     .build() as AnyProcedure;
@@ -617,7 +733,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       // The queue keeps the context of the decision. The daemon starts the client at the grant, in a job start span below it.
       return decide(() => {
         // h321: the client of a detached job runs outside the job of its outer lease, so the end of the outer lease does not end it.
-        const lease = engine.request({ ...request, detached: true });
+        const near = nearRequest(engine, request);
+        const lease = countedRequest(true, () => engine.request({ ...request, ...(near === null ? {} : { amounts: { ...request.amounts, memory: near.memoryMb } }), detached: true }));
         deferred.add(lease.id, { ...start, log: input.log });
         return engine.get(lease.id) ?? lease;
       });
@@ -646,10 +763,54 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       args: ["id"],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
+      // H4: an MCP client can run the wait as a task, and poll it.
+      taskSupport: "optional",
     })
     .handler(async (input: WaitInput, ctx?: ProcedureContext): Promise<AdmittedLease> =>
       admitted(await engine.waitFor(input.id, { signal: ctx?.signal, timeoutMs: input.timeoutMs })),
     )
+    .build() as AnyProcedure;
+
+  const giveBack = createProcedure()
+    .path(["resources", "giveBack"])
+    .input(zodAdapter<GiveBackInput>(GiveBackInput))
+    .output(anything<Lease>())
+    .meta({
+      description:
+        "Give back the measured amounts of a granted lease while its job waits for an outside result, for example a CI run. The lease keeps its slots, and it stays granted. Use resources.takeBack at the end of the wait.",
+      args: ["id", "reason"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
+    })
+    .handler(async (input: GiveBackInput): Promise<Lease> => found(engine.giveBack(input.id, input.reason), input.id))
+    .build() as AnyProcedure;
+
+  const takeBack = createProcedure()
+    .path(["resources", "takeBack"])
+    .input(zodAdapter<WaitInput>(WaitInput))
+    .output(anything<Lease>())
+    .meta({
+      description:
+        "End the outside wait of a lease, and wait until the lease holds its amounts again, or until the time limit. A lease that still has the field gaveBack does not hold them. Call it again to continue the wait.",
+      args: ["id"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
+    })
+    .handler(async (input: WaitInput, ctx?: ProcedureContext): Promise<Lease> => engine.takeBack(input.id, { signal: ctx?.signal, timeoutMs: input.timeoutMs }))
+    .build() as AnyProcedure;
+
+  const startForecast = createProcedure()
+    .path(["resources", "startForecast"])
+    .input(zodAdapter<IdInput>(IdInput))
+    .output(anything<StartCapForecast | null>())
+    .meta({
+      description:
+        "Give the forecast of the wait of a lease for the start cap (H197): the wait in ms, the place in the line and the count of the leases in the line. It gives null for a lease that does not wait for the cap, and with no forecast.",
+      args: ["id"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: IdInput): Promise<StartCapForecast | null> => engine.startCapForecast(input.id))
     .build() as AnyProcedure;
 
   const release = createProcedure()
@@ -664,8 +825,36 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     })
     .handler(async (input: ReleaseInput): Promise<Lease> => {
       const exit = input.exitCode === undefined && input.signal === undefined ? undefined : { code: input.exitCode ?? null, signal: input.signal ?? null };
-      return found(engine.release(input.id, input.reason, input.peakMb, usageOf(input.usage), exit, input.processes), input.id);
+      const usage = usageOf(input.usage);
+      const lease = found(engine.release(input.id, input.reason, input.peakMb, usage, exit, input.processes), input.id);
+      countLimitStop(usage);
+      if (input.scope !== undefined) recordScope(input.id, input.scope);
+      if (input.memoryLimit !== undefined) recordMemoryLimit(input.id, input.memoryLimit);
+      return lease;
     })
+    .build() as AnyProcedure;
+
+  const releaseByHand = createProcedure()
+    .path(["resources", "releaseByHand"])
+    .input(zodAdapter<ReleaseByHandInput>(ReleaseByHandInput))
+    .output(anything<HandReleaseResult>())
+    .meta({
+      description:
+        "End a lease by hand, by its id, a prefix of its id or the name of its job. A lease whose client runs does not change, because the end of the lease alone leaves the processes of the job alive: resources.cancel stops such a job. More than one match ends none.",
+      args: ["query"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: ["headroom"], destructive: false },
+    })
+    .handler(async (input: ReleaseByHandInput): Promise<HandReleaseResult> =>
+      inChildSpan("headroom.release.by_hand", {}, (span) => {
+        const result = engine.releaseByHand(input);
+        span?.setAttributes({
+          "headroom.release.outcome": result.released !== null ? "released" : result.running.length > 0 ? "refused-running" : "none",
+          "headroom.release.matches": result.matches.length,
+        });
+        return result;
+      }),
+    )
     .build() as AnyProcedure;
 
   const cancel = createProcedure()
@@ -674,13 +863,13 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<CancelResult>())
     .meta({
       description:
-        "Take a waiting lease off the queue by its id or by its job: its job does not start, and its client of headroom run exits with code 75. More than one match cancels none, unless all is true. With no waiting match, a running job of the holder by (or of the filter holder) stops: its client and each process below it, the deepest first, and its lease ends as cancelled (H238). A running job of another holder does not change.",
+        "Take a waiting lease off the queue by its id, a prefix of its id or the name of its job: its job does not start, and its client of headroom run exits with code 75. More than one match cancels none, unless all is true. With no waiting match, a running job of the holder by (or of the filter holder) stops: its client and each process below it, the deepest first, and its lease ends as cancelled (H238). A running job of another holder does not change.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: true },
     })
     .handler(async (input: CancelInput): Promise<CancelResult> =>
-      engine.cancel({ id: input.id, job: input.job, holder: input.holder, all: input.all, by: input.by }),
+      engine.cancel({ query: input.query, id: input.id, job: input.job, holder: input.holder, all: input.all, by: input.by }),
     )
     .build() as AnyProcedure;
 
@@ -733,9 +922,24 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     })
     .handler(async (input: RenewInput): Promise<RenewAnswer> => {
       const lease = found(engine.renew(input.id, input.processes), input.id);
+      if (input.scope !== undefined) recordScope(input.id, input.scope);
       const eco = engine.ecoOf(lease);
+      trace.getActiveSpan()?.setAttributes(startBudgetAttributes(engine.leaseStartBudget(lease)));
       return { ...lease, eco: eco.on, ecoReason: eco.reason, slow: engine.startSlowOf(lease), pace: engine.startPaceOf(lease) };
     })
+    .build() as AnyProcedure;
+
+  const daemonMemory = createProcedure()
+    .path(["daemon", "memory"])
+    .input(zodAdapter<DaemonMemoryInput>(DaemonMemoryInput))
+    .output(anything<SelfMemory>())
+    .meta({
+      description: "Give the memory of the daemon itself: its parts at this time, and its samples in the window",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: DaemonMemoryInput): Promise<SelfMemory> => selfMemory(engine, input.minutes))
     .build() as AnyProcedure;
 
   const history = createProcedure()
@@ -891,14 +1095,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .path(["resources", "peer"])
     .input(zodAdapter<PeerInput>(PeerInput))
     .output(anything<Peer>())
-    .meta({
-      description:
-        "Give the process at the other end of a loopback TCP connection, the nearest claude.exe (on Linux claude, or a program at .../claude/versions/<version>: H272, H274) above it, its session and its role (H46), and on Windows the services of the process and of its parent, with their program and account (H266). Errors: NO_CONNECTION, PEER_GONE, NOT_SUPPORTED.",
-      args: ["localPort", "remotePort"],
-      output: "json",
-      effects: { reads: ["headroom", "process"], writes: [], destructive: false },
-    })
-    .handler(async (input: PeerInput): Promise<Peer> => engine.peer(input))
+    .meta(PEER_META)
+    .handler(async (input: PeerInput): Promise<Peer> => recordPeer(() => engine.peer(input)))
     .build() as AnyProcedure;
 
   const services = createProcedure()
@@ -933,12 +1131,17 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Suggestion>())
     .meta({
       description:
-        "Give a memory amount and the cores for a job from the peaks of its last runs. With a key, the ladder of H78 goes from the job to its key, its repository, a fit over the repositories and its kind",
+        "Give a memory amount and the cores for a job from the peaks of its last runs. With a key, the ladder of H78 goes from the job to its key, its repository, a fit over the repositories and its kind. A git push takes the larger amount of its key and its repository",
       args: ["job"],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
     })
-    .handler(async (input: SuggestInput): Promise<Suggestion> => engine.suggest(input.job, input.holder, input.key ?? null))
+    .handler(async (input: SuggestInput): Promise<Suggestion> => {
+      const suggestion = tracedSuggestion(input.key ?? null, () => engine.suggest(input.job, input.holder, input.key ?? null));
+      // H222: the kind and the rung on the span of the call tell which runs gave the amount.
+      trace.getActiveSpan()?.setAttributes({ "headroom.job.kind": input.key?.kind ?? "none", "headroom.memory.rung": suggestion.rung ?? "none" });
+      return suggestion;
+    })
     .build() as AnyProcedure;
 
   const configGet = createProcedure()
@@ -960,7 +1163,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Config>())
     .meta({
       description:
-        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops no process in this version (H183). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
+        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. itemsFile: the rank file of the work items. night, nightCores: the quiet hours and their cores (H42). gridFile: the file of the electric grid for grid<N (H43). cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops a process only when its gate is open (H183). learnedLimit: the hard memory limit of --mem auto from the past runs (H177). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. ask: the answered ask that approves a new program of the safe stop. asksFolder: the folder of the asks. personHolders: the holders whose leases go to the front of the queue. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
@@ -975,7 +1178,11 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           spawnHeavy: input.spawnHeavy,
           batteryFloor: input.batteryFloor,
           usageFile: input.usageFile,
+          night: input.night,
+          nightCores: input.nightCores,
+          gridFile: input.gridFile,
           rolesFile: input.rolesFile,
+          itemsFile: input.itemsFile,
           memoryReserveMb: input.memoryReserveMb,
           cpuReserve: input.cpuReserve,
           presence: input.presence,
@@ -985,15 +1192,18 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           autoDrainMb: input.autoDrainMb,
           worktreeAutoClean: input.worktreeAutoClean,
           reapAuto: input.reapAuto,
+          learnedLimit: input.learnedLimit,
           safeStopImages: input.safeStopImages,
           safeStopDryRun: input.safeStopDryRun,
+          asksFolder: input.asksFolder,
+          personHolders: input.personHolders,
           startTrace: input.startTrace,
           startTraceHold: input.startTraceHold,
           startCap: input.startCap,
           grantPolicy: input.grantPolicy,
           alerts: input.alerts,
         };
-        return engine.setConfig(change);
+        return engine.setConfig(change, { by: input.by, ask: input.ask });
       },
     )
     .build() as AnyProcedure;
@@ -1033,18 +1243,36 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (input: ReapListInput): Promise<ReapCandidate[]> => engine.reapList(input.all))
     .build() as AnyProcedure;
 
+  const reapKept = createProcedure()
+    .path(["resources", "reapKept"])
+    .input(zodAdapter<ReapListInput>(ReapListInput))
+    .output(anything<ReapRefusal[]>())
+    .meta({
+      description:
+        "List the processes with an ended parent that headroom reap keeps, with the reason of each: a registered service, a program in the Windows folder, a known user app, or an image that headroom cannot read. By default only the processes of a session.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom", "process"], writes: [], destructive: false },
+    })
+    .handler(async (input: ReapListInput): Promise<ReapRefusal[]> => [...engine.reapView(input.all).refusals])
+    .build() as AnyProcedure;
+
   const reap = createProcedure()
     .path(["resources", "reap"])
     .input(zodAdapter<ReapInput>(ReapInput))
     .output(anything<ReapResult>())
     .meta({
       description:
-        "Reap one process whose parent is proven gone (H183). A process of the session of the caller gets a stop. For a process of another session, headroom records a request and shows it as an alert. It does not stop it. A process of no running session needs the owner of the machine.",
+        "Reap one process whose parent is proven gone (H183). A process of the session of the caller gets a stop, when the TCP connection of the request proves that session. For a process of another session, headroom records a request and shows it as an alert. It does not stop it. A process of no running session needs the owner of the machine. A service, a program of the system or a known user app gets a refusal with its reason.",
       args: ["pid"],
       output: "json",
       effects: { reads: ["headroom", "process"], writes: ["headroom", "process"], destructive: true },
     })
-    .handler(async (input: ReapInput): Promise<ReapResult> => engine.reap(input.pid, input.caller))
+    .handler(async (input: ReapInput, ctx?: ProcedureContext): Promise<ReapResult> => {
+      const result = engine.reapFrom(input.pid, input.caller, connectionOf(ctx?.principal));
+      recordReap(result);
+      return result;
+    })
     .build() as AnyProcedure;
 
   const reapShadow = createProcedure()
@@ -1053,12 +1281,30 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<ShadowView>())
     .meta({
       description:
-        "Give the shadow log of the automatic reap rule (H183): each process that the rule stops in a later version, with the rule and the setting reapAuto. No rule stops a process in this version.",
+        "Give the shadow log of the automatic reap rule (H183): each process that matches the rule, with its verdict, the setting reapAuto and the gate. The rule stops a process only when the setting is on and the gate is open.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
     })
     .handler(async (): Promise<ShadowView> => engine.reapShadow())
+    .build() as AnyProcedure;
+
+  const reapVerdict = createProcedure()
+    .path(["resources", "reapVerdict"])
+    .input(zodAdapter<ReapVerdictInput>(ReapVerdictInput))
+    .output(anything<VerdictResult>())
+    .meta({
+      description:
+        "Give the verdict on one case of the shadow log (H183): right or wrong. A session reads only the cases of its own processes, and a person reads each case. The gate of the automatic reap needs 7 days of the log, a verdict on each case and no wrong case.",
+      args: ["pid", "verdict"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
+    })
+    .handler(async (input: ReapVerdictInput): Promise<VerdictResult> => {
+      const result = engine.reapVerdict(input.pid, input.verdict, input.caller);
+      trace.getActiveSpan()?.setAttributes({ "process.pid": input.pid, "headroom.reap.verdict": input.verdict, "headroom.reap.verdict_outcome": result.outcome, "headroom.reap.gate_open": result.gate.open });
+      return result;
+    })
     .build() as AnyProcedure;
 
   const reapLog = createProcedure()
@@ -1088,7 +1334,34 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, release, cancel, raise, job, renew, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
+  const worktreeRemovals = createProcedure()
+    .path(["resources", "worktreeRemovals"])
+    .input(zodAdapter<Empty>(Empty))
+    .output(anything<RemovalRecord[]>())
+    .meta({
+      description:
+        "Give the last git worktree remove commands that the start trace saw since the start of the daemon, the newest first: the tree, the links that it still held with their targets, the parents of git and the owner.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (): Promise<RemovalRecord[]> => [...engine.worktreeRemovals()])
+    .build() as AnyProcedure;
+
+  const safeStopChanges = createProcedure()
+    .path(["resources", "safeStopChanges"])
+    .input(zodAdapter<Empty>(Empty))
+    .output(anything<SafeStopListChange[]>())
+    .meta({
+      description: "Give the changes of the list of the safe stop, the newest first: the time, the holder, the list before and after, and the ask that approves a new program.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (): Promise<SafeStopListChange[]> => engine.safeStopListChanges())
+    .build() as AnyProcedure;
+
+  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops, worktreeRemovals, safeStopChanges];
 }
 
 const RestartWhenIdleInput = z.object({
@@ -1176,6 +1449,38 @@ export function diskProcedures(summary: () => ReportSummary | null): AnyProcedur
   return [report];
 }
 
+const StartsMatchProcedureInput = z.object({
+  text: z.string().min(1).max(MATCH_TEXT_MAX).describe("The text that each counted command line holds. The match is case-sensitive."),
+  hours: z.number().positive().max(MATCH_HOURS_MAX).default(MATCH_HOURS_DEFAULT).describe(`The span: the last hours before now (default: ${MATCH_HOURS_DEFAULT})`),
+});
+type StartsMatchProcedureInput = z.infer<typeof StartsMatchProcedureInput>;
+
+/**
+ * This function gives the procedures of the start log: `starts.match`. `path` is the file of the log. The read runs in a
+ * worker thread by default, so the scan of the log does not stop the event loop of the daemon.
+ */
+export function startsProcedures(
+  path: string,
+  read: (input: StartsMatchInput) => Promise<StartsMatchAnswer | null> | StartsMatchAnswer | null = readStartsMatchInWorker,
+  now: () => number = Date.now,
+): AnyProcedure[] {
+  const match = createProcedure()
+    .path(["starts", "match"])
+    .input(zodAdapter<StartsMatchProcedureInput>(StartsMatchProcedureInput))
+    .output(anything<StartsMatchAnswer | null>())
+    .meta({
+      description:
+        "Count the process starts of the last hours whose command line holds a text, and the node starts among them. null: the start log is not there.",
+      args: ["text"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: StartsMatchProcedureInput): Promise<StartsMatchAnswer | null> => tracedStartsMatch({ path, text: input.text, hours: input.hours, now: now() }, read))
+    .build() as AnyProcedure;
+
+  return [match];
+}
+
 const NativeInput = z.object({
   command: z.string().min(1).max(200_000).describe("The command line, for example pnpm test"),
   cwd: z.string().min(1).max(4000).describe("The absolute folder where the command starts"),
@@ -1206,12 +1511,14 @@ export interface RefusalsAnswer {
   readonly from: number;
   readonly to: number;
   readonly counts: readonly NativeRefusalCount[];
+  /** The checks, the refusals and the rate of each session and source. The counts are for the UTC days that the range touches. */
+  readonly checks: readonly NativeCheckCount[];
 }
 
-/** The log of the refusals of long native paths (H203): the engine writes and counts the rows. */
-export interface RefusalLog {
-  record(entry: NativeRefusalInput): unknown;
+/** The log of the gate of long native paths (H203): the engine writes and counts the checks and the refusals. */
+export interface RefusalLog extends NativeGateLog {
   counts(from: number, to: number): readonly NativeRefusalCount[];
+  checks(from: number, to: number): readonly NativeCheckCount[];
 }
 
 /** The default range of `resources refusals`: 7 days, the range of the score of the gate. */
@@ -1219,7 +1526,8 @@ export const REFUSALS_RANGE_MS: number = 7 * 86_400_000;
 
 /**
  * This function gives the procedures of the gate of long native paths (H203). The daemon keeps the cache of the walks.
- * With a log, each refusal of `headroom run` (a call with a holder) is a row of the log, and `resources refusals` counts them.
+ * With a log, each check of `headroom run` (a call with a holder) adds one to its count, and each refusal is a row of the
+ * log. `resources refusals` gives the counts and the rate.
  */
 export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: () => number = Date.now): AnyProcedure[] {
   const native = createProcedure()
@@ -1234,15 +1542,8 @@ export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: ()
       effects: { reads: ["files"], writes: log === undefined ? [] : ["headroom"], destructive: false },
     })
     .handler(async (input: NativeInput): Promise<NativeAnswer> => {
-      const long = await nativeLongPath(images, input);
-      if (long !== null && input.holder !== undefined && log !== undefined) {
-        // A failed write of the log does not change the answer: the command still gets its refusal.
-        try {
-          log.record(refusalRow(long, "run", { session: input.holder }));
-        } catch {
-          // The store is not writable. The refusal goes on.
-        }
-      }
+      const counted = input.holder !== undefined && log !== undefined;
+      const long = await (counted ? gateCheck(images, input, "run", { session: input.holder }, log) : nativeLongPath(images, input));
       return { refusal: long === null ? null : longPathRefusal(long), limit: images.limit };
     })
     .build() as AnyProcedure;
@@ -1254,7 +1555,7 @@ export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: ()
     .output(anything<RefusalsAnswer>())
     .meta({
       description:
-        "Count the refusals of the gate of long native paths (H203) for each session and source (hook or run) in a range. Default: the last 7 days.",
+        "Count the refusals of the gate of long native paths (H203) for each session and source (hook or run) in a range, with the count of the checks and the rate of the refusals. Default: the last 7 days.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
@@ -1262,7 +1563,7 @@ export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: ()
     .handler(async (input: RefusalsInput): Promise<RefusalsAnswer> => {
       const to = input.to ?? now();
       const from = input.from ?? to - REFUSALS_RANGE_MS;
-      return { from, to, counts: log.counts(from, to) };
+      return { from, to, counts: log.counts(from, to), checks: log.checks(from, to) };
     })
     .build() as AnyProcedure;
 
@@ -1332,6 +1633,8 @@ export function gatewayProcedures(engine: Engine, gateway: McpGateway): AnyProce
     })
     .handler(async (input: McpAddInput): Promise<McpServerRow[]> => {
       const { name, ...spec } = input;
+      // H4: the tools of headroom have this path, so a server with this name gets no request.
+      if (name === TOOLS_NAME) throw new Error(`The name ${TOOLS_NAME} is the MCP server of headroom itself. Give the server another name.`);
       engine.setMcpServer(name, spec);
       await gateway.reset(name);
       return rows();

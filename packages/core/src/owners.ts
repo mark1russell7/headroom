@@ -6,6 +6,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readBootTime, ticksToMs } from "./linux-clock.ts";
 import type { OwnerKind, OwnerUsage, ProcessInfo, SessionInfo, SystemMemory } from "./types.ts";
 
 /** A rule that gives a process to an owner by the name of its program. */
@@ -45,8 +46,11 @@ export function sessionsDir(): string {
   return join(homedir(), ".claude", "sessions");
 }
 
-/** This function reads the live Claude Code sessions. A file that it cannot read is skipped. */
-export function readSessions(dir: string = sessionsDir()): SessionInfo[] {
+/**
+ * This function reads the live Claude Code sessions. A file that it cannot read is skipped. `root` is the folder of
+ * `/proc`: a session file of Linux gives its start in ticks after the start of the computer.
+ */
+export function readSessions(dir: string = sessionsDir(), root = "/proc"): SessionInfo[] {
   let files: string[];
   try {
     files = readdirSync(dir).filter((file) => file.endsWith(".json"));
@@ -54,6 +58,8 @@ export function readSessions(dir: string = sessionsDir()): SessionInfo[] {
     return [];
   }
   const sessions: SessionInfo[] = [];
+  let boot: { readonly at: number | undefined } | undefined;
+  const bootAt = (): number | undefined => (boot ??= { at: readBootTime(root) }).at;
   for (const file of files) {
     try {
       const data = JSON.parse(readFileSync(join(dir, file), "utf8")) as Record<string, unknown>;
@@ -61,7 +67,7 @@ export function readSessions(dir: string = sessionsDir()): SessionInfo[] {
       if (!Number.isInteger(pid) || pid <= 0) continue;
       const sessionId = typeof data["sessionId"] === "string" ? data["sessionId"] : "";
       const name = typeof data["name"] === "string" && data["name"] !== "" ? data["name"] : sessionId.slice(0, 8) || `pid-${pid}`;
-      const startedAt = sessionStart(data);
+      const startedAt = sessionStart(data, bootAt);
       sessions.push({
         pid,
         name,
@@ -89,14 +95,21 @@ export function fileTimeMs(ticks: bigint): number {
 }
 
 /**
- * This function gives the start of the process of a session file. Claude Code writes `procStart` as a FILETIME in
- * decimal digits on Windows (`pidDomain` "win32:..."). Another file gives no start.
+ * This function gives the start of the process of a session file from the field `procStart`, a text of decimal digits.
+ *
+ * - On Windows (`pidDomain` "win32:..."), Claude Code writes a FILETIME.
+ * - On Linux (`pidDomain` "linux:..."), it writes the field 22 of `/proc/<pid>/stat`: the clock ticks after the start of
+ *   the computer. After a new start of the computer, the same ticks give a different time, so an old file does not match.
+ * - Another file gives no start. A computer whose start headroom cannot read gives no start for a Linux file.
  */
-function sessionStart(data: Record<string, unknown>): number | undefined {
+function sessionStart(data: Record<string, unknown>, bootAt: () => number | undefined): number | undefined {
   const raw = data["procStart"];
   const domain = data["pidDomain"];
-  if (typeof raw !== "string" || !/^\d{1,20}$/.test(raw) || typeof domain !== "string" || !domain.startsWith("win32:")) return undefined;
-  return fileTimeMs(BigInt(raw));
+  if (typeof raw !== "string" || !/^\d{1,20}$/.test(raw) || typeof domain !== "string") return undefined;
+  if (domain.startsWith("win32:")) return fileTimeMs(BigInt(raw));
+  if (!domain.startsWith("linux:")) return undefined;
+  const at = bootAt();
+  return at === undefined ? undefined : ticksToMs(Number(raw), at);
 }
 
 /** This function tells if two starts are the same start. An unknown start matches each start. */
@@ -222,9 +235,13 @@ export function parentOf(info: ProcessInfo, byPid: ReadonlyMap<number, ProcessIn
  *   parent and a different start is a new process, so the parent is gone. A new parent ID (Linux) also shows it.
  * - When the read has no start of the process with the ID of the parent, the function cannot compare the starts. Then the
  *   parent is not proven gone.
+ * - When the sampler could not read the details of the parent, the parent runs, so it is not proven gone. A process whose own
+ *   details the sampler could not read has no known parent, so it is no orphan.
  */
 export function isOrphan(info: ProcessInfo, byPid: ReadonlyMap<number, ProcessInfo>, record?: ParentRecord): boolean {
+  if (info.unread === true) return false;
   if (parentMoved(info, record)) return true;
+  if (byPid.get(info.ppid)?.unread === true) return false;
   return info.ppid > 0 && parentOf(info, byPid, record) === undefined;
 }
 

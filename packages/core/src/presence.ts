@@ -12,7 +12,8 @@
  */
 
 import type { Lease } from "./broker.ts";
-import { heavyWhy, localClock } from "./conditions.ts";
+import { utcClock } from "./clock-text.ts";
+import { heavyWhy } from "./conditions.ts";
 
 /** The state of Mark at the laptop. */
 export type PresenceState = "present" | "busy" | "away";
@@ -306,7 +307,7 @@ export function busyText(busy: BusyKind | null): string {
  * This function tells why a new heavy lease waits while Mark is busy, or gives `null`. The wait ends `busyWaitMs` after the
  * request: then the lease starts, and the job runs in efficiency mode. `--ignore-presence` starts it at once.
  */
-export function presenceWait(lease: Lease, presence: PresenceSnapshot | null, policy: PresencePolicy, now: number, clock: (at: number) => string = localClock): string | null {
+export function presenceWait(lease: Lease, presence: PresenceSnapshot | null, policy: PresencePolicy, now: number, clock: (at: number) => string = utcClock): string | null {
   if (!policy.enabled || presence === null || presence.state !== "busy" || !followsPresence(lease)) return null;
   const until = lease.requestedAt + policy.busyWaitMs;
   if (now >= until) return null;
@@ -363,7 +364,7 @@ export function stateText(state: PresenceState, busy: BusyKind | null): string {
  * This function gives the line of `headroom status` (H33), for example "You: present (last input 12 s ago). Heavy jobs run
  * in eco mode." It gives `null` on a computer with no read of the presence, and for a daemon of an older version.
  */
-export function presenceLine(presence: PresenceStatus | undefined, leases: readonly Pick<Lease, "state" | "reason">[], clock: (at: number) => string = localClock): string | null {
+export function presenceLine(presence: PresenceStatus | undefined, leases: readonly Pick<Lease, "state" | "reason">[], clock: (at: number) => string = utcClock): string | null {
   if (presence === undefined || presence.state === null || presence.since === null) return null;
   const off = presence.enabled ? "" : " The presence rules are off.";
   if (presence.state === "present") {
@@ -377,7 +378,7 @@ export function presenceLine(presence: PresenceStatus | undefined, leases: reado
   return `${head} New heavy jobs wait up to ${elapsedText(presence.busyWaitMs)}.`;
 }
 
-/** This function writes the history of the presence, one line for each change: "09:40 away: no input for 5 min". */
-export function presenceHistoryLines(history: readonly PresenceChange[], clock: (at: number) => string = localClock): string[] {
+/** This function writes the history of the presence, one line for each change: "09:40 UTC away: no input for 5 min". */
+export function presenceHistoryLines(history: readonly PresenceChange[], clock: (at: number) => string = utcClock): string[] {
   return history.map((change) => `${clock(change.at)} ${stateText(change.state, change.busy)}: ${change.reason}`);
 }

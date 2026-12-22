@@ -150,6 +150,26 @@ describe("PeerResolver", () => {
     expect(calls.fresh).toBe(1);
   });
 
+  it("gives PEER_GONE, not the session of the new process, when a process that started after the bind has the process ID (Windows)", () => {
+    // The holder 12 bound its socket at 450 and ended. A new node.exe of the session got the process ID 12 at 90,000.
+    const tree = [proc(10, 1, "claude.exe", 200), proc(11, 10, "bash.exe", 300), proc(12, 11, "node.exe", 90_000)];
+    const bound = (at: number, pid = 12): TcpEndpoints[] => rows(pid).slice(0, 1).map((row) => ({ ...row, boundAt: at }));
+    const outcome = (tcp: readonly TcpEndpoints[]) => () => new PeerResolver(fake({ tcp, snapshot: tree }).sources).resolve(input);
+    expect(outcome(bound(450))).toThrow(expect.objectContaining({ code: "PEER_GONE", reason: "new-process" }));
+    // The holder that made the socket started before its bind. The two clocks can differ by one tick of 15.6 ms.
+    expect(outcome(bound(90_500))().session).toBe("headroom");
+    expect(outcome(bound(89_985))().session).toBe("headroom");
+    // Two rows of one process: the first bind decides.
+    expect(outcome([...bound(90_500), ...bound(450)])).toThrow(expect.objectContaining({ reason: "new-process" }));
+    // A walk in the cache does not hide the new process.
+    const at = { value: 90_500 };
+    const { sources } = fake({ snapshot: tree });
+    const resolver = new PeerResolver({ ...sources, tcpEndpoints: () => bound(at.value) });
+    expect(resolver.resolve(input).session).toBe("headroom");
+    at.value = 450;
+    expect(codeOf(() => resolver.resolve(input))).toBe("PEER_GONE");
+  });
+
   it("gives PEER_GONE without a live start read when no read has the peer", () => {
     const { sources } = fake({ snapshot: [], fresh: [], starts: null });
     expect(codeOf(() => new PeerResolver(sources).resolve(input))).toBe("PEER_GONE");
@@ -225,7 +245,7 @@ describe("PeerResolver", () => {
   it("gives a claude.exe with no session file no session, and reads the files one time", () => {
     const { sources, calls } = fake({ sessions: [], freshSessions: [] });
     const resolver = new PeerResolver(sources);
-    expect(resolver.resolve(input)).toEqual({ pid: 12, exe: "node.exe", via: [12, 11, 10] });
+    expect(resolver.resolve(input)).toEqual({ pid: 12, exe: "node.exe", via: [12, 11, 10], noSessionFile: true });
     resolver.resolve(input);
     expect(calls.freshSessions).toBe(1);
   });

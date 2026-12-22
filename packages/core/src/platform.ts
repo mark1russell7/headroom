@@ -13,6 +13,7 @@
  */
 
 import { environmentBlock } from "./environment-block.ts";
+import type { ScopeStep } from "./cgroup.ts";
 import type { Job, JobLimits, ShellStart, StartedProcess } from "./jobs.ts";
 import type { Sampler } from "./sampler.ts";
 
@@ -25,8 +26,8 @@ export interface Platform {
   readonly name: PlatformName;
   /** This function makes the sampler: the readings of the computer and the process table. */
   createSampler(): Promise<Sampler>;
-  /** This function puts the current process and its future children under the limits of a lease. */
-  createJob(limits: JobLimits): Promise<Job | null>;
+  /** This function puts the current process and its future children under the limits of a lease. On Linux, `onStep` gets each step of the scope (H287). */
+  createJob(limits: JobLimits, onStep?: (step: ScopeStep) => void): Promise<Job | null>;
   /** This function starts a command line outside the limits of the current process. It throws on a platform that has no such start. */
   startOutsideJob(commandLine: string, cwd: string | null): Promise<StartedProcess>;
   /** This function starts a command line with the shell of the desktop as its parent process (H190), or tells why it cannot. */
@@ -59,9 +60,9 @@ const linuxPlatform: Platform = {
     const { linuxSampler } = await import("./linux.ts");
     return linuxSampler();
   },
-  async createJob(limits) {
+  async createJob(limits, onStep) {
     const { createLinuxJob, linuxCgroupHost } = await import("./cgroup.ts");
-    return createLinuxJob(limits, linuxCgroupHost());
+    return createLinuxJob(limits, linuxCgroupHost(), onStep);
   },
   startOutsideJob: async () => {
     throw new Error("startOutsideJob is for Windows, not linux");

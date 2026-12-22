@@ -92,6 +92,10 @@ describe.skipIf(!hasGit)("the scan reads the git files, against git (h245)", () 
       writeFileSync(join(tree("ahead"), "a.txt"), text);
       git(tree("ahead"), "commit", "-q", "-am", text.trim());
     }
+    // A file that is as new as its index needs git. This file is older than its index, as in a tree that waited for a day.
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(join(tree("ahead"), "a.txt"), old, old);
+    git(tree("ahead"), "reset", "-q");
     const { runner, calls } = counting(nodeRunner({ env }));
     const scan = await scanWorktrees({ roots: [root], runner, now: later });
     expect(calls).toEqual([]);

@@ -8,13 +8,15 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:windows": "vitest run src/restart-job.test.ts src/detach.test.ts src/winshell.test.ts",
+    "test:windows": "vitest run src/restart-job.test.ts src/detach.test.ts src/inner-stop-run.test.ts src/job-end.test.ts src/winshell.test.ts src/shell-gone.test.ts src/fixtures/test-cleanup.test.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"
   },
   "devDependencies": {
     "@mark1russell7/cue": "^2.1.5",
     "@mark1russell7/rigor-testkit": "^0.2.1",
     "@types/node": "^26.6.4",
+    "fast-check": "^4.11.0",
+    "happy-dom": "^21.0.4",
     "typescript": "^7.0.2",
     "vitest": "^5.0.3"
   },
@@ -22,15 +24,16 @@
     "@headroom/core": "workspace:*",
     "@mark1russell7/algebra": "^0.9.18",
     "@mark1russell7/files": "^0.0.13",
-    "@mark1russell7/otel-ts": "^0.12.6",
+    "@mark1russell7/otel-ts": "^0.18.0",
     "@mark1russell7/rigor-generators": "^0.2.0",
     "@mark1russell7/rigor-statistics": "^0.2.9",
+    "@mark1russell7/service": "^0.8.20",
     "@mark1russell7/text": "^0.0.40",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/api-logs": "^0.223.0",
     "@opentelemetry/context-async-hooks": "^3.1.1",
     "@opentelemetry/core": "^3.1.1",
+    "@opentelemetry/exporter-logs-otlp-http": "^0.301.2",
     "@opentelemetry/exporter-metrics-otlp-http": "^0.301.2",
     "@opentelemetry/exporter-trace-otlp-http": "^0.301.2",
     "@opentelemetry/instrumentation-runtime-node": "^0.38.0",
@@ -40,6 +43,7 @@
     "@opentelemetry/sdk-trace": "^3.1.1",
     "@opentelemetry/semantic-conventions": "^1.45.0",
     "@procedures/client": "^0.55.2",
+    "@procedures/mcp-server": "^0.55.2",
     "@procedures/peer": "^0.55.0",
     "@procedures/server": "^0.55.0",
     "zod": "^4.6.7"

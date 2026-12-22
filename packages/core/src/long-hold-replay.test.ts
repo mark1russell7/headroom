@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, uncappedHold } from "./long-hold.ts";
 import { HOLDS_POLICY } from "./pool.ts";
 import { poolReplay, type PoolLease, type PoolMemorySample, type PoolReplayRun, type ReplayBrokerOptions, type StandingLease } from "./pool-replay.ts";
+import { KIND_RUNS_MIN, kindPeak, youngHold } from "./young-hold.ts";
 
 /**
  * The replay of 2026-12-12 07:35 to 08:31 UTC (h308). Eight queued pushes waited 13 to 35 minutes, while a server and the
@@ -49,12 +50,38 @@ const leases: PoolLease[] = fixture.leases.flatMap(([id, parent, amountMb, prior
 );
 const pushes = leases.filter((lease) => lease.id.startsWith("push-"));
 
+/** The kind of the headless workers in the replay. */
+const WORKER_KIND = "headless-worker";
+
+/**
+ * The released runs of the kind of the headless workers before the grant of the young worker, from the store. Each row
+ * gives the end, the peak of the job object in MB and the count of the inner leases. Each run took 60 s or more.
+ *
+ * The peak of a run with an inner lease has the use of its inner jobs, so it is not an own peak. The store records the
+ * parent of a lease from 2026-12-11 20:41 UTC. The runs before that time show 0 inner leases, but some of them ran inner jobs.
+ */
+const WORKER_RUNS: readonly (readonly [string, number, number])[] = [
+  ["2026-12-11T17:26:05Z", 526.41, 0], ["2026-12-11T18:02:43Z", 1691.3, 0], ["2026-12-11T18:54:35Z", 1090.87, 0],
+  ["2026-12-11T18:59:56Z", 797.68, 0], ["2026-12-11T19:13:02Z", 1697.51, 0], ["2026-12-11T19:23:37Z", 1019.09, 0],
+  ["2026-12-11T20:40:20Z", 903.4, 0], ["2026-12-11T20:40:20Z", 855.8, 0], ["2026-12-11T20:42:29Z", 689.24, 0],
+  ["2026-12-11T20:59:19Z", 701.43, 0], ["2026-12-11T21:02:27Z", 1549.8, 5], ["2026-12-11T22:51:52Z", 1593.11, 21],
+  ["2026-12-12T00:13:36Z", 1345.95, 18], ["2026-12-12T00:45:00Z", 1659.5, 7], ["2026-12-12T01:18:33Z", 1618.6, 15],
+  ["2026-12-12T01:43:40Z", 1850.41, 4], ["2026-12-12T03:18:49Z", 1557.18, 10], ["2026-12-12T04:05:20Z", 2035.57, 28],
+  ["2026-12-12T04:09:24Z", 1755.72, 16], ["2026-12-12T04:10:50Z", 858.98, 8], ["2026-12-12T05:15:01Z", 1026.23, 28],
+  ["2026-12-12T05:31:05Z", 1828.86, 12], ["2026-12-12T05:40:37Z", 1897.02, 14], ["2026-12-12T06:13:03Z", 536.61, 0],
+  ["2026-12-12T06:58:31Z", 1139.63, 14],
+];
+/** The time from which the store records the parent of a lease. */
+const PARENTS_SINCE = Date.UTC(2026, 11, 11, 20, 41);
+/** The largest own peak of the headless workers on 2026-12-12 at 10:11 UTC, in MB. Their own peaks were 530 to 800 MB. */
+const OWN_PEAK_MB = 800;
+
 /**
  * This function gives the leases of the replay with the young worker. The worker asked at 07:26:20 and waited first in
  * the queue, so the replay gives its request at the start. Its real grant came at 07:44:30, and it ran after 08:30.
  */
 function leasesOf(workerMb: number): PoolLease[] {
-  const worker: PoolLease = { id: "worker-a", job: "worker", kind: null, amountMb: workerMb, peakMb: 611, priority: 0, loanMs: null, requestedAt: START, grantedAt: at(570), endedAt: at(3 * 3600), parent: "driver" };
+  const worker: PoolLease = { id: "worker-a", job: "worker", kind: null, amountMb: workerMb, peakMb: 611, priority: 0, loanMs: null, requestedAt: START, grantedAt: at(570), endedAt: at(3 * 3600), parent: "driver", runKind: WORKER_KIND };
   return [worker, ...leases];
 }
 
@@ -125,5 +152,47 @@ describe("the replay of the queued pushes of 2026-12-12 (h308)", () => {
       expect(Math.max(...pushWaits(run)), `${workerMb}`).toBeGreaterThanOrEqual(20);
       expect(notStarted(run), `${workerMb}`).toBeGreaterThan(0);
     }
+  });
+});
+
+/**
+ * The gate of the young hold of a known kind, with workers that state 2400 MB. The bounds are the bounds of the gate with
+ * workers of 1000 MB: the six pushes before 08:00 wait 2 minutes at most, and the two pushes of 08:02 wait 16 minutes
+ * at most for the measured memory.
+ */
+describe("the young hold of a known kind in the replay of 2026-12-12", () => {
+  /** This function gives the rule with a peak of the kind of the workers. `null` is a kind with too few runs. */
+  const kindRule = (peakMb: number | null): ReplayBrokerOptions => ({ kindPeakOf: (lease) => (lease.kind === WORKER_KIND ? peakMb : null) });
+
+  it("grants the pushes in minutes with workers of 2400 MB, and each job starts and keeps out of the reserve", () => {
+    const run = replay(kindRule(OWN_PEAK_MB), 2400);
+    const waits = pushWaits(run);
+    expect(Math.max(...waits.slice(0, 6))).toBeLessThanOrEqual(2);
+    expect(Math.max(...waits.slice(6))).toBeLessThanOrEqual(16);
+    expect(notStarted(run)).toBe(0);
+    expect(run.leastAvailableMb).toBeGreaterThanOrEqual(RESERVE_MB);
+  });
+
+  it("keeps the use of the young worker below its hold plus the reserve", () => {
+    const hold = youngHold({ amount: 2400, kindPeak: OWN_PEAK_MB, margin: LONG_HOLD_MARGIN, floor: null, claim: 0 });
+    expect(hold).toBe(1000);
+    const worker = leasesOf(2400).find((lease) => lease.id === "worker-a");
+    expect(worker?.peakMb ?? Number.NaN).toBeLessThanOrEqual(hold + RESERVE_MB);
+  });
+
+  it("gives the long waits with no kind, and with a kind that has too few runs (the flip)", () => {
+    for (const rule of [NEW_RULE, kindRule(null)]) expect(pushWaits(replay(rule, 2400))).toEqual([36, 35, 5, 5, 22, 27, 14, 14]);
+  });
+
+  it("keeps the long waits with the peaks of the runs from before the parent links, so the store does not take them", () => {
+    // These runs have no inner lease in the store, but the largest peaks have the use of inner jobs: 1697.51 x 1.25 = 2122 MB.
+    const all = kindPeak(WORKER_RUNS.filter(([, , inner]) => inner === 0).map(([, peak]) => peak));
+    expect(all).toBe(1697.51);
+    expect(Math.max(...pushWaits(replay(kindRule(all), 2400)).slice(0, 6))).toBe(36);
+    // From the parent links to the grant, at most three runs have an own peak. So on that day, the kind had too few runs.
+    const own = WORKER_RUNS.filter(([ended, , inner]) => Date.parse(ended) >= PARENTS_SINCE && inner === 0).map(([, peak]) => peak);
+    expect(own).toEqual([689.24, 701.43, 536.61]);
+    expect(own.length).toBeLessThan(KIND_RUNS_MIN);
+    expect(kindPeak(own)).toBeNull();
   });
 });

@@ -12,9 +12,27 @@ export function headroomHome(): string {
   return process.env["HEADROOM_HOME"] ?? join(homedir(), ".headroom");
 }
 
-/** The settings file of the export of the spans: `otel.env` in the folder of headroom. A missing file changes nothing. */
+/**
+ * The folder of the settings files `otel.env`, `tailnet.json` and `book.json`. The default is the folder of headroom.
+ * `HEADROOM_SETTINGS` changes it. Thus a service can get its settings from a folder that the daemon cannot write.
+ */
+export function settingsDir(): string {
+  return process.env["HEADROOM_SETTINGS"] ?? headroomHome();
+}
+
+/** The book of a hypervisor node: `book.json` in the folder of the settings. Only the read-only daemon reads it. */
+export function bookPath(): string {
+  return join(settingsDir(), "book.json");
+}
+
+/** The settings file of the export of the spans: `otel.env` in the folder of the settings. A missing file changes nothing. */
 export function otelEnvPath(): string {
-  return join(headroomHome(), "otel.env");
+  return join(settingsDir(), "otel.env");
+}
+
+/** The settings file of the face of the tailnet: `tailnet.json` in the folder of the settings. With no file, the daemon serves only `127.0.0.1`. */
+export function tailnetSettingsPath(): string {
+  return join(settingsDir(), "tailnet.json");
 }
 
 /** The SQLite file. */
@@ -25,6 +43,11 @@ export function databasePath(): string {
 /** The start log (H193): each start of the trace with its command line, in its own file with `synchronous` FULL. */
 export function startLogPath(): string {
   return join(headroomHome(), "starts.db");
+}
+
+/** The folder of the starts of the detached jobs that wait. Only this user can read it, because a start can hold tokens. */
+export function deferredStartsDir(): string {
+  return join(headroomHome(), "deferred");
 }
 
 /** The folder of the end records of jobs (H202): a client writes the end of its job there before its release. */
@@ -63,8 +86,9 @@ export function worktreeSummaryPath(): string {
 }
 
 /**
- * The record of the removals that `headroom worktree remove` started and did not finish (H235). Only a tree with an entry
- * here can finish after git stopped to list it.
+ * The record of the worktree removals. An entry with `at` is a removal that headroom started and did not finish (H235). Only
+ * a tree with such an entry can finish after git stopped to list it. An entry with `endedAt` is a removal of a cleanup that
+ * ended, with its backup.
  */
 export function worktreeRemovalsPath(): string {
   return join(headroomHome(), "worktree-removals.json");

@@ -1,0 +1,58 @@
+diff --git a/.github/workflows/repeat-test.yml b/.github/workflows/repeat-test.yml
+new file mode 100644
+index 0000000..ab7ea00
+--- /dev/null
++++ b/.github/workflows/repeat-test.yml
+@@ -0,0 +1,52 @@
++# One test file of the daemon, 20 times, each time on its own runner. It is the gate of a repair of a flaky test: a person
++# starts it on the branch of the repair, and each run must pass. It does not run for a push or a pull request.
++name: Repeat a test
++
++on:
++  workflow_dispatch:
++    inputs:
++      file:
++        description: The test file, from the folder packages/daemon
++        required: true
++        default: src/shell-gone.test.ts
++
++permissions:
++  contents: read
++
++concurrency:
++  group: repeat-test-${{ github.ref }}
++  cancel-in-progress: true
++
++defaults:
++  run:
++    shell: bash
++
++jobs:
++  repeat:
++    name: run ${{ matrix.run }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    strategy:
++      # Each run gives its result, so the count of the failures is the flake rate.
++      fail-fast: false
++      max-parallel: 3
++      matrix:
++        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - uses: mark1russell7/template/.github/actions/setup-pnpm@7f9cc26fd0c61c13c0ab4d70aedb963a176d8d41 # main
++        with:
++          package-json-file: package.json
++      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
++        with:
++          node-version: "26"
++          cache: pnpm
++          cache-dependency-path: pnpm-lock.yaml
++      - uses: mark1russell7/template/.github/actions/pnpm-install@7f9cc26fd0c61c13c0ab4d70aedb963a176d8d41 # main
++      - name: The test file
++        working-directory: packages/daemon
++        env:
++          TEST_FILE: ${{ inputs.file }}
++        run: pnpm exec vitest run "$TEST_FILE"

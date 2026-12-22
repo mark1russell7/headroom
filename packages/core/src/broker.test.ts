@@ -13,6 +13,7 @@ function setup(
     runLeft?: (lease: Lease, elapsedMs: number) => number | null;
     longRunMs?: number;
     peakWindowMs?: number;
+    longestRunMs?: (lease: Lease) => number | null;
     ends?: Map<string, LeaseEnd>;
     reserveMb?: number;
     loanMaxMs?: number;
@@ -27,6 +28,7 @@ function setup(
     used: (lease, id) => (id === "memory" ? (options.use === undefined ? (options.used ?? 0) : options.use(lease)) : null),
     longRunMs: options.longRunMs ?? 1_800_000,
     ...(options.peakWindowMs === undefined ? {} : { peakWindowMs: options.peakWindowMs }),
+    ...(options.longestRunMs === undefined ? {} : { longestRunMs: options.longestRunMs }),
     reserveMb: options.reserveMb ?? 1000,
     agingMs: 60_000,
     headWaitMs: 600_000,
@@ -313,6 +315,33 @@ describe("Broker", () => {
       // At 25 hours the burst is out of the window: 240 + 64 = 304 held (h308). The peak since the grant stays for the status.
       expect(broker.free(cap(8000))["memory"]).toBe(8000 - 1000 - 64);
       expect(broker.peakOf(serve.id, "memory")).toBe(1700);
+    });
+
+    it("gives back the hold of the burst at the start of a job that always ends in a few hours, and keeps the hold of other jobs", () => {
+      // 2026-12-11: five worker runs held 1500 MB each for their full run. Each one had a burst at its start, and then used 400 to 650 MB.
+      const hours = 4;
+      let minute = 0;
+      const { broker, advance } = setup({ use: (lease) => (minute < 10 ? 1450 : 400 + 50 * Number(lease.job.at(-1))), longestRunMs: (lease) => (lease.holder === "worker" ? hours * 60 * MIN : null) });
+      const workers = [1, 2, 3, 4, 5].map((n) => broker.request({ holder: "worker", job: `worker ${n}`, amounts: { memory: 1500 }, pid: n }));
+      const other = broker.request({ holder: "backup", job: "nightly 1", amounts: { memory: 1500 }, pid: 6 });
+      const room = cap(15_000);
+      broker.tick(room);
+      const step = (to: number): void => {
+        for (; minute < to; minute += 10) {
+          broker.tick(room);
+          advance(10 * MIN);
+        }
+      };
+      step(50);
+      expect(workers.map((lease) => broker.holdOf(lease.id, "memory"))).toEqual([1500, 1500, 1500, 1500, 1500]);
+      // The window is one hour, and a slot is one hour. So the burst is out of the window at most 2 hours and 10 minutes after the start.
+      step(130);
+      expect(workers.map((lease) => broker.holdOf(lease.id, "memory"))).toEqual([450, 500, 550, 600, 650].map((use) => use * 1.25));
+      expect(broker.holds()).toMatchObject({ lowered: 5, shortWindows: 5 });
+      expect(broker.holdOf(other.id, "memory")).toBe(1500);
+      // A worker that runs longer than each past run gets the full window again, and with it the peak of its start.
+      step(hours * 60 + 30);
+      expect(broker.holds()).toMatchObject({ lowered: 0, shortWindows: 0 });
     });
 
     it("keeps the hold of a job that peaks each day (h232)", () => {

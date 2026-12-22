@@ -8,13 +8,16 @@
  *   command line.
  * - `headroom reap <pid>` stops a process of the session that asks. For a process of another session, it records a request
  *   and shows it as an alert. A process of a session that ended needs the owner of the machine.
- * - The shadow log records each process that an automatic rule stops in a later version. No rule stops a process in this
- *   version. The setting `reapAuto` exists for that later mode, and it is off.
+ * - The shadow log records each process that the automatic rule matches. A person or the session of the process reads each
+ *   case and gives it a verdict.
+ * - The automatic rule stops a process only when the setting `reapAuto` is on and the gate is open (`reapGate()`). The
+ *   setting is off by default. The gate needs 7 days of the shadow log, a verdict on each case and no wrong case.
  */
 
 import { spanText } from "./forecast.ts";
 import { commandText, type ProcessRecord } from "./orphans.ts";
 import { isOrphan, processKey, programName, sameStart, type SessionRef } from "./owners.ts";
+import type { KeptProgram } from "./reap-kept.ts";
 import type { ProcessInfo, SessionInfo } from "./types.ts";
 import { diskSize } from "./units.ts";
 
@@ -28,6 +31,8 @@ export const SHADOW_MIN_MS: number = 30 * 60_000;
 export const REAP_KEEP_MS: number = 30 * 24 * 3_600_000;
 /** The time, in ms, for which the alert of a reap request stays active (H183). The alert ends before when the process ends. */
 export const REAP_NOTICE_MS: number = 24 * 3_600_000;
+/** The time, in ms, that the shadow log must cover before the automatic rule can stop a process. */
+export const REAP_GATE_MS: number = 7 * 24 * 3_600_000;
 /** The longest command line in the text of a reap request, in characters (H183). */
 export const REAP_COMMAND_MAX = 200;
 
@@ -55,7 +60,24 @@ export interface ReapCandidate {
   readonly command: string | null;
 }
 
-/** One process that the automatic rule stops in a later version: a match of one sample (H183). */
+/**
+ * The verdict of a reader of the shadow log on one case. `right` means with an ended parent that `headroom reap` keeps, because no session can own its program (`reap-kept.ts`). */
+export interface ReapRefusal extends ReapCandidate {
+  readonly kept: KeptProgram;
+}
+
+/** The processes whose parent is proven gone: the cases of `headroom reap`, and the processes that it keeps. */
+export interface ReapView {
+  readonly cases: readonly ReapCandidate[];
+  readonly refusals: readonly ReapRefusal[];
+}
+
+/** One process that a stop of the process is correct. `wrong` means
+ * that a stop does harm, for example because a program still reads the output of the process.
+ */
+export type ShadowVerdict = "right" | "wrong";
+
+/** One process that the automatic rule matches at one sample (H183). */
 export interface ShadowMatch extends ReapCandidate {
   /** The time of the first sample at which the process held more than `SHADOW_MIN_MB`. */
   readonly aboveSince: number;
@@ -71,12 +93,91 @@ export interface ShadowRow extends Omit<ShadowMatch, "ageMs"> {
   readonly samples: number;
   /** The most private memory of the process at a sample that matched, in MB. */
   readonly peakMb: number;
+  /** The verdict on the case, or `null` when nobody read it. */
+  readonly verdict: ShadowVerdict | null;
+  /** The session that gave the verdict. It is `null` for a person with no session, and for a case with no verdict. */
+  readonly verdictBy: string | null;
+  readonly verdictAt: number | null;
+  /** The time at which the automatic rule stopped the process, or `null`. */
+  readonly autoAt: number | null;
+}
+
+/** The counts of the shadow log that decide the gate of the automatic rule. */
+export interface ShadowTally {
+  /** The first match of the oldest case in the log, or `null` for an empty log. */
+  readonly firstAt: number | null;
+  readonly cases: number;
+  readonly right: number;
+  readonly wrong: number;
+  /** The cases with no verdict that the automatic rule did not stop. */
+  readonly unread: number;
+}
+
+/** The gate of the automatic rule: open or closed, with its counts and its reason. */
+export interface ReapGate extends ShadowTally {
+  readonly open: boolean;
+  /** The time from the first case to the read of the gate, in ms. */
+  readonly spanMs: number;
+  /** The time that the log must cover, in ms (`REAP_GATE_MS`). */
+  readonly needMs: number;
+  readonly reason: string;
+}
+
+/**
+ * This function decides if the automatic rule can stop a process. The log must have a case, and its first case
+ * must be 7 days old. Each case needs a verdict, and no case is wrong. An empty log proves nothing, so it keeps the gate closed.
+ *
+ * A case that the rule stopped needs no verdict, or the first stop closes the gate. A `wrong` verdict on such a case closes
+ * the gate again.
+ */
+export function reapGate(tally: ShadowTally, now: number): ReapGate {
+  const spanMs = tally.firstAt === null ? 0 : Math.max(0, now - tally.firstAt);
+  const gate = { ...tally, spanMs, needMs: REAP_GATE_MS };
+  const closed = (reason: string): ReapGate => ({ ...gate, open: false, reason });
+  if (tally.cases === 0) return closed("the shadow log has no case");
+  if (tally.wrong > 0) return closed(`${tally.wrong} ${tally.wrong === 1 ? "case is" : "cases are"} wrong`);
+  if (tally.unread > 0) return closed(`${tally.unread} ${tally.unread === 1 ? "case has" : "cases have"} no verdict`);
+  if (spanMs < REAP_GATE_MS) return closed(`the first case is ${spanText(spanMs / 60_000)} old, and the gate needs ${spanText(REAP_GATE_MS / 60_000)}`);
+  return { ...gate, open: true, reason: `the log covers ${spanText(spanMs / 60_000)}, and no case is wrong or without a verdict` };
+}
+
+/** The result of a verdict on a case of the shadow log. */
+export interface VerdictResult {
+  readonly pid: number;
+  /** `not-found`: the log has no case with the ID. `not-yours`: the caller has no right to give this verdict. */
+  readonly outcome: "saved" | "not-found" | "not-yours";
+  readonly message: string;
+  /** The case with its new verdict, or `null` when nothing was saved. */
+  readonly row: ShadowRow | null;
+  readonly gate: ReapGate;
+}
+
+/**
+ * This function gives the reason to refuse a verdict, or `null`. A person with no session can read each case. A session can
+ * read only the cases of its own processes, and it does not replace the verdict of a person.
+ */
+export function verdictRefusal(row: ShadowRow, caller: SessionRef | null): string | null {
+  if (caller === null) return null;
+  if (!ownSession(row, caller)) return `the process belongs to ${row.session === null ? "no session" : `the session ${row.session}`}, not to the session ${caller.name}`;
+  return row.verdict !== null && row.verdictBy === null ? "a person gave the verdict on this case, and only a person changes it" : null;
+}
+
+/** One result of the automatic rule on one process. */
+export interface AutoReapEvent {
+  readonly at: number;
+  readonly match: ShadowMatch;
+  /** `kept`: a guard kept the process. `failed`: the stop gave an error. */
+  readonly outcome: "stopped" | "kept" | "failed";
+  readonly reason: string;
+  /** The start and the end of the call that stops the process, or `null` with no call. */
+  readonly call: { readonly from: number; readonly to: number } | null;
 }
 
 /** The view of `headroom reap --shadow` (H183). */
 export interface ShadowView {
-  /** The setting `reapAuto`. In this version it stops no process. */
+  /** The setting `reapAuto`. The rule stops a process only when the setting is on and the gate is open. */
   readonly auto: boolean;
+  readonly gate: ReapGate;
   readonly minMb: number;
   readonly minMs: number;
   readonly readers: readonly string[];
@@ -98,8 +199,8 @@ export interface ShadowView {
  */
 export type ReapStep = "stop" | "ask" | "needs-owner";
 
-/** The action that `headroom reap <pid>` recorded (H183). */
-export type ReapAction = "stopped" | "asked" | "needs-owner";
+/** The action that `headroom reap <pid>` recorded (H183). `auto-stopped` is a stop of the automatic rule. */
+export type ReapAction = "stopped" | "asked" | "needs-owner" | "auto-stopped";
 
 /**
  * The result of `headroom reap <pid>` (H183). The outcomes with no action are:
@@ -111,8 +212,19 @@ export type ReapAction = "stopped" | "asked" | "needs-owner";
  *   cannot compare the starts of the process. Then it stops nothing.
  * - `failed`: the stop of an own process failed.
  * - `headroom`: the process is the headroom daemon, or the client of an active lease of `headroom run`.
+ * - `kept`: the process is a service, a program of the system or a known user app (`reap-kept.ts`).
+ * - `wrong-caller`: the request names a session that is not the session of the process that sent it.
+ * - `not-proven`: the process belongs to the session that the request names, but headroom cannot prove that session.
  */
-export type ReapOutcome = ReapAction | "not-found" | "not-orphan" | "session" | "headroom" | "ended" | "failed";
+export type ReapOutcome = Exclude<ReapAction, "auto-stopped"> | "not-found" | "not-orphan" | "session" | "headroom" | "kept" | "ended" | "failed" | "wrong-caller" | "not-proven";
+
+/** The caller of `headroom reap <pid>`: a session that the connection of the request proves, or the reason of no proof. */
+export type CallerProof = { readonly session: SessionRef } | { readonly unproven: string };
+
+/** This function tells if two references name one session. The IDs decide. Without an ID on the two sides, the names decide. */
+export function sameSession(a: SessionRef, b: SessionRef): boolean {
+  return a.id !== "" && b.id !== "" ? a.id === b.id : a.name === b.name;
+}
 
 /** One row of the reap log (H183): a stop, a request to a session, or a process that needs the owner of the machine. */
 export interface ReapEntry {
@@ -122,7 +234,7 @@ export interface ReapEntry {
   readonly name: string;
   readonly session: string | null;
   readonly sessionId: string | null;
-  /** The session that asked, or `null` when the caller is not a session. */
+  /** The session that asked. It is `null` when the caller is not a session, and for a stop of the automatic rule. */
   readonly by: string | null;
   readonly byId: string | null;
   readonly action: ReapAction;
@@ -142,6 +254,8 @@ export interface ReapResult {
   readonly message: string;
   /** The text of the request to the owner, for `asked` and `needs-owner`. */
   readonly notice: string | null;
+  /** The class and the reason of the refusal, for `kept`. */
+  readonly kept?: KeptProgram;
 }
 
 /**
@@ -210,26 +324,39 @@ export function reapCandidate(info: ProcessInfo, record: ProcessRecord, now: num
  * record is not in the list, because no record proves its owner. By default the list has only the processes of a session.
  * `all` also lists the orphans that no session started. The processes of `sessionPids` and a `claude` program are not in
  * the list. The engine gives the processes of the sessions, the daemon and the clients of the active leases.
+ *
+ * `keptOf` gives the refusal of a service, a program of the system or a known user app. Such a process is no case: it is in
+ * the refusals, with its reason.
  */
-export function reapCandidates(
+export function reapView(
   processes: readonly ProcessInfo[],
   recordOf: (info: ProcessInfo) => ProcessRecord | undefined,
   now: number,
   all = false,
   sessionPids: ReadonlySet<number> = new Set(),
-): ReapCandidate[] {
+  keptOf: (info: ProcessInfo) => KeptProgram | null = () => null,
+): ReapView {
   const byPid = new Map(processes.map((info) => [info.pid, info]));
   const children = childIndex(processes);
-  const list: ReapCandidate[] = [];
+  const cases: ReapCandidate[] = [];
+  const refusals: ReapRefusal[] = [];
   for (const info of processes) {
     if (info.pid === 0 || sessionPids.has(info.pid) || isSessionProgram(info.name)) continue;
     const record = recordOf(info);
     if (record === undefined || !isOrphan(info, byPid, record)) continue;
     if (!all && record.session === null) continue;
     if (hostsKeptIn(children, info, sessionPids)) continue;
-    list.push(reapCandidate(info, record, now));
+    const kept = keptOf(info);
+    if (kept === null) cases.push(reapCandidate(info, record, now));
+    else refusals.push({ ...reapCandidate(info, record, now), kept });
   }
-  return list.sort((a, b) => b.privateMb - a.privateMb);
+  const largest = (a: ReapCandidate, b: ReapCandidate): number => b.privateMb - a.privateMb;
+  return { cases: cases.sort(largest), refusals: refusals.sort(largest) };
+}
+
+/** This function gives the cases of `reapView()`: the processes that `headroom reap` can take. */
+export function reapCandidates(...args: Parameters<typeof reapView>): ReapCandidate[] {
+  return [...reapView(...args).cases];
 }
 
 /** This function gives the children of each process ID of a read. */
@@ -347,6 +474,13 @@ export function reapNotice(process: ReapCandidate, step: Exclude<ReapStep, "stop
   return `${what} ${owner}, so it needs the owner of the machine. ${from} asked for the stop.`;
 }
 
+/** This function gives the text of one result of the automatic rule, for its alert and for the log of the daemon. */
+export function autoReapText({ match, outcome, reason }: AutoReapEvent): string {
+  const what = `${match.name} (pid ${match.pid}) of ${match.session === null ? "no session" : `the session ${match.session}`} held ${diskSize(match.privateMb)} of private memory, and its parent ended.`;
+  if (outcome === "stopped") return `${what} The automatic reap stopped it. A wrong stop? headroom reap --wrong ${match.pid} closes the gate of the automatic reap.`;
+  return `${what} The automatic reap ${outcome === "kept" ? "kept it" : "did not stop it"}: ${reason}.`;
+}
+
 /**
  * The tracker of the shadow log (H183). The engine gives it each read of the processes. It keeps, for each reader above
  * `SHADOW_MIN_MB`, the time of the first read above. A read below the line starts the time again.
@@ -358,6 +492,7 @@ export function reapNotice(process: ReapCandidate, step: Exclude<ReapStep, "stop
  * - Its command line names a transcript or a scratchpad folder of a session.
  * - It held more than `SHADOW_MIN_MB` of private memory for more than `SHADOW_MIN_MS`.
  * - It is not a writer: its standard output is not a file, and no argument names an output file.
+ * - Its program is not a service, a program of the system or a known user app (`reap-kept.ts`).
  */
 export class ShadowTracker {
   /** The first read above the line of each reader, by `processKey()`. */
@@ -369,6 +504,7 @@ export class ShadowTracker {
     processes: readonly ProcessInfo[],
     recordOf: (info: ProcessInfo) => ProcessRecord | undefined,
     stdoutOf: (pid: number) => StdoutKind,
+    keptOf: (info: ProcessInfo) => KeptProgram | null = () => null,
   ): ShadowMatch[] {
     const byPid = new Map(processes.map((info) => [info.pid, info]));
     const live = new Set<string>();
@@ -383,6 +519,7 @@ export class ShadowTracker {
       const record = recordOf(info);
       if (record === undefined || record.command === null || !isOrphan(info, byPid, record)) continue;
       if (!namesSessionFiles(record.command) || writesFile(record.command)) continue;
+      if (keptOf(info) !== null) continue;
       // The sampler reads the kind of the standard output only for a process that matches the other parts of the rule.
       const stdout = stdoutOf(info.pid);
       if (stdout === "file") continue;

@@ -2,12 +2,13 @@
  * The client of the daemon: it finds the daemon through its discovery file and calls its procedures.
  */
 
-import { PEAK_FLOOR_CODE, processIsAlive, type Lease } from "@headroom/core";
+import { FORCE_REFUSED_CODE, PEAK_FLOOR_CODE, processIsAlive, type JobKey, type Lease, type NearAmount } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { Client, HttpTransport } from "@procedures/client";
 import { readDiscovery, type Discovery } from "./paths.ts";
+import { READINGS_PATH } from "./readings.ts";
 import { SHELL_WATCH_MS } from "./shell-gone.ts";
 
 /** A connection to the running daemon. */
@@ -25,6 +26,8 @@ export interface AdmittedLease extends Lease {
   readonly traceparent?: string | undefined;
   /** The line for the owner of a waiting lease whose size fitted in few of the recent samples. A daemon of an older version gives none. */
   readonly lately?: string | undefined;
+  /** The memory from the nearest key, for a request with no memory amount or no key (H217). */
+  readonly near?: NearAmount | undefined;
 }
 
 /** The time between two lines about the size of a waiting job. The first line comes at once. */
@@ -94,6 +97,9 @@ export function connect(): Connection | null {
 /**
  * This function tells if the daemon of a discovery file answers. After a restart of the computer, a new
  * process can have the process ID of the old daemon. Thus a live process ID is not sufficient.
+ *
+ * The read-only daemon has no `resources.status`, and an old daemon has no `readings.status`. Thus the second call is for
+ * the read-only daemon.
  */
 export async function answers(discovery: Discovery, timeoutMs: number = 3000): Promise<boolean> {
   if (!processIsAlive(discovery.pid)) return false;
@@ -101,8 +107,10 @@ export async function answers(discovery: Discovery, timeoutMs: number = 3000): P
   const timeout = new Promise<boolean>((resolve) => {
     timer = setTimeout(() => resolve(false), timeoutMs);
   });
-  const call = connectTo(discovery)
+  const connection = connectTo(discovery);
+  const call = connection
     .call(["resources", "status"], {})
+    .catch(() => connection.call([...READINGS_PATH], {}))
     .then(() => true, () => false);
   try {
     return await Promise.race([call, timeout]);
@@ -119,6 +127,31 @@ export function isNetworkError(error: unknown): boolean {
 /** This function tells if an error is a refusal of the floor of a command (H215). The floor is the peak of its last run times 1.1. */
 export function isPeakFloorRefusal(error: unknown): error is Error {
   return error instanceof Error && (error as { code?: unknown }).code === PEAK_FLOOR_CODE;
+}
+
+/** The kinds of a key that a daemon of an older version does not know. */
+const NEW_KINDS: ReadonlySet<string> = new Set(["push", "git", "read"]);
+
+/**
+ * This function calls a procedure with the key of a job. A daemon of an older version does not know the light kinds or
+ * the kind `push`, and refuses the key with `VALIDATION_ERROR`. Then the function sends the kind `other`, the kind of these jobs before.
+ * Thus a git command does not fail between an update of the client and the restart of the daemon.
+ */
+export async function callWithKey<T>(connection: Connection, path: readonly string[], input: Readonly<Record<string, unknown>> & { readonly key?: JobKey }): Promise<T> {
+  try {
+    return await connection.call<T>(path, input);
+  } catch (error) {
+    if (input.key === undefined || !NEW_KINDS.has(input.key.kind) || (error as { code?: unknown } | null)?.code !== "VALIDATION_ERROR") throw error;
+    return connection.call<T>(path, { ...input, key: { ...input.key, kind: "other" } });
+  }
+}
+
+/**
+ * This function tells if an error is a refusal of the request itself. The two refusals are the floor of a command, and
+ * `--force` of a holder that is not a person. A second try gives the same answer, so the job does not start.
+ */
+export function isRequestRefusal(error: unknown): error is Error {
+  return isPeakFloorRefusal(error) || (error instanceof Error && (error as { code?: unknown }).code === FORCE_REFUSED_CODE);
 }
 
 const RESTART_CODES = new Set(["NETWORK_ERROR", "UNAUTHORIZED", "UNAVAILABLE", "SERVICE_UNAVAILABLE"]);

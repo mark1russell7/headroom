@@ -33,13 +33,13 @@ describe("the resume plan (H13, H34)", () => {
     try {
       const path = join(dir, "plans", "resume-plan.md");
       expect(resumePlanFile(path)).toBeNull();
-      const at = new Date(2026, 9, 25, 1, 40).getTime();
+      const at = Date.UTC(2026, 9, 25, 1, 40);
       const file = writeResumePlan(path, sessions, at);
       expect(file.path).toBe(path);
       expect(resumePlanFile(path)?.at).toBe(file.at);
       const text = readFileSync(path, "utf8");
       expect(text).toBe(resumePlanMarkdown(sessions, at));
-      expect(text.split("\n")[0]).toBe("# The resume plan (2026-10-25 01:40, 3 sessions)");
+      expect(text.split("\n")[0]).toBe("# The resume plan (2026-10-25 01:40 UTC, 3 sessions)");
       expect(text).toContain('| 1 | organizer | `Set-Location "C:\\Users\\<you>"; claude --resume e283` |');
       expect(text).toContain('| 3 | vex | `Set-Location "C:\\Users\\<you>\\git\\Vex"; claude --resume e189` |');
     } finally {
