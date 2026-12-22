@@ -107,6 +107,17 @@ describe("detect", () => {
     expect(recent[0]?.message).toContain("It is 38.1 GiB less than 12 minutes ago.");
   });
 
+  it("reads the least-squares fit of a drive only for the text of its alert, because a fit has many draws", () => {
+    let reads = 0;
+    const fit = (): undefined => {
+      reads += 1;
+    };
+    expect(detect({ ...input([], {}), disks: [{ mount: "C:", freeMb: 400_000, totalMb: 974_848, fit }] })).toEqual([]);
+    expect(reads).toBe(0);
+    expect(detect({ ...input([], {}), disks: [{ mount: "C:", freeMb: 4300, totalMb: 974_848, fit }] })).toHaveLength(1);
+    expect(reads).toBe(1);
+  });
+
   it("names the 3 owners that wrote most in the last hour above 100 MB in a disk alert, and keeps its id and severity", () => {
     const disks = [{ mount: "C:", freeMb: 4300, totalMb: 974_848, droppedMb: 39_014, windowMinutes: 60 }];
     const writes = [
