@@ -31,6 +31,8 @@ On Windows, a scheduled task starts the daemon at logon and every 2 minutes when
 
 The jobs that run continue across a restart (H202). `headroom service restart` names them before the stop, and tells which still run after it. A job that ends during the restart keeps its exit code. Its client writes the end to a file in `~/.headroom/ends` before its release, and the new daemon reads that file.
 
+`headroom service memory` gives the memory of the daemon itself: its parts at this time, and its samples of the last day. `--minutes` gives a different window, and `--json` gives the data.
+
 When leases wait for a long time, use `headroom service restart --when-idle` to load a new version. The command does not wait. The daemon restarts itself at its first tick with no waiting lease.
 
 The wait has a bound: 10 minutes, or the time of `--bound`. At the bound, the daemon restarts also while leases wait. Each lease that waits keeps its place in the store, and each detached job that waits gets a client. `headroom status` shows the restart that waits and its bound, and `--cancel` cancels it. During a planned restart, `headroom run` waits for the new daemon.
@@ -1277,7 +1279,7 @@ The bridge sends the messages of the session to the gateway. When the gateway do
 
 - The procedures use `@procedures/client`. The host is `runProcedureHost` of `@procedures/server`, on the runner of `@mark1russell7/service`.
 - The database is `node:sqlite`, with one file in WAL mode and the pragma `synchronous` NORMAL. A new lease, each change of the state of a lease and the key of a new lease are synced writes (H204). A synced write is on the disk when the call returns. The field `syncs` of `headroom status --json` gives their count, their time and the longest one.
-- The daemon is one Node process. Its target is less than 60 MB of memory.
+- The daemon is one Node process. Its target is less than 160 MB of private memory. `docs/RESOURCES.md` tells where that memory goes.
 
 ## License
 

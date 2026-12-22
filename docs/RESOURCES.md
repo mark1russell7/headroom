@@ -1830,6 +1830,43 @@ The core knows no plan. It reads one file with ranks, as it reads the registry o
 - `Lease.item` comes from the request, or from the outer lease. The store keeps it (step 20 of the store).
 - `Engine.itemClassOf(lease)` gives the class for the span `lease decision`.
 
+## The memory of the daemon
+
+The first target of the daemon was less than 60 MB. A read on Linux with Node 26.15 shows that it is not practical. Node alone needs 63 MB in RAM, and the modules of the daemon add 72 MB.
+
+The table gives the memory in RAM after each step of the start, in one process:
+
+| Step | RAM | Change |
+| --- | --- | --- |
+| Node with no module | 63 MB | |
+| `node:sqlite` | 65 MB | +2 MB |
+| The core of headroom | 100 MB | +35 MB |
+| The context of the telemetry | 103 MB | +3 MB |
+| The client of the procedures | 125 MB | +22 MB |
+| The host of the procedures | 132 MB | +7 MB |
+| The daemon | 135 MB | +3 MB |
+
+One minute after its start, a daemon had 133 MB in RAM:
+
+| Part | RAM | What it is |
+| --- | --- | --- |
+| Program files | 59 MB | The pages of the Node program. Each other Node process shares them. |
+| Heap in use | 39 MB | The live objects and the code of the modules. |
+| Native | 24 MB | The stacks, SQLite and the stripper of the TypeScript types. |
+| Buffers | 8 MB | The memory of buffers outside the heap. |
+| Free heap | 2 MB | The pages that V8 keeps for the next objects. |
+
+The store counts the private memory, not the RAM. The same daemon had 153 MB there.
+
+- The new target is less than 160 MB of private memory one minute after the start. The target of the growth is 0 MB a day.
+- The stripper of the types is the largest part that a change can remove. A process that strips all sources of headroom grows by 40 MB. The compile cache of Node (`NODE_COMPILE_CACHE`) keeps the result. In a daemon, a warm cache saved 8 MB and 0.3 s of the start. The daemon does not use it at this time.
+
+The read stays available:
+
+- `headroom service memory` and the procedure `daemon.memory` give the parts and the samples of a window.
+- The dashboard has the card "The daemon itself", with a chart of the samples.
+- The gauge `headroom.daemon.memory` gives each part, with the attribute `headroom.daemon.memory.part`.
+
 ## Decisions
 
 These were the open questions. The session decided each one as a technical call. Mark can change any of them.

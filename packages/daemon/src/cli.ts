@@ -173,6 +173,7 @@ import { MEMORY_LIMIT_CODE, memoryStopLine, memoryStopReason, stoppedAtLimit } f
 import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
+import { SELF_MEMORY_USAGE, selfMemoryCommand } from "./self-memory.ts";
 import { drawText, kernelPoolsLine, itemsFileLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
 import * as service from "./service.ts";
 
@@ -185,6 +186,7 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom service install [--port ${DEFAULT_PORT}] [--reserve 1024]
   headroom service restart [--now] [--wait 60m] | stop | start | uninstall | status
   headroom service command [<file>]
+  ${SELF_MEMORY_USAGE}   (the memory of the daemon itself: its parts, and its samples)
   headroom deploy [<ref>] [--checkout <dir>] [--releases <dir>] [--no-fetch] [--no-restart | --bound 10m]
                Installs a commit (default origin/main) in a new folder beside the release that runs, checks that its CLI
                loads and that it opens copies of the stores, then points the link <checkout>-releases/current to it.
@@ -2078,7 +2080,8 @@ async function main(argv: string[]): Promise<number> {
         });
       }
       if (action === "status") return service.status();
-      console.error("Usage: headroom service install | restart | stop | start | uninstall | status | command");
+      if (action === "memory") return selfMemoryCommand(args, connect(), { out: (text) => console.log(text), err: (text) => console.error(text) });
+      console.error("Usage: headroom service install | restart | stop | start | uninstall | status | command | memory");
       return 2;
     }
     case "status": {

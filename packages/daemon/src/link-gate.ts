@@ -13,8 +13,8 @@
  *    `Remove-Item -Recurse` and its aliases, `rmdir /s` and `rimraf`. The refusal names the link. A recursive delete of a link into another
  *    checkout gets a refusal too, because `Remove-Item` of Windows PowerShell 5.1 follows a junction.
  * 3. The third line, only on Windows, refuses the same deletes while the folder holds a link to a folder outside it.
- *    The link can be at any depth. git for Windows and `Remove-Item` of Windows PowerShell 5.1 can follow a nested junction and delete the
- *    files of its target. The refusal names the links, and it gives a delete that unlinks each link first. On Linux, no
+ *    The link can be at any depth. git for Windows and `Remove-Item` of Windows PowerShell 5.1 can follow a nested junction.
+ *    The delete then removes the files of its target. The refusal names the links, and it gives a delete that unlinks each link first. On Linux, no
  *    such delete follows a link.
  *
  * `headroom worktree remove` and the cleanup of worktrees apply the second line too, with no time limit (`worktrees.ts`).

@@ -13,6 +13,7 @@ import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
 import { GRANT_ADMISSION_SPAN, inChildSpan, itemAttributes, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
+import { DAY_MINUTES, selfMemory, type SelfMemory } from "./self-memory.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
 
@@ -454,6 +455,11 @@ const DrainInput = z
   .strict();
 type DrainInput = z.infer<typeof DrainInput>;
 
+const DaemonMemoryInput = z.object({
+  minutes: z.number().int().min(1).max(7 * DAY_MINUTES).default(DAY_MINUTES).describe("The window of the samples in minutes (default: 1440, one day)"),
+});
+type DaemonMemoryInput = z.infer<typeof DaemonMemoryInput>;
+
 const Empty = z.object({}).strict();
 type Empty = z.infer<typeof Empty>;
 
@@ -734,6 +740,19 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       const eco = engine.ecoOf(lease);
       return { ...lease, eco: eco.on, ecoReason: eco.reason, slow: engine.startSlowOf(lease), pace: engine.startPaceOf(lease) };
     })
+    .build() as AnyProcedure;
+
+  const daemonMemory = createProcedure()
+    .path(["daemon", "memory"])
+    .input(zodAdapter<DaemonMemoryInput>(DaemonMemoryInput))
+    .output(anything<SelfMemory>())
+    .meta({
+      description: "Give the memory of the daemon itself: its parts at this time, and its samples in the window",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: DaemonMemoryInput): Promise<SelfMemory> => selfMemory(engine, input.minutes))
     .build() as AnyProcedure;
 
   const history = createProcedure()
@@ -1060,7 +1079,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, release, releaseByHand, cancel, job, renew, history, peaks, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
+  return [status, lease, fits, defer, adopt, wait, release, releaseByHand, cancel, job, renew, daemonMemory, history, peaks, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
 }
 
 const RestartWhenIdleInput = z.object({

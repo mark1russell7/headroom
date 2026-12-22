@@ -2359,6 +2359,11 @@ export class Engine {
     return { minMb: this.#peakMinMb, limit: PEAK_LIMIT, peaks, ...(trail === undefined ? {} : { trail }) };
   }
 
+  /** This function gives the owner of a process from the last read of the processes, or `null` for an unknown process. */
+  ownerOf(pid: number): string | null {
+    return this.#ownership.ownerOf.get(pid) ?? null;
+  }
+
   /** This function calls the listener with the leases that change. It gives a function that removes the listener. */
   onChange(listener: (changed: readonly Lease[]) => void): () => void {
     this.#listeners.add(listener);

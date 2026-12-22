@@ -31,6 +31,7 @@ import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
+import { selfMemoryMetrics } from "./self-memory.ts";
 import { stoppedMetrics, StoppedNotices } from "./stopped-notices.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
@@ -332,6 +333,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   // h243: the counts of the lease trees go with the waits of the inner leases.
   // The count of the jobs whose client ended with no release.
+  // The parts of the memory of the daemon itself, beside its samples in the store.
+  const offSelfMemoryMetrics = selfMemoryMetrics();
   const offStoppedMetrics = stoppedMetrics(() => stoppedNotices.stopped);
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
@@ -437,6 +440,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     longHoldMetrics.stop();
     queueHeadMetrics.stop();
     numberMetrics.stop();
+    offSelfMemoryMetrics();
     offStoppedMetrics();
     offInnerChange();
     leaseInnerMetrics.stop();

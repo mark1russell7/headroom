@@ -294,6 +294,14 @@ div.owner { cursor: default; }
     <div class="owners" id="owners"></div>
   </section>
 
+  <section class="card" aria-labelledby="selfTitle">
+    <h2 id="selfTitle">The daemon itself</h2>
+    <p class="hint" id="selfHint">The private memory of the headroom daemon over the last 24 hours, and its parts at this time.</p>
+    <div class="legend" role="list" aria-label="The parts of the memory of the daemon at this time" id="selfParts"></div>
+    <div class="chart" id="selfChart"></div>
+    <div id="selfTable"></div>
+  </section>
+
   <section class="card" aria-labelledby="tagsTitle">
     <h2 id="tagsTitle">Pool tags</h2>
     <p class="hint" id="tagLinesHint">The tags of the kernel pools that grew most since the start of Windows. A driver marks its memory with a tag, so a line that climbs names the driver that holds more.</p>
@@ -329,7 +337,7 @@ const WINDOWS = [
   { minutes: 1440, label: "24 h", step: 12 },
   { minutes: 10080, label: "7 days", step: 84 },
 ];
-const state = { status: null, history: null, historyAt: 0, mcp: [], tags: null, tagLines: null, tagLinesAt: null, config: null, disk: null, window: 360, ok: true, at: 0, open: null, focus: null };
+const state = { status: null, history: null, historyAt: 0, mcp: [], tags: null, tagLines: null, tagLinesAt: null, self: null, config: null, disk: null, window: 360, ok: true, at: 0, open: null, focus: null };
 try {
   const saved = Number(localStorage.getItem("headroom.window"));
   if (WINDOWS.some((w) => w.minutes === saved)) state.window = saved;
@@ -1318,6 +1326,20 @@ function renderTagLines() {
   for (const [, draw] of boxes) draw?.();
 }
 
+// ---- the memory of the daemon itself: its samples of the store, and its parts at this time ----
+function renderSelf() {
+  const m = state.self;
+  if (!m) return;
+  const r = m.range;
+  $("selfHint").textContent = `The daemon started ${dur(m.upSeconds * 1000)} ago and uses ${mb(m.rssMb)} of RAM. ${r ? `Its private memory over the last 24 hours: ${mb(r.lowMb)} at the lowest, ${mb(r.midMb)} in the middle and ${mb(r.highMb)} at the highest.` : ""}`;
+  $("selfParts").replaceChildren(...m.parts.map((p) => h("span", { role: "listitem" }, `${p.part} `, h("b", { text: mb(p.mb) }))));
+  lineChart($("selfChart"), $("selfTable"), {
+    times: m.samples.map((x) => x.at), unit: "MB", toUnit: (v) => v, digits: 0,
+    label: "The private memory of the daemon over the last 24 hours",
+    series: [{ name: "daemon", color: "var(--c1)", values: m.samples.map((x) => x.mb) }],
+  });
+}
+
 // ---- the refresh loops ----
 function renderAll() { renderAlerts(); renderNow(); renderResources(); renderJobs(); renderOwners(); applyFocus(); }
 async function refreshStatus() {
@@ -1329,6 +1351,8 @@ async function refreshHistory() {
   try { state.history = await call("resources/history", { minutes: w.minutes, step: w.step }); state.historyAt = Date.now(); if (state.status) renderAll(); }
   catch { markLive(false); }
 }
+// A daemon of an older version has no daemon/memory. The card then keeps its text and shows no chart.
+async function refreshSelf() { try { state.self = await call("daemon/memory"); renderSelf(); } catch {} }
 async function refreshMcp() { try { state.mcp = await call("mcp/list"); renderMcp(); } catch {} }
 async function refreshTags() {
   try {
@@ -1345,7 +1369,7 @@ async function refreshConfig() { try { state.config = await call("config/get"); 
 // H21: a daemon of an older version has no disk/report. The card then asks for a report.
 async function refreshDisk() { try { state.disk = await call("disk/report"); if (state.status) renderResources(); } catch {} }
 
-const LOOPS = [[refreshStatus, 3000], [refreshMcp, 10000], [refreshHistory, 60000], [refreshTags, 60000], [refreshConfig, 60000], [refreshDisk, 60000]];
+const LOOPS = [[refreshStatus, 3000], [refreshMcp, 10000], [refreshSelf, 60000], [refreshHistory, 60000], [refreshTags, 60000], [refreshConfig, 60000], [refreshDisk, 60000]];
 let timers = [];
 function start() {
   stop();
