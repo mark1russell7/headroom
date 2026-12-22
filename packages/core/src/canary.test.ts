@@ -15,7 +15,10 @@ describe("unheldLeases (H336)", () => {
   it("finds an ended process at once, and a quiet lease with no process after the quiet time", () => {
     const facts = { now: NOW + CANARY_QUIET_MS + 1, isAlive: (pid: number) => pid === 1 };
     const found = unheldLeases([lease({ id: "live", pid: 1 }), lease({ id: "ended", pid: 2 }), lease({ id: "quiet" }), lease({ id: "beats", heartbeatAt: NOW + CANARY_QUIET_MS })], facts);
-    expect(found.map((each) => [each.leaseId, each.cause])).toEqual([["ended", "process-ended"], ["quiet", "no-heartbeat"]]);
+    expect(found).toEqual([
+      { leaseId: "ended", holder: "work", job: "job", memoryMb: 100, cause: "process-ended", lastSignAt: NOW },
+      { leaseId: "quiet", holder: "work", job: "job", memoryMb: 100, cause: "no-heartbeat", lastSignAt: NOW },
+    ]);
     expect(unheldLeases([lease()], { ...facts, now: NOW + CANARY_QUIET_MS })).toEqual([]);
   });
 

@@ -64,7 +64,7 @@ export function headReport(history: PoolHistory, since: number, until: number, r
   const counts = new Map(hours.map((hour) => [hour.start, hour.leases.length]));
   const all = headBacktest(hours, reserveMb);
   const rows = all.filter((row) => row.measures.some((each) => each.sumMs >= ROW_SUM_MS));
-  const median = (row: (typeof rows)[number], headWaitMs: number, measure: HeadMeasure): number => quantile(headValues(row, headWaitMs, measure), 0.5);
+  const cellOf = (row: (typeof rows)[number], headWaitMs: number, measure: HeadMeasure): number => quantile(headValues(row, headWaitMs, measure), 0.5);
   const gates = HEAD_BACKTEST_WAITS_MS.filter((wait) => wait !== HEAD_BACKTEST_BASE_MS).map((wait) => headGate(rows, wait));
   const inForce = headGate(rows, HEAD_WAIT_DEFAULT_MS);
   return {
@@ -79,10 +79,10 @@ export function headReport(history: PoolHistory, since: number, until: number, r
       realSumMs: row.realSumMs,
       cells: HEAD_BACKTEST_WAITS_MS.map((headWaitMs) => ({
         headWaitMs,
-        sumMs: median(row, headWaitMs, "sumMs"),
-        p95Ms: median(row, headWaitMs, "p95Ms"),
-        largestMs: median(row, headWaitMs, "largestMs"),
-        longestMs: median(row, headWaitMs, "longestMs"),
+        sumMs: cellOf(row, headWaitMs, "sumMs"),
+        p95Ms: cellOf(row, headWaitMs, "p95Ms"),
+        largestMs: cellOf(row, headWaitMs, "largestMs"),
+        longestMs: cellOf(row, headWaitMs, "longestMs"),
       })),
     })),
     gates,

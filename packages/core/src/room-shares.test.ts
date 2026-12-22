@@ -158,6 +158,193 @@ describe("the room of a box", () => {
   });
 });
 
+describe("the refusals of the two sides", () => {
+  it.each([
+    ["the memory of the host", () => new RoomShares({ memoryMb: -1, epoch: 1 }), "The memory of the host must be a number of 0 or more"],
+    ["a box with no name", () => settled().expect("  ", 1), "A box needs a name"],
+    ["the size of a box", () => settled().expect("c", Number.NaN), "The size of a box must be a number of MB of 0 or more"],
+    ["the limit of a box", () => settled().limit("a", -1), "The limit of a box must be a number of MB of 0 or more"],
+    ["a move of nothing", () => settled().move("a", "b", 0, 1), "A move needs an amount of MB above 0"],
+    ["a move of a wrong amount", () => settled().move("a", "b", Number.NaN, 1), "A move needs an amount of MB above 0"],
+    ["the number of a report", () => settled().report({ ...report("a", "a-1", null, 0), number: { epoch: 1, seq: -1 } }, 1), "The number of a report has an epoch and a sequence of 0 or more"],
+    ["the limit of a report", () => settled().report(report("a", "a-1", null, Number.POSITIVE_INFINITY), 1), "The limit of a report must be a number of MB of 0 or more"],
+    ["a room with no parent", () => attachedRoom(" ", "a", "a-1", 0), "A room needs the name of its parent, of its box and of its attach"],
+    ["a room with no box", () => attachedRoom("host", " ", "a-1", 0), "A room needs the name of its parent, of its box and of its attach"],
+    ["a room with no attach", () => attachedRoom("host", "a", "", 0), "A room needs the name of its parent, of its box and of its attach"],
+    ["the held memory", () => attachedRoom("host", "a", "a-1", -1), "The held memory of a box must be a number of 0 or more"],
+    ["the number of an order", () => applyRoomOrder(attachedRoom("host", "a", "a-1", 0), { box: "a", attach: "a-1", number: { epoch: -1, seq: 1 }, kind: "grow", limitMb: 1 }, 0), "The number of an order has an epoch and a sequence of 0 or more"],
+    ["the limit of an order", () => applyRoomOrder(attachedRoom("host", "a", "a-1", 0), { box: "a", attach: "a-1", number: { epoch: 1, seq: 1 }, kind: "grow", limitMb: -1 }, 0), "The limit of an order must be a number of MB of 0 or more"],
+  ])("throws for %s", (_name, call, message) => {
+    expect(call).toThrow(new RangeError(message));
+  });
+
+  it("names the cause of a refused change, and changes nothing", () => {
+    const shares = settled();
+    const before = shares.view();
+    const none = { ok: false, reason: "no box has the name c" };
+    expect(shares.limit("c", 1)).toEqual(none);
+    expect(shares.stopped("c")).toEqual(none);
+    expect(shares.started("c")).toEqual(none);
+    expect(shares.move("c", "a", 1, 1)).toEqual(none);
+    expect(shares.cancelMove("a")).toEqual({ ok: false, reason: "no move takes room from a" });
+    expect(shares.limit("a", 6001)).toEqual({ ok: false, reason: "the size of a is 6000 MB" });
+    expect(shares.expect("a", 5999)).toEqual({ ok: false, reason: "the limit of a is 6000 MB, above the new size" });
+    expect(shares.order("c")).toBeNull();
+    expect(shares.view()).toEqual(before);
+  });
+
+  it("refuses a grow that does not fit in the free memory of the host", () => {
+    const shares = settled();
+    shares.limit("a", 2000);
+    shares.report(report("a", "a-1", shares.order("a"), 2000), 4);
+    expect(shares.expect("c", 4000)).toEqual({ ok: true });
+    expect(shares.limit("a", 6000)).toEqual({ ok: false, reason: "the host has 3000 MB free, and the change needs 4000 MB" });
+    expect(shares.limit("a", 5000)).toEqual({ ok: true });
+    expect(shares.view()).toMatchObject({ countedMb: 10_000, freeMb: 0 });
+  });
+
+  it("does not apply the order of another box", () => {
+    const room = attachedRoom("host", "a", "a-1", 100);
+    expect(applyRoomOrder(room, { box: "b", attach: "a-1", number: { epoch: 1, seq: 1 }, kind: "grow", limitMb: 900 }, 100)).toEqual({ state: room, verdict: "other" });
+  });
+});
+
+describe("the state of a share", () => {
+  it("changes the size of a box, also down to its limit", () => {
+    const shares = settled();
+    expect(shares.expect("b", 1000)).toEqual({ ok: true });
+    expect(boxOf(shares, "b")).toMatchObject({ sizeMb: 1000, targetMb: 1000, countedMb: 1000, attach: "b-1" });
+    expect(shares.expect("a", 9000)).toEqual({ ok: true });
+    expect(boxOf(shares, "a")).toMatchObject({ sizeMb: 9000, countedMb: 6000 });
+  });
+
+  it("starts a box with no order, and keeps the state across a restart of the parent", () => {
+    const shares = new RoomShares({ memoryMb: 10_000, epoch: 1 });
+    expect(shares.state()).toEqual({ last: null, boxes: [], moves: [] });
+    shares.expect("a", 6000);
+    expect(shares.state().boxes).toEqual([{ box: "a", sizeMb: 6000, attach: null, pastAttaches: [], number: null, kind: "grow", targetMb: 6000, countedMb: 6000, answered: false, stoppedMb: null, heardAt: null }]);
+    expect(shares.order("a")).toBeNull();
+    // A new limit before the first report has a number and no life of the box, so there is no order to send.
+    shares.limit("a", 5000);
+    expect(shares.order("a")).toBeNull();
+    const moving = settled();
+    moving.move("a", "b", 2000, 10);
+    expect(new RoomShares({ memoryMb: 10_000, epoch: 2, state: moving.state() }).view()).toEqual(moving.view());
+  });
+
+  it("names an order a shrink while the count is above its limit", () => {
+    const shares = settled();
+    shares.limit("a", 6000);
+    expect(shares.order("a")?.kind).toBe("grow");
+    shares.limit("a", 2000);
+    // The limit goes up again, and the leases of the box can still hold 6000 MB.
+    shares.limit("a", 3000);
+    expect(shares.order("a")).toMatchObject({ kind: "shrink", limitMb: 3000 });
+    shares.stopped("b");
+    shares.limit("b", 500);
+    expect(boxOf(shares, "b")).toMatchObject({ kind: "shrink", countedMb: 0, stoppedMb: 1000 });
+  });
+
+  it("counts nothing for a stopped box, and hears no late report of it", () => {
+    const shares = settled();
+    expect(shares.started("a")).toEqual({ ok: true });
+    expect(boxOf(shares, "a")?.countedMb).toBe(6000);
+    shares.stopped("a");
+    expect(shares.stopped("a")).toEqual({ ok: true });
+    expect(boxOf(shares, "a")).toMatchObject({ countedMb: 0, stoppedMb: 6000 });
+    expect(shares.order("a")).toBeNull();
+    expect(shares.report(report("a", "a-1", null, 6000), 5)).toEqual({ box: "a", verdict: "stopped", order: null, moved: [] });
+    expect(shares.report(report("c", "c-1", null, 0), 5)).toEqual({ box: "c", verdict: "unknown", order: null, moved: [] });
+    expect(shares.view().countedMb).toBe(1000);
+    // A limit of a stopped box counts at its next start: the larger of its old count and its new limit.
+    expect(shares.limit("a", 2000)).toEqual({ ok: true });
+    expect(shares.view().countedMb).toBe(1000);
+    expect(shares.started("a")).toEqual({ ok: true });
+    expect(boxOf(shares, "a")).toMatchObject({ targetMb: 2000, countedMb: 6000, stoppedMb: null });
+  });
+
+  it("counts the larger limit of a box that is ahead, and keeps the time of each report", () => {
+    const shares = settled();
+    const old = shares.order("b");
+    shares.limit("b", 900);
+    expect(shares.report(report("b", "b-1", old, 1000), 77)).toEqual({ box: "b", verdict: "behind", order: shares.order("b"), moved: [] });
+    expect(boxOf(shares, "b")?.heardAt).toBe(77);
+    const ahead: RoomOrder = { box: "b", attach: "b-1", number: { epoch: 4, seq: 2 }, kind: "grow", limitMb: 3000 };
+    shares.report(report("b", "b-1", ahead, 3000), 78);
+    expect(boxOf(shares, "b")).toMatchObject({ countedMb: 3000, targetMb: 900, heardAt: 78 });
+  });
+
+  it("sends the same order again for a report with no number and for a late report", () => {
+    const shares = settled();
+    const order = shares.order("a");
+    // The order did not arrive: the box reports with no number again. The parent makes no new number for it.
+    expect(shares.report(report("a", "a-1", null, 0), 5)).toEqual({ box: "a", verdict: "behind", order, moved: [] });
+    const first = shares.order("b");
+    shares.limit("b", 900);
+    shares.report(report("b", "b-1", shares.order("b"), 900), 6);
+    // The box has the last order, and an older report comes late.
+    expect(shares.report(report("b", "b-1", first, 1000), 7)).toEqual({ box: "b", verdict: "behind", order: shares.order("b"), moved: [] });
+    expect(boxOf(shares, "b")).toMatchObject({ countedMb: 900, answered: true });
+  });
+
+  it("keeps the last 32 lives of a box, and no empty first life", () => {
+    const shares = settled();
+    expect(boxOf(shares, "a")?.pastAttaches).toEqual([]);
+    for (let life = 2; life <= 40; life++) shares.report(report("a", `a-${life}`, null, 0), life);
+    expect(boxOf(shares, "a")?.pastAttaches).toEqual(Array.from({ length: 32 }, (_, index) => `a-${index + 8}`));
+  });
+});
+
+describe("two moves at the same time", () => {
+  /** A parent with four boxes of 2000 MB. Each box has a limit of 1000 MB. */
+  function four(): RoomShares {
+    const shares = new RoomShares({ memoryMb: 8000, epoch: 1 });
+    for (const box of ["a", "b", "c", "d"]) {
+      shares.expect(box, 2000);
+      shares.report(report(box, box, null, 0), 1);
+      shares.limit(box, 1000);
+      shares.report(report(box, box, shares.order(box), 1000), 2);
+    }
+    return shares;
+  }
+
+  it("cancels only the named move, and refuses a second move of a box", () => {
+    const shares = four();
+    expect(shares.move("a", "b", 1000, 3)).toEqual({ ok: true });
+    expect(shares.move("c", "d", 500, 4)).toEqual({ ok: true });
+    const busy = { ok: false, reason: "one of the boxes is in a move at this time" };
+    expect(shares.move("a", "c", 1, 5)).toEqual(busy);
+    const other = four();
+    other.move("a", "b", 100, 3);
+    expect(other.move("b", "c", 1, 5)).toEqual(busy);
+    expect(other.move("c", "b", 1, 5)).toEqual(busy);
+    expect(other.limit("b", 900)).toEqual({ ok: false, reason: "a move of room changes b at this time" });
+    expect(other.limit("c", 900)).toEqual({ ok: true });
+    expect(shares.cancelMove("c")).toEqual({ ok: true });
+    expect(shares.view().moves).toMatchObject([{ from: "a", to: "b", mb: 1000, phase: "shrink" }]);
+    expect(boxOf(shares, "c")?.targetMb).toBe(1000);
+    expect(boxOf(shares, "a")?.targetMb).toBe(0);
+  });
+
+  it("grows the second box at once when the host stopped the first one", () => {
+    const shares = four();
+    shares.stopped("a");
+    expect(shares.move("a", "b", 600, 3)).toEqual({ ok: true });
+    expect(shares.order("b")).toMatchObject({ kind: "grow", limitMb: 1600 });
+    expect(shares.view().moves).toMatchObject([{ phase: "grow" }]);
+  });
+
+  it("does not end a move before the second box reports the order", () => {
+    const shares = four();
+    shares.move("a", "b", 600, 3);
+    shares.report(report("a", "a", shares.order("a"), 400), 4);
+    // A report of a box that is not in the move changes nothing in it.
+    expect(shares.report(report("c", "c", shares.order("c"), 1000), 5).moved).toEqual([]);
+    expect(shares.view().moves).toMatchObject([{ from: "a", to: "b", phase: "grow" }]);
+    expect(shares.report(report("b", "b", shares.order("b"), 1600), 6).moved).toHaveLength(1);
+  });
+});
+
 describe("a broker with a parent", () => {
   const machine: Capacity = { totalMb: 64_000, availableMb: 64_000, pools: {} };
   const brokerOf = (): Broker => {
