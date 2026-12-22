@@ -8,7 +8,7 @@
  *   daemon answers the hook and the procedures during the read.
  */
 
-import { Worker } from "node:worker_threads";
+import { workerResult } from "./worker-result.ts";
 
 /** The file of the starts and their count. */
 export interface KeptStarts {
@@ -23,25 +23,7 @@ export interface StartsBeforeStopInput {
   readonly before: number;
 }
 
-/** The message of the worker: the result, or the text of the error. */
-export type StartsBeforeStopMessage = { readonly kept: KeptStarts | null } | { readonly error: string };
-
 /** This function writes the file of the starts before the stop in a worker thread. It gives the file, or `null` when the log has no start. */
 export function keepStartsBeforeStop(input: StartsBeforeStopInput): Promise<KeptStarts | null> {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./starts-before-stop-worker.ts", import.meta.url), { workerData: input });
-    let settled = false;
-    worker.once("message", (message: StartsBeforeStopMessage) => {
-      settled = true;
-      if ("error" in message) reject(new Error(message.error));
-      else resolve(message.kept);
-    });
-    worker.once("error", (error) => {
-      settled = true;
-      reject(error);
-    });
-    worker.once("exit", (code) => {
-      if (!settled) reject(new Error(`The worker of the starts before the stop ended with the code ${code} and no result.`));
-    });
-  });
+  return workerResult(new URL("./starts-before-stop-worker.ts", import.meta.url), input, { name: "the starts before the stop" });
 }

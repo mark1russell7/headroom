@@ -12,7 +12,8 @@ import type { DeferredStarts } from "./deferred.ts";
 import { REQUEUE_MAX } from "./detach.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
-import { gateCheck, longPathRefusal, nativeLongPath, type NativeGateLog, type NativeImages } from "./native-paths.ts";
+import { gateCheck, longPathRefusal, nativeLongPath, type NativeGateLog, type NativeImages } from "./native-paths.ts";import { TOOLS_NAME } from "./tools-face.ts";
+
 import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, type PendingRestart } from "./restart.ts";
 import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { recordLowShare } from "./fit-share-telemetry.ts";
@@ -736,6 +737,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       args: ["id"],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
+      // H4: an MCP client can run the wait as a task, and poll it.
+      taskSupport: "optional",
     })
     .handler(async (input: WaitInput, ctx?: ProcedureContext): Promise<AdmittedLease> =>
       admitted(await engine.waitFor(input.id, { signal: ctx?.signal, timeoutMs: input.timeoutMs })),
@@ -1588,6 +1591,8 @@ export function gatewayProcedures(engine: Engine, gateway: McpGateway): AnyProce
     })
     .handler(async (input: McpAddInput): Promise<McpServerRow[]> => {
       const { name, ...spec } = input;
+      // H4: the tools of headroom have this path, so a server with this name gets no request.
+      if (name === TOOLS_NAME) throw new Error(`The name ${TOOLS_NAME} is the MCP server of headroom itself. Give the server another name.`);
       engine.setMcpServer(name, spec);
       await gateway.reset(name);
       return rows();

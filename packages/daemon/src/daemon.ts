@@ -21,6 +21,7 @@ import { hookCheck } from "./hook-check.ts";
 import { hookFace } from "./hook-face.ts";
 import { hookRunTime } from "./hook-run-time.ts";
 import { McpGateway } from "./gateway.ts";
+import { toolsFace } from "./tools-face.ts";
 import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
@@ -37,6 +38,8 @@ import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
 import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
 import { headMetrics } from "./head-metrics.ts";
+import { kernelJumpMetrics } from "./kernel-jump-metrics.ts";
+import { readerMetrics } from "./reader-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { ioMetrics } from "./io-metrics.ts";
 import { missedStartMetrics } from "./trace-metrics.ts";
@@ -57,6 +60,7 @@ import { daemonVersion, exportProcessors, startTelemetry, withDiagnostics, withT
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures, startsProcedures, type RefusalLog } from "./procedures.ts";
 import { READ_SOURCE_ATTRIBUTE, type ReadFailureReport } from "./read-failures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
+import { reportProcedures } from "./reports.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
 import { defaultRoots, readWorktreePlan, readWorktreeRecord, worktreeRulesKey } from "./worktree-cli.ts";
@@ -286,6 +290,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     readingsProcedure(() => readingsOf(engine.status(), computer)),
     // The count of the starts of a command line reads the start log in a worker thread.
     ...startsProcedures(startLogPath()),
+    ...reportProcedures({ path: databasePath }),
   ]);
 
   const token = randomBytes(32).toString("hex");
@@ -329,7 +334,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       svc.onPhase(STOP_WORK_PHASE, () => stopWork());
       tailnetPart?.declare(svc, procedureHost);
     },
-    host: withTailnetFace(withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
+    // The tools of headroom come before the gateway, because their path /mcp/headroom is below the path of the gateway.
+    host: withTailnetFace(withFaces(base, { tools: toolsFace({ version: daemonVersion() }), mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
         status: () => engine.status(),
         native: async (command, cwd, sessionId) => {
           let session = "a session that headroom does not know";
@@ -409,6 +415,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const missedMetrics = missedStartMetrics(() => engine.startMisses());
   // The processes that the daemon started itself, by its path.
   const ownMetrics = ownStartMetrics(() => ownStarts.read());
+  // The jumps of the kernel memory in RAM, and the size of the last one.
+  const jumpMetrics = kernelJumpMetrics(() => engine.kernelJumps());
+  const flaggedMetrics = readerMetrics(() => engine.flaggedReaders());
   // The time that is left before the end of each certificate, trust, token and key.
   const endMetrics = expiryMetrics(() => engine.expiries());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
@@ -582,6 +591,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     queueHeadMetrics.stop();
     unownedMetrics.stop();
     missedMetrics.stop();
+    jumpMetrics.stop();
+    flaggedMetrics.stop();
     endMetrics.stop();
     ownMetrics.stop();
     ownStarts.stop();

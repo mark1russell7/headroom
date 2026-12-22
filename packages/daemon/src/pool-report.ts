@@ -1,9 +1,9 @@
 /**
  * `headroom report pool [--days 7] [--level 0.99] [--zone Europe/Zurich] [--json]` (h296): the walk-forward replay of the grant policy of the memory.
  *
- * The report opens the store read-only in the CLI process. Thus it does not need the daemon, and it does not write. It
- * replays the leases of each day of the window on the real broker, under the rule of the holds and under the pooled
- * policy. The tables of the peak ratios of a day come only from the leases that ended before that day.
+ * The report opens the store read-only and does not write. The procedure `report.pool` of the daemon makes it in a worker
+ * thread. With no daemon, the CLI process makes it. It replays the leases of each day of the window on the real broker,
+ * under the rule of the holds and under the pooled policy. The tables of the peak ratios of a day come only from the leases that ended before that day.
  *
  * - The store keeps the use of each lease at each minute. When these measures cover most of the run time of the leases
  *   (`MEASURED_SHARE`), the gate of the measured use decides. A lease with no measure then uses its peak from the grant.
@@ -126,7 +126,12 @@ export function poolReport(history: PoolHistory, options: PoolReportOptions): Po
   for (const model of models) {
     const holds = run(model, HOLDS_POLICY);
     const aa = run(model, HOLDS_POLICY, 1, AA_TICK_MS);
-    gates.push(poolGate(holds, run(model, pooled), { runs: options.runs, aa }));
+    const policy = run(model, pooled);
+    // A gate compares the days that have a table of the peaks. With no lease on such a day, there is nothing to compare.
+    if (!policy.waits.some((wait) => policy.trained[wait.fold] === true)) {
+      throw new RangeError(`The replay has no lease on a day with a table of peaks: ${inWindow.length} leases in the ${options.folds.length - 1} days of the window. Try a longer window, or wait for more ended leases.`);
+    }
+    gates.push(poolGate(holds, policy, { runs: options.runs, aa }));
     flips.push(poolGate(holds, run(model, pooled, FLIP_SCALE), { runs: options.runs, aa }));
   }
   const measured = share >= MEASURED_SHARE;

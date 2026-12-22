@@ -151,7 +151,7 @@ import {
   utcNear,
 } from "@headroom/core";
 import { localTime } from "@mark1russell7/algebra/clock";
-import { createPrinter } from "@mark1russell7/text/print";
+
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
 import { answers, callWithKey, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, jobTraceEnv, waitForGrant, type AdmittedLease, type Connection } from "./client.ts";
@@ -205,8 +205,10 @@ import { ScopeSteps } from "./scope-steps.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
 import { MEMORY_LIMIT_CODE, memoryStopLine, memoryStopReason } from "./memory-stop.ts";
 import { PICK_REPORT_USAGE, pickReportCommand } from "./pick-report.ts";
-import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
+import { POOL_REPORT_USAGE, poolReportLines } from "./pool-report.ts";
 import { CAP_REPORT_USAGE, capReportCommand } from "./cap-report.ts";
+import { printer } from "./print.ts";
+import { callPoolReport } from "./reports.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
@@ -215,7 +217,6 @@ import { drawText, driveChange, kernelPoolsLine, itemsFileLine, leaselessLine, l
 import * as service from "./service.ts";
 
 /** The printer of the output for a person. The new output of the CLI goes through it, not through `console`. */
-const printer = createPrinter({ out: process.stdout, err: process.stderr });
 
 const HELP = `headroom: the memory and job broker of this computer
 
@@ -514,7 +515,7 @@ function amountText(name: string, amount: number): string {
 
 function printStatus(status: DaemonStatus): void {
   const { memory } = status;
-  for (const alert of status.alerts ?? []) console.log(`ALERT since ${utcClock(alert.since)}: ${alert.message}`);
+  for (const alert of status.alerts ?? []) printer.line(`ALERT since ${utcClock(alert.since)}: ${alert.message}`);
   // H57: a job that only a setting can start.
   const problems = problemLines(status.leases);
   for (const line of problems) console.log(line);
@@ -562,10 +563,10 @@ function printStatus(status: DaemonStatus): void {
   if (power !== null) console.log(power);
   // H39: a line only while the network is metered or offline. A daemon of an older version gives no state.
   const network = networkLine(status.network);
-  if (network !== null) console.log(network);
+  if (network !== null) printer.line(network);
   // H42: a line only in the quiet hours.
   const night = nightLine(status.night, utcClock);
-  if (night !== null) console.log(night);
+  if (night !== null) printer.line(night);
   // H35: a line only while the CPU is throttled or hot. A daemon of an older version gives no state.
   const heat = thermalLine(status.thermal);
   if (heat !== null) console.log(heat);
@@ -592,7 +593,7 @@ function printStatus(status: DaemonStatus): void {
   if (cap !== null) console.log(cap);
   // H294: the pass of the start cap and the sources of the starts. A daemon of an older version gives none.
   const pass = status.startCap?.pass === undefined ? null : startCapPassLine(status.startCap.pass);
-  if (pass !== null) console.log(pass);
+  if (pass !== null) printer.line(pass);
   // H24: the network needs two reads of the adapters, so its first status after a start has no rate.
   const usedOf = (id: string): number | null => (status.resources ?? []).find((each) => each.id === id)?.used ?? null;
   const received = usedOf("net:in");
@@ -622,7 +623,7 @@ function printStatus(status: DaemonStatus): void {
     console.log(treeRow(leaseRow(lease, amounts, leaseGpuText(lease, status.gpu), use === "" ? null : use), depth));
   }
   const leaseless = leaselessLine(status.leaseless);
-  if (leaseless !== null) console.log(`\n${leaseless}`);
+  if (leaseless !== null) printer.line(`\n${leaseless}`);
   console.log("\nMemory by owner (private, then in RAM now):");
   for (const owner of status.owners.slice(0, 14)) {
     console.log(`  ${owner.owner.slice(0, 32).padEnd(32)} ${mb(owner.privateMb).padStart(9)} ${mb(owner.workingMb).padStart(9)}  ${owner.processes} processes`);
@@ -927,19 +928,19 @@ async function runEnforced(
     const used = { exit, peakMb: Math.max(peakMb, limitStopMb), processes, cpuMs, limitStopMb, limit };
     // The kernel can stop one process of a job that then ends with code 0. The record gets the limit, and the job did not fail.
     if (exit.code === 0) {
-      console.error(limitStopText(limitStopMb));
-      if (limit?.source === "learned") console.error(limitReachedLine("learned", limit.limitMb));
+      printer.error(limitStopText(limitStopMb));
+      if (limit?.source === "learned") printer.error(limitReachedLine("learned", limit.limitMb));
       return { code, ...used, memoryStop: null };
     }
     const memoryStop = memoryStopReason(limitStopMb, peakMb);
     const line = memoryStopLine(env["HEADROOM_LEASE"] ?? "", memoryStop, limitStopMb);
     printer.error(line);
     if (log !== null) appendFileSync(log, `${line}\n`);
-    console.error(limitStopText(limitStopMb));
-    if (limit?.source === "learned") console.error(limitReachedLine("learned", limit.limitMb));
+    printer.error(limitStopText(limitStopMb));
+    if (limit?.source === "learned") printer.error(limitReachedLine("learned", limit.limitMb));
     return { code: MEMORY_LIMIT_CODE, ...used, memoryStop };
   }
-  if (limit?.reached === true) console.error(limitReachedLine(limit.source, limit.limitMb));
+  if (limit?.reached === true) printer.error(limitReachedLine(limit.source, limit.limitMb));
   return { code, exit, peakMb, processes, cpuMs, memoryStop: null, limit };
 }
 
@@ -1123,7 +1124,7 @@ async function run(argv: string[]): Promise<number> {
   // A layer of typed procedures sends the call of the job. Then the name and the key come from the call, not from the command.
   const call = parseCall(values.key);
   if (call !== null && "error" in call) {
-    console.error(`headroom: ${call.error}`);
+    printer.error(`headroom: ${call.error}`);
     return 2;
   }
   const job = values.job ?? (call === null ? positionals.join(" ") : callText(call)).slice(0, 500);
@@ -1132,7 +1133,7 @@ async function run(argv: string[]): Promise<number> {
     return 2;
   }
   if (values.limit && values["no-limit"]) {
-    console.error("headroom run takes --limit or --no-limit, not the two.");
+    printer.error("headroom run takes --limit or --no-limit, not the two.");
     return 2;
   }
   const keep = values.keep === true;
@@ -1151,31 +1152,31 @@ async function run(argv: string[]): Promise<number> {
   // h305: the claim of the lease. A wrong value stops the run here.
   const claim = claimOption(values.claim);
   if (claim !== null && typeof claim === "object") {
-    console.error(`headroom: ${claim.error}`);
+    printer.error(`headroom: ${claim.error}`);
     return 2;
   }
   // The ordered slots of the run, and the age of its wait before this run. A wrong value stops the run here.
   const turns = turnOption(values.turn);
   if ("error" in turns) {
-    console.error(`headroom: ${turns.error}`);
+    printer.error(`headroom: ${turns.error}`);
     return 2;
   }
   for (const turn of turns.ids) amounts[turn] = 1;
   const waited = waitedOption(values.waited);
   if (waited !== null && typeof waited === "object") {
-    console.error(`headroom: ${waited.error}`);
+    printer.error(`headroom: ${waited.error}`);
     return 2;
   }
   // The work item of the job. A wrong value stops the run here.
   const item = itemOption(values.item, process.env[ITEM_ENV]);
   if (item !== null && typeof item === "object") {
-    console.error(`headroom: ${item.error}`);
+    printer.error(`headroom: ${item.error}`);
     return 2;
   }
   // The stated kind of the job. A wrong value stops the run here.
   const kind = kindOption(values.kind);
   if (kind !== null && typeof kind === "object") {
-    console.error(`headroom: ${kind.error}`);
+    printer.error(`headroom: ${kind.error}`);
     return 2;
   }
   const loanMs = loan;
@@ -1267,7 +1268,7 @@ async function run(argv: string[]): Promise<number> {
     // H222: a git command or a text reader with no run gets a small default.
     const defaultMb = autoDefaultMb(key?.kind, AUTO_DEFAULT_MB);
     amounts["memory"] = suggestion?.memoryMb ?? defaultMb;
-    console.error(memoryAutoLine(suggestion, key, defaultMb, mb));
+    printer.error(memoryAutoLine(suggestion, key, defaultMb, mb));
   }
   // H23: a daemon of an older version gives no cores.
   if (values.cpu === "auto") {
@@ -1351,7 +1352,7 @@ async function run(argv: string[]): Promise<number> {
     if (deferred === null) return startDetached(log);
     const { line, code } = detachedLine(job, log, { kind: "lease", lease: deferred.id });
     console.log(line);
-    if (deferred.placeAt !== undefined) console.log(`headroom: job ${job} ended in the queue before. It has the place of its earlier request of ${clockOf(new Date(deferred.placeAt).toISOString(), Date.now())}.`);
+    if (deferred.placeAt !== undefined) printer.line(`headroom: job ${job} ended in the queue before. It has the place of its earlier request of ${clockOf(new Date(deferred.placeAt).toISOString(), Date.now())}.`);
     return code;
   }
   const askLease = (to: Connection): Promise<Lease> =>
@@ -1380,7 +1381,7 @@ async function run(argv: string[]): Promise<number> {
   // H26: a session can wait on this id with `headroom job <id>`, also after its shell stops.
   // H217: a run with no --mem takes the memory of its nearest key. A daemon of an older version gives no such field.
   const near = (first as AdmittedLease).near;
-  if (near !== undefined) console.error(nearLine(near, Date.now(), mb));
+  if (near !== undefined) printer.error(nearLine(near, Date.now(), mb));
   console.error(leaseLine(first));
   started(first.id);
   // H31: a daemon of an older version does not know the conditions, and it grants the lease without them.
@@ -1403,7 +1404,7 @@ async function run(argv: string[]): Promise<number> {
   const past = detachedClient || adopt !== undefined ? null : await pastWait(connection, first, waitMs);
   if (past !== null) {
     await leaveLine(connection, first);
-    console.error(shortWaitLine(job, waitMs, past, detachedForm(argv, tokens, past.waitMs, values.job !== undefined)));
+    printer.error(shortWaitLine(job, waitMs, past, detachedForm(argv, tokens, past.waitMs, values.job !== undefined)));
     return 75;
   }
   // H64: the client of a shell gives up its place when that shell ends. A detached job has no shell on purpose.
@@ -1418,19 +1419,19 @@ async function run(argv: string[]): Promise<number> {
   if (lease.state === "waiting") {
     const ended = holderLimit?.ended() ?? WAIT_ENDED_REASON;
     await latest.call(["resources", "release"], { id: lease.id, reason: ended });
-    console.error(`${waitEndedLine(lease, ended)}${requeueText(lease)}`);
+    printer.error(`${waitEndedLine(lease, ended)}${requeueText(lease)}`);
     return 75;
   }
   // The lease ended, or headroom cancel took it off the queue.
   if (lease.state !== "granted") {
-    console.error(`${notStartedLine(job, lease)}${requeueText(lease)}`);
+    printer.error(`${notStartedLine(job, lease)}${requeueText(lease)}`);
     return NOT_STARTED;
   }
   // H19: with a temp root, the job writes its temp files under its lease. With --keep, the job keeps the TEMP of its
   // parent, because a service that it starts on purpose can use its temp folder after the job ends.
   const temp = keep ? null : await prepareTemp(latest, lease.id);
   const learnedMb = limitSource === "learned" ? learnedLimitMb(amounts["memory"] ?? 0, lease.amounts["memory"], claim) : null;
-  if (learnedMb !== null) console.error(learnedLimitLine(learnedMb, mb));
+  if (learnedMb !== null) printer.error(learnedLimitLine(learnedMb, mb));
   let result: EnforcedEnd = { code: 1, exit: { code: null, signal: null }, peakMb: null, processes: null, cpuMs: null, memoryStop: null, limit: null };
   let tempMb: number | null = null;
   // H29: the heartbeat gives the daemon the count of processes of the job. A daemon that does not answer misses one count.
@@ -1501,8 +1502,8 @@ async function showAlerts(json: boolean): Promise<number> {
   if (json) console.log(JSON.stringify(alerts, null, 2));
   else {
     if (alerts.active.length === 0) console.log("No active alerts.");
-    for (const alert of alerts.active) console.log(`ALERT since ${utcClock(alert.since)}: ${alert.message}`);
-    for (const alert of alerts.ended.slice(0, 10)) console.log(`ended ${utcClock(alert.endedAt)} (since ${utcClock(alert.since)}): ${alert.message}`);
+    for (const alert of alerts.active) printer.line(`ALERT since ${utcClock(alert.since)}: ${alert.message}`);
+    for (const alert of alerts.ended.slice(0, 10)) printer.line(`ended ${utcClock(alert.endedAt)} (since ${utcClock(alert.since)}): ${alert.message}`);
   }
   return 0;
 }
@@ -1519,8 +1520,8 @@ async function watchAlerts(): Promise<number> {
       if (!connection) throw Object.assign(new Error("headroom does not run"), { code: "NETWORK_ERROR" });
       const { active } = await connection.call<Alerts>(["resources", "alerts"], {});
       const ids = new Set(active.map((alert) => alert.id));
-      for (const alert of active) if (!seen.has(alert.id)) console.log(`${utcClock(Date.now())} ALERT ${alert.message}`);
-      for (const [id, alert] of seen) if (!ids.has(id)) console.log(`${utcClock(Date.now())} ENDED ${alert.message}`);
+      for (const alert of active) if (!seen.has(alert.id)) printer.line(`${utcClock(Date.now())} ALERT ${alert.message}`);
+      for (const [id, alert] of seen) if (!ids.has(id)) printer.line(`${utcClock(Date.now())} ENDED ${alert.message}`);
       seen.clear();
       for (const alert of active) seen.set(alert.id, alert);
     } catch (error) {
@@ -1652,7 +1653,7 @@ async function showPeer(argv: string[]): Promise<number> {
   if (values.help) return (printer.line(PEER_HELP), 0);
   const [localPort, remotePort] = positionals.map(Number);
   const valid = (port: number | undefined): port is number => port !== undefined && Number.isInteger(port) && port >= 1 && port <= 65_535;
-  if (positionals.length !== 2 || !valid(localPort) || !valid(remotePort)) return (console.error(`Usage: ${PEER_USAGE}`), 2);
+  if (positionals.length !== 2 || !valid(localPort) || !valid(remotePort)) return (printer.error(`Usage: ${PEER_USAGE}`), 2);
   const connection = connect();
   if (!connection) return (console.error("headroom does not run."), 1);
   let peer: Peer;
@@ -1696,15 +1697,15 @@ function printConfig(config: Config): void {
   }
   // H42: the quiet hours have no default. A daemon of an older version has no such setting.
   if (config.night !== undefined) {
-    console.log(`night: ${config.night ?? "(none: headroom config night <HH:MM-HH:MM> sets the quiet hours, and --when night waits until then)"}`);
-    console.log(`night-cpu: ${config.nightCores == null ? "(no limit)" : `${coresText(config.nightCores)}. In the quiet hours, the jobs share them and run in efficiency mode.`}`);
+    printer.line(`night: ${config.night ?? "(none: headroom config night <HH:MM-HH:MM> sets the quiet hours, and --when night waits until then)"}`);
+    printer.line(`night-cpu: ${config.nightCores == null ? "(no limit)" : `${coresText(config.nightCores)}. In the quiet hours, the jobs share them and run in efficiency mode.`}`);
   }
-  if (config.gridFile !== undefined) console.log(`grid-file: ${config.gridFile === null ? "not set. A job with the condition grid<N waits." : `${config.gridFile}. The condition grid<N reads it.`}`);
+  if (config.gridFile !== undefined) printer.line(`grid-file: ${config.gridFile === null ? "not set. A job with the condition grid<N waits." : `${config.gridFile}. The condition grid<N reads it.`}`);
   // H57: these settings have no default. A daemon of an older version has no roles file, so it gives no line.
   if (config.usageFile !== undefined) console.log(usageFileLine(config.usageFile));
   if (config.rolesFile !== undefined) console.log(rolesFileLine(config.rolesFile));
   // A daemon of an older version has no items file, so it gives no line.
-  if (config.itemsFile !== undefined) console.log(itemsFileLine(config.itemsFile));
+  if (config.itemsFile !== undefined) printer.line(itemsFileLine(config.itemsFile));
   // H60: a daemon of an older version has no setting of the memory reserve.
   if (typeof config.memoryReserveMb === "number") {
     const named = config.memoryReserveMb === MEMORY_RESERVE_DEFAULT_MB ? " (the default)" : "";
@@ -1803,7 +1804,7 @@ function printConfig(config: Config): void {
   }
   // h296: a daemon of an older version has no setting grantPolicy.
   if (config.grantPolicy !== undefined) {
-    console.log(
+    printer.line(
       config.grantPolicy.mode === "holds"
         ? "grant-policy: holds (the default). The broker keeps the unused part of the hold of each granted lease."
         : `grant-policy: ${policyText(config.grantPolicy)}. The broker counts the use of each granted lease and one pooled margin for the growth of all.`,
@@ -1822,18 +1823,18 @@ const GRANT_POLICY_USAGE =
  * default: the rule of the holds. With no value, the command shows the policy and the pooled margin of the granted leases.
  */
 async function grantPolicyConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
-  if (extra || (clear && value !== undefined)) return (console.error(GRANT_POLICY_USAGE), 2);
+  if (extra || (clear && value !== undefined)) return (printer.error(GRANT_POLICY_USAGE), 2);
   if (value === undefined && !clear) {
     const view = await connection.call<PoolView>(["resources", "grant"], {});
     const shadow = view.policy.mode === "holds" ? ` (a shadow at ${policyText({ mode: "pooled", level: POOLED_LEVEL })})` : "";
-    console.log(`grant-policy: ${policyText(view.policy)}.`);
-    console.log(
+    printer.line(`grant-policy: ${policyText(view.policy)}.`);
+    printer.line(
       `pooled margin${shadow}: ${Math.round(view.marginMb)} MB for ${view.members} granted leases (mean growth ${Math.round(view.meanMb)} MB, SD ${Math.round(view.sdMb)} MB), and ${Math.round(view.dipsMb)} MB of dips below the peaks so far. The holds keep ${Math.round(view.holdsMb)} MB for the same leases.`,
     );
     return 0;
   }
   const policy = value === undefined ? null : parseGrantPolicy(value);
-  if (value !== undefined && policy === null) return (console.error(GRANT_POLICY_USAGE), 2);
+  if (value !== undefined && policy === null) return (printer.error(GRANT_POLICY_USAGE), 2);
   printConfig(await connection.call<Config>(["config", "set"], { grantPolicy: policy }));
   return 0;
 }
@@ -1880,7 +1881,7 @@ async function startTraceHoldConfig(connection: Connection, value: string | unde
 /** `headroom config learned-limit on|off` sets the learned memory limit (H177). `--clear` gives the default: off. */
 async function learnedLimitConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra || (value !== undefined && value !== "on" && value !== "off")) {
-    console.error("Usage: headroom config learned-limit on, headroom config learned-limit off, or headroom config learned-limit --clear (the default: off)");
+    printer.error("Usage: headroom config learned-limit on, headroom config learned-limit off, or headroom config learned-limit --clear (the default: off)");
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { learnedLimit: value === undefined ? null : value === "on" }));
@@ -1985,7 +1986,7 @@ async function showPresence(argv: string[]): Promise<number> {
     return 0;
   }
   console.log(presenceLine(presence, status.leases) ?? "");
-  console.log(`State: ${stateText(presence.state, presence.busy)} since ${utcClock(presence.since)} (${presence.reason ?? "no reason"}).`);
+  printer.line(`State: ${stateText(presence.state, presence.busy)} since ${utcClock(presence.since)} (${presence.reason ?? "no reason"}).`);
   if (presence.idleSeconds !== null) console.log(`Last input: ${elapsedText(presence.idleSeconds * 1000)} ago. Away after ${elapsedText(presence.awayAfterMs)} with no input.`);
   console.log(`A call: ${presence.call === null ? "no" : `yes (${presence.call})`}.`);
   console.log(`Rules: ${presence.enabled ? `on. Heavy jobs wait at most ${elapsedText(presence.busyWaitMs)} while Mark is busy.` : "off (headroom config presence on)."}`);
@@ -2031,7 +2032,7 @@ async function batteryFloorConfig(connection: Connection, value: string | undefi
 /** `headroom config night <HH:MM-HH:MM>` sets the quiet hours (H42), and `--clear` removes them. */
 async function nightConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra || (value !== undefined && parseNight(value) === null)) {
-    console.error("Usage: headroom config night <HH:MM-HH:MM>, for example 22:00-07:00, or headroom config night --clear (no quiet hours)");
+    printer.error("Usage: headroom config night <HH:MM-HH:MM>, for example 22:00-07:00, or headroom config night --clear (no quiet hours)");
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { night: value ?? null }));
@@ -2042,7 +2043,7 @@ async function nightConfig(connection: Connection, value: string | undefined, cl
 async function nightCoresConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   const cores = value === undefined ? null : Number(value);
   if ((value === undefined) === !clear || extra || (cores !== null && !(Number.isFinite(cores) && cores > 0))) {
-    console.error("Usage: headroom config night-cpu <cores>, with a number above 0, or headroom config night-cpu --clear (no limit)");
+    printer.error("Usage: headroom config night-cpu <cores>, with a number above 0, or headroom config night-cpu --clear (no limit)");
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { nightCores: cores }));
@@ -2063,7 +2064,7 @@ async function usageFileConfig(connection: Connection, value: string | undefined
 /** `headroom config grid-file <path>` sets the file of the electric grid for `grid<N` (H43), and `--clear` removes the setting. */
 async function gridFileConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra) {
-    console.error("Usage: headroom config grid-file <path>, or headroom config grid-file --clear (no grid file, so grid<N waits)");
+    printer.error("Usage: headroom config grid-file <path>, or headroom config grid-file --clear (no grid file, so grid<N waits)");
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { gridFile: value === undefined ? null : resolve(value) }));
@@ -2084,7 +2085,7 @@ async function rolesFileConfig(connection: Connection, value: string | undefined
 /** `headroom config items-file <path>` sets the rank file of the work items, and `--clear` removes the setting. */
 async function itemsFileConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra) {
-    console.error("Usage: headroom config items-file <path>, or headroom config items-file --clear (no rank file, so the queue has no order by items)");
+    printer.error("Usage: headroom config items-file <path>, or headroom config items-file --clear (no rank file, so the queue has no order by items)");
     return 2;
   }
   // The daemon has its own current folder, so a relative path resolves here.
@@ -2329,7 +2330,7 @@ async function main(argv: string[]): Promise<number> {
             log: { type: "string" },
           },
         });
-        if (values.bound !== undefined && values["when-idle"] !== true) return (console.error("headroom service restart --bound needs --when-idle."), 2);
+        if (values.bound !== undefined && values["when-idle"] !== true) return (printer.error("headroom service restart --bound needs --when-idle."), 2);
         if (values["when-idle"] === true || values.cancel === true) {
           return service.restartWhenIdle({ cancel: values.cancel === true, boundMs: values.bound === undefined ? undefined : parseTime(values.bound) });
         }
@@ -2343,8 +2344,8 @@ async function main(argv: string[]): Promise<number> {
         });
       }
       if (action === "status") return service.status();
-      if (action === "memory") return selfMemoryCommand(args, connect(), { out: (text) => console.log(text), err: (text) => console.error(text) });
-      console.error("Usage: headroom service install | restart | stop | start | uninstall | status | command | memory");
+      if (action === "memory") return selfMemoryCommand(args, connect(), { out: (text) => printer.line(text), err: (text) => printer.error(text) });
+      printer.error("Usage: headroom service install | restart | stop | start | uninstall | status | command | memory");
       return 2;
     }
     case "status": {
@@ -2408,24 +2409,25 @@ async function main(argv: string[]): Promise<number> {
       // The rank test of H197, with the crash times of the dumps.
       if (positionals[0] === "crashes" && positionals.length === 1) {
         const crashes = (values.crash ?? []).map(crashTime);
-        if (crashes.length === 0 || crashes.includes(null) || !(days > 0) || values.level !== undefined) return (console.error(`Usage: ${CRASH_REPORT_USAGE}`), 2);
+        if (crashes.length === 0 || crashes.includes(null) || !(days > 0) || values.level !== undefined) return (printer.error(`Usage: ${CRASH_REPORT_USAGE}`), 2);
         const ranks = readCrashRanks(values.db ?? databasePath(), crashes.filter((each) => each !== null), days);
-        console.log(values.json === true ? JSON.stringify(ranks, null, 2) : crashReportLines(ranks).join("\n"));
+        printer.line(values.json === true ? JSON.stringify(ranks, null, 2) : crashReportLines(ranks).join("\n"));
         return 0;
       }
       // h296: the walk-forward replay of the grant policy of the memory.
       if (positionals[0] === "pool" && positionals.length === 1) {
         const level = Number(values.level ?? POOLED_LEVEL);
-        if (!(Number.isInteger(days) && days >= 2) || !isGrantPolicy({ mode: "pooled", level })) return (console.error(`Usage: ${POOL_REPORT_USAGE}`), 2);
+        if (!(Number.isInteger(days) && days >= 2) || !isGrantPolicy({ mode: "pooled", level })) return (printer.error(`Usage: ${POOL_REPORT_USAGE}`), 2);
         const zone = values.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-        if (localTime(0, zone) === undefined) return (console.error(`${zone} is not a time zone.\nUsage: ${POOL_REPORT_USAGE}`), 2);
-        const pool = readPoolReport(databasePath(), days, Date.now(), zone, level);
-        console.log(values.json === true ? JSON.stringify(pool, null, 2) : poolReportLines(pool).join("\n"));
+        if (localTime(0, zone) === undefined) return (printer.error(`${zone} is not a time zone.\nUsage: ${POOL_REPORT_USAGE}`), 2);
+        // The daemon replays in a worker thread. With no daemon, or with an older one, this process replays.
+        const pool = await callPoolReport(connect(), { days, level, zone }, { path: databasePath(), now: Date.now() });
+        printer.line(values.json === true ? JSON.stringify(pool, null, 2) : poolReportLines(pool).join("\n"));
         return 0;
       }
-      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (console.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${PICK_REPORT_USAGE}\n       ${CAP_REPORT_USAGE}\n       ${CRASH_REPORT_USAGE}`), 2);
+      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (printer.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${PICK_REPORT_USAGE}\n       ${CAP_REPORT_USAGE}\n       ${CRASH_REPORT_USAGE}`), 2);
       const report = readLeaseReport(databasePath(), days, Date.now());
-      console.log(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
+      printer.line(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
       return 0;
     }
     case "history": {
@@ -2437,7 +2439,7 @@ Usage: ${HISTORY_USAGE}`), 2);
       if (!connection) return (console.error("headroom does not run."), 1);
       const history = await connection.call<History>(["resources", "history"], window);
       if (values.json) console.log(JSON.stringify(history, null, 2));
-      else for (const row of history.memory) console.log(`${utcClock(row.at)}  available ${mb(row.availableMb).padStart(8)}  committed ${mb(row.commitMb).padStart(8)}  non-paged ${mb(row.kernelNonpagedMb)}`);
+      else for (const row of history.memory) printer.line(`${utcClock(row.at)}  available ${mb(row.availableMb).padStart(8)}  committed ${mb(row.commitMb).padStart(8)}  non-paged ${mb(row.kernelNonpagedMb)}`);
       return 0;
     }
     case "memory":

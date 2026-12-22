@@ -343,6 +343,7 @@ headroom reap --log      # the stops and the requests
 - headroom does not stop a registered service, a program in the Windows folder or a known user app, for example OneDrive. The list gives the reason of each.
 - A process of a session that ended needs the owner of the machine. headroom records it in the same way.
 - The shadow log records each reader with no parent that reads the files of a session: grep, rg, sort, findstr or cat. It records the reader when it holds more than 500 MB for more than 30 minutes.
+- A search program (`grep`, `find`, `rg`) whose parent is gone for one minute gives an alert to its session. The alert names the command that stops it. A search program that reads 500 MB or more each minute for 5 minutes gives the same alert.
 - `headroom config reap-auto on|off` is the setting of the automatic mode, and off is the default. With on, the daemon stops a process of the shadow log only when the gate is open.
 - The gate needs 7 days of the shadow log, a verdict on each case and no wrong case. A session reads the cases of its own processes, and a person reads each case.
 
@@ -593,7 +594,7 @@ The rules of safety, with a test for each:
 - No step acts on a path outside the roots.
 - No step uses `--force` with `git worktree remove`, except for a tree whose changes are in a verified backup, after a new snapshot that is the same.
 - No push uses a force, and no push changes a ref that exists.
-- No step deletes an orphan or a source file of an orphan. `list` and `clean` show the time of its last change. With `--sizes`, they also show its size (H245: the size is a walk of each file of the orphan).
+- No step deletes an orphan or a source file of an orphan. `list` and `clean` show the time of its last change. With `--sizes`, they also show its size (H245: the size is a walk of each file of the orphan). The walk of the source files stops at 20,000 files or 2 seconds. The walk of the size stops at 200,000 files or 20 seconds. Then the line says "at least", so one large orphan does not fill the file cache.
 
 `headroom worktree clean --orphans` deletes only the build output and the dependencies of each orphan: `node_modules`, `dist`, `build`, `coverage`, `.turbo`, `.cache`, `.vite` and `out`. A tool makes them again.
 
@@ -1549,6 +1550,15 @@ headroom mcp list
 - Start a server with `node` directly, not through `npx` or `pnpm exec`. A server of the MCP SDK stops when its input closes, so a stop of the daemon also stops it.
 - Use the gateway only for a server that keeps no state for a session. A server with one browser for each session stays a stdio server.
 - The gateway sends the progress of a call to its session. It also sends a question of the server (MCP elicitation) to the session of the call. Stdio does not tell which call asks. Thus, when more than one session waits for the server, the answer is `decline`.
+
+### The tools of headroom itself
+
+The daemon also serves its own tools at `http://127.0.0.1:4730/mcp/headroom`. A session then asks for a slot itself, with no command line. `headroom mcp config headroom` gives the configuration.
+
+- The tools are `resources_status`, `resources_suggest`, `resources_lease`, `resources_wait`, `resources_renew`, `resources_release`, `resources_job` and `resources_alerts`. No tool stops the work of another session.
+- `resources_wait` can run as an MCP task. The client gets the task at once and polls it, so a long wait does not hold a tool call open. A cancel of the task ends the wait, and the lease keeps its place until its heartbeat limit.
+- An open wait is the heartbeat of its lease. After the grant, call `resources_renew` before each `ttlMs` ends, and `resources_release` at the end of the job.
+- The gateway refuses another server with the name `headroom`.
 
 Claude Code waits 30 seconds for each MCP server of a session. When many sessions start at the same time, the first start of a server can take more time. `headroom mcp warm` starts the servers before the sessions start:
 

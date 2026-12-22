@@ -9,6 +9,7 @@ import { downloadOf, type NetworkCost } from "./network-cost.ts";
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
 import { heldAmounts, Broker, cycleText, isActive, type Capacity, type CycleBreak, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type KindBreak, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
 import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-share.ts";
+import { KERNEL_JUMP_ID, KernelJumps, kernelJumpMessage, startedInJump, type KernelJumpCount } from "./kernel-jump.ts";
 import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { kindPeak, runKind } from "./young-hold.ts";
@@ -71,7 +72,8 @@ import { availableParallelism, homedir } from "node:os";
 import { listeningPorts, tcpSummary, type TcpPorts, type TcpSummary } from "./network.ts";
 import { holderRuns, keptPlace, PLACE_KEPT_MS } from "./no-run.ts";
 import { attribute, isOrphan, liveSessions, processKey, readSessions, sameStart, sessionsDir, treeMb, unattributedMb, type SessionRef } from "./owners.ts";
-import { OwnerRecords } from "./orphans.ts";
+import { OwnerRecords, type ProcessRecord } from "./orphans.ts";
+import { readerNotice, ReaderWatch, StartSessions, withStartSession, type FlaggedReader, type FlaggedReaderCount, type ReaderRule } from "./orphan-readers.ts";
 import {
   hostsKept,
   isSessionProgram,
@@ -753,6 +755,8 @@ export interface PoolTagSeries {
 
 /** The time that an event alert stays active. */
 const EVENT_MS = 15 * 60_000;
+/** The longest time between two heartbeats of an open wait of a lease. */
+const WAIT_BEAT_MS = 60_000;
 /** The window in which two cut clients of `headroom run` start a stop alert. */
 const STOP_WINDOW_MS = 2 * 60_000;
 /** The time for which the engine keeps the images of the registered services. A read opens each service. */
@@ -983,6 +987,9 @@ export class Engine {
   /** The last sleep, and the end of the last sleep: the windows of growth start after it. */
   #lastSleep: { readonly from: number; readonly to: number } | null = null;
   #resumedAt = 0;
+  /** The kernel memory in RAM of the last minute, and the jumps since the start of the daemon. */
+  readonly #kernelJumps = new KernelJumps();
+  #kernelJumped: KernelJumpCount = { jumps: 0, last: null };
   /** The reason of the power request that keeps the computer awake, or `null` without a request. */
   #awake: string | null = null;
   /** The reader of the usage file for `usage<N` (H31), with its cache of 30 seconds. */
@@ -1057,6 +1064,13 @@ export class Engine {
   #servicesAt: number | null = null;
   /** The Windows folder. A path of Linux is not under it. */
   readonly #systemFolder: string = process.env["SystemRoot"] ?? "C:\\Windows";
+  /** The search programs whose parent ended, or that read above the limit. */
+  readonly #readerWatch = new ReaderWatch();
+  /** The sessions of the processes from the log of the starts, for a record with no session. */
+  readonly #startSessions: StartSessions;
+  /** The readers with a notice at the last read, by the ID of the alert. */
+  #flaggedReaders: ReadonlyMap<string, FlaggedReader> = new Map();
+  readonly #flaggedTotal: Record<ReaderRule, number> = { orphan: 0, rate: 0 };
   /** The ids of the active alerts of reap requests, with the key of their process (H183). The alert ends when its process ends. */
   readonly #reapNotes = new Map<string, string>();
   /** True after the first read of the processes read the requests of the reap log back (H183). */
@@ -1123,6 +1137,7 @@ export class Engine {
     this.#sessionsDir = options.sessionsDir ?? sessionsDir();
     this.#startLogPath = options.startLogPath ?? null;
     this.#removalRunner = options.removalRunner;
+    this.#startSessions = new StartSessions(this.#startLogPath);
     this.#leaseEndsDir = options.leaseEndsDir ?? null;
     this.#servers = options.servers ?? (() => new Map());
     this.#services = options.services ?? (() => []);
@@ -1420,6 +1435,7 @@ export class Engine {
   tick(): Lease[] {
     const now = this.#clock();
     this.#memory = this.#sampler.memory();
+    this.#checkKernelJump(now);
     if (now - this.#processesAt >= this.#processEveryMs) {
       const sinceMs = now - this.#processesAt;
       this.#processesAt = now;
@@ -1444,6 +1460,7 @@ export class Engine {
       if (!this.#readOnly) this.#autoReap(now, shadow, gate?.open === true);
       if (!this.#reapNotesRead) this.#readReapNotes(now);
       this.#endReapNotes();
+      this.#checkReaders(now);
       // H38: the containers of Docker get their part of the owner `docker`. The rest is `docker (VM)`. The processes of
       // Docker keep the owner `docker`, so the kinds keep it too.
       const docker = this.#readDocker();
@@ -2285,7 +2302,7 @@ export class Engine {
    * process is a service, a program of the system or a known user app. Its owner in the memory view stays the session.
    */
   reapView(all = false): ReapView {
-    return reapView(this.#processes, (info) => this.#records.get(info), this.#now(), all, new Set([...this.#sessionPids(), ...this.#headroomPids()]), (info) => this.#keptProgram(info));
+    return reapView(this.#processes, (info) => this.#ownedRecord(info), this.#now(), all, new Set([...this.#sessionPids(), ...this.#headroomPids()]), (info) => this.#keptProgram(info));
   }
 
   /** This function gives the reason to keep a process by its program (`reap-kept.ts`), or `null`. */
@@ -2307,7 +2324,50 @@ export class Engine {
     } catch {
       // The Windows folder, the catalog and an unreadable image still decide.
     }
-    return this.#serviceImages;
+    return this.#serviceImages;  }
+
+  /**
+   * This function gives the record of a process with its session. A parent can end before the first read of its child. Then
+   * the record has no session, and the log of the starts can name the session that started the process. Only an orphan
+   * gets a search of the log, because the live parents of another process name its owner.
+   */
+  #ownedRecord(info: ProcessInfo): ProcessRecord | undefined {
+    const record = this.#records.get(info);
+    if (record === undefined || record.session !== null) return record;
+    const byPid = new Map(this.#processes.filter((each) => each.pid === info.ppid).map((each) => [each.pid, each]));
+    if (!isOrphan(info, byPid, record)) return record;
+    const session = this.#startSessions.sessionOf(this.#now(), record);
+    return session === null ? record : withStartSession(record, session, this.#sessions, this.#processes);
+  }
+
+  /**
+   * This function gives a notice to the session of each search program whose parent ended, or that reads above the limit.
+   * The notice is critical when the available memory is under the reserve. It ends when the program ends or reads less.
+   */
+  #checkReaders(now: number): void {
+    this.#startSessions.keep(this.#processes);
+    const found = this.#readerWatch.observe(now, this.#processes, (info) => this.#records.get(info), this.#alertRules.readerRateMb, this.#headroomPids());
+    const flagged = new Map<string, FlaggedReader>();
+    for (const reader of found) {
+      const info = reader.session === null ? this.#processes.find((each) => each.pid === reader.pid) : undefined;
+      const session = info === undefined ? reader.session : (this.#ownedRecord(info)?.session ?? null);
+      flagged.set(`reader:${reader.key}`, { ...reader, session });
+    }
+    const severity = this.#memory.availableMb < this.#reserveMb ? "critical" : "warning";
+    for (const [id, reader] of flagged) {
+      if (!this.#flaggedReaders.has(id)) this.#flaggedTotal[reader.rule] += 1;
+      const sessions = reader.session === null ? {} : { sessions: [reader.session] };
+      this.note({ id, kind: "reader", subject: `${reader.name} (${reader.pid})`, pid: reader.pid, mb: reader.privateMb, message: readerNotice(reader), severity, ...sessions });
+    }
+    for (const id of this.#flaggedReaders.keys()) if (!flagged.has(id)) this.endNote(id);
+    this.#flaggedReaders = flagged;
+  }
+
+  /** This function gives the count of the search programs with a notice: the current count, and the count since the start of the daemon. */
+  flaggedReaders(): FlaggedReaderCount {
+    const count: Record<ReaderRule, number> = { orphan: 0, rate: 0 };
+    for (const reader of this.#flaggedReaders.values()) count[reader.rule] += 1;
+    return { now: count, total: { ...this.#flaggedTotal } };
   }
 
   /**
@@ -2387,7 +2447,7 @@ export class Engine {
       return { pid, outcome: "kept", process: null, message: `headroom reap does not stop ${info.name} (pid ${pid}): ${kept.reason}.`, notice: null, kept };
     }
     const byPid = new Map(this.#processes.map((each) => [each.pid, each]));
-    const record = this.#records.get(info);
+    const record = this.#ownedRecord(info);
     if (record === undefined || !isOrphan(info, byPid, record)) {
       return { pid, outcome: "not-orphan", process: null, message: `The parent of ${info.name} (pid ${pid}) is not proven gone, so headroom does not reap it.`, notice: null };
     }
@@ -3253,6 +3313,8 @@ export class Engine {
    * This function waits until a lease is no longer waiting, the signal aborts, or the time ends. The call counts as a
    * heartbeat of an active lease, because its client runs. Thus a waiting lease from the store keeps its place after a restart.
    * With `until`, the wait ends at the first state of the lease that `until` accepts.
+   * H4: the open call stays a heartbeat for its whole time. Thus a lease with no process does not end in a wait that is longer
+   * than its heartbeat limit.
    */
   waitFor(id: string, options: { readonly signal?: AbortSignal | undefined; readonly timeoutMs?: number | undefined; readonly until?: ((lease: Lease) => boolean) | undefined } = {}): Promise<Lease> {
     return new Promise((resolve, reject) => {
@@ -3264,6 +3326,7 @@ export class Engine {
       const done = (): void => {
         off();
         clearTimeout(timer);
+        clearInterval(beat);
         options.signal?.removeEventListener("abort", aborted);
         resolve(this.#broker.get(id) ?? lease);
       };
@@ -3272,6 +3335,14 @@ export class Engine {
         if (changed.some((each) => each.id === id && ready(each))) done();
       });
       const timer = setTimeout(done, options.timeoutMs ?? 600_000);
+      const beat = setInterval(() => {
+        try {
+          this.renew(id);
+        } catch {
+          // An error in a timer stops the daemon. A failed write of the store costs only one heartbeat, and the next one writes again.
+        }
+      }, Math.max(1, Math.min(WAIT_BEAT_MS, Math.floor(lease.ttlMs / 3))));
+      beat.unref();
       options.signal?.addEventListener("abort", aborted, { once: true });
     });
   }
@@ -3931,6 +4002,8 @@ export class Engine {
     this.#autoLowSince = null;
     // H183: the time of a reader above the line of the shadow log does not span the sleep.
     this.#shadow.clear();
+    this.#readerWatch.clear();
+    this.#kernelJumps.clear();
     this.#resumedAt = to;
     this.#lastSleep = { from, to };
     // The next tick reads the whole computer again.
@@ -4641,6 +4714,20 @@ export class Engine {
       },
       EVENT_MS,
     );
+  }
+
+  /** This function notes a jump of the kernel memory in RAM within one minute, with the jobs that started in that minute. */
+  #checkKernelJump(now: number): void {
+    const jump = this.#kernelJumps.observe(now, this.#memory, this.#alertRules.kernelJumpMb);
+    if (jump === null) return;
+    this.#kernelJumped = { jumps: this.#kernelJumped.jumps + 1, last: jump };
+    const message = kernelJumpMessage(jump, startedInJump(jump, this.#broker.leases()));
+    this.note({ id: KERNEL_JUMP_ID, kind: "pool", subject: "kernel memory in RAM", pid: null, mb: Math.round(jump.mb), message });
+  }
+
+  /** This function gives the count of the jumps of the kernel memory in RAM since the start of the daemon, and the last one. */
+  kernelJumps(): KernelJumpCount {
+    return this.#kernelJumped;
   }
 
   /** This function adds an event alert. It stays active for a time, and a second note of the same event starts the time again. */

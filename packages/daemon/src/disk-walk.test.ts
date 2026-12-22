@@ -85,6 +85,15 @@ describe("the walk of the disk report (H21)", () => {
     expect(second).toMatchObject({ partial: false, files: 80, bytes: 4400 });
   });
 
+  it("stops at its limit of files with a partial result", async () => {
+    const root = join(base, "root");
+    mkdirSync(join(root, "sub"), { recursive: true });
+    for (let index = 0; index < 20; index++) writeFileSync(join(root, `f${index}.bin`), Buffer.alloc(100));
+    for (let index = 0; index < 20; index++) writeFileSync(join(root, "sub", `g${index}.bin`), Buffer.alloc(100));
+    expect(await walk(root, { deadline: Number.POSITIVE_INFINITY, parallel: 1, maxFiles: 25 })).toMatchObject({ partial: true, files: 25, bytes: 2500 });
+    expect(await walk(root, { deadline: Number.POSITIVE_INFINITY, parallel: 1, maxFiles: 41 })).toMatchObject({ partial: false, files: 40 });
+  });
+
   it("keeps the size of each folder to the depth of the options", async () => {
     const root = join(base, "root");
     mkdirSync(join(root, "a", "b", "c", "d"), { recursive: true });

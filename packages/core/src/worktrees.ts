@@ -31,6 +31,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Alert } from "./alerts.ts";
 import { cleanFromFiles, GitRepoFiles, nodeGitFileAccess, worktreesFromFiles, type GitFileAccess, type GitFileStat } from "@procedures/git/repo-files";
+import { MEASURE_LIMIT, sourceFiles, type WalkLimit } from "./source-walk.ts";
 import { diskSize } from "./units.ts";
 import { backupStillMatches, backupWorktree, ghVisibility, type Backup, type RepoVisibility } from "./worktree-backup.ts";
 
@@ -84,6 +85,8 @@ export interface PathStat {
 export interface FolderMeasure {
   readonly bytes: number;
   readonly newestMs: number;
+  /** True when the measure stopped at its limit. Then the size and the time are lower limits. */
+  readonly partial?: boolean | undefined;
 }
 
 /** The access to git and to the file system. The tests replace it with a fixture. */
@@ -121,7 +124,7 @@ export interface WorktreeRunner {
   /** This function gives the free space of the drive of a path, in MB, or `null`. */
   freeMb(path: string): number | null;
   /** This function sizes a folder. Without it, the scan gives no sizes. */
-  measure?: ((path: string) => Promise<FolderMeasure>) | undefined;
+  measure?: ((path: string, limit?: WalkLimit) => Promise<FolderMeasure>) | undefined;
   /**
    * This function gives the visibility of the repository of a remote URL. The secret check of a backup uses it. Without it,
    * the visibility is `unknown`, and `unknown` counts as public.
@@ -185,6 +188,8 @@ export interface Orphan {
   readonly bytes: number | null;
   /** The newest time of change of a file outside `node_modules`, or `null`. */
   readonly newestMs: number | null;
+  /** True when a walk of the folder stopped at its limit. Then the size and the time are lower limits. */
+  readonly partial: boolean;
 }
 
 /** The result of a scan. */
@@ -274,7 +279,7 @@ function spacedRunner(runner: WorktreeRunner, gapMs: number, sleep: (ms: number)
     removeTree: (path) => runner.removeTree(path),
     unlink: (path) => runner.unlink(path),
     freeMb: (path) => runner.freeMb(path),
-    measure: measure === undefined ? undefined : (path) => measure.call(runner, path),
+    measure: measure === undefined ? undefined : (path, limit) => measure.call(runner, path, limit),
     visibility: visibility === undefined ? undefined : (url) => visibility.call(runner, url),
     readAt: readAt === undefined ? undefined : (path, position, length) => readAt.call(runner, path, position, length),
     fileStat: fileStat === undefined ? undefined : (path) => fileStat.call(runner, path),
@@ -902,28 +907,6 @@ export class LinkCache {
   }
 }
 
-/** This function tells if a folder holds a file outside `node_modules` and `.git`, and gives the newest time of change of those files. */
-function sourceFiles(path: string, runner: WorktreeRunner): { files: number; newestMs: number | null } {
-  let files = 0;
-  let newestMs: number | null = null;
-  const stack = [path];
-  while (stack.length > 0) {
-    const folder = stack.pop() as string;
-    for (const entry of runner.entries(folder) ?? []) {
-      if (entry.name === "node_modules" || entry.name === ".git" || entry.kind === "link") continue;
-      const child = join(folder, entry.name);
-      if (entry.kind === "dir") {
-        stack.push(child);
-        continue;
-      }
-      files += 1;
-      const stat = runner.stat(child);
-      if (stat !== null && (newestMs === null || stat.mtimeMs > newestMs)) newestMs = stat.mtimeMs;
-    }
-  }
-  return { files, newestMs };
-}
-
 /** This function gives the result of a function for each item. At most `parallel` items wait at the same time. It keeps the order. */
 async function eachLimited<T, R>(items: readonly T[], parallel: number, run: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array<R>(items.length);
@@ -1153,12 +1136,14 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
         const dotGit = runner.stat(join(path, ".git"));
         if (dotGit?.kind === "dir") continue;
         await gate();
+        // Each walk has a limit of files and of time, so one large orphan does not fill the file cache.
         const source = sourceFiles(path, runner);
-        if (source.files === 0) continue;
+        // A walk that stopped before its first file proves nothing, so the folder stays in the list.
+        if (source.files === 0 && !source.partial) continue;
         const reason = dotGit === null ? "No .git, and git lists no worktree here" : "A .git file, but git lists no worktree here";
         // h245: the size of an orphan is a walk of each file in it, also of its node_modules. Only --sizes asks for it.
-        const measured = runner.measure === undefined || options.sizes !== true ? null : await runner.measure(path);
-        orphans.push({ path, repo: baseName(main), main, reason, bytes: measured?.bytes ?? null, newestMs: source.newestMs });
+        const measured = runner.measure === undefined || options.sizes !== true ? null : await runner.measure(path, MEASURE_LIMIT);
+        orphans.push({ path, repo: baseName(main), main, reason, bytes: measured?.bytes ?? null, newestMs: source.newestMs, partial: source.partial || measured?.partial === true });
       }
     }
     return orphans;
@@ -2518,7 +2503,7 @@ export interface NodeRunnerOptions {
   /** The environment of git. The default is the environment of this process. */
   readonly env?: NodeJS.ProcessEnv | undefined;
   /** The size of a folder. Without it, the scan gives no sizes. */
-  readonly measure?: ((path: string) => Promise<FolderMeasure>) | undefined;
+  readonly measure?: ((path: string, limit?: WalkLimit) => Promise<FolderMeasure>) | undefined;
   /** The time limit of each git command. The default is 10 minutes. */
   readonly timeoutMs?: number | undefined;
 }

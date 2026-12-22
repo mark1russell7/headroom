@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { StartedProcess } from "@headroom/core";
+import { utf16le } from "@mark1russell7/service/host";
 import { argsAfterCli, readTaskFile, SERVICE_NAME, systemdArgs, systemdUnit, unxml, windowsArgs, windowsTaskXml, type ServiceCommand } from "./service-definition.ts";
 
 /** The exit code of a command, and the text that it wrote. */
@@ -92,7 +93,7 @@ export function windowsTaskManager(host: ServiceHost): ServiceManager {
   const run = (quiet: boolean): ExecResult => host.exec("schtasks", ["/Run", "/TN", SERVICE_NAME], quiet);
   const define = (command: ServiceCommand, quiet: boolean): ExecResult => {
     // Task Scheduler reads the definition as UTF-16 with a byte order mark.
-    writeFileSync(file, Buffer.from(`﻿${windowsTaskXml(command, host.taskUser)}`, "utf16le"));
+    writeFileSync(file, utf16le(windowsTaskXml(command, host.taskUser)));
     return host.exec("schtasks", ["/Create", "/TN", SERVICE_NAME, "/XML", file, "/F"], quiet);
   };
   return {

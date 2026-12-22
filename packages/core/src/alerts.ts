@@ -14,6 +14,9 @@
  *   automatic drain. The other is failed starts (0xC0000142) while a pool is above its warning level. A pool above its
  *   warning level, or a pool that grows fast, alone gives no alert. `rebootAdvice()` reads the same effects. The message
  *   names the size, the growth and the tags that grow, so a driver leak shows here.
+ * - `pool` is also the event of a jump: the kernel memory in RAM rose 1 GB or more within one minute (`kernel-jump.ts`).
+ *   The message names the rise, the part that came back from the page file, and the jobs that started in that minute. The
+ *   engine adds it, not `detect()`.
  * - `desktop`: many processes in the session. The desktop heap can run out, and new processes then fail at their start.
  * - `disk`: little free space on a fixed drive. A full drive stops the builds, the tests and git of all the sessions.
  *   The message leads with the trend of the drive and its interval, from the lowest use of each hour. It also gives the range
@@ -172,6 +175,11 @@ export interface AlertRules {
   readonly readerMb: number;
   /** A heavy reader with less available memory than this, in MB, starts a reader warning (H192). The default is 2048. */
   readonly readerAvailableMb: number;
+  /**
+   * A search program (grep, find, rg) that reads this much or more in each minute, for 5 minutes, starts a notice to its
+   * session, in MB. The default is 500. 0 turns it off.
+   */
+  readonly readerRateMb: number;
   /** A commit charge above this part of its limit starts an alert. The default is 0.9. */
   readonly commitRatio: number;
   /** The warning level of the non-paged pool, in MB. Above it, failed starts are an effect and start an alert (H279). The default is 3072. */
@@ -182,6 +190,8 @@ export interface AlertRules {
   readonly pagedMb: number;
   /** The fast growth of the paged pool in one hour, in MB. Since H279 it starts no alert, because a growth is no effect. The default is 500. */
   readonly pagedGrowthMb: number;
+  /** A rise of the kernel memory in RAM of this size or more within one minute, in MB, starts a pool alert. The default is 1024. 0 turns it off. */
+  readonly kernelJumpMb: number;
   /** More processes than this in the session start an alert. The default is 1000. */
   readonly processes: number;
   /** Less free space than this on a fixed drive, in MB, starts a disk warning. The default is 20480. */
@@ -269,11 +279,13 @@ export const DEFAULT_ALERT_RULES: AlertRules = {
   cacheAvailableMb: 6144,
   readerMb: 51_200,
   readerAvailableMb: 2048,
+  readerRateMb: 500,
   commitRatio: 0.9,
   poolMb: 3072,
   poolGrowthMb: 500,
   pagedMb: 4096,
   pagedGrowthMb: 500,
+  kernelJumpMb: 1024,
   processes: 1000,
   diskWarnMb: 20_480,
   diskCriticalMb: 5120,

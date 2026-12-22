@@ -4,7 +4,7 @@
  * - The walk reads each folder with `opendir` and each file with `lstat`. It does not follow a symbolic link, a junction or
  *   another reparse point. Thus it counts no file two times, and it cannot go in a loop.
  * - A file with more than one hard link counts one time for each set of walks that share `seen`.
- * - The walk stops at its deadline. Then its result is partial, and its sizes are lower limits.
+ * - The walk stops at its deadline, or at its limit of files. Then its result is partial, and its sizes are lower limits.
  * - A `Walker` can continue a partial walk later from the same entry. Thus the report gives the time that is left to the large places.
  */
 
@@ -25,6 +25,8 @@ export interface WalkerOptions {
   readonly now?: (() => number) | undefined;
   /** The count of folders that the walk reads at the same time. */
   readonly parallel?: number | undefined;
+  /** The most files that the walk counts. Then it stops, and its result is partial. With no value, only the deadline stops it. */
+  readonly maxFiles?: number | undefined;
 }
 
 /** The options of one walk. */
@@ -96,6 +98,7 @@ export class Walker {
   readonly #depth: number;
   readonly #parallel: number;
   readonly #now: () => number;
+  readonly #maxFiles: number;
   #started = false;
   #done = false;
   #exists = false;
@@ -116,6 +119,12 @@ export class Walker {
     this.#depth = options.depth ?? 0;
     this.#parallel = Math.max(1, options.parallel ?? PARALLEL);
     this.#now = options.now ?? Date.now;
+    this.#maxFiles = options.maxFiles ?? Number.POSITIVE_INFINITY;
+  }
+
+  /** This function tells if the walk must stop: at the deadline, or at its limit of files. */
+  #stops(deadline: number): boolean {
+    return this.#files >= this.#maxFiles || this.#now() >= deadline;
   }
 
   /** True when the walk read each entry. */
@@ -203,7 +212,7 @@ export class Walker {
         return item === undefined ? undefined : { item, dir: null };
       };
       const pump = (): void => {
-        while (active < this.#parallel && this.#now() < deadline) {
+        while (active < this.#parallel && !this.#stops(deadline)) {
           const task = next();
           if (task === undefined) break;
           active++;
@@ -246,7 +255,7 @@ export class Walker {
     }
     try {
       for (;;) {
-        if (this.#now() >= deadline) {
+        if (this.#stops(deadline)) {
           this.#paused.push({ item, dir });
           return;
         }
