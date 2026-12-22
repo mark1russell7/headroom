@@ -1919,3 +1919,5 @@ A command line or the name of a job can hold a token, a password or a key. Examp
 - A test puts fixture secrets in each path and holds that no fixture secret reaches any table.
 - A test fails when a table gets a new column with the name `command` or `job` that is not in `COMMAND_COLUMNS`.
 - That test reads only `headroom.db`, and the start log keeps its texts in its own file. Thus a test of its own puts fixture secrets through its writer and its step 2.
+
+**The start of a detached job that waits.** This start has the environment of the job as it is, because the job needs it. Thus it does not go to the store. `DeferredFiles` in `deferred-files.ts` writes it to its own file, with the mode 600, in a folder with the mode 700. On Windows, `userSeal` in `seal.ts` seals the bytes with the Data Protection API. The file exists only while the job waits. The daemon deletes it at the grant, at the end of the lease and at a clean stop. The counter `headroom.deferred.restores` counts the files that a new daemon found, by result: `restored`, `ended` or `unreadable`.

@@ -27,6 +27,11 @@ export function startLogPath(): string {
   return join(headroomHome(), "starts.db");
 }
 
+/** The folder of the starts of the detached jobs that wait. Only this user can read it, because a start can hold tokens. */
+export function deferredStartsDir(): string {
+  return join(headroomHome(), "deferred");
+}
+
 /** The folder of the end records of jobs (H202): a client writes the end of its job there before its release. */
 export function leaseEndsDir(): string {
   return join(headroomHome(), "ends");

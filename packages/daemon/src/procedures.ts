@@ -134,7 +134,7 @@ const DeferInput = LeaseInput.omit({ pid: true, ttlMs: true }).extend({
       env: z.record(z.string().max(32_767), z.string().max(32_767)),
       waitMs: z.number().int().positive(),
     })
-    .describe("The start of the client at the grant (H64). The daemon does not write it to the store or to its log."),
+    .describe("The start of the client at the grant (H64). The daemon does not write it to the store or to its log. While the job waits, a file that only this user can read keeps it."),
 });
 type DeferInput = z.infer<typeof DeferInput>;
 
