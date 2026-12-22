@@ -29,6 +29,7 @@ import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
 import { headMetrics } from "./head-metrics.ts";
+import { kernelJumpMetrics } from "./kernel-jump-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { ioMetrics } from "./io-metrics.ts";
 import { traceMetrics } from "./trace-metrics.ts";
@@ -333,6 +334,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const missedMetrics = traceMetrics(() => engine.startMisses());
   // The processes that the daemon started itself, by its path.
   const ownMetrics = ownStartMetrics(() => ownStarts.read());
+  // The jumps of the kernel memory in RAM, and the size of the last one.
+  const jumpMetrics = kernelJumpMetrics(() => engine.kernelJumps());
   // The time that is left before the end of each certificate, trust, token and key.
   const endMetrics = expiryMetrics(() => engine.expiries());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
@@ -448,6 +451,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     queueHeadMetrics.stop();
     unownedMetrics.stop();
     missedMetrics.stop();
+    jumpMetrics.stop();
     endMetrics.stop();
     ownMetrics.stop();
     ownStarts.stop();

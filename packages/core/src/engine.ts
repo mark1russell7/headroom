@@ -6,6 +6,7 @@
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
 import { Broker, isActive, type Capacity, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
 import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-share.ts";
+import { KERNEL_JUMP_ID, KernelJumps, kernelJumpMessage, startedInJump, type KernelJumpCount } from "./kernel-jump.ts";
 import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
@@ -814,6 +815,9 @@ export class Engine {
   /** The last sleep, and the end of the last sleep: the windows of growth start after it. */
   #lastSleep: { readonly from: number; readonly to: number } | null = null;
   #resumedAt = 0;
+  /** The kernel memory in RAM of the last minute, and the jumps since the start of the daemon. */
+  readonly #kernelJumps = new KernelJumps();
+  #kernelJumped: KernelJumpCount = { jumps: 0, last: null };
   /** The reason of the power request that keeps the computer awake, or `null` without a request. */
   #awake: string | null = null;
   /** The reader of the usage file for `usage<N` (H31), with its cache of 30 seconds. */
@@ -1168,6 +1172,7 @@ export class Engine {
   tick(): Lease[] {
     const now = this.#clock();
     this.#memory = this.#sampler.memory();
+    this.#checkKernelJump(now);
     if (now - this.#processesAt >= this.#processEveryMs) {
       const sinceMs = now - this.#processesAt;
       this.#processesAt = now;
@@ -3020,6 +3025,7 @@ export class Engine {
     this.#autoLowSince = null;
     // H183: the time of a reader above the line of the shadow log does not span the sleep.
     this.#shadow.clear();
+    this.#kernelJumps.clear();
     this.#resumedAt = to;
     this.#lastSleep = { from, to };
     // The next tick reads the whole computer again.
@@ -3637,6 +3643,20 @@ export class Engine {
       },
       EVENT_MS,
     );
+  }
+
+  /** This function notes a jump of the kernel memory in RAM within one minute, with the jobs that started in that minute. */
+  #checkKernelJump(now: number): void {
+    const jump = this.#kernelJumps.observe(now, this.#memory, this.#alertRules.kernelJumpMb);
+    if (jump === null) return;
+    this.#kernelJumped = { jumps: this.#kernelJumped.jumps + 1, last: jump };
+    const message = kernelJumpMessage(jump, startedInJump(jump, this.#broker.leases()));
+    this.note({ id: KERNEL_JUMP_ID, kind: "pool", subject: "kernel memory in RAM", pid: null, mb: Math.round(jump.mb), message });
+  }
+
+  /** This function gives the count of the jumps of the kernel memory in RAM since the start of the daemon, and the last one. */
+  kernelJumps(): KernelJumpCount {
+    return this.#kernelJumped;
   }
 
   /** This function adds an event alert. It stays active for a time, and a second note of the same event starts the time again. */
