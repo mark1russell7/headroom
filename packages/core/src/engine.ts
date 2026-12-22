@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import type { HeadHold } from "./head-holds.ts";
 import { GRID_CACHE_MS, GRID_UNSET, gridAt, readGrid, type GridFacts, type GridNow } from "./grid.ts";
 import { checkNight, nightReserve, nightState, type NightState, type NightStatus } from "./night.ts";
 import { downloadOf, type NetworkCost } from "./network-cost.ts";
@@ -1063,6 +1064,7 @@ export class Engine {
   readonly #capListeners = new Set<(hold: StartCapHold) => void>();
   readonly #cycleListeners = new Set<(cycle: CycleBreak) => void>();
   readonly #waitListeners = new Set<(wait: EndedWait) => void>();
+  readonly #headHoldListeners = new Set<(hold: HeadHold) => void>();
   /** The expected start rate of a job with no runs and the time of its read (H197). The engine reads it again after 10 minutes. */
   #firstRuns: { readonly at: number; readonly rate: number | null } | null = null;
   /** The cost of a start in the last window that the forecast of the kernel pools can use, with the end of that window. */
@@ -2428,6 +2430,12 @@ export class Engine {
   onWaitEnd(listener: (wait: EndedWait) => void): () => void {
     this.#waitListeners.add(listener);
     return () => this.#waitListeners.delete(listener);
+  }
+
+  /** This function calls the listener at the end of each hold of the first request (h318). It gives a function that removes the listener. */
+  onHeadHold(listener: (hold: HeadHold) => void): () => void {
+    this.#headHoldListeners.add(listener);
+    return () => this.#headHoldListeners.delete(listener);
   }
 
   /** This function records a heartbeat of a lease. `processes` is the count of processes that its job started so far (H29). */
@@ -4921,6 +4929,7 @@ export class Engine {
     const waits = this.#broker.takeWaits();
     this.#store.saveLeaseWaits(waits.saved);
     for (const wait of waits.ended) for (const listener of this.#waitListeners) listener(wait);
+    for (const hold of this.#broker.takeHeadHolds()) for (const listener of this.#headHoldListeners) listener(hold);
     if (changed.length === 0) return changed;
     for (const lease of changed) this.#store.saveLease(lease);
     this.#trackCapHolds(changed);

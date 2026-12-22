@@ -42,6 +42,7 @@
  * - `headroom report pace [--days 7] [--json]`: the false pauses of the budget of the starts, for a job with no `--starts`.
  * - `headroom report pool [--days 7] [--level 0.99] [--zone Europe/Zurich] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
  * - `headroom report picks [--days 7] [--json]`: the real picks of the queue beside the picks of a replay of the same leases.
+ * - `headroom report head [--days 7] [--json]`: the replay of each hour with head waits of 0, 1, 2, 5 and 10 minutes, and the gate of the wait in force.
  * - `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--json]`: the replay of the start cap, the parts of each wait and the errors of the forecast.
  * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
@@ -208,11 +209,12 @@ import { ScopeSteps } from "./scope-steps.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
 import { MEMORY_LIMIT_CODE, memoryStopLine, memoryStopReason } from "./memory-stop.ts";
 import { PICK_REPORT_USAGE, pickReportCommand } from "./pick-report.ts";
+import { HEAD_REPORT_USAGE, headReportLines } from "./head-report.ts";
 import { POOL_REPORT_USAGE, poolReportLines } from "./pool-report.ts";
 import { CAP_REPORT_USAGE, capReportCommand } from "./cap-report.ts";
 import { printer } from "./print.ts";
 import { PACE_REPORT_USAGE, paceReportLines } from "./pace-report.ts";
-import { callPaceReport, callPoolReport } from "./reports.ts";
+import { callHeadReport, callPaceReport, callPoolReport } from "./reports.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { GITHUB_USAGE, githubCommand } from "./github-quota.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
@@ -2463,7 +2465,14 @@ async function main(argv: string[]): Promise<number> {
         printer.line(values.json === true ? JSON.stringify(pace, null, 2) : paceReportLines(pace).join("\n"));
         return 0;
       }
-      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (printer.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${PACE_REPORT_USAGE}\n       ${PICK_REPORT_USAGE}\n       ${CAP_REPORT_USAGE}\n       ${CRASH_REPORT_USAGE}`), 2);
+      // h318: the replay of the head wait over each hour.
+      if (positionals[0] === "head" && positionals.length === 1) {
+        if (!(Number.isInteger(days) && days >= 1 && days <= 31) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (printer.error(`Usage: ${HEAD_REPORT_USAGE}`), 2);
+        const head = await callHeadReport(connect(), { days }, { path: databasePath(), now: Date.now() });
+        printer.line(values.json === true ? JSON.stringify(head, null, 2) : headReportLines(head).join("\n"));
+        return 0;
+      }
+      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (printer.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${PACE_REPORT_USAGE}\n       ${HEAD_REPORT_USAGE}\n       ${PICK_REPORT_USAGE}\n       ${CAP_REPORT_USAGE}\n       ${CRASH_REPORT_USAGE}`), 2);
       const report = readLeaseReport(databasePath(), days, Date.now());
       printer.line(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
       return 0;

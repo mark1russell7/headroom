@@ -769,12 +769,12 @@ export interface PoolHistory {
  * the leases that ran with a memory amount, and the memory samples. It only reads. A lease inside another lease (h290) is not in it, because the
  * peak of its outer lease has its use. A database before step 4 of the schema has no keys, so each kind is `null`.
  */
-export function poolHistory(db: DatabaseSync, since: number, until: number): PoolHistory {
+export function poolHistory(db: DatabaseSync, since: number, until: number, options: PoolLeasesOptions = {}): PoolHistory {
   const memory = db
     .prepare("SELECT at, total_mb, available_mb FROM memory WHERE at >= ? AND at < ? ORDER BY at")
     .all(since, until)
     .map((row) => ({ at: Number(row["at"]), totalMb: Number(row["total_mb"]), availableMb: Number(row["available_mb"]) }));
-  return { leases: withCurves(db, poolLeases(db, since, until)), memory };
+  return { leases: withCurves(db, poolLeases(db, since, until, options)), memory };
 }
 
 /** This function adds the measured use to the leases of a history. A database before the table `lease_use` has no measure. */
@@ -787,20 +787,31 @@ function withCurves(db: DatabaseSync, leases: readonly PoolLease[]): PoolLease[]
   });
 }
 
+/** The options of `poolLeases`. */
+export interface PoolLeasesOptions {
+  /**
+   * True: the leases have their predicted runs and their outer leases, and the list has the inner leases and the leases
+   * that still run. A lease that still runs has the end `Infinity`. The default is false.
+   */
+  readonly queue?: boolean | undefined;
+}
+
 /**
  * This function reads the leases of a history of the grant policy (h296), the oldest request first. Each lease has no
- * parent and a memory amount. It was requested in the window, then granted and ended.
+ * parent and a memory amount. It was requested in the window, then granted and ended. With `queue`, the list is the
+ * whole queue of the window (h318).
  */
-export function poolLeases(db: DatabaseSync, since: number, until: number): PoolLease[] {
+export function poolLeases(db: DatabaseSync, since: number, until: number, options: PoolLeasesOptions = {}): PoolLease[] {
+  const queue = options.queue === true;
   const hasKeys = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lease_keys'").get() !== undefined;
-  const kind = hasKeys ? "k.kind" : "NULL AS kind";
+  const kind = hasKeys ? "k.kind, k.predicted_ms" : "NULL AS kind, NULL AS predicted_ms";
   const join = hasKeys ? "LEFT JOIN lease_keys k ON k.lease_id = l.id" : "";
   const number = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
   return db
     .prepare(
       `SELECT l.id, l.job, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, l.priority, l.loan_ms, l.requested_at, l.granted_at,
-         l.ended_at, ${kind} FROM leases l ${join}
-       WHERE l.requested_at >= ? AND l.requested_at < ? AND l.granted_at IS NOT NULL AND l.ended_at IS NOT NULL AND l.parent IS NULL
+         l.ended_at, l.parent, ${kind} FROM leases l ${join}
+       WHERE l.requested_at >= ? AND l.requested_at < ? AND l.granted_at IS NOT NULL ${queue ? "" : "AND l.ended_at IS NOT NULL AND l.parent IS NULL"}
          AND json_extract(l.amounts, '$.memory') > 0
        ORDER BY l.requested_at, l.id`,
     )
@@ -815,7 +826,9 @@ export function poolLeases(db: DatabaseSync, since: number, until: number): Pool
       loanMs: number(row["loan_ms"]),
       requestedAt: Number(row["requested_at"]),
       grantedAt: Number(row["granted_at"]),
-      endedAt: Number(row["ended_at"]),
+      endedAt: number(row["ended_at"]) ?? Number.POSITIVE_INFINITY,
+      ...(queue ? { runMs: number(row["predicted_ms"]) } : {}),
+      ...(queue && row["parent"] !== null ? { parent: String(row["parent"]) } : {}),
     }));
 }
 
@@ -2565,12 +2578,12 @@ export function readRolesFile(path: string): string | null {
  * reserve (h296). It opens the file read-only, so `headroom report pool` replays the history with no daemon. The reserve
  * is `null` when the store has no valid setting.
  */
-export function readPoolHistory(path: string, until: number): { readonly history: PoolHistory; readonly reserveMb: number | null } {
+export function readPoolHistory(path: string, until: number, options: PoolLeasesOptions = {}): { readonly history: PoolHistory; readonly reserveMb: number | null } {
   const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
   try {
     const row = db.prepare("SELECT value FROM settings WHERE name = 'memoryReserveMb'").get();
     const stored = row === undefined ? Number.NaN : Number(row["value"]);
-    return { history: poolHistory(db, 0, until), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
+    return { history: poolHistory(db, 0, until, options), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
   } finally {
     db.close();
   }

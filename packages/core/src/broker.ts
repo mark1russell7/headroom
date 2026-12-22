@@ -8,6 +8,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { HeadHolds, type HeadHold } from "./head-holds.ts";
 import { leaseConditions, type LeaseConditions, type UnmetCondition } from "./conditions.ts";
 import type { LeaseEnd } from "./ends.ts";
 import type { JobUsage, ResourceId, Room } from "./resources.ts";
@@ -896,6 +897,8 @@ export class Broker {
   #headHeld: string | null = null;
   /** The later leases that started before a first request that kept its place (h316). */
   #backfills = 0;
+  /** The holds of the first request, with their lengths and their overruns (h318). */
+  readonly #headHolds = new HeadHolds();
   /** The grace time of a cycle of waits (h243). */
   readonly #deadlockMs: number;
   /** The granted leases by the id of their outer lease (h243), or `null` after a change of a lease. */
@@ -1062,6 +1065,11 @@ export class Broker {
   /** This function gives the head wait in force, the first request that keeps its place, and the backfill starts (h316). */
   head(): HeadView {
     return { headWaitMs: this.#headWaitMs, held: this.#headHeld, backfills: this.#backfills };
+  }
+
+  /** This function gives the holds of the first request that ended since the last call (h318). */
+  takeHeadHolds(): HeadHold[] {
+    return this.#headHolds.take();
   }
 
   /** This function gives the grant policy of the memory (h296). */
@@ -1900,6 +1908,7 @@ export class Broker {
       if (index === 0 && (forPerson(lease) || now - waitsSince(lease) > this.#headWaitMs)) hold = this.#holdFor(lease, capacity, open, granted, now);
     }
     this.#headHeld = hold === null ? null : hold.head.id;
+    this.#headHolds.tick(hold === null ? null : { leaseId: hold.head.id, startAt: hold.startAt }, now, (id) => this.#leases.get(id)?.state);
     const broken = this.#breakCycles(innerWaits, capacity, now);
     changed.push(...broken);
     changed.push(...this.#endCycles(innerShort, capacity, broken.length === 0 ? free : this.#free(capacity, [], now), now));

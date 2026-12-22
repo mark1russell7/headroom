@@ -416,6 +416,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const longHoldMetrics = holdMetrics(() => engine.holdView(), undefined, gaugeReadFailed);
   // h316: the head wait in force, the first request that keeps its place and the backfill starts ahead of it.
   const queueHeadMetrics = headMetrics(() => engine.headView());
+  engine.onHeadHold((hold) => queueHeadMetrics.ended(hold));
   // The part of the read and written bytes with no owner.
   const unownedMetrics = ioMetrics(() => engine.unownedIo());
   // The starts that the trace of the process starts missed, by the reason.

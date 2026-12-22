@@ -227,6 +227,23 @@ export {
 export type { CapHistory, CapLeaseRow, CapShareGate, CapWait, LeaseStarts, PoolLevelGate, PoolLevelHour, PoolsSample, RateErrors, ReplayPools, ReplayStartCap, StartSample, WaitPart, WaitSplit } from "./cap-replay.ts";
 export { comparePicks, recordedPicks, replayPicks } from "./pick-replay.ts";
 export type { LeasePick, PickComparison, PickDifference, PickWaits } from "./pick-replay.ts";
+export {
+  HEAD_BACKTEST_BASE_MS,
+  HEAD_BACKTEST_DRAIN_MS,
+  HEAD_BACKTEST_SLACK_MS,
+  HEAD_BACKTEST_TICKS_MS,
+  HEAD_BACKTEST_WAITS_MS,
+  HEAD_STARVATION_MEASURES,
+  HEAD_WAIT_MEASURES,
+  headBacktest,
+  headGate,
+  headHourMeasures,
+  fitUses,
+  headHours,
+  headValues,
+} from "./head-backtest.ts";
+export type { HeadHold, HeadHoldEnd } from "./head-holds.ts";
+export type { HeadGate, HeadGateOptions, HeadHour, HeadHourMeasures, HeadHourRow, HeadMeasure, HeadRise } from "./head-backtest.ts";
 export { curveAt, measuredShare, poolGate, poolReplay, poolRunMeasures, poolTables, REPLAY_DRAIN_MS, REPLAY_TICK_MS, RISK_MARGIN, tableOf, useAt } from "./pool-replay.ts";
 export type { PoolGate, PoolGateOptions, PoolLease, PoolMemorySample, PoolReplayOptions, PoolReplayRun, PoolRunMeasures, PoolTables, PoolTablesOptions, ReplayBroker, ReplayBrokerOptions, ReplayMinute, ReplayWait, StandingLease } from "./pool-replay.ts";
 export {
