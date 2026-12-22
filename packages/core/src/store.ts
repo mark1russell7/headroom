@@ -215,6 +215,10 @@ const MIGRATIONS: readonly Migration[] = [
     addMissingColumns(db, "leases", { number_epoch: "INTEGER", number_seq: "INTEGER" });
     db.exec(GRANT_NUMBERS_SCHEMA);
   },
+  // The work item of a lease. A restart keeps it, so a waiting lease keeps its class in the queue.
+  (db) => {
+    addMissingColumns(db, "leases", { item: "TEXT" });
+  },
 ];
 
 /**
@@ -584,6 +588,11 @@ export interface Config {
    */
   readonly rolesFile: string | null;
   /**
+   * The rank file of the work items, which orders the waiting leases. It has no default: `null` with no setting, and the
+   * queue then has no order by items.
+   */
+  readonly itemsFile: string | null;
+  /**
    * The memory in MB that a lease does not take (H60). The default is 1024. A grant waits when it leaves less than this.
    * A computer with a low-memory line of its own sets the same number here, so that no grant crosses that line.
    */
@@ -828,8 +837,8 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq, item)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
@@ -848,7 +857,7 @@ export class Store {
         lease.cancelledBy ?? null, lease.folder ?? null,
         lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
         lease.parent ?? null, lease.claim ?? null, lease.detached === true ? 1 : null,
-        lease.number?.epoch ?? null, lease.number?.seq ?? null,
+        lease.number?.epoch ?? null, lease.number?.seq ?? null, lease.item ?? null,
       );
   }
 
@@ -983,6 +992,7 @@ export class Store {
       batteryFloor: batteryFloorOf(values.get("batteryFloor")),
       usageFile: values.get("usageFile") ?? null,
       rolesFile: values.get("rolesFile") ?? null,
+      itemsFile: values.get("itemsFile") ?? null,
       memoryReserveMb: memoryReserveOf(values.get("memoryReserveMb")),
       cpuReserve: cpuReserveOf(values.get("cpuReserve")),
       presence: values.get("presence") !== "off",
@@ -1865,6 +1875,7 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["loan"] === null || row["loan"] === undefined ? {} : { loan: JSON.parse(String(row["loan"])) as Loan }),
     ...(row["parent"] === null || row["parent"] === undefined ? {} : { parent: String(row["parent"]) }),
     ...(row["claim"] === null || row["claim"] === undefined ? {} : { claim: Number(row["claim"]) }),
+    ...(row["item"] === null || row["item"] === undefined ? {} : { item: String(row["item"]) }),
     ...(Number(row["detached"]) === 1 ? { detached: true } : {}),
     ...grantNumberOfRow(row),
   };

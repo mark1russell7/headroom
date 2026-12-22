@@ -26,7 +26,7 @@ export function leaseRow(lease: Lease, amounts: string, gpu: string | null, use:
   const conditions = conditionsText(lease.conditions);
   const note = (lease.unmet?.until === null ? unmetText(lease.unmet) : null) ?? lease.reason;
   const loan = loanText(lease, now);
-  return `  ${lease.state.padEnd(8)} ${lease.holder.padEnd(14)} ${lease.job.slice(0, 40).padEnd(40)} ${amounts}${use === null ? "" : `  ${use}`}${loan === null ? "" : `  ${loan}`}${conditions === null ? "" : `  [${conditions}]`}${gpu === null ? "" : `  ${gpu}`}${note ? `  (${note})` : ""}`;
+  return `  ${lease.state.padEnd(8)} ${lease.holder.padEnd(14)} ${lease.job.slice(0, 40).padEnd(40)} ${amounts}${use === null ? "" : `  ${use}`}${loan === null ? "" : `  ${loan}`}${conditions === null ? "" : `  [${conditions}]`}${lease.item === undefined ? "" : `  {${lease.item}}`}${gpu === null ? "" : `  ${gpu}`}${note ? `  (${note})` : ""}`;
 }
 
 /**
@@ -87,6 +87,13 @@ export function kernelPoolsLine(memory: Pick<SystemMemory, "kernelNonpagedMb" | 
   const pools = `Kernel pools: ${mb(memory.kernelNonpagedMb)} non-paged, ${mb(memory.kernelPagedMb)} paged.`;
   if (memory.kernelCacheMb === undefined) return pools;
   return `${pools} Kernel cache: ${mb(memory.kernelCacheMb)}, which the kernel frees when memory is low (information only).`;
+}
+
+/** This function gives the line of the setting `itemsFile` for `headroom config`. */
+export function itemsFileLine(file: string | null): string {
+  return file === null
+    ? "items-file: not set. The queue has no order by work items. Set it with: headroom config items-file <path>"
+    : `items-file: ${file}. It orders the waiting leases by their work items.`;
 }
 
 /** This function gives the line of the setting `rolesFile` for `headroom config`. */

@@ -371,6 +371,8 @@ export type {
   SafeStopStatus,
 } from "./safe-stop.ts";
 export type { Attribution, JobTree, KeptOwner, OwnerRule, ParentRecord, SessionRef } from "./owners.ts";
+export { isItemId, ITEM_HOLD_FROM_MB, ITEM_ID, ITEM_ID_MAX, ITEM_NO_PRIORITY_CLASS, itemClass, itemClassText, itemHoldWait, ItemRankBook, NO_ITEM_CLASS, NO_ITEM_RANKS, parseItemRanks } from "./item-ranks.ts";
+export type { ItemHold, ItemRank, ItemRanks, ItemRanksState } from "./item-ranks.ts";
 export { isClaudeProgram, isLoopback, mergeRoles, parseRoleFile, parseRoles, PEER_MAX_DEPTH, PeerError, PeerResolver, RoleBook, roleOf, startedFirst } from "./peer.ts";
 export {
   isReader,

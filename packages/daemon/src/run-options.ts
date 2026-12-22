@@ -3,6 +3,7 @@
  * foreground runs in the hook (H208) read a run with this one table. Thus the two readings of a run agree.
  */
 
+import { isItemId } from "@headroom/core";
 import { parseMemory } from "./parse.ts";
 
 /** The options of `headroom run`. */
@@ -39,7 +40,22 @@ export const RUN_OPTIONS = {
   starts: { type: "string" },
   // h305: the claim of the lease: the most memory of the job and its inner jobs at one time.
   claim: { type: "string" },
+  // The work item of the job, as <group>/<id>. The rank file of the items orders the waiting leases by it.
+  item: { type: "string" },
 } as const;
+
+/** The environment variable with the item of a job. A sweep or a role sets it one time, and `--item` wins over it. */
+export const ITEM_ENV = "HEADROOM_ITEM";
+
+/**
+ * This function gives the work item of a run: `--item`, or else the value of `HEADROOM_ITEM`. It gives `null` with none of
+ * them. A wrong `--item` gives an error text. A wrong variable gives `null`, because the job did not state it.
+ */
+export function itemOption(value: string | undefined, fromEnv: string | undefined): string | null | { readonly error: string } {
+  if (value === undefined) return fromEnv !== undefined && isItemId(fromEnv) ? fromEnv : null;
+  if (!isItemId(value)) return { error: `--item needs a work item as <group>/<id>, for example --item docs/12, not "${value}".` };
+  return value;
+}
 
 /**
  * This function reads `--claim 3g` (h305): a memory amount above 0, in MB. It gives `null` without the option, and an

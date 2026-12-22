@@ -6,7 +6,7 @@
  *   (`StartTransientUnit` with `PIDs`). The children of the process start in the same scope.
  * - The limits: `MemoryMax` and `MemorySwapMax=0` for the memory. Thus the job does not page. There is no `MemoryHigh`:
  *   with no swap, the kernel cannot take memory back above it, so it slows each allocation. Such a job does not reach its
- *   limit. It stays frozen, the client in the scope too, and no OOM kill names the cause. `CPUQuota` gives a cap, and `CPUWeight` gives a weight.
+ *   limit. It stays frozen, the client in the scope too, and no stop at the memory limit names the cause. `CPUQuota` gives a cap, and `CPUWeight` gives a weight.
  * - The readings: `cpu.stat`, `memory.peak`, `memory.current` and `cgroup.procs` of the scope.
  * - The changes while the job runs: `systemctl --user set-property --runtime` sets a cap and the efficiency mode. Signals
  *   suspend and resume the processes, and `cgroup.kill` stops the scope.

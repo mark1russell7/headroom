@@ -1820,6 +1820,16 @@ On 2026-10-25, the available memory fell two times, and the reaper of Claude Cod
 - The leases of before H78 have no key. Thus the replay tests only the rungs `job` and `kind`. The target of 90% measured or fitted has no read until the leases with a key fill the rungs `key`, `repo` and `fit`.
 - The wait of the install leases of a replay is no read, because the replay does not run the queue. As the leases ran, its 90th percentile was 2.95 minutes.
 
+### The rank file of the work items
+
+The core knows no plan. It reads one file with ranks, as it reads the registry of the roles.
+
+- `item-ranks.ts` parses the file and gives the class of an item (`itemClass`) and the wait of a memory hold (`itemHoldWait`). `ItemRankBook` reads the file again when its time or its size changes.
+- The broker option `itemClass` puts the class before the priority in the order of the waiting leases. The inner leases stay first.
+- The hold operates as a condition of the lease, so a held lease keeps no place and delays no later lease.
+- `Lease.item` comes from the request, or from the outer lease. The store keeps it (step 20 of the store).
+- `Engine.itemClassOf(lease)` gives the class for the span `lease decision`.
+
 ## Decisions
 
 These were the open questions. The session decided each one as a technical call. Mark can change any of them.

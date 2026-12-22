@@ -63,8 +63,8 @@ export interface PoolReport {
 }
 
 /**
- * This function gives the folds of a window: the start of each day in the time zone `zone`, and the end of the window as
- * the last entry. The last day ends at `until`. When `until` is the start of a day, the last day is the day before it.
+ * This function gives the folds of a window. Each entry is the start of a day in the time zone `zone`, and the last entry
+ * is the end of the window. The last day ends at `until`. When `until` is the start of a day, the last day is the day before it.
  * It throws a `RangeError` for a name that is not a time zone.
  */
 export function dayFolds(until: number, days: number, zone: string): number[] {

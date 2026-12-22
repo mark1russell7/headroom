@@ -12,7 +12,7 @@
  * - `headroom alerts [--watch]`: a runaway process, an orphan, many handles, low memory, the commit charge, the kernel pool and low free space on a drive.
  * - `headroom forecast [--json]`: the time of each resource to its nearest limit, from the fit of its history (H32).
  * - `headroom thermal [--json]`: the speed limits, the speed and the thermal zones of the CPU, and the throttle (H35).
- * - `headroom config [job-temp <folder>] [health <name> <url>] [spawn-heavy <n>] [battery-floor <pct>] [usage-file <path>] [roles-file <path>] [cpu-reserve <cores>]`: show or change the settings.
+ * - `headroom config [job-temp <folder>] [health <name> <url>] [spawn-heavy <n>] [battery-floor <pct>] [usage-file <path>] [roles-file <path>] [items-file <path>] [cpu-reserve <cores>]`: show or change the settings.
  * - `headroom config [presence on|off] [away-after <time>] [busy-wait <time>] [present-reserve <cores>]`: the presence rules (H33).
  * - `headroom config auto-drain <size>|off`: the level of the kernel pools that starts an automatic drain (H34).
  * - `headroom config worktree-auto-clean on|off`: the removals of the daemon worktree cleanup (H175).
@@ -156,7 +156,7 @@ import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOpti
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
 import { RELEASE_USAGE, releaseCommand } from "./release-cli.ts";
-import { claimOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
+import { claimOption, ITEM_ENV, itemOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
 import { leftText, LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
@@ -173,7 +173,7 @@ import { MEMORY_LIMIT_CODE, memoryStopLine, memoryStopReason, stoppedAtLimit } f
 import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
-import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
+import { drawText, kernelPoolsLine, itemsFileLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
 import * as service from "./service.ts";
 
 /** The printer of the output for a person. The new output of the CLI goes through it, not through `console`. */
@@ -197,7 +197,7 @@ const HELP = `headroom: the memory and job broker of this computer
                [--priority 0] [--wait 30m] [--limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
                [--battery-ok] [--during-drain] [--ignore-presence] [--below-peak reason] [--loan 60s]
-               [--starts N] [--claim 3g] [--detach] -- <command> [args...]
+               [--starts N] [--claim 3g] [--item <group>/<id>] [--detach] -- <command> [args...]
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
@@ -210,6 +210,8 @@ const HELP = `headroom: the memory and job broker of this computer
                At the end of the loan, the loan returns when the job fits. Else the client stops the job (exit 75).
                --claim 3g: the most memory of the job and its inner headroom runs at one time. The lease starts
                when the claim fits, and holds it to its end. An inner run that fits in the claim never waits for memory.
+               --item <group>/<id>: the work item of the job. The default: the variable HEADROOM_ITEM. With a rank file
+               (headroom config items-file), the leases wait in the order of their items, and a lease with no item is last.
                --cpu auto: the peak cores of the last runs of the job, as --mem auto does for memory.
                --starts 200: the start budget of the job. Without it, the budget is 1.25 times the most starts of the
                past runs of the job, its key, its repository or its kind. A job over its budget gets a warning.
@@ -256,6 +258,9 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom config roles-file [<path> | --clear]
                The registry of the roles: the owners of Docker projects and of peers. The folder roles next to it holds the role files.
                It has no default. With no file, the roles are unknown, and headroom reports each container by its Docker project.
+  headroom config items-file [<path> | --clear]
+               The rank file of the work items. The waiting leases start in the order of their items, and a memory hold
+               in the file keeps the large leases back. With no file, the queue has the order of priority and wait.
   headroom config memory-reserve [<MB> | --clear]
                The memory that the leases do not take. A grant waits when it would leave less. The default: ${MEMORY_RESERVE_DEFAULT_MB}.
   headroom config cpu-reserve [<cores> | --clear]
@@ -1012,6 +1017,12 @@ async function run(argv: string[]): Promise<number> {
     console.error(`headroom: ${claim.error}`);
     return 2;
   }
+  // The work item of the job. A wrong value stops the run here.
+  const item = itemOption(values.item, process.env[ITEM_ENV]);
+  if (item !== null && typeof item === "object") {
+    console.error(`headroom: ${item.error}`);
+    return 2;
+  }
   const loanMs = loan;
   if (loanMs !== null && !detachedClient) {
     const note = loanLimitNote(loanMs);
@@ -1147,6 +1158,8 @@ async function run(argv: string[]): Promise<number> {
     ...(outerLease === undefined ? {} : { parent: outerLease }),
     // h305: the lease holds its claim, so an inner job in the claim never waits for memory.
     ...(claim === null ? {} : { claim }),
+    // The rank file of the items orders the waiting leases by this item.
+    ...(item === null ? {} : { item }),
     // H62: a container of a compose project in this folder can count for the lease.
     folder: process.cwd(),
   };
@@ -1260,7 +1273,7 @@ async function run(argv: string[]): Promise<number> {
   try {
     // H62: a compose file can give its containers the label `headroom.lease` from this variable.
     // The job gets the span of its job start as TRACEPARENT, so its work joins the trace of its lease.
-    result = await runEnforced(positionals, enforcement, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, ...jobTraceEnv(lease) }, sink, report, loanStop.signal);
+    result = await runEnforced(positionals, enforcement, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, ...(item === null ? {} : { [ITEM_ENV]: item }), ...jobTraceEnv(lease) }, sink, report, loanStop.signal);
   } finally {
     unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);
@@ -1496,6 +1509,8 @@ function printConfig(config: Config): void {
   // H57: these settings have no default. A daemon of an older version has no roles file, so it gives no line.
   if (config.usageFile !== undefined) console.log(usageFileLine(config.usageFile));
   if (config.rolesFile !== undefined) console.log(rolesFileLine(config.rolesFile));
+  // A daemon of an older version has no items file, so it gives no line.
+  if (config.itemsFile !== undefined) console.log(itemsFileLine(config.itemsFile));
   // H60: a daemon of an older version has no setting of the memory reserve.
   if (typeof config.memoryReserveMb === "number") {
     const named = config.memoryReserveMb === MEMORY_RESERVE_DEFAULT_MB ? " (the default)" : "";
@@ -1823,6 +1838,17 @@ async function rolesFileConfig(connection: Connection, value: string | undefined
   return 0;
 }
 
+/** `headroom config items-file <path>` sets the rank file of the work items, and `--clear` removes the setting. */
+async function itemsFileConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  if ((value === undefined) === !clear || extra) {
+    console.error("Usage: headroom config items-file <path>, or headroom config items-file --clear (no rank file, so the queue has no order by items)");
+    return 2;
+  }
+  // The daemon has its own current folder, so a relative path resolves here.
+  printConfig(await connection.call<Config>(["config", "set"], { itemsFile: value === undefined ? null : resolve(value) }));
+  return 0;
+}
+
 /** `headroom config spawn-heavy <n>` sets the limit of a spawn-heavy job (H47), and `--clear` gives the default. */
 async function spawnHeavyConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   const limit = value === undefined ? null : Number(value);
@@ -1870,6 +1896,7 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "battery-floor") return batteryFloorConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "usage-file") return usageFileConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "roles-file") return rolesFileConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "items-file") return itemsFileConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "memory-reserve") return memoryReserveConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "cpu-reserve") return cpuReserveConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "presence") return presenceConfig(connection, value, values.clear === true, positionals.length > 2);
@@ -1890,7 +1917,7 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "grant-policy" || name === "grantPolicy") return grantPolicyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     console.error(
-      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
+      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
     );
     return 2;
   }

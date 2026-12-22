@@ -1,8 +1,8 @@
 /**
  * The notices of the jobs that stopped before their end.
  *
- * A client of `headroom run` releases its lease when its job ends. When another process stops the client, for example
- * because the memory of the computer is low, the lease ends with no release and the holder does not see the end. With this
+ * A client of `headroom run` releases its lease when its job ends. Another process can stop the client, for example
+ * because the memory of the computer is low. The lease then ends with no release, and the holder does not see the end. With this
  * file, the holder gets the command that starts the job again. The hook gives the notice to the session of the holder with
  * its next command. `headroom status` shows the alert `job-stopped`, which names the holder.
  */

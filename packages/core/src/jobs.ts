@@ -180,8 +180,8 @@ export interface Job {
   /** This function gives the peak of the memory that the processes of the job committed together, in MB. */
   peakMb(): number;
   /**
-   * This function gives the count of processes that the kernel stopped at the memory limit of the job, or `null` on a
-   * system with no such count. On Windows, an allocation over the limit fails, and no process stops by the limit itself.
+   * This function gives the count of processes that the kernel stopped at the memory limit of the job. It gives `null`
+   * on a system with no such count. On Windows, an allocation over the limit fails, and no process stops by the limit itself.
    */
   limitKills(): number | null;
   /**

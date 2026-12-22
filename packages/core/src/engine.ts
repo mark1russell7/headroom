@@ -4,7 +4,7 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, isActive, type Capacity, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
+import { heldAmounts, Broker, isActive, type Capacity, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
 import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
@@ -99,6 +99,7 @@ import {
   type SafeStopStatus,
 } from "./safe-stop.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
+import { itemClass, itemHoldWait, ItemRankBook, type ItemRanksState } from "./item-ranks.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
 import {
@@ -390,6 +391,8 @@ export interface ConfigChange {
   readonly usageFile?: string | null | undefined;
   /** The registry of the roles (H57): an absolute path. `null` removes the setting, and the roles are then unknown. */
   readonly rolesFile?: string | null | undefined;
+  /** The rank file of the work items: an absolute path. `null` removes the setting, and the queue then has no order by items. */
+  readonly itemsFile?: string | null | undefined;
   /** The memory that a lease does not take (H60): a whole number of MB from 0 to the memory of the computer. `null` gives the default of 1024. */
   readonly memoryReserveMb?: number | null | undefined;
   /** The grant policy of the memory (h296). `null` gives the default: the rule of the holds. */
@@ -491,8 +494,8 @@ export interface Suggestion {
 }
 
 /**
- * A query of `headroom cancel`. `query` is a job reference, as `headroom job` takes it: the id of a lease, its first 8
- * characters or more, or the name of a job. `id` and `job` name one form each. A query has one of the three. `holder`
+ * A query of `headroom cancel`. `query` is a job reference, as `headroom job` takes it. It is the id of a lease,
+ * its first 8 characters or more, or the name of a job. `id` and `job` name one form each. A query has one of the three. `holder`
  * keeps only the leases of that holder. `all` cancels each waiting match, else a query with more than one cancels none.
  */
 export interface CancelQuery {
@@ -887,6 +890,7 @@ export class Engine {
   readonly #stopProcess: (pid: number) => void;
   /** The role registry: `resources.peer` (H46) and the owners of the containers (H38) read it. */
   readonly #roles: RoleBook;
+  readonly #items: ItemRankBook;
   /** The source of the reads of the Docker engine (H38), the owners of the containers, and the last read with its owners. */
   readonly #dockerSource: () => DockerRead | undefined;
   readonly #containerOwners = new ContainerOwners();
@@ -920,6 +924,7 @@ export class Engine {
     this.#sleepGapMs = options.sleepGapMs ?? Number.POSITIVE_INFINITY;
     this.#startedAt = this.#now();
     this.#roles = new RoleBook(options.rolesFile ?? this.#store.config().rolesFile);
+    this.#items = new ItemRankBook(this.#store.config().itemsFile);
     this.#peers = this.#peerResolver(this.#roles);
     this.#dockerSource = options.docker ?? (() => undefined);
     this.#stopProcess = options.stopProcess ?? ((pid) => process.kill(pid));
@@ -956,10 +961,14 @@ export class Engine {
       condition: (lease) => {
         const drained = drainWait(lease, this.#drain, this.#now(), localClock, this.#drain?.auto ? this.#poolsMb() : null);
         if (drained !== null) return drained;
+        const heldBack = this.#itemHoldWait(lease);
+        if (heldBack !== null) return heldBack;
         const { facts, floor } = this.#conditionFacts();
         // H33: while Mark is busy, a new heavy lease waits, for at most the busy wait.
         return conditionWait(lease, facts, floor) ?? presenceWait(lease, this.#presence.current, this.#policy, facts.now);
       },
+      // The rank file orders the waiting leases by their work items. With no file, all leases have one class.
+      itemClass: (lease) => itemClass(lease.item, this.#items.ranks()),
       // H202: a job that ended while the daemon did not answer keeps the exit from the end record of its client.
       endOf: (lease) => (this.#leaseEndsDir === null ? null : readLeaseEnd(this.#leaseEndsDir, lease.id)),
       // The epoch goes up at each start of the engine, so each decision of this start has a newer number than each before.
@@ -1281,6 +1290,28 @@ export class Engine {
     if (key !== null) this.#saveKey(lease, key, { floorMb: decision.floor?.floorMb ?? null, belowPeak: decision.kind === "below" ? decision.reason : null });
     this.#persist(this.#broker.tick(this.capacity()));
     return this.#broker.get(lease.id) ?? lease;
+  }
+
+  /** This function gives the class of a lease in the queue from its work item, or `null` when no rank file is set. */
+  itemClassOf(lease: Lease): number | null {
+    return this.#items.state() === "not set" ? null : itemClass(lease.item, this.#items.ranks());
+  }
+
+  /** This function gives the state of the rank file of the work items. */
+  itemRanksState(): ItemRanksState {
+    return this.#items.state();
+  }
+
+  /**
+   * This function tells why a lease waits in the memory hold of the rank file, or gives `null`. The inner lease of a granted
+   * large lease does not wait. Its outer job holds its memory until the inner job ends, so a wait frees no memory.
+   */
+  #itemHoldWait(lease: Lease): string | null {
+    const ranks = this.#items.ranks();
+    const wait = itemHoldWait(lease.item, heldAmounts(lease)[MEMORY] ?? 0, ranks, this.#now());
+    if (wait === null || ranks.hold === null || lease.parent === undefined) return wait;
+    const outer = this.#broker.get(lease.parent);
+    return outer?.state === "granted" && (heldAmounts(outer)[MEMORY] ?? 0) >= ranks.hold.fromMb ? null : wait;
   }
 
   /**
@@ -1656,8 +1687,8 @@ export class Engine {
   }
 
   /**
-   * This function ends a lease by hand (`headroom release`). A granted lease whose client runs stays: the end of the lease
-   * alone leaves the processes of its job alive with no lease, so the broker counts their memory as free. `cancel()` stops
+   * This function ends a lease by hand (`headroom release`). A granted lease whose client runs stays. The end of the lease
+   * alone leaves the processes of its job alive with no lease. The broker then counts their memory as free. `cancel()` stops
    * such a job. A lease that a session holds itself has the process of the session, and it ends. More than one match
    * ends none.
    */
@@ -2081,6 +2112,8 @@ export class Engine {
     if (typeof usageFile === "string" && !isAbsolute(usageFile)) throw new RangeError(`The usage file must be an absolute path: ${usageFile}`);
     const roles = change.rolesFile;
     if (typeof roles === "string" && !isAbsolute(roles)) throw new RangeError(`The roles file must be an absolute path: ${roles}`);
+    const itemsFile = change.itemsFile;
+    if (typeof itemsFile === "string" && !isAbsolute(itemsFile)) throw new RangeError(`The items file must be an absolute path: ${itemsFile}`);
     const reserve = change.cpuReserve;
     if (typeof reserve === "number" && !(Number.isFinite(reserve) && reserve >= 0 && reserve <= this.#processors)) {
       throw new RangeError(`The CPU reserve must be a number from 0 to ${this.#processors}, the count of processors`);
@@ -2116,6 +2149,10 @@ export class Engine {
     if (roles !== undefined) {
       this.#store.setConfig("rolesFile", roles);
       this.#roles.useFile(this.#store.config().rolesFile);
+    }
+    if (itemsFile !== undefined) {
+      this.#store.setConfig("itemsFile", itemsFile);
+      this.#items.useFile(this.#store.config().itemsFile);
     }
     if (reserve !== undefined) {
       this.#store.setConfig("cpuReserve", reserve === null ? null : String(reserve));

@@ -22,7 +22,7 @@ function leaseText(lease: Lease): string {
 
 /**
  * This function runs `headroom release`. `by` is who releases: the holder of the caller, or "cli". It gives 0 when the lease
- * ended, now or before. It gives 3 when no lease matches. It gives 1 for a job that runs, for more than one match, or when
+ * ended, in this call or before it. It gives 3 when no lease matches. It gives 1 for a job that runs, for more than one match, or when
  * the daemon does not run. It gives 2 for a wrong use.
  */
 export async function releaseCommand(argv: readonly string[], connection: Connection | null, by: string, io: CancelOutput = CONSOLE): Promise<number> {

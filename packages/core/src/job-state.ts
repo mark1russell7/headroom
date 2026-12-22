@@ -131,9 +131,9 @@ export function leaseSource(leases: readonly Lease[]): LeaseSource {
 
 /**
  * The one matcher of a job reference: `headroom job`, `headroom cancel` and `headroom release` use it. A reference is the
- * id of a lease, a unique prefix of 8 or more characters of it, or the name of a job. The function tries the id first,
- * and then the name. The leases keep the names of jobs with a mark in place of each secret (H186), so the name of the
- * reference gets the same marks.
+ * id of a lease, the name of a job, or a unique prefix of 8 or more characters of the id. The function tries the id first,
+ * and then the name. The leases keep the names of jobs with a mark in place of each secret (H186). Thus the name
+ * of the reference gets the same marks.
  */
 export function matchLeases(source: LeaseSource, reference: string, options: { readonly holder?: string | undefined; readonly since?: number | undefined; readonly limit?: number | undefined } = {}): Lease[] {
   const text = reference.trim();

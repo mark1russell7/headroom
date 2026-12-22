@@ -501,8 +501,8 @@ function hookRefusal(path: string, context: Pick<SafetyContext, "hooks" | "mains
 
 /**
  * This function gives the reason to refuse an action on a path, or `null`. It refuses a path outside the roots and a root.
- * It also refuses a main checkout, a folder that holds one, a folder with a `.git` folder, and a folder that holds the
- * folder of a job.
+ * It also refuses a main checkout, a folder that holds one, and a folder with a `.git` folder. The last case is a folder
+ * that holds the folder of a job.
  */
 export function refusal(path: string, context: SafetyContext): string | null {
   const platform = context.platform ?? process.platform;
@@ -2448,8 +2448,8 @@ export interface OutsideLink {
 /**
  * This function walks a folder and gives each link, at any depth, to a folder outside it. A recursive delete that follows
  * such a link deletes files outside the folder. The walk does not go into a link. It gives `null` after each folder that
- * it read, so the caller can stop it or let other work go on. A link to a file, or with a target that does not exist, is
- * not in the answer: a delete can lose no file through it.
+ * it read, so the caller can stop it or let other work go on. A link to a file is not in
+ * the answer, and also a link with a missing target. A delete can lose no file through such a link.
  */
 export function* linksOutOf(folder: string, runner: WorktreeRunner, platform: NodeJS.Platform = process.platform): Generator<OutsideLink | null, void, void> {
   const real = (path: string): string => runner.realPath?.(path) ?? path;

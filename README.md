@@ -1087,6 +1087,35 @@ A job can start other jobs with `headroom run`, for example a worker session tha
 - `headroom fits --claim 3g` tests a claim with a dry tick. The store keeps the claim of each lease (step 15 of the store).
 - The gauges `headroom.lease.inner.waiting` and `headroom.lease.inner.oldest_wait` give the inner leases that wait. The histogram `headroom.lease.inner.wait.duration` gives the wait of each inner lease.
 
+### The order of the queue by work items
+
+A work item is a piece of planned work with the id `<group>/<id>`. A lease can name its item, and a rank file gives the rank of each item. The queue then follows the plan, and no command moves a lease by hand.
+
+- `headroom run --item docs/12 -- <command>` names the item. The default is the variable `HEADROOM_ITEM`, which a job also gets from its run. A program that starts work on an item sets the variable one time.
+- An inner lease with no item gets the item of its outer lease. `headroom fits --item docs/12` tests an item with a dry tick.
+- `headroom config items-file <path>` sets the rank file, and `--clear` removes it. The file has no default. With no file, the queue has the order of priority and wait.
+- The daemon reads the file again after each change. A broken file keeps the ranks of the last good read, and a missing file gives no ranks.
+
+Another program writes the file from its plan:
+
+```json
+{
+  "items": { "docs/12": { "priority": 0, "critical": true }, "docs/13": { "priority": 1 } },
+  "hold": { "active": true, "fromMb": 1024, "until": 1800000000000, "exceptions": ["docs/12"] }
+}
+```
+
+The waiting leases start in this order:
+
+1. The inner leases, because their outer jobs wait for them.
+2. The items of priority 0 with `critical`. They are on the critical path of the plan.
+3. The other items in the order of their priority, then the items with no priority.
+4. The leases with no item, and the leases with an item that the file does not have.
+
+In one class, `--priority` and the wait give the order. A hold with `active` keeps each lease of `fromMb` or more back, unless its item is in `exceptions`. The lease shows the reason, and it has no place in the queue. The hold ends when `active` is not `true`, or at the time `until`. An inner lease of a granted large lease does not wait for the hold.
+
+The span `lease decision` has the attributes `headroom.lease.item` and `headroom.lease.item_class`.
+
 ### The tree of the leases (h243, h321)
 
 An inner lease and its outer leases make a tree. The tree holds one room. An inner lease takes the unused hold of its chain of outer leases first. Then it takes the free room, then the idle holds of other trees (h243).
