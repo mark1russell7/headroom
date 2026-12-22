@@ -4,6 +4,7 @@
 
 import { existsSync, readdirSync, readFileSync, readlinkSync, statfsSync, statSync } from "node:fs";
 import { homedir, uptime } from "node:os";
+import { CLOCK_TICKS, parseBootTime, readBootTime, ticksToMs } from "./linux-clock.ts";
 import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
 import { MB, type Sampler } from "./sampler.ts";
@@ -154,7 +155,7 @@ export function linuxTcpEndpoints(localPort: number, remotePort: number, root = 
       // Without the start of the computer, no holder has a start.
     }
   }
-  const startOf = (ticks: number | null): number | null => (ticks === null || bootAt === undefined ? null : bootAt + (ticks * 1000) / CLOCK_TICKS);
+  const startOf = (ticks: number | null): number | null => (ticks === null || bootAt === undefined ? null : ticksToMs(ticks, bootAt));
   return rows.flatMap(({ inode, ...row }): TcpEndpoints[] => {
     const list = inode === 0 ? undefined : holders.get(inode);
     return list === undefined ? [{ ...row, pid: 0 }] : list.map((holder) => ({ ...row, pid: holder.pid, startedAt: startOf(holder.startTicks) }));
@@ -265,15 +266,6 @@ function isEnded(text: string): boolean {
   return state === "Z" || state === "X";
 }
 
-/** The clock ticks in one second. Linux uses 100 on almost each computer. */
-const CLOCK_TICKS = 100;
-
-/** This function gives the start of the computer in milliseconds since the epoch, from the text of `/proc/stat`. */
-export function parseBootTime(text: string): number | undefined {
-  const match = /^btime\s+(\d+)/m.exec(text);
-  return match?.[1] === undefined ? undefined : Number(match[1]) * 1000;
-}
-
 /** This function reads `read_bytes` and `write_bytes` of `/proc/<pid>/io`. The file of a process of another user is not readable, so it gives no bytes. */
 function ioOf(path: string): { readonly readBytes?: number | undefined; readonly writeBytes?: number | undefined } {
   try {
@@ -303,22 +295,12 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     return pressure === undefined ? memory : { ...memory, pressure };
   }
 
-  /** This function gives the start of the computer from `/proc/stat`, or `undefined` when the read fails. */
-  function bootTime(): number | undefined {
-    try {
-      return parseBootTime(readFileSync(`${root}/stat`, "utf8"));
-    } catch {
-      // Without the start of the computer, the processes have no start.
-      return undefined;
-    }
-  }
-
   /**
    * This function reads the process tree from `/proc/<pid>/stat` only (H268): the parent, the name and the start of
    * each process. It reads no memory and no I/O. A lease stops its tree on a fresh read of it.
    */
   function processTree(): ProcessLink[] {
-    const bootAt = bootTime();
+    const bootAt = readBootTime(root);
     const list: ProcessLink[] = [];
     for (const dir of readdirSync(root)) {
       if (!/^\d+$/.test(dir)) continue;
@@ -329,7 +311,7 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
           pid: Number(dir),
           ppid: stat.ppid,
           name: stat.name,
-          startedAt: bootAt === undefined || stat.startTicks === undefined ? undefined : bootAt + (stat.startTicks * 1000) / CLOCK_TICKS,
+          startedAt: bootAt === undefined || stat.startTicks === undefined ? undefined : ticksToMs(stat.startTicks, bootAt),
         });
       } catch {
         // The process ended while its file was read.
@@ -340,7 +322,7 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
 
   function processes(): ProcessInfo[] {
     const list: ProcessInfo[] = [];
-    const bootAt = bootTime();
+    const bootAt = readBootTime(root);
     for (const dir of readdirSync(root)) {
       if (!/^\d+$/.test(dir)) continue;
       try {
@@ -353,7 +335,7 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
           name: stat.name,
           privateMb: ((status.get("RssAnon") ?? 0) * 1024) / MB,
           workingMb: ((status.get("VmRSS") ?? 0) * 1024) / MB,
-          startedAt: bootAt === undefined || stat.startTicks === undefined ? undefined : bootAt + (stat.startTicks * 1000) / CLOCK_TICKS,
+          startedAt: bootAt === undefined || stat.startTicks === undefined ? undefined : ticksToMs(stat.startTicks, bootAt),
           cpuMs: stat.cpuTicks === undefined ? undefined : (stat.cpuTicks * 1000) / CLOCK_TICKS,
           ...ioOf(`${root}/${dir}/io`),
         });
@@ -406,11 +388,11 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
    */
   function processStart(pid: number): number | undefined {
     try {
-      const bootAt = parseBootTime(readFileSync(`${root}/stat`, "utf8"));
+      const bootAt = readBootTime(root);
       const text = readFileSync(`${root}/${pid}/stat`, "utf8");
       const stat = parseStat(text);
       if (bootAt === undefined || stat?.startTicks === undefined || isEnded(text)) return undefined;
-      return bootAt + (stat.startTicks * 1000) / CLOCK_TICKS;
+      return ticksToMs(stat.startTicks, bootAt);
     } catch {
       // The process ended.
       return undefined;

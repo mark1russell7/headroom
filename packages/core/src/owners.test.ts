@@ -1,7 +1,8 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { linuxSampler } from "./linux.ts";
 import { attribute, childrenOf, fileTimeMs, isParent, jobTreeMb, kernelOwners, liveSessions, programOfCommand, readSessions, titleOf, treeMb, unattributedMb, unattributedRow } from "./owners.ts";
 import type { ProcessInfo } from "./types.ts";
 
@@ -345,7 +346,31 @@ describe("readSessions", () => {
     const sessions = readSessions(dir).sort((a, b) => a.pid - b.pid);
     expect(sessions[0]?.startedAt).toBe(fileTimeMs(134373587570538346n));
     expect(sessions[0]?.startedAt).toBe(1_792_885_157_054);
-    expect(sessions[1]?.startedAt).toBeUndefined();
+    // With no start of the computer, the ticks of a Linux file give no start.
+    expect(readSessions(dir, join(dir, "no-proc")).find((session) => session.pid === 16)?.startedAt).toBeUndefined();
+  });
+
+  it("reads the start of the process of a Linux session file, so the file of a crashed session does not name another program", () => {
+    const dir = mkdtempSync(join(tmpdir(), "headroom-"));
+    const root = mkdtempSync(join(tmpdir(), "headroom-proc-"));
+    writeFileSync(join(root, "stat"), "cpu  1 2 3\nbtime 1761300000\n");
+    // The files of a.json and b.json have ticks of 10 ms after the start of the computer. The file c.json has no pidDomain.
+    writeFileSync(join(dir, "a.json"), JSON.stringify({ pid: 15, sessionId: "s", name: "live", procStart: "6047479", pidDomain: "linux:id:pid:[4026531836]" }));
+    writeFileSync(join(dir, "b.json"), JSON.stringify({ pid: 16, sessionId: "t", name: "crashed", procStart: "5000", pidDomain: "linux:id:pid:[4026531836]" }));
+    writeFileSync(join(dir, "c.json"), JSON.stringify({ pid: 17, sessionId: "u", name: "old", procStart: "5000" }));
+    const sessions = readSessions(dir, root).sort((a, b) => a.pid - b.pid);
+    expect(sessions.map((session) => session.startedAt)).toEqual([1_761_300_000_000 + 60_474_790, 1_761_300_000_000 + 50_000, undefined]);
+    // The process 16 is a new program that started later. Only the live session and the old file with no start stay.
+    const processes = [15, 16, 17].map((pid) => ({ pid, startedAt: 1_761_300_000_000 + 60_474_790 }));
+    expect(liveSessions(sessions, processes).map((session) => session.name)).toEqual(["live", "old"]);
+  });
+
+  it.runIf(process.platform === "linux")("gives the start that the sampler reads for the same process, from the ticks of the real /proc", () => {
+    const dir = mkdtempSync(join(tmpdir(), "headroom-"));
+    const stat = readFileSync("/proc/self/stat", "utf8");
+    const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    writeFileSync(join(dir, "a.json"), JSON.stringify({ pid: process.pid, sessionId: "s", procStart: ticks, pidDomain: "linux:id" }));
+    expect(readSessions(dir)[0]?.startedAt).toBe(linuxSampler().processStart?.(process.pid));
   });
 });
 

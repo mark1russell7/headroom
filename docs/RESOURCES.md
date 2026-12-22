@@ -1303,7 +1303,7 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 
 **The session and the role.**
 
-- The session is the session file of `claude.exe` in `~/.claude/sessions`, with the same process ID. On Windows, `procStart` of the file must be the start of that `claude.exe`.
+- The session is the session file of `claude.exe` in `~/.claude/sessions`, with the same process ID. `procStart` of the file must be the start of that `claude.exe`. On Windows it is a FILETIME. On Linux it is the field 22 of `/proc/<pid>/stat`: the clock ticks after the start of the computer.
 - The role comes from the role registry. The registry has two sources: the role files and the old file `roles.json`.
 - The file of a role wins over the entry of that role in `roles.json`. The other roles come from `roles.json`.
 - The name of a role file without `.json` is the ID of its role. A file with a different `id` in it does not count.
@@ -1344,7 +1344,7 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 - Claude Code has the name `claude`, or the name of its version (H274). The native installer starts `~/.local/share/claude/versions/<version>` through the link `~/.local/bin/claude` ([the setup of Claude Code](https://code.claude.com/docs/en/setup)). The kernel gives a process the last part of the path that started it. Thus a start through the link gives the name `claude`. A start from the path of the version gives the name of the version, for example `2.1.312`.
 - Thus the walk also reads the link `/proc/<pid>/exe`. A path that ends in `/claude` or in `/claude/versions/<version>` shows Claude Code. The kernel adds ` (deleted)` after an update removes the program, and the walk ignores it. A name that looks like a version does not count alone. After the read of the path, the walk compares the live start of the process with the start in the list (H273).
 - Node.js 26 gives the name `node-MainThread` to its main thread, so a peer of `node` has this name.
-- The session files and the roles are the same as on Windows. A Linux session file gives no start, so a session matches only by its process ID.
+- The session files and the roles are the same as on Windows. The session file of a crashed session does not match a new program with its process ID, because the starts are different.
 - On a Linux VM with 16 processors on 2026-12-08, the read of the rows and the links took approximately 6 ms, with 262 processes. A call with a fresh read of the processes took approximately 23 ms.
 - H273 adds two reads of `stat` and one more read of each link for each holder, and one read of `/proc/stat`. H274 adds one read of the link `exe` for each process of the walk below Claude Code.
 

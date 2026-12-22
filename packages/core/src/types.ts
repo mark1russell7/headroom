@@ -162,8 +162,8 @@ export interface SessionInfo {
   readonly status: string | null;
   readonly cwd: string | null;
   /**
-   * The start of the session process, in milliseconds since the epoch, from the field `procStart` of a Windows session
-   * file. It is absent in an older file and on Linux. `resources.peer` uses it to find a process ID that is in use again (H46).
+   * The start of the session process, in milliseconds since the epoch, from the field `procStart` of the session file.
+   * It is absent in an older file. `resources.peer` uses it to find a process ID that is in use again (H46).
    */
   readonly startedAt?: number | undefined;
 }
