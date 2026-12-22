@@ -24,6 +24,7 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { canonicalHash } from "@mark1russell7/rigor-generators";
+import { trace } from "@opentelemetry/api";
 import {
   attribute,
   cleanOrphans,
@@ -94,6 +95,8 @@ export interface WorktreeRecord extends WorktreeSummary {
     readonly failed: number;
     /** The trees that the run did not examine because it stopped. The daemon starts the next batch while it is more than 0. */
     readonly remaining?: number | undefined;
+    /** True when the scan of the run stopped at `--max` (H263). `remaining` then does not count the trees that it did not read. */
+    readonly unread?: boolean | undefined;
     readonly stopped?: CleanStop | null | undefined;
     readonly freeBefore: Readonly<Record<string, number>>;
     readonly freeAfter: Readonly<Record<string, number>>;
@@ -254,17 +257,19 @@ export function cleanLines(result: CleanResult, scan: WorktreeScan): string[] {
       : `Removed ${removed} worktrees, deleted node_modules in ${modules} idle trees that it kept, and pruned ${pruned} main checkouts.`,
   ];
   const active = scan.trees.filter((tree) => tree.state === "active").length;
-  lines.push(`No action on ${active} active trees and ${scan.orphans.length} orphans.`);
+  lines.push(result.unread === true ? `No action on ${active} active trees. The run read no orphans.` : `No action on ${active} active trees and ${scan.orphans.length} orphans.`);
   for (const action of result.actions) {
     if (action.action === "skip" || !action.ok) lines.push(`  ${action.ok ? "skipped" : "failed"}: ${action.path}: ${action.detail}`);
     if (action.backup !== undefined) lines.push(`  backed up: ${action.path}: ${action.backup.remote} ${action.backup.ref} (${action.backup.commit.slice(0, 12)})`);
   }
   for (const orphan of scan.orphans) lines.push(`  orphan, kept: ${orphan.path} (last change ${timeText(orphan.newestMs)})`);
-  if (result.stopped === "max") lines.push(`The run stopped at its limit of trees. ${result.remaining} trees are for the next run.`);
+  const left = result.unread === true ? "The scan stopped at --max: more trees not read." : `${result.remaining} trees are for the next run.`;
+  if (result.stopped === "max") lines.push(`The run stopped at its limit of trees. ${left}`);
+  if (result.unread === true && !result.dryRun && !result.actions.some((each) => each.ok && each.action !== "skip")) lines.push("The run changed no tree. Start it with no --max to read each tree.");
   if (result.stopped === "memory") {
-    lines.push(`The run stopped: ${result.availableMb === null ? "too little" : diskSize(result.availableMb)} memory is available. ${result.remaining} trees are for the next run.`);
+    lines.push(`The run stopped: ${result.availableMb === null ? "too little" : diskSize(result.availableMb)} memory is available. ${left}`);
   }
-  if (result.stopped === "held") lines.push(`The run stopped: the memory hold did not end in the wait. ${result.remaining} trees are for the next run.`);
+  if (result.stopped === "held") lines.push(`The run stopped: the memory hold did not end in the wait. ${left}`);
   lines.push(`Free space: ${freedLine(result)}`);
   return lines;
 }
@@ -340,7 +345,9 @@ function writePlan(plan: WorktreePlan): string | null {
 
 /** This function writes the record and one log line for each action. A file that cannot be written does not stop the cleanup. */
 function record(scan: WorktreeScan, result: CleanResult): void {
-  const summary = summarize(scan);
+  // H263: a scan that stopped at --max has a part of the trees. Its counts do not replace the counts of the last whole scan.
+  const last = scan.unread === true ? readWorktreeRecord() : null;
+  const summary: WorktreeSummary = last ?? summarize(scan);
   const entry: WorktreeRecord = {
     ...summary,
     clean: {
@@ -350,6 +357,7 @@ function record(scan: WorktreeScan, result: CleanResult): void {
       pruned: okCount(result, "prune"),
       failed: result.actions.filter((each) => !each.ok).length,
       remaining: result.remaining,
+      ...(result.unread === true ? { unread: true } : {}),
       stopped: result.stopped,
       freeBefore: result.freeBefore,
       freeAfter: result.freeAfter,
@@ -569,12 +577,14 @@ async function cleanCommand(argv: readonly string[], deps: WorktreeDeps): Promis
   const command = `headroom worktree clean${dryRun ? " --dry-run" : ""}`;
   return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
     const availableMb = dryRun ? undefined : await memory();
-    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, gate });
+    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, gate, ...(values.max === undefined ? {} : { maxCandidates: limits.max }) });
+    // H263: the span of the run tells how many trees the scan read, and if it stopped at --max.
+    trace.getActiveSpan()?.setAttributes({ "headroom.worktree.trees": scan.trees.length, "headroom.worktree.unread": scan.unread === true });
     const hooks = hooksFor(args.roots, runner, scan.mains);
     const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate, hooks });
     if (!dryRun) record(scan, result);
-    // The plan of a run that the gate stopped is not whole, so the dry run writes no plan then.
-    const planPath = dryRun && result.stopped !== "held" ? writePlan(planOf(scan, result, worktreeVersion(), worktreeRulesKey(args))) : null;
+    // The plan of a run that the gate or --max stopped is not whole, so the dry run writes no plan then.
+    const planPath = dryRun && result.stopped !== "held" && result.unread !== true ? writePlan(planOf(scan, result, worktreeVersion(), worktreeRulesKey(args))) : null;
     if (values.json === true) output.out(JSON.stringify({ summary: summarize(scan), ...result, orphans: scan.orphans }, null, 2));
     else {
       for (const line of cleanLines(result, scan)) output.out(line);

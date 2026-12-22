@@ -196,6 +196,8 @@ export interface WorktreeScan {
   readonly orphans: readonly Orphan[];
   /** The main checkouts where `git worktree list` failed, with the message of git. */
   readonly errors: readonly string[];
+  /** True when the scan stopped at its limit of candidates (H263). The scan then has not all the trees, and it has no orphans. */
+  readonly unread?: boolean | undefined;
 }
 
 /** The options of a scan. */
@@ -225,6 +227,11 @@ export interface ScanOptions {
    * scan reads only these, so one batch walks the trees of one repository. The roots still set `inRoots` of each tree.
    */
   readonly mains?: readonly string[] | undefined;
+  /**
+   * The most candidates of the scan (H263). A candidate is a tree that a cleanup can change. At this count, the scan
+   * stops: it starts no git command for the other trees, and it reads no orphans. Without it, the scan reads each tree.
+   */
+  readonly maxCandidates?: number | undefined;
 }
 
 /** The gap between the starts of two git commands in a scan that the daemon starts: 500 ms, thus at most 2 git commands each second. */
@@ -993,7 +1000,8 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
   // process for each tree. git answers only what the files do not make sure.
   const files = gitFileAccess(runner);
   const repos = new Map<string, GitRepoFiles>();
-  for (const main of mains) {
+  /** This function lists the linked trees of a main checkout, and counts their commits on no remote. */
+  const list = async (main: string): Promise<void> => {
     await gate();
     known.add(pathKey(main, platform));
     const repo = files === null ? null : new GitRepoFiles(join(main, ".git"), files);
@@ -1003,7 +1011,7 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
       const result = await runner.git(["-C", main, "worktree", "list", "--porcelain"]);
       if (result.code !== 0) {
         errors.push(`${main}: ${result.stderr.trim() || `git worktree list ended with code ${result.code}`}`);
-        continue;
+        return;
       }
       listed = parsePorcelain(result.stdout);
     }
@@ -1024,12 +1032,13 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
     }
     if (unsure.length === 0) {
       if (heads.length > 0) counts.set(pathKey(main, platform), sure);
-      continue;
+      return;
     }
     const asked = await unpushedByHead(main, unsure, runner);
     counts.set(pathKey(main, platform), asked === null ? null : new Map([...sure, ...asked]));
-  }
-  const trees = await eachLimited(entries, 4, async ({ entry, main }): Promise<Worktree> => {
+  };
+  /** This function reads one tree and gives its state. */
+  const read = async ({ entry, main }: { entry: PorcelainEntry; main: string }): Promise<Worktree> => {
     await gate();
     const path = entry.path;
     const exists = runner.stat(path)?.kind === "dir";
@@ -1059,25 +1068,60 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
       inRoots: roots.some((root) => isInside(root, path, platform)),
       nodeModulesBytes: live && options.sizes === true ? await nodeModulesBytes(path, runner) : null,
     };
-  });
-  const orphans: Orphan[] = [];
-  for (const main of mains) {
-    for (const path of orphanCandidates(main, runner)) {
-      const key = pathKey(path, platform);
-      if (known.has(key)) continue;
-      known.add(key);
-      const dotGit = runner.stat(join(path, ".git"));
-      if (dotGit?.kind === "dir") continue;
-      await gate();
-      const source = sourceFiles(path, runner);
-      if (source.files === 0) continue;
-      const reason = dotGit === null ? "No .git, and git lists no worktree here" : "A .git file, but git lists no worktree here";
-      // h245: the size of an orphan is a walk of each file in it, also of its node_modules. Only --sizes asks for it.
-      const measured = runner.measure === undefined || options.sizes !== true ? null : await runner.measure(path);
-      orphans.push({ path, repo: baseName(main), main, reason, bytes: measured?.bytes ?? null, newestMs: source.newestMs });
+  };
+  if (options.maxCandidates !== undefined) {
+    const max = options.maxCandidates;
+    const some: Worktree[] = [];
+    let found = 0;
+    const prunes = new Set<string>();
+    for (const [at, main] of mains.entries()) {
+      const from = entries.length;
+      await list(main);
+      // One group has at most the count of the candidates that the scan still needs, so it reads no tree too many.
+      for (let next = from; next < entries.length; ) {
+        const group = await eachLimited(entries.slice(next, next + Math.min(4, max - found)), 4, read);
+        next += group.length;
+        some.push(...group);
+        for (const tree of group) {
+          if (!cleanCandidate(tree) || (tree.state === "broken" && prunes.has(tree.main))) continue;
+          if (tree.state === "broken") prunes.add(tree.main);
+          found += 1;
+        }
+        if (found < max) continue;
+        // A main checkout with no linked tree has no folder `.git/worktrees`, so the rest needs no git command to know it.
+        const unread = next < entries.length || mains.slice(at + 1).some((each) => (runner.entries(join(each, ".git", "worktrees")) ?? []).length > 0);
+        if (unread) return { at: now, roots, mains, trees: some, orphans: [], errors, unread: true };
+        break;
+      }
     }
+    // The scan read each tree. The end of the function finds the orphans.
+    return { at: now, roots, mains, trees: some, orphans: await findOrphans(), errors };
   }
-  return { at: now, roots, mains, trees, orphans, errors };
+  for (const main of mains) await list(main);
+  const trees = await eachLimited(entries, 4, read);
+  return { at: now, roots, mains, trees, orphans: await findOrphans(), errors };
+
+  /** This function gives the folders that git does not know, after the list of each main checkout. */
+  async function findOrphans(): Promise<Orphan[]> {
+    const orphans: Orphan[] = [];
+    for (const main of mains) {
+      for (const path of orphanCandidates(main, runner)) {
+        const key = pathKey(path, platform);
+        if (known.has(key)) continue;
+        known.add(key);
+        const dotGit = runner.stat(join(path, ".git"));
+        if (dotGit?.kind === "dir") continue;
+        await gate();
+        const source = sourceFiles(path, runner);
+        if (source.files === 0) continue;
+        const reason = dotGit === null ? "No .git, and git lists no worktree here" : "A .git file, but git lists no worktree here";
+        // h245: the size of an orphan is a walk of each file in it, also of its node_modules. Only --sizes asks for it.
+        const measured = runner.measure === undefined || options.sizes !== true ? null : await runner.measure(path);
+        orphans.push({ path, repo: baseName(main), main, reason, bytes: measured?.bytes ?? null, newestMs: source.newestMs });
+      }
+    }
+    return orphans;
+  }
 }
 
 /** The result of the removal of one worktree. */
@@ -1644,6 +1688,11 @@ function backupCandidate(tree: Worktree): boolean {
   return !tree.locked && tree.dirty !== null && tree.unpushed !== null && (tree.dirty || tree.unpushed > 0);
 }
 
+/** This function tells if a cleanup can change a tree of the roots (H263): it removes it, prunes it, or removes it with a backup. */
+function cleanCandidate(tree: Worktree): boolean {
+  return tree.inRoots && (tree.state === "removable" || tree.state === "broken" || (tree.state === "keep" && backupCandidate(tree)));
+}
+
 /** The most trees that one run of the cleanup changes: 20. */
 export const WORKTREE_BATCH_MAX = 20;
 
@@ -1706,6 +1755,8 @@ export interface CleanResult {
   readonly stopped: CleanStop | null;
   /** The trees that the run did not examine because it stopped. The next run examines them. */
   readonly remaining: number;
+  /** True when the scan stopped at its limit of candidates (H263). Then `remaining` does not count the trees that the scan did not read. */
+  readonly unread?: boolean | undefined;
   /** The available memory in MB at the stop for memory, else `null`. */
   readonly availableMb: number | null;
   /** The free space of each drive of the roots before and after the cleanup, in MB. */
@@ -1869,7 +1920,8 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
     actions.push({ ...base, action: result.refused === null ? "remove" : "skip", ok: result.ok, detail: result.refused ?? result.steps.join(" "), ...(result.unlinked === undefined ? {} : { unlinked: result.unlinked }) });
   }
   const freeAfter = options.dryRun ? freeBefore : freeSpace(scan.roots, options.runner);
-  return { dryRun: options.dryRun, actions, stopped, remaining, availableMb, freeBefore, freeAfter };
+  // H263: a scan with a limit gave no more trees than the limit, so the run stops at its limit too.
+  return { dryRun: options.dryRun, actions, stopped: stopped ?? (scan.unread === true ? "max" : null), remaining, ...(scan.unread === true ? { unread: true } : {}), availableMb, freeBefore, freeAfter };
 }
 
 /** The time with no change after which `clean --orphans` deletes the build output of an orphan: 7 days. */

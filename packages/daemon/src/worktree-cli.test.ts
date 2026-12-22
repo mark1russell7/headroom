@@ -112,6 +112,52 @@ describe("the lines of headroom worktree clean", () => {
   });
 });
 
+describe("the lines of a run that stopped its scan at --max (H263)", () => {
+  const scan = { at: 0, roots: [], mains: [], trees: [], orphans: [], errors: [] };
+  const base = { dryRun: false, stopped: "max" as const, remaining: 3, availableMb: null, freeBefore: {}, freeAfter: {} };
+  it("says that more trees are not read, and gives no exact count", () => {
+    const lines = cleanLines({ ...base, unread: true, actions: [{ path: "/r/a", repo: "a", state: "removable", action: "remove", ok: true, detail: "removed" }] }, { ...scan, unread: true }).join("\n");
+    expect(lines).toContain("more trees not read");
+    expect(lines).toContain("The run read no orphans.");
+    expect(lines).not.toMatch(/\d+ trees are for the next run/);
+    expect(lines).not.toContain("changed no tree");
+    expect(cleanLines({ ...base, unread: true, actions: [] }, { ...scan, unread: true }).join("\n")).toContain("Start it with no --max to read each tree.");
+  });
+  it("gives the exact count for a scan of each tree", () => {
+    expect(cleanLines({ ...base, actions: [] }, scan).join("\n")).toContain("3 trees are for the next run.");
+  });
+});
+
+describe.skipIf(!hasGit)("headroom worktree clean --max (H263)", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-max-")));
+  afterAll(() => {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
+  it("writes a plan for the whole scan only, and no plan for a part", async () => {
+    const empty = join(base, "empty.gitconfig");
+    writeFileSync(empty, "");
+    for (const [name, value] of Object.entries({ HEADROOM_HOME: join(base, "home"), GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" })) vi.stubEnv(name, value);
+    const root = join(base, "git");
+    mkdirSync(join(root, "app"), { recursive: true });
+    const git = (...args: string[]): string => execFileSync("git", args, { cwd: join(root, "app"), encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    git("commit", "-q", "--allow-empty", "-m", "first");
+    for (const name of ["a", "b", "c"]) git("worktree", "add", "-q", "-b", name, join(root, "app-wt", name));
+    const call = async (...argv: string[]): Promise<string> => {
+      const lines: string[] = [];
+      await worktreeCommand(["clean", "--dry-run", "--idle", "0s", "--root", root, ...argv], { output: { out: (text) => void lines.push(text), err: () => undefined }, runner: nodeRunner(), cwd: base, memory: async () => () => null, commandLines: async () => [], connect: () => null, outerLease: undefined });
+      return lines.join("\n");
+    };
+    const part = await call("--max", "1");
+    expect(part).toContain("more trees not read");
+    expect(part).not.toContain("The plan is in");
+    const whole = await call();
+    expect(whole).not.toContain("more trees not read");
+    expect(whole).toContain("The plan is in");
+  });
+});
+
 describe.skipIf(!hasGit)("headroom worktree remove (H257)", () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-remove-")));
   afterAll(() => {

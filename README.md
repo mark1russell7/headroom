@@ -610,7 +610,7 @@ A removal pushes a backup of the work that is on no remote. Then a removal loses
 
 A deletion fills the file cache of the system, and so it takes memory. Thus the cleanup works in batches:
 
-- One run changes at most 20 trees. `--max` sets a different count.
+- One run changes at most 20 trees. `--max` sets a different count. With `--max N`, the scan also stops when it has N trees that the cleanup can change (H263). Then the text says "more trees not read", and it gives no count of the rest. Such a run reads no orphans, and a dry run writes no plan. When the run changes no tree, start it with no `--max`.
 - It waits 5 seconds between two trees. `--pause` sets a different time.
 - Before each tree, it reads the available memory, as the daemon does. When less than 2 GB is available, the run stops. `--min-free-mem` sets a different level, and `0` turns the check off.
 - A refusal, and a tree with no work, do not count.

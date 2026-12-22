@@ -119,7 +119,7 @@ export class WorktreeSchedule {
     this.#options = options;
     const last = options.record();
     this.#lastAt = timeOf(last?.clean.at);
-    this.#more = (last?.clean.remaining ?? 0) > 0;
+    this.#more = (last?.clean.remaining ?? 0) > 0 || last?.clean.unread === true;
     const plan = options.plan();
     const newest = last !== null && (plan === null || (timeOf(last.at) ?? 0) >= (timeOf(plan.at) ?? 0)) ? last : plan;
     if (newest !== null) this.#alert(newest);
