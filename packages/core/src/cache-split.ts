@@ -74,8 +74,8 @@ function timeOf(text: string, biasMinutes: number): number | null {
 }
 
 /**
- * This function reads the CSV text of `typeperf`. The header gives the time zone and the counters. A row with fewer or more
- * fields than the header is a line that `typeperf` did not finish, or a message at the end, so the function leaves it out.
+ * This function reads the CSV text of `typeperf`. The header gives the time zone and the counters. The function leaves out a
+ * row with another count of fields. Such a row is a line that `typeperf` did not finish, or its message at the end.
  * It gives `null` when the text has no header of `typeperf`.
  */
 export function parseTypeperf(text: string): CounterFile | null {
