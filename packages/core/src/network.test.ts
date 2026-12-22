@@ -15,6 +15,7 @@ import {
   tcpByOwner,
   tcpSummary,
 } from "./network.ts";
+import { fileTimeMs } from "./owners.ts";
 import { MB } from "./sampler.ts";
 import type { NetAdapter, OwnerKind, ProcessInfo, TcpTable } from "./types.ts";
 
@@ -130,36 +131,47 @@ describe("the network reads", () => {
     expect(parseTcpTable(tcp4([[2, [0, 0, 0, 0], 80, 4]]).subarray(0, 20), false)).toEqual([]);
   });
 
-  it("reads the rows of one connection with their two ends (H46)", () => {
-    // IPv4: the state, the local address and port, the remote address and port, and the process.
-    const v4 = Buffer.alloc(4 + 3 * 24);
-    v4.writeUInt32LE(3, 0);
-    const row4 = (index: number, local: number, remote: number, remotePort: number, pid: number): void => {
-      const at = 4 + index * 24;
+  it("reads the rows of one connection with their two ends (H46), and the time of the bind", () => {
+    // A row of MIB_TCPTABLE_OWNER_MODULE: 24 bytes as the row with the process, a FILETIME and 16 numbers of the module.
+    const v4 = Buffer.alloc(8 + 4 * 160);
+    v4.writeUInt32LE(4, 0);
+    const row4 = (index: number, local: number, remote: number, remotePort: number, pid: number, bound = 134_373_587_570_538_346n): void => {
+      const at = 8 + index * 160;
       v4.writeUInt32LE(5, at);
       v4.set([127, 0, 0, 1], at + 4);
       v4.writeUInt16BE(local, at + 8);
       v4.set([127, 0, 0, remote], at + 12);
       v4.writeUInt16BE(remotePort, at + 16);
       v4.writeUInt32LE(pid, at + 20);
+      v4.writeBigInt64LE(bound, at + 24);
+      // The numbers of the module are not a part of the answer.
+      v4.fill(0xff, at + 32, at + 160);
     };
     row4(0, 50_123, 1, 4731, 812);
     row4(1, 4731, 1, 50_123, 999);
     row4(2, 50_123, 2, 4000, 813);
+    row4(3, 50_125, 1, 4731, 814, 0n);
+    const boundAt = fileTimeMs(134_373_587_570_538_346n);
     expect(parseTcpEndpoints(v4, false, 50_123, 4731)).toEqual([
-      { localAddress: "127.0.0.1", localPort: 50_123, remoteAddress: "127.0.0.1", remotePort: 4731, state: "established", pid: 812 },
+      { localAddress: "127.0.0.1", localPort: 50_123, remoteAddress: "127.0.0.1", remotePort: 4731, state: "established", pid: 812, boundAt },
     ]);
+    // A row with no time of the bind has no `boundAt`, and a table with fewer bytes than its count stops at the last full row.
+    expect(parseTcpEndpoints(v4, false, 50_125, 4731)).toEqual([
+      { localAddress: "127.0.0.1", localPort: 50_125, remoteAddress: "127.0.0.1", remotePort: 4731, state: "established", pid: 814 },
+    ]);
+    expect(parseTcpEndpoints(v4.subarray(0, v4.length - 1), false, 50_125, 4731)).toEqual([]);
     // IPv6: the local address, its scope, the local port, the remote address, its scope, the remote port, the state and the process.
-    const v6 = Buffer.alloc(4 + 56);
+    const v6 = Buffer.alloc(8 + 192);
     v6.writeUInt32LE(1, 0);
-    v6[4 + 15] = 1;
-    v6.writeUInt16BE(50_124, 4 + 20);
-    v6[4 + 24 + 15] = 1;
-    v6.writeUInt16BE(4731, 4 + 44);
-    v6.writeUInt32LE(5, 4 + 48);
-    v6.writeUInt32LE(900, 4 + 52);
+    v6[8 + 15] = 1;
+    v6.writeUInt16BE(50_124, 8 + 20);
+    v6[8 + 24 + 15] = 1;
+    v6.writeUInt16BE(4731, 8 + 44);
+    v6.writeUInt32LE(5, 8 + 48);
+    v6.writeUInt32LE(900, 8 + 52);
+    v6.writeBigInt64LE(134_373_587_570_538_346n, 8 + 56);
     expect(parseTcpEndpoints(v6, true, 50_124, 4731)).toEqual([
-      { localAddress: "::1", localPort: 50_124, remoteAddress: "::1", remotePort: 4731, state: "established", pid: 900 },
+      { localAddress: "::1", localPort: 50_124, remoteAddress: "::1", remotePort: 4731, state: "established", pid: 900, boundAt },
     ]);
     expect(parseTcpEndpoints(v6, true, 4731, 50_124)).toEqual([]);
   });

@@ -417,7 +417,7 @@ The enforce part works in the process of `headroom run`, not in the daemon. The 
 | Slots: `browser`, `docker`, each name (count) | Capacity: configured with `headroom pool`, else 1. Used: the granted leases. | The holders of the granted leases. | Later: a lease that waits more than 30 minutes for a slot. | Counted. A command pattern takes a slot by itself, as `browser` does. | None on the job. The lease ends with its process. |
 | `net:in`, `net:out` (MB/s) | H24. The bytes of the physical and Wi-Fi adapters: `GetIfTable2`, `/proc/net/dev`. Used: the MB/s between two reads. Capacity: the sum of the link speeds, else `null`. | None. The bytes of each process need ETW and admin rights. | Later: a link that stays full. | None. Later: a slot for large downloads. | None. Report only. |
 | `ports:tcp` (count) | H24. The TCP connections of IPv4 and IPv6: `GetExtendedTcpTable`, `/proc/net/tcp`. Capacity: the dynamic port range. Used: the connections with a local port in the range, in each state. | The connections of each owner, from the process of each row. `headroom ports` gives the listening ports of each owner. | Level on used: a warning above 80%, critical above 95%. | None. Later: a port lease for dev servers. | None. Report only. |
-| `procs` (per minute) | H29. The process starts in one minute, as an average over the last 10 minutes. Windows: exact, from the sequence number of the newest process. Elsewhere: a lower bound. Capacity: `null`. H188 adds `procs:traced`, the traced starts, and `procs:failed`, the traced starts that failed with `0xC0000142`. | The starts of each owner: its leased jobs (exact, from the job objects) and its own commands (a lower bound, the new processes of each read). | Level on used: a warning above 600 for 10 minutes (`churn`). | None. | None. Report only: the lease keeps `processes`. |
+| `procs` (per minute) | H29. The process starts in one minute, as an average over the last 10 minutes. Windows: exact, from the sequence number of the newest process. Linux: exact while the trace of H285 operates. Elsewhere: a lower bound. Capacity: `null`. H188 adds `procs:traced`, the traced starts, and `procs:failed`, the traced starts that failed with `0xC0000142`. | The starts of each owner: its leased jobs (exact, from the job objects) and its own commands (a lower bound, the new processes of each read). | Level on used: a warning above 600 for 10 minutes (`churn`). | None. | None. Report only: the lease keeps `processes`. |
 | `battery` (Wh) | H30. Capacity: the full charge. Free: the remaining charge, from `CallNtPowerInformation(SystemBatteryState)`. The measurement also has the power source, the charge state, the percent, the rate in W and the minutes left. No battery: no instance. Linux and macOS: no instance. | None. | Check: a warning below 30 minutes left, critical below 10 minutes or 10%. A warning when leased jobs run on battery. On AC power, no alert. | No amount. The conditions of H31 read the power source and the charge: `ac`, `battery>=N` and the battery floor. | EcoQoS for the processes of `headroom run` on battery, from the answer of the heartbeat. `--no-eco` turns it off. |
 | `power` (W) | H30. Used: the power of the whole computer, from the counter `\Energy Meter(*)\Power` (PDH). Capacity: `null`. No counter set: no instance. Linux and macOS: no instance. | An estimate: the CPU power, shared by the processor time of each owner. | None. The battery alert names the 3 owners with the most power. | None. | A power request keeps the computer awake on AC power while a lease is granted. |
 | `service:<name>` (state) | H27. One instance for each shared service: `service:docker`, `service:mcp:<server>` and each URL of the setting `health`. The measurement has the health: `ok`, `slow`, `down`, `idle` or `absent`. Used: the latency of the last check in ms. | None. | Health: down for 2 checks in a row, critical for Docker and the MCP servers, else a warning. Slow for 3 checks: a warning. | None. | None. headroom does not restart a service. |
@@ -808,6 +808,27 @@ H29 counts all the starts exactly, from the sequence numbers of Windows. An owne
 - The counter `headroom.daemon.starts` gives the processes that the daemon started itself. Its attributes are `headroom.daemon.path` and `headroom.daemon.asked`.
 - The counter `headroom.trace.missed_starts` has the attribute `headroom.trace.miss.reason`.
 
+**Linux (H285).** `trace-linux.ts` gives the same trace from the process events of the kernel (the process connector of netlink). `trace-linux-reader.ts` is its worker thread.
+
+- The kernel tells each fork, exec and exit of the computer. No process moves to a different cgroup, and no child can leave the trace. Thus `hold` has no effect.
+- The reader keeps the tree of the covered processes. It reads the name of a new process at its exec. A child with no exec keeps the name of its parent.
+- The daemon gets the exit code. A process that a signal stopped has 128 and the number of the signal.
+- The count of all the forks gives the exact rate of the computer (`processSequence`). New threads do not count.
+- From Linux 6.6, each user can read the events in the first network namespace. An older kernel needs `CAP_NET_ADMIN`, and a container has no events.
+- When the kernel gives no events, `headroom status` tells the reason. The rate is then a lower bound, as before.
+- The kernel drops events when the socket is full. The trace counts these losses, reads each process again and tells the losses in the status. The counts are then a lower bound.
+- A root gets its first event at most 200 ms after `cover`. A start before that time is in the count of the computer, but it has no owner.
+- The daemon records the losses in the metric `headroom.trace.losses`, and the processor time in `headroom.trace.cpu.time`. A trace that failed gives one record with the reason.
+
+The other form was a read of `cgroup.procs` of each lease. `trace-linux.test.ts` measures both forms with 400 starts of `/bin/true` in a loop. The numbers are from 2026-12-22, on Linux 6.12. The test reads the `children` file of the loop, because that computer had no cgroup for a lease. Both files list only the live processes.
+
+| Form | Starts found | Cost | Needs |
+| --- | --- | --- | --- |
+| Process events | 400 of 400, and 392 with their name | 0.08 ms of processor time for each start, and 24 MB for the thread | Linux 6.6, or `CAP_NET_ADMIN` |
+| A read each 250 ms | 0 of 400 | 0.006 ms of processor time for each read of `cgroup.procs`, 4 times a second for each lease | A lease in a cgroup |
+
+A read finds only the processes that live at that moment, and it gives no exit code. It also sees no process outside a lease. Thus headroom uses the process events.
+
 **The setting.** `headroom config start-trace <kinds>` sets the kinds, with commas.
 
 - `off` stops the trace and closes all the jobs. `--clear` sets the default again.
@@ -1018,7 +1039,7 @@ export interface Condition {
 |---|---|---|
 | `ac` | The power source is not the battery. No battery read counts as AC power. | `waits until the laptop is plugged in` |
 | `battery>=N` | AC power, no battery, or a charge of N% or more. N is 0 to 100. | `waits until the battery is at 50% or more, or plugged in (now 41%)` |
-| `usage<N` | Fresh usage data, and the five-hour window is under N%. N is 1 to 100. | `waits until the five-hour usage window is under 80% (now 91%, resets at 02:10)` |
+| `usage<N` | Fresh usage data, and the five-hour window is under N%. N is 1 to 100. | `waits until the five-hour usage window is under 80% (now 91%, resets at 02:10 UTC)` |
 | `starts<N` | The computer starts fewer than N processes in one minute, over the last 2 minutes. N is 1 to 100,000. | `waits until the computer starts fewer than 700 processes a minute (now 1,108)` |
 | `away` | Mark is away from the laptop (H33). No read of the presence counts as away. | `waits until Mark is away from the laptop (now at the laptop)` |
 | `cool` | No throttle of the CPU in the last 2 minutes (H35). No read of the speed counters counts as cool. | `waits until the CPU runs at full speed (now 62%, a power or heat limit)` |
@@ -1093,7 +1114,7 @@ The first check that does not hold gives the reason. Each reason starts with "wa
 
 - A condition that stops starts the record `unmet`: `{ condition, state, since, until: null }`.
 - A condition that holds again closes the record with `until`. A later stop starts a new record.
-- `headroom status` gives `runs without its condition: on battery since 01:20`. `headroom job` gives an open or a closed record.
+- `headroom status` gives `runs without its condition: on battery since 01:20 UTC`. `headroom job` gives an open or a closed record.
 
 **Status.** `headroom status` gives the conditions of each lease, for example `[when ac, --timing]`, and the reason of each waiting lease. `headroom run` gives `queued until the laptop is plugged in`. The JSON of `headroom job` gives `conditions` and `unmet`. The timeline of the dashboard draws the wait for a condition as a dashed line, up to `conditionsMetAt`. It draws the time without a condition as a red line on the run.
 
@@ -1201,7 +1222,7 @@ Mark approved the item on 2026-10-24. While Mark works at the laptop or is on a 
 **Admit.**
 
 - The condition `away` of H31 holds while the state is `away`. A computer with no read of the presence counts as away, as a computer with no battery counts as plugged in. `away` is no longer a planned name.
-- While Mark is `busy`, `presenceWait()` holds a new heavy lease. The reason is `waits while Mark is on a call (at most until 10:22, then in eco mode)`, or `presents`, or `uses a full-screen app`.
+- While Mark is `busy`, `presenceWait()` holds a new heavy lease. The reason is `waits while Mark is on a call (at most until 10:22 UTC, then in eco mode)`, or `presents`, or `uses a full-screen app`.
 - The wait ends `busyWaitMs` (20 minutes) after the request. Then the lease starts, and the job runs in efficiency mode.
 - A heavy lease is a lease of `heavyWhy()` of H31: 2 GB of memory or more, the slot `browser`, or spawn-heavy (H47). With `--ignore-presence`, the lease does not wait, and its job keeps its full speed.
 - The wait is a condition wait: its reason starts with `waits while`. The hook of the plugin and a restart for an idle queue do not count it. A running lease continues.
@@ -1215,7 +1236,7 @@ Mark approved the item on 2026-10-24. While Mark works at the laptop or is on a 
 - The room `cpu` has `lowestReserve: 0`. Thus a lease above the reserve of this time waits for Mark to leave, and the broker does not cancel it.
 - **Presence off.** `headroom config presence off` keeps the measure. The state then changes no admission, no efficiency mode and no reserve. The condition `away` still reads the state, because the job asks for it.
 
-**Status.** `Status.presence` gives the state, its start, its reason and the seconds since the last input. It also gives the kind of busy state, the devices of a call, `eco` and the history. `headroom status` gives one line, for example `You: on a call since 10:02. 2 heavy jobs wait.` `headroom presence [--json]` gives the state and the history.
+**Status.** `Status.presence` gives the state, its start, its reason and the seconds since the last input. It also gives the kind of busy state, the devices of a call, `eco` and the history. `headroom status` gives one line, for example `You: on a call since 10:02 UTC. 2 heavy jobs wait.` `headroom presence [--json]` gives the state and the history.
 
 **Settings.** `presence` (on), `awayAfterMs` (5 minutes, from 30 seconds to one day), `busyWaitMs` (20 minutes, from 0 to one day) and `presentReserve` (2 cores). `headroom config presence|away-after|busy-wait|present-reserve` changes them.
 
@@ -1252,7 +1273,7 @@ So a level of one pool is a warning only. The reboot advice and the start budget
 The alert `pool` or `pool:paged` comes only for an effect, on each pool that the rule names. The forecast alert reads the forecast of the two pools to the level of the automatic drain, because the drain then holds the heavy jobs. The texts say "warning level", not "alert level".
 
 **The start budget (H233, H278).** `machineStartRate()` gives the start rate that keeps the two pools under the level of the automatic drain for 24 hours. The room is the level less the two pools. The rate is the room divided by the bytes of one start and by 1,440 minutes. Before H278 the room was the room of the first pool to its warning level. With the automatic drain off, the start budget gives no rate, and `forecastCap()` keeps the step cap.
-- `windowsReboot()` reads the two keys of `REBOOT_KEYS` through a probe. The probe of the sampler is `registryKey()`: `RegOpenKeyExW` with the right to read values only. A key that refuses the read exists. A failed read is `unknown`.
+- `Sampler.pendingReboot()` tells if an update waits. On Windows, `windowsReboot()` reads the two keys of `REBOOT_KEYS` through a probe: `RegOpenKeyExW` with the right to read values only. A key that refuses the read exists. A failed read is `unknown`.
 - `drainWait()` gives the reason of a held lease, and `drainStatus()` the state of the drain. `drainLine()` and `drainAlerts()` give its status line and its alerts.
 - `nextClock()` gives the next time of a local clock for `--at` and `--until`.
 
@@ -1260,7 +1281,8 @@ The alert `pool` or `pool:paged` comes only for an effect, on each pool that the
 
 - Each pool has its level, its warning level, its growth over the last hour, its growth limit and its forecast to the warning level (H32).
 - The growth comes from the same hour as the pool alert. The hour starts after the start of the computer or the last wake, and needs 50 minutes of history.
-- The engine reads the registry at most one time in 5 minutes.
+- The engine reads the state of the updates at most one time in 5 minutes.
+- On Debian and Ubuntu, the file `/var/run/reboot-required` is the mark of a reboot that waits, and `reboot-required.pkgs` names the packages (H284). Another distribution gives no answer.
 
 **The drain.** The settings table keeps the drain as JSON under the name `drain`: `{ at, until, setAt, startedAt, readyAt }`.
 
@@ -1336,7 +1358,7 @@ Mark approved this item on 2026-10-24. When heat or a power limit slows the CPU,
 **Admit.** The condition `cool` of H31 holds when no read of the last 2 minutes was a throttle (`COOL_MS`). `--timing` waits for `ac` and `cool`. A computer with no read counts as cool.
 
 - A wait while the CPU is limited gives `waits until the CPU runs at full speed (now 62%, a power or heat limit)`.
-- A wait after a throttle gives `waits until the CPU runs at full speed for 2 minutes (the last throttle was at 14:05)`.
+- A wait after a throttle gives `waits until the CPU runs at full speed for 2 minutes (the last throttle was at 14:05 UTC)`.
 - A granted lease with `cool` gets the record `unmet`, for example `the CPU at 62% of its speed: a power or heat limit`.
 - Each read sets new facts, so the admission of the same tick tests `cool` on the new read.
 
@@ -1358,6 +1380,9 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 **The walk.** The peer of a call from a session is often not `claude.exe`. An example is a `node` script from the Bash tool of a session.
 
 - `GetProcessTimes` gives the live start of the peer. A peer that ended before the walk gives the error `PEER_GONE`.
+- The holder can end between the read of the table and the read of its start, and a new process can get its process ID. Thus the table is `TCP_TABLE_OWNER_MODULE_ALL`. Each row has `liCreateTimestamp`, the time of the bind of the socket. It is not the start of the process. A live process that started more than 20 ms after the bind did not make the socket, so the call gives `PEER_GONE`.
+- `services` gives the Windows services of the peer and of its parent (H266). On Linux, it gives the systemd service from `/proc/<pid>/cgroup` (H284). Each child of a service is in its unit too, so a caller that trusts a service examines `account` too. A unit of the manager of a user gives no service, because each program of that user can give it any name.
+- A clock of the computer that goes back between the start of a program and its bind can also give `PEER_GONE`. The call fails closed.
 - The walk uses the process snapshot of the daemon. A peer that is younger than the snapshot, or an entry with a different start, starts one fresh read.
 - The fresh read is a Toolhelp snapshot and one call of `NtQuerySystemInformation`. It reads no memory and opens no process.
 - The walk goes up at most 16 parents to the nearest `claude.exe`. Each parent must start at or before its child. A parent with no start stops the walk.
@@ -1366,7 +1391,7 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 
 **The session and the role.**
 
-- The session is the session file of `claude.exe` in `~/.claude/sessions`, with the same process ID. On Windows, `procStart` of the file must be the start of that `claude.exe`.
+- The session is the session file of `claude.exe` in `~/.claude/sessions`, with the same process ID. `procStart` of the file must be the start of that `claude.exe`. On Windows it is a FILETIME. On Linux it is the field 22 of `/proc/<pid>/stat`: the clock ticks after the start of the computer.
 - The role comes from the role registry. The registry has two sources: the role files and the old file `roles.json`.
 - The file of a role wins over the entry of that role in `roles.json`. The other roles come from `roles.json`.
 - The name of a role file without `.json` is the ID of its role. A file with a different `id` in it does not count.
@@ -1407,9 +1432,20 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 - Claude Code has the name `claude`, or the name of its version (H274). The native installer starts `~/.local/share/claude/versions/<version>` through the link `~/.local/bin/claude` ([the setup of Claude Code](https://code.claude.com/docs/en/setup)). The kernel gives a process the last part of the path that started it. Thus a start through the link gives the name `claude`. A start from the path of the version gives the name of the version, for example `2.1.312`.
 - Thus the walk also reads the link `/proc/<pid>/exe`. A path that ends in `/claude` or in `/claude/versions/<version>` shows Claude Code. The kernel adds ` (deleted)` after an update removes the program, and the walk ignores it. A name that looks like a version does not count alone. After the read of the path, the walk compares the live start of the process with the start in the list (H273).
 - Node.js 26 gives the name `node-MainThread` to its main thread, so a peer of `node` has this name.
-- The session files and the roles are the same as on Windows. A Linux session file gives no start, so a session matches only by its process ID.
+- The session files and the roles are the same as on Windows. The session file of a crashed session does not match a new program with its process ID, because the starts are different.
 - On a Linux VM with 16 processors on 2026-12-08, the read of the rows and the links took approximately 6 ms, with 262 processes. A call with a fresh read of the processes took approximately 23 ms.
 - H273 adds two reads of `stat` and one more read of each link for each holder, and one read of `/proc/stat`. H274 adds one read of the link `exe` for each process of the walk below Claude Code.
+
+**The refusals.** Each refusal of `resources.peer` has a reason. The counter `headroom.peer.refusals` has the reason in the attribute `headroom.peer.refusal` and the code in `error.type`. The span of the call has the same two attributes. The ports and the process IDs are in the message only.
+
+| Reason | Code | Cause |
+| --- | --- | --- |
+| `no-row` | `NO_CONNECTION` | No loopback connection with the two ports has a process. |
+| `two-holders` | `NO_CONNECTION` | More than one process holds a connection with the two ports. |
+| `ended-during-read` | `PEER_GONE` | The holder ended, or closed the socket, during the read of the socket. |
+| `new-process` | `PEER_GONE` | The holder ended, and a new process has its process ID. |
+| `ended-before-walk` | `PEER_GONE` | The holder ended before the walk to its session. |
+| `not-supported` | `NOT_SUPPORTED` | The platform gives no process for a connection. |
 
 **The command.** `headroom peer <localPort> <remotePort> [--json]` gives the answer for a check by hand. An error gives the exit code 3.
 
@@ -1689,13 +1725,23 @@ A read with no count of handles or with no commit limit gives a keep. The gain o
 
 H183 gives the sessions a tool and a record. The automatic rule is off by default, and a gate keeps it closed until people read its record.
 
-**`headroom reap`.** The list has each process whose parent is proven gone by the rule of H182. A process with no record is not in the list, because no record proves its owner.
+**`headroom reap`.** The list has each process whose parent is proven gone by the rule of H182. A process with no record is not in the list, because no record proves its owner. On Linux, a read of a parent can fail while the parent runs, for example with `hidepid` or with too many open files. Then its child is not in the list. The metric `headroom.processes.unread` counts these parents.
 
 - Each row has the process ID, the private memory, the age, the session and the command line. The text shortens a long command line, and it keeps the start and the end.
 - By default, the list has only the processes of a session. `--all` also lists the orphans that no session started.
 - The process of a session is not in the list. `headroom reap` does not stop a session. A read of the session files can skip a file that Claude Code writes at that time. Thus the list and the stop also keep out each process named `claude` or `claude.exe`. They also keep out each live process that a session file named at an earlier read of the daemon.
 - A process with a session, a `claude` program, the daemon or a lease client below it is not in the list. `headroom reap` does not stop it. A stop of the process can end the processes below it. The result is `session` or `headroom`. A child that started before its parent has a parent ID that is in use again, so the walk skips that child.
 - The daemon and the client of each active lease are not in the list, and `headroom reap` does not stop them. The result is `headroom`. The parent of a client of `headroom run --detach` can end while its job runs, so the client can look like an orphan. `headroom cancel <id>` stops the job and ends its lease. `headroom release <id>` ends only a lease whose client does not run. For a job that runs, it changes nothing and names `headroom cancel`.
+- A program that no session can own is not in the list, and `headroom reap` does not stop it. The result is `kept`, with the reason. The next part gives the rule.
+
+**The programs that headroom keeps.** The parent link alone does not prove that a session owns a process. On 2026-11-19, the list had `OneDrive.Sync.Service` as an orphan of a session: its recorded parent started 1.6 s before it. Windows starts that program for the user. Thus the class of a process is a query over facts (`reap-kept.ts`). Each of these facts keeps the process:
+
+- **`service`**: its image is the image of a registered service, running or not. The Service Control Manager gives the list, and the daemon reads it again after 10 minutes. An interpreter, for example `node.exe`, runs the code of others, so its image does not name a service.
+- **`system`**: its image is in the Windows folder. This rule also keeps `findstr.exe`, `sort.exe` and `cmd.exe` of Windows.
+- **`user-app`**: its program is in the catalog `USER_APPS`: OneDrive, the AMD software, the editor or the browser. A browser in the folder of a test tool, for example `ms-playwright`, is a program of a session.
+- **`unreadable`**: the system refuses to show the image, for example of a process of another user.
+
+The same rule applies to the shadow log. A session stays the owner of such a process in the memory view. `headroom reap` lists the kept processes after the cases, and `headroom reap --kept --json` gives them as data (`resources.reapKept`). The metric `headroom.reap.requests` counts each `headroom reap <pid>` by its outcome and its class.
 
 **`headroom reap <pid>`.** A process ID has only the digits 0 to 9. The CLI refuses `0x10` and `1e3`. The CLI finds the session of the caller. `HEADROOM_HOLDER` is a free label, so `headroom reap` does not use it.
 
@@ -1706,12 +1752,16 @@ The daemon finds the running session of the record. When the record and the sess
 
 - **A process of the session that asks**: the running session of the record is the caller. The daemon stops the process and writes the stop to the reap log. When the record and the caller have the ID of a session, the IDs also decide.
 - Before the stop, the daemon reads the start of the live process. It must be the start of the last read and the start of the record. A new process with the same ID has a different start, so the daemon does not stop it. The result is `ended`.
+- The daemon then opens one handle to the process, reads the start again and stops the process on that handle. On Windows, the handle is from `OpenProcess`. On Linux, it is a pidfd (Linux 5.3 or later). A handle names one process, so the stop cannot reach a new process with the same ID. The safe stop and `headroom cancel` use the same stop.
 - When the daemon cannot compare the starts, it stops nothing, and the result is `ended`. This occurs when the sampler cannot read the start of a live process, or when the process ended. It also occurs when the last read has no start of the process. The sampler of Linux reads the start from the field 22 of `/proc/<pid>/stat`, after the start of the computer.
 - **A process of another session that runs**: the daemon does not stop it. It writes a request to the reap log and adds the alert `reap:<pid>:<start>` for 24 hours. The alert ends when the process ends.
-- The reap log in the store keeps each request. At its first read of the processes, a daemon that starts again reads the requests of the last 24 hours. It shows again the alert of each request whose process runs, with the time of the request.
+- The reap log in the store keeps each request. At its first read of the processes, a daemon that starts again reads the requests of the last 24 hours. It shows again the alert of each request whose process runs, with the time of the request. After a failed read, the daemon tries again at the next read of the processes.
 - **A process of a session that ended, or of no session**: the daemon does not stop it. This is also true when the caller has the name of that session. The record and the alert say that the process needs the owner of the machine.
 - headroom has no path that sends a notice to one session. The CLI prints the text of the request, and the alert shows it in `headroom alerts` and on the dashboard.
-- The daemon trusts the session that the CLI sends. A local caller can stop its own processes with the tools of the system, so the check prevents a mistake, not an attack.
+- The daemon proves the caller from the TCP connection of the request. It finds the process at the other end, then the nearest session above that process (see `resources.peer`).
+- A request that names another session than the proven session gets `wrong-caller`. The daemon stops nothing and records nothing.
+- Without a proof, a process of the named session gets no stop, and the result is `not-proven`. This occurs when a shell between the session and the CLI ended. A request to another session still goes to the reap log, with no name of the caller.
+- The proof is as strong as "the same user". A local caller can stop its own processes with the tools of the system, so the check prevents a mistake, not an attack.
 
 **The shadow log.** At each read of the processes, the daemon records each process that the automatic rule matches. A process matches when all of these are true:
 
@@ -1720,6 +1770,7 @@ The daemon finds the running session of the record. When the record and the sess
 - Its command line names a transcript or a scratchpad folder of a session: a path under `.claude/projects`, or a `scratchpad` folder under a `claude` folder.
 - It held more than 500 MB of private memory for more than 30 minutes. A read below the line starts the time again. A restart of the daemon and a sleep of the computer also start it again. The row of a process keeps the start of its last period above the line.
 - It is not a writer. A process whose standard output is a file is a writer. `sort -o <file>` is also a writer.
+- Its program is not a program that headroom keeps.
 
 **The writer test on Windows.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file. On Windows, the kind of the standard output of another process needs its table of handles. The daemon has no such read yet, so the kind is `unknown`, and only `sort -o` shows a writer. On Linux, a failed read of the link also gives `unknown`, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. The automatic rule does not stop a process with the kind `unknown`. Thus on Windows it stops nothing until this read exists.
 
@@ -1798,7 +1849,7 @@ The other protected processes counted as 0 until H49. The daemon has no admin ri
 - The disk use: images 33.1 GB (102), images with no container 26.2 GB (99), build cache 17.1 GB (6.6 GB not in use), volumes 2.4 GB (34). The alert `docker:images` starts.
 - The cost: the version, the list and one stats request took 45 to 65 ms. The CPU of the read in the daemon was below the resolution of the counter, 16 ms.
 - `GET /system/df` took 4.6 to 5.0 s in the engine, and 322 KB. The sizes of the images took 3.8 s of it. The parse took approximately 15 ms of CPU in the daemon, one time each 10 minutes.
-- `headroom docker` gives the times of its reads in the local clock, as the other commands do (H49).
+- `headroom docker` gives the times of its reads in UTC, as the other commands do.
 
 ### H49: the memory of each process
 

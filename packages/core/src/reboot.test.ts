@@ -268,7 +268,7 @@ describe("rebootBudget and rebootLines (H34)", () => {
     expect(bare).toEqual([
       "Reboot: No reboot needed.",
       "Kernel pools: non-paged 1.5 GB (warning level 3.0 GB, +40 MB in the last hour), paged 1.2 GB (warning level 4.0 GB, +5 MB in the last hour).",
-      "Windows: headroom cannot read the reboot state of Windows.",
+      "Updates: headroom cannot read if an update waits for a reboot.",
       "Drain: none. `headroom drain --at 02:30` plans one.",
       "Resume plan: none yet. `headroom resume-plan` writes it, and a drain writes it at its start.",
     ]);
@@ -300,7 +300,7 @@ describe("rebootBudget and rebootLines (H34)", () => {
     expect(lines[4]).toBe(
       "Start budget: at most 159 starts a minute keep the kernel pools under the level of the automatic drain (6.0 GB) for 24 h. The last 60 minutes had 1,404 a minute, 8.8 times the budget.",
     );
-    expect(lines[5]).toBe("Windows: headroom cannot read the reboot state of Windows.");
+    expect(lines[5]).toBe("Updates: headroom cannot read if an update waits for a reboot.");
     // A budget with no history gives no line, and a daemon of an older version gives no field.
     const bare = rebootBudget({ at: NOW, pools: pools(), windows: null, bootedAt: null, drain: null, resumePlan: null, clock });
     expect(bare.startCost).toBeNull();

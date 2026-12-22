@@ -28,6 +28,13 @@ describe("jobLimits (H23)", () => {
     expect(jobLimits({ limit: true, loan: true, leaseMb: 400, leaseCores: 2 }, 40, 16)).toEqual({ memoryMb: 504, holderMb: 40, cpuRate: 1250 });
     expect(jobLimits({ limit: false, loan: true, leaseMb: null }, 40, 16)).toEqual({ cpuWeight: 5 });
   });
+
+  it("gives the learned memory limit of --mem auto, and no cap of the cores (H177)", () => {
+    expect(jobLimits({ limit: false, learnedMb: 832, leaseMb: 832, leaseCores: 2 }, 40, 16)).toEqual({ memoryMb: 936, holderMb: 40, cpuWeight: 5 });
+    // The claim of the inner jobs is larger than the lease.
+    expect(jobLimits({ limit: false, learnedMb: 3072, leaseMb: 832 }, 40, 16)).toEqual({ memoryMb: 3176, holderMb: 40, cpuWeight: 5 });
+    expect(jobLimits({ limit: false, learnedMb: null, leaseMb: 832 }, 40, 16)).toEqual({ cpuWeight: 5 });
+  });
 });
 
 describe("jobEnv", () => {

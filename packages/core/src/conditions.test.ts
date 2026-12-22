@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { utcClock } from "./clock-text.ts";
 import { Broker, type Capacity, type Lease } from "./broker.ts";
 import {
   checksOf,
@@ -14,7 +15,6 @@ import {
   isConditionWait,
   knownConditionsText,
   leaseConditions,
-  localClock,
   nextUnmet,
   NO_USAGE_FILE,
   NO_USAGE_FILE_WAIT,
@@ -129,7 +129,7 @@ describe("the tests of the conditions (H31)", () => {
   it("usage<N compares the five-hour window, and names its reset time", () => {
     const usage = lease("u", { conditions: { when: ["usage<80"] } });
     expect(conditionWait(usage, facts({ usage: { ...OK_USAGE, ratio: 0.79 } }), null)).toBeNull();
-    expect(conditionWait(usage, facts(), null)).toBe(`waits until the five-hour usage window is under 80% (now 91%, resets at ${localClock(NOW + 50 * MINUTE)})`);
+    expect(conditionWait(usage, facts(), null)).toBe(`waits until the five-hour usage window is under 80% (now 91%, resets at ${utcClock(NOW + 50 * MINUTE)})`);
     expect(conditionWait(usage, facts({ usage: { ...OK_USAGE, resetsAt: null } }), null)).toBe("waits until the five-hour usage window is under 80% (now 91%)");
   });
 
@@ -253,7 +253,7 @@ describe("the record of a lease that runs without its condition (H31)", () => {
     const closed = nextUnmet(kept, facts({ now: NOW + 15 * MINUTE }));
     expect(closed).toEqual({ condition: "ac", state: "on battery", since: NOW, until: NOW + 15 * MINUTE });
     expect(nextUnmet({ ...running, unmet: closed }, facts({ now: NOW + 16 * MINUTE }))).toBe(closed);
-    expect(unmetText(open)).toBe(`runs without its condition: on battery since ${localClock(NOW)}`);
+    expect(unmetText(open)).toBe(`runs without its condition: on battery since ${utcClock(NOW)}`);
     expect(unmetText(closed, (at) => (at === NOW ? "01:20" : "01:35"))).toBe("ran without its condition ac: on battery from 01:20 to 01:35");
     expect(unmetText(undefined)).toBeNull();
   });
@@ -501,7 +501,7 @@ describe("Engine conditions (H31)", () => {
     const since = now();
     // The job continues: the lease records the condition.
     expect(engine.get(bench.id)).toMatchObject({ state: "granted", unmet: { condition: "ac", state: "on battery", since, until: null } });
-    expect(unmetText(engine.status().leases[0]?.unmet)).toBe(`runs without its condition: on battery since ${localClock(since)}`);
+    expect(unmetText(engine.status().leases[0]?.unmet)).toBe(`runs without its condition: on battery since ${utcClock(since)}`);
     advance(15 * MINUTE);
     plug();
     engine.powerEvent({ type: "source", ac: true });
@@ -522,7 +522,7 @@ describe("Engine conditions (H31)", () => {
     engine.tick();
     expect(reads).toBe(0);
     const fanout = engine.request({ holder: "organizer", job: "claude -p", amounts: {}, ...ttl, when: ["usage<80"] });
-    expect(fanout.reason).toMatch(/^waits until the five-hour usage window is under 80% \(now 91%, resets at \d\d:\d\d\)$/);
+    expect(fanout.reason).toMatch(/^waits until the five-hour usage window is under 80% \(now 91%, resets at \d\d:\d\d UTC\)$/);
     expect(reads).toBe(1);
     ratio = 0.5;
     advance(10_000);

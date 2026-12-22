@@ -4,14 +4,18 @@
  */
 
 import { platformOf } from "./platform.ts";
+import type { ScopeStep } from "./cgroup.ts";
 import type { Job, JobLimits, ShellStart, StartedProcess } from "./jobs.ts";
 
 export type { Job, JobLimits, ShellStart, StartedProcess } from "./jobs.ts";
 export { environmentBlock } from "./environment-block.ts";
 
-/** This function puts the current process and its future children into a job, or gives `null` on a platform with no jobs yet. */
-export async function createJob(limits: JobLimits = {}, platform: NodeJS.Platform = process.platform): Promise<Job | null> {
-  return (await platformOf(platform)?.createJob(limits)) ?? null;
+/**
+ * This function puts the current process and its future children into a job, or gives `null` on a platform with no jobs yet.
+ * On Linux, `onStep` gets each step of the scope of the job, for the telemetry (H287).
+ */
+export async function createJob(limits: JobLimits = {}, platform: NodeJS.Platform = process.platform, onStep?: (step: ScopeStep) => void): Promise<Job | null> {
+  return (await platformOf(platform)?.createJob(limits, onStep)) ?? null;
 }
 
 /**

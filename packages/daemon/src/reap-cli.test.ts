@@ -1,4 +1,4 @@
-import type { ReapCandidate, ReapEntry, ReapResult, ShadowView } from "@headroom/core";
+import type { ReapCandidate, ReapEntry, ReapRefusal, ReapResult, ShadowView } from "@headroom/core";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Connection } from "./client.ts";
 import { NO_PROCESS, reapCommand, reapExit, reapListLines, reapLogLines, shadowLines, type ReapOutput } from "./reap-cli.ts";
@@ -43,6 +43,7 @@ describe("headroom reap (H183)", () => {
   let lines: string[];
   let errors: string[];
   let answer: unknown;
+  let kept: ReapRefusal[];
   let connection: Connection;
   const io = (): ReapOutput => ({ out: (text) => lines.push(text), err: (text) => errors.push(text) });
 
@@ -51,11 +52,12 @@ describe("headroom reap (H183)", () => {
     lines = [];
     errors = [];
     answer = undefined;
+    kept = [];
     connection = {
       endpoint: "http://127.0.0.1:0",
       call: async <T>(path: readonly string[], input: unknown): Promise<T> => {
         calls.push({ path, input });
-        return answer as T;
+        return (path[1] === "reapKept" ? kept : answer) as T;
       },
     };
   });
@@ -79,7 +81,10 @@ describe("headroom reap (H183)", () => {
   it("lists the orphans and marks the processes of the caller", async () => {
     answer = [GREP, { ...GREP, pid: 27400, privateMb: 600, session: "otter", sessionId: "9a2d-otter" }];
     expect(await reapCommand([], connection, KESTREL, io())).toBe(0);
-    expect(calls).toEqual([{ path: ["resources", "reapList"], input: { all: false } }]);
+    expect(calls).toEqual([
+      { path: ["resources", "reapKept"], input: { all: false } },
+      { path: ["resources", "reapList"], input: { all: false } },
+    ]);
     expect(lines[0]).toBe("2 processes have a parent that is proven gone. headroom reap <pid> stops a process of your session.");
     expect(lines[2]).toMatch(/^ {2}27308 +1\.5 GB {2}3 h 30 min +kestrel \(yours\) +grep -c tool_use /);
     expect(lines[2]).toContain("2b7e1c55-0d4f-4c1e-9a65-3f2f8f1d9c10.jsonl");
@@ -87,6 +92,30 @@ describe("headroom reap (H183)", () => {
     expect(lines[3]).not.toContain("(yours)");
     await reapCommand(["--all"], connection, null, io());
     expect(calls.at(-1)).toEqual({ path: ["resources", "reapList"], input: { all: true } });
+  });
+
+  it("gives the reason of each process that headroom keeps, after the cases, and as data", async () => {
+    answer = [GREP];
+    const drive: ReapRefusal = { ...GREP, pid: 40692, name: "OneDrive.Sync.Service.exe", privateMb: 63, kept: { class: "user-app", reason: "it is a program of OneDrive, a known user app" } };
+    kept = [drive];
+    expect(await reapCommand(["--all"], connection, KESTREL, io())).toBe(0);
+    expect(lines.slice(3)).toEqual([
+      "headroom keeps 1 process whose parent is proven gone. No session can stop such a process:",
+      "  40692       63 MB  OneDrive.Sync.Service.exe: it is a program of OneDrive, a known user app",
+    ]);
+    lines = [];
+    // The data of the cases has no kept process.
+    expect(await reapCommand(["--json"], connection, KESTREL, io())).toBe(0);
+    expect(JSON.parse(lines.join("\n"))).toEqual([GREP]);
+    lines = [];
+    expect(await reapCommand(["--kept", "--all", "--json"], connection, KESTREL, io())).toBe(0);
+    expect(calls.at(-1)).toEqual({ path: ["resources", "reapKept"], input: { all: true } });
+    expect(JSON.parse(lines.join("\n"))).toEqual([drive]);
+    lines = [];
+    kept = [];
+    expect(await reapCommand(["--kept"], connection, KESTREL, io())).toBe(0);
+    expect(lines).toEqual(["headroom keeps no process whose parent is proven gone."]);
+    expect(await reapCommand(["--kept", "27308"], connection, KESTREL, io())).toBe(2);
   });
 
   it("says when the list is empty", () => {
@@ -112,7 +141,7 @@ describe("headroom reap (H183)", () => {
     const result = (outcome: ReapResult["outcome"]): ReapResult => ({ ...ASKED, outcome, notice: null });
     expect(reapExit(result("stopped"))).toBe(0);
     expect(reapExit(result("needs-owner"))).toBe(0);
-    for (const outcome of ["not-orphan", "session", "headroom", "ended", "failed"] as const) expect(reapExit(result(outcome))).toBe(1);
+    for (const outcome of ["not-orphan", "session", "headroom", "kept", "ended", "failed"] as const) expect(reapExit(result(outcome))).toBe(1);
   });
 
   it("shows the shadow log with its rule, and says when the writer test reads only the arguments", async () => {

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { random } from "@mark1russell7/rigor-generators";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { linuxSampler, parsePressure } from "./linux.ts";
+import { isOrphan } from "./owners.ts";
+import type { ProcessInfo } from "./types.ts";
 
 /** The start of the computer in the fixture: `btime` in seconds. */
 const BOOT_S = 1_761_300_000;
@@ -69,6 +71,42 @@ describe("the Linux sampler with a fixture of /proc", () => {
     expect(linuxSampler(root, root).processTree?.().map((link) => link.startedAt)).toEqual([undefined, undefined]);
   });
 
+  it("keeps the process ID of a parent whose details it cannot read, so its child is no orphan", () => {
+    // A folder in place of a file fails with EISDIR, as EPERM of hidepid=1 or EMFILE does: the read fails, and the process runs.
+    mkdirSync(join(root, "50"));
+    mkdirSync(join(root, "50", "stat"));
+    mkdirSync(join(root, "60"));
+    const child = statLine(60, "node", "S", 360_000).replace(") S 1 ", ") S 50 ");
+    writeFileSync(join(root, "60", "stat"), child);
+    writeFileSync(join(root, "60", "status"), "Name:\tnode\nRssAnon:\t2048 kB\n");
+    // The process 70 ended during the read: its folder has no files.
+    mkdirSync(join(root, "70"));
+    const sampler = linuxSampler(root, root);
+    for (const list of [sampler.processes(), (sampler.processTree?.() ?? []).map((link) => ({ ...link, privateMb: 0, workingMb: 0 }))]) {
+      const byPid = new Map(list.map((info) => [info.pid, info]));
+      expect(byPid.get(50)).toMatchObject({ ppid: 0, unread: true, privateMb: 0 });
+      expect(byPid.has(70)).toBe(false);
+      const info = byPid.get(60);
+      expect(info?.ppid).toBe(50);
+      expect(info !== undefined && isOrphan(info, byPid)).toBe(false);
+      expect(isOrphan(byPid.get(50) as ProcessInfo, byPid, { ppid: 9, parentCreated: 1 })).toBe(false);
+    }
+  });
+
+  it("keeps the row of a process whose status it cannot read, with its parent and its start", () => {
+    mkdirSync(join(root, "4242", "status"));
+    const info = linuxSampler(root, root).processes().find((each) => each.pid === 4242);
+    expect(info).toMatchObject({ ppid: 1, name: "grep", privateMb: 0, startedAt: BOOT_S * 1000 + 3_600_000 });
+    expect(info?.unread).toBeUndefined();
+  });
+
+  it("adds a parent that hidepid=2 keeps out of /proc, and only while it runs", () => {
+    const tree = (alive: boolean): readonly number[] => (linuxSampler(root, root, () => alive).processTree?.() ?? []).filter((link) => link.unread === true).map((link) => link.pid);
+    // The parent 1 of the two processes has no folder in the fixture.
+    expect(tree(true)).toEqual([1]);
+    expect(tree(false)).toEqual([]);
+  });
+
   it("gives the memory stalls of PSI with the memory, and no stalls on a kernel with no PSI (H268)", () => {
     writeFileSync(join(root, "meminfo"), "MemTotal: 16384000 kB\nMemAvailable: 8192000 kB\n");
     expect(linuxSampler(root, root).memory().pressure).toBeUndefined();
@@ -79,8 +117,8 @@ describe("the Linux sampler with a fixture of /proc", () => {
     expect(memory.pressure).toEqual({ someAvg10: 1.5, someAvg60: 0.75, fullAvg10: 0.25, fullAvg60: 0.05 });
   });
 
-  it("gives no sequence of process starts, because the processes line of /proc/stat counts threads too (H268)", () => {
-    expect(linuxSampler(root, root).processSequence).toBeUndefined();
+  it("gives no sequence of process starts before the trace, because the processes line of /proc/stat counts threads too (H268, H285)", () => {
+    expect(linuxSampler(root, root).processSequence?.()).toBeUndefined();
   });
 });
 

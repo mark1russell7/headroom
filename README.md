@@ -124,13 +124,13 @@ The local site serves its procedures as MCP tools to `claude.exe`. Each call nee
 - The output is `{ pid, exe, via, sessionId?, session?, noSessionFile?, role?, rolesUnknown? }`. `via` gives the process IDs from the peer up to the nearest `claude.exe`.
 - `noSessionFile` is true when that `claude.exe` has no session file.
 - A peer with no `claude.exe` above it is anonymous. It has no session and no role. This is not an error.
-- The errors are `NO_CONNECTION` (no row for the two ports) and `PEER_GONE` (the process ended before the walk). A platform with no read of the TCP processes gives `NOT_SUPPORTED`.
+- The errors are `NO_CONNECTION` (no row for the two ports) and `PEER_GONE` (the process ended before the walk, or a new process has its process ID). A platform with no read of the TCP processes gives `NOT_SUPPORTED`.
 - On Linux, the daemon finds the peer from the socket inode in `/proc/net/tcp` and the links in `/proc/<pid>/fd` (H272). There, the program of Claude Code is `claude`.
 - The role comes from the role registry: first by the session ID, then by the session name.
 - The registry has the role files and `roles.json`. The file of a role wins over its entry in `roles.json`.
 - The registry has no default. `headroom config roles-file <path>` sets it. With no setting, the state is `roles unknown`: the output has `rolesUnknown: true` and no role.
 
-`headroom peer <localPort> <remotePort>` shows the same answer for a check by hand. `--json` gives the JSON. An error gives the exit code 3.
+`headroom peer <localPort> <remotePort>` shows the same answer for a check by hand. `--json` gives the JSON. An error gives the exit code 3. `headroom peer --help` gives the description of the procedure, with the form and the errors on Windows and on Linux.
 
 ```text
 Peer: node.exe (process 8932)
@@ -183,6 +183,7 @@ H29 gives the exact count of all the starts, but a read every 10 seconds sees fe
 - The daemon puts each process of a traced owner in a job object of its own. All the jobs have one completion port. The children of a process go into its job.
 - Windows then sends a message for each start and each exit in the tree. A reader thread takes the messages.
 - The reader reads the name and the parent of each new process, and keeps a handle until the exit. Thus it gets the exit code, also of a process that lives for 10 ms.
+- On Linux, the trace uses the process events of the kernel (H285). They need Linux 6.6 or `CAP_NET_ADMIN`, and a container has none. `headroom status` tells the reason when there is no trace.
 - The jobs have no limit and do not stop their processes. `headroom run --detach` does not need a breakaway from them (H190).
 - The jobs of the sessions refuse a breakaway, so the children of Git Bash stay in the trace (H191). The other jobs let a child break away, for example the restart helper of a service.
 - By default, the trace follows the sessions, the MCP servers, the services, Docker and the processes under the granted leases. The browsers and the editors of Mark stay out of it.
@@ -327,6 +328,7 @@ On 2026-11-15, a `grep.exe` over the transcript of a session stayed after its sh
 ```sh
 headroom reap            # each process of a session whose parent is proven gone
 headroom reap --all      # also the orphans that no session started
+headroom reap --kept     # the services, the system programs and the user apps that headroom keeps
 headroom reap 27308      # stop a process of your session
 headroom reap --shadow   # the processes that match the automatic rule, and its gate
 headroom reap --right 27308   # the verdict on a case: a stop is correct. --wrong: a stop does harm
@@ -335,6 +337,7 @@ headroom reap --log      # the stops and the requests
 
 - A row has the process ID, the private memory, the age, the session and the command line. `(yours)` marks a process of your session.
 - For a process of another session, headroom does not stop it. It records a request and shows it in `headroom alerts`. headroom has no path that sends a notice to one session.
+- headroom does not stop a registered service, a program in the Windows folder or a known user app, for example OneDrive. The list gives the reason of each.
 - A process of a session that ended needs the owner of the machine. headroom records it in the same way.
 - The shadow log records each reader with no parent that reads the files of a session: grep, rg, sort, findstr or cat. It records the reader when it holds more than 500 MB for more than 30 minutes.
 - `headroom config reap-auto on|off` is the setting of the automatic mode, and off is the default. With on, the daemon stops a process of the shadow log only when the gate is open.
@@ -661,7 +664,7 @@ When heat or a power limit slows the CPU, timing tests and benchmarks give wrong
 - **Hot**: a thermal zone at 98 °C or more, or a zone with a passive limit.
 - A missing counter gives `null`. A computer with none of the counters has no `thermal`. Linux and macOS have no reads.
 
-`headroom thermal` prints the reads, the state, the condition `cool` and the owners. `--json` gives the data. `headroom status` adds a line only when the CPU is throttled or hot, for example `Heat: the CPU runs at 62% of its speed since 14:02: a power or heat limit.`
+`headroom thermal` prints the reads, the state, the condition `cool` and the owners. `--json` gives the data. `headroom status` adds a line only when the CPU is throttled or hot, for example `Heat: the CPU runs at 62% of its speed since 14:02 UTC: a power or heat limit.`
 
 - **Alert** (kind `heat`): a warning after 5 minutes of throttle. It ends after 2 minutes with no throttle.
 - The message names the speed, the cause and the 3 owners with the most cores, with their power as an estimate and their leased jobs.
@@ -698,7 +701,7 @@ headroom run --when "starts<700" -- pnpm e2e
 - **The wait.** The lease waits until each condition holds and its amounts fit. A lease that waits for a condition does not hold the queue: later leases go before it.
 - **A power event.** When the charger goes in or out, Windows tells the daemon. The daemon reads the battery and runs the admission at once. Thus a lease that waits for `ac` starts in less than a second.
 - **A wrong name.** `headroom run` refuses an unknown condition, with the list of the known conditions.
-- **A running job.** A job continues when a condition stops, for example when the charger goes out. The lease records it, and `headroom status` shows `runs without its condition: on battery since 01:20`.
+- **A running job.** A job continues when a condition stops, for example when the charger goes out. The lease records it, and `headroom status` shows `runs without its condition: on battery since 01:20 UTC`.
 - **`--timing`.** A job that measures time waits for AC power and a cool CPU (`ac` and `cool`). Its reason tells you to run timing tests in CI.
 
 **The battery policy.** On battery below the floor, a new heavy lease waits. A lease is heavy when it asks for 2 GB of memory or more, holds the slot `browser`, or is spawn-heavy. `--battery-ok` starts it. `headroom config battery-floor 15` changes the floor, and `0` turns the rule off. The default is 25%.
@@ -748,7 +751,7 @@ headroom: lease 3f2a9c1e for pnpm bench, queued until the laptop is plugged in.
 waits until the laptop is plugged in (--timing): timing numbers on battery are wrong, so run timing tests in CI
 waits until the battery is at 25% or more, or plugged in (now 18%): this job is heavy (it asks for 4.0 GB of memory). --battery-ok starts it on a low battery
 waits until the network is not metered: this job makes a big download (an install). --any-network starts it
-waits until the five-hour usage window is under 80% (now 91%, resets at 02:10)
+waits until the five-hour usage window is under 80% (now 91%, resets at 02:10 UTC)
 waits for fresh usage data: the file is 95 minutes old
 waits until the computer starts fewer than 700 processes a minute (now 1,108)
 ```
@@ -774,7 +777,7 @@ While Mark works at the laptop or is on a call, heavy jobs wait or run slower, s
 
 **The rules.**
 
-- **A heavy job waits while Mark is busy.** The reason is `waits while Mark is on a call (at most until 10:22, then in eco mode)`, or `presents`, or `uses a full-screen app`. After 20 minutes, the job starts in efficiency mode. A light job and a running job continue.
+- **A heavy job waits while Mark is busy.** The reason is `waits while Mark is on a call (at most until 10:22 UTC, then in eco mode)`, or `presents`, or `uses a full-screen app`. After 20 minutes, the job starts in efficiency mode. A light job and a running job continue.
 - **Efficiency mode while Mark is at the laptop.** While Mark is present or busy, each heavy job runs in EcoQoS, and 2 more cores stay for Mark. The client of `headroom run` changes the mode at its next heartbeat. `--no-eco` keeps the full speed.
 - **Full speed while Mark is away.** No job runs in efficiency mode for Mark, and the CPU reserve is 0. On battery, the efficiency mode of H30 applies in each state.
 - **Heavy.** A heavy job asks for 2 GB of memory or more, holds the slot `browser`, or is spawn-heavy. With `--ignore-presence`, a heavy job does not wait and keeps its full speed.
@@ -788,7 +791,7 @@ headroom config present-reserve 3   # 3 more cores for Mark while Mark is at the
 headroom config presence off        # measure only: no wait, no efficiency mode, no change of the reserve
 ```
 
-`headroom status` gives one line, for example `You: present (last input 12 s ago). Heavy jobs run in eco mode.`, `You: on a call since 10:02. 2 heavy jobs wait.` or `You: away since 09:40.` `headroom presence` gives the state, its reason and the last 20 changes. `--json` gives the data. The dashboard shows the state in the chip `You`.
+`headroom status` gives one line, for example `You: present (last input 12 s ago). Heavy jobs run in eco mode.`, `You: on a call since 10:02 UTC. 2 heavy jobs wait.` or `You: away since 09:40 UTC.` `headroom presence` gives the state, its reason and the last 20 changes. `--json` gives the data. The dashboard shows the state in the chip `You`.
 
 ### The reboot budget and a planned drain (H34)
 
@@ -799,13 +802,13 @@ headroom does not reboot the computer, and it does not log off. Only Mark does t
 **The budget.** `headroom reboot-plan` gives the facts and a recommendation. `--json` gives the data, and `Status.reboot` has the same data.
 
 ```text
-Reboot: Reboot within 8 hours: the kernel pools reach the level of the automatic drain (6.0 GB) at 11:20. A Windows update waits for a reboot too.
+Reboot: Reboot within 8 hours: the kernel pools reach the level of the automatic drain (6.0 GB) at 11:20 UTC. A Windows update waits for a reboot too.
 Kernel pools: non-paged 2.6 GB (warning level 3.0 GB, +80 MB in the last hour, at its warning level in 6 h 10 min), paged 2.6 GB (warning level 4.0 GB, +10 MB in the last hour).
-Automatic drain: at 6.0 GB of the kernel pools together, now 5.2 GB. The forecast reaches it at 25 Oct 11:20, in 8 h 40 min.
+Automatic drain: at 6.0 GB of the kernel pools together, now 5.2 GB. The forecast reaches it at 25 Oct 11:20 UTC, in 8 h 40 min.
 Windows: an update waits for a reboot (Windows Update).
-Uptime: 3 days, since 22 Oct 21:10.
+Uptime: 3 days, since 22 Oct 21:10 UTC.
 Drain: none. `headroom drain --at 02:30` plans one.
-Resume plan: C:\Users\<you>\.headroom\resume-plan.md, written 2 h 10 min ago (25 Oct 00:30). A drain writes it again at its start.
+Resume plan: C:\Users\<you>\.headroom\resume-plan.md, written 2 h 10 min ago (25 Oct 00:30 UTC). A drain writes it again at its start.
 ```
 
 The rules of the recommendation go in this order:
@@ -822,19 +825,20 @@ headroom reads two registry keys, and writes none: `HKLM\SOFTWARE\Microsoft\Wind
 **The drain.** A drain holds new jobs before a reboot:
 
 ```sh
-headroom drain --at 02:30 --until 06:00   # from 02:30, new jobs wait. At 06:00, the drain ends if no reboot came.
+headroom drain --at 02:30 --until 06:00   # from 02:30 local time, new jobs wait. At 06:00 local time, the drain ends if no reboot came.
 headroom drain --at now
 headroom drain                            # the drain and its jobs
 headroom drain --cancel
 headroom run --during-drain -- git status # this job starts also in the drain
 ```
 
-- From the time of the drain, a new lease waits with the reason `waits for the planned reboot at 02:30 (headroom drain)`. The running jobs finish.
+- `--at` and `--until` read the local clock. Each time that headroom writes is in UTC and names its zone, for example `02:30 UTC`.
+- From the time of the drain, a new lease waits with the reason `waits for the planned reboot at 02:30 UTC (headroom drain)`. The running jobs finish.
 - At the start, headroom sends the alert `drain`. It names the running jobs and their holders. The daemon also writes the resume plan again.
 - When the last running job ends, headroom sends the alert `drain:ready`: "Ready for the reboot: no job runs." The organizer reads the alerts at each sweep.
 - The settings keep the drain, so it continues after a restart of the daemon. A start of the computer after the drain ends it, because the reboot came.
 - `--until` ends the drain at its time when no reboot came. The alert `drain:ended` tells it, and the waiting jobs start.
-- `headroom status` shows a line, for example `Drain for the reboot at 02:30: 2 jobs still run.` The dashboard shows the budget in one line under the strip, with a bar for each pool.
+- `headroom status` shows a line, for example `Drain for the reboot at 02:30 UTC: 2 jobs still run.` The dashboard shows the budget in one line under the strip, with a bar for each pool.
 - The reason of a drain does not start with `waits for memory`, so the hook of the plugin does not count it. A restart of the daemon for an idle queue does not wait for it.
 
 **The automatic drain.** At a high pool level, new processes fail with 0xC0000142. On 2026-10-24 the two pools reached approximately 6.3 GB, and a reboot was necessary. No session watches the pools all the time, so headroom does it:
@@ -901,6 +905,7 @@ On Windows, `headroom run` puts the job into a job object:
 - When the run ends, Windows stops each process that the job started and that still runs. Thus a test server or a search does not stay as an orphan. `--keep` turns this off, for a command that starts a service on purpose.
 - `--limit` makes the memory of the lease a hard limit: the job cannot commit more. An allocation above the limit fails, and the job stops.
 - A job that its limit stopped writes one line, for example `headroom: lease 3f2a9c1e stopped at its memory limit of 1000 MB (peak 995 MB)`. The line goes to stderr and to the file of `--log`. The run exits with code 137. The reason of the lease starts with the same words, so `headroom job` and `resources.job` name the stop. The run then writes `the lease limit of 832 MB stopped the job` with a larger `--mem`. The record of the lease keeps the limit as the peak.
+- With `headroom config learned-limit on`, `--mem auto` with a measured run of the job also gives the memory limit (H177). The default is off. See [The learned limit](#the-learned-limit-h177). `--no-limit` turns it off for one run.
 - With `--cpu N`, `--limit` also puts a hard cap of N cores on the job (H23). Without `--limit`, the job object gets the default weight. The run writes the average cores of the job.
 - The run writes the peak memory of the job, for example `the job used at most 248 MB of its lease of 300 MB`. The ended lease keeps the peak.
 - The run also writes the count of processes that the job started (H29). The lease keeps the count.
@@ -926,7 +931,7 @@ headroom job 3f2a9c1e --json
 
 ```text
 headroom: lease 3f2a9c1e for shop-e2e, queued for browser.
-shop-e2e (3f2a9c1e) of shop: exited with code 1 at 17:42, waited 12 min, ran 6 min, peak 1.8 GB, 412 processes started, at most 380 starts a minute, normal (about 350 a minute in past runs). Log: D:\logs\e2e.log
+shop-e2e (3f2a9c1e) of shop: exited with code 1 at 17:42 UTC, waited 12 min, ran 6 min, peak 1.8 GB, 412 processes started, at most 380 starts a minute, normal (about 350 a minute in past runs). Log: D:\logs\e2e.log
 ```
 
 - `headroom run` writes the lease id and the job first. The release of the lease records the exit code of the job, or the signal that stopped it.
@@ -1116,6 +1121,28 @@ It gives them for the leases as they ran, and for a walk-forward replay: each re
 - The broker gives the time between two ticks to one cause, so the parts of a lease add up to its wait. The table `lease_waits` keeps them, also over a restart of the daemon.
 - When the parts differ from the measured waits by more than 1%, the report tells you not to use the shares.
 - The counter `headroom.lease.wait.time` gives the same time in seconds, with the attributes `headroom.wait.cause` and `headroom.wait.granted`.
+
+### The learned limit (H177)
+
+A lease with no limit is only a measure. On 2026-11-08, a job used 3.4 GB on a lease of 1 GB. With the setting `learned-limit`, `--mem auto` also gives a hard memory limit when a past run measured the job itself. The setting is off by default, because the limit can stop a job. `headroom config learned-limit on` turns it on.
+
+| Amount of `--mem auto` | Hard memory limit |
+| --- | --- |
+| The rung `job`: past runs of the same job | Yes |
+| A floor (H215): the last run of the same command | Yes |
+| The rungs `key`, `repo`, `fit` and `kind`: runs of other jobs | No |
+| The rung `none`: no run | No |
+
+- The limit is the amount of the lease, or the claim of `--claim` when it is larger. The cores get no cap.
+- At the limit, an allocation fails or the system stops a process. The end line names the limit and the next step.
+- The peak of a stopped job is a measure too. Thus the next `--mem auto` of the same command gives a larger amount.
+- `--no-limit` starts the job with no learned limit. `--limit` and `--loan` operate as before, and `--keep` has no limit.
+- The counter `headroom.limit.jobs` counts the ended jobs with a limit. Its attributes are `headroom.limit.source` (`option`, `loan` or `learned`) and `headroom.limit.reached`. A job at its limit also gives the log record `headroom.limit.reached`.
+
+```text
+headroom: the job cannot use more than 832 MB, because its past runs give its memory (--mem auto). --no-limit: no hard limit.
+headroom: the job reached its memory limit, which --mem auto learned from its past runs. Ask for a larger lease, for example --mem 2g, or start it with --no-limit.
+```
 
 ### The floor of a command (H215)
 

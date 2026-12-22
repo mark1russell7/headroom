@@ -43,6 +43,38 @@ function read(records: OwnerRecords, store: FakeStore, now: number, processes: r
   return attribution;
 }
 
+describe("a process whose details the sampler could not read", () => {
+  const unread: ProcessInfo = { pid: 12, ppid: 0, name: "unknown", privateMb: 0, workingMb: 0, unread: true };
+
+  it("keeps the records of the process and of its child, and the child is no orphan until the parent ends", () => {
+    const records = new OwnerRecords();
+    const store = new FakeStore();
+    read(records, store, T0, tree);
+    const child = tree.find((info) => info.pid === 13) as ProcessInfo;
+    const shell = tree.find((info) => info.pid === 12) as ProcessInfo;
+    const before = [records.get(shell), records.get(child)];
+    // One read fails for the shell.
+    const partial = [...withoutShell, unread];
+    read(records, store, T0 + MIN, partial);
+    expect([records.get(shell), records.get(child)]).toEqual(before);
+    expect(isOrphan(child, new Map(partial.map((info) => [info.pid, info])), records.get(child))).toBe(false);
+    // The shell ends: now the child is an orphan, and it keeps its session.
+    const after = read(records, store, T0 + 2 * MIN, withoutShell);
+    expect(isOrphan(child, new Map(withoutShell.map((info) => [info.pid, info])), records.get(child))).toBe(true);
+    expect(after.sessionOf.get(13)?.name).toBe("harbor-crane tools");
+  });
+
+  it("does not record an ended parent for a new process, and records the parent when a later read gives it", () => {
+    const records = new OwnerRecords();
+    const store = new FakeStore();
+    read(records, store, T0, [...withoutShell, unread]);
+    const child = tree.find((info) => info.pid === 13) as ProcessInfo;
+    expect(records.get(child)).toMatchObject({ ppid: 0, parentCreated: 0 });
+    read(records, store, T0 + MIN, tree);
+    expect(records.get(child)).toMatchObject({ ppid: 12, parentCreated: T0 - 2 * MIN, session: "harbor-crane tools" });
+  });
+});
+
 describe("the heal of a false record (H212)", () => {
   it("gives the plain owner and no session to an orphan whose record names a starter since its first read, and to the tree below it", () => {
     const boot = T0 - 12 * 60 * MIN;

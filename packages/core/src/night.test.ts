@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { conditionWait, isConditionWait, localClock } from "./conditions.ts";
+import { utcClock } from "./clock-text.ts";
+import { conditionWait, isConditionWait } from "./conditions.ts";
 import { Engine } from "./engine.ts";
 import { checkNight, NO_NIGHT, NO_NIGHT_WAIT, nightLine, nightReserve, nightState, parseNight } from "./night.ts";
 import type { Sampler } from "./sampler.ts";
@@ -69,7 +70,7 @@ describe("the engine in the quiet hours (H42)", () => {
     expect(isConditionWait(lease.reason)).toBe(true);
     engine.setConfig({ night: "22:00-07:00" });
     to(evening + 60_000);
-    expect(engine.get(lease.id)?.reason).toBe(`waits until the quiet hours start at ${localClock(evening + HOUR)} (22:00-07:00)`);
+    expect(engine.get(lease.id)?.reason).toBe(`waits until the quiet hours start at ${utcClock(evening + HOUR)} (22:00-07:00 local time)`);
     to(evening + HOUR);
     expect(engine.get(lease.id)?.state).toBe("granted");
     // The job continues after the night, and its record tells it.

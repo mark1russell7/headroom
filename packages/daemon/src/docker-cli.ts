@@ -7,7 +7,7 @@
  */
 
 import { parseArgs } from "node:util";
-import { diskSize, DOCKER_VM, localClock, type DockerContainerStatus, type DockerStatus } from "@headroom/core";
+import { diskSize, DOCKER_VM, utcClock, type DockerContainerStatus, type DockerStatus } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import type { DaemonStatus } from "./procedures.ts";
 import { SET_ROLES_FILE } from "./status-lines.ts";
@@ -43,7 +43,7 @@ export function dockerLinesOf(docker: DockerStatus | null | undefined): string[]
   }
   const cores = docker.cores === null ? "" : `, ${coresOf(docker.cores)} cores`;
   const lines = [
-    `Docker ${docker.version} (API ${docker.api}), read at ${localClock(docker.at)}: ${docker.running} of ${docker.containers.length} containers run, ${diskSize(docker.memoryMb)}${cores}.`,
+    `Docker ${docker.version} (API ${docker.api}), read at ${utcClock(docker.at)}: ${docker.running} of ${docker.containers.length} containers run, ${diskSize(docker.memoryMb)}${cores}.`,
   ];
   if (docker.containers.length > 0) {
     lines.push("", `${"NAME".padEnd(28)} ${"OWNER".padEnd(28)} ${"STATE".padEnd(10)} ${"MEMORY".padStart(9)} ${"CORES".padStart(6)}  PROJECT`);
@@ -69,7 +69,7 @@ export function dockerLinesOf(docker: DockerStatus | null | undefined): string[]
   if (disk === null) lines.push("Disk: no read yet. The daemon reads the disk use every 10 minutes.");
   else {
     lines.push(
-      `Disk, read at ${localClock(disk.at)}: images ${diskSize(disk.imagesMb)} (${disk.images}), images with no container ${diskSize(disk.unusedImagesMb)} (${disk.unusedImages}).`,
+      `Disk, read at ${utcClock(disk.at)}: images ${diskSize(disk.imagesMb)} (${disk.images}), images with no container ${diskSize(disk.unusedImagesMb)} (${disk.unusedImages}).`,
       `  Build cache ${diskSize(disk.buildCacheMb)}, ${diskSize(disk.buildCacheUnusedMb)} of it not in use. Volumes ${diskSize(disk.volumesMb)} (${disk.volumes}), ${diskSize(disk.unusedVolumesMb)} with no container. Writable layers ${diskSize(disk.containersMb)}.`,
     );
   }

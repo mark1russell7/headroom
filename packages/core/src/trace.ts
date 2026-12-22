@@ -2,6 +2,7 @@
  * The trace of the process starts (H188): a name and a parent for each start. The sequence numbers of Windows give the
  * exact count of all the starts (H29), but no names. A read of the processes every 10 seconds misses most short processes.
  *
+ * - On Linux, the kernel tells each fork, exec and exit (`trace-linux.ts`, H285).
  * - On Windows, the daemon puts each process of the traced owners in a job object of its own, with a completion port. The
  *   children of a process go into its job, so Windows sends a message for each start and each exit in the tree.
  * - A reader thread takes the messages, reads the name and the parent of each new process, and keeps a handle until its
@@ -80,7 +81,10 @@ export interface TraceCoverOptions {
   readonly hold?: boolean | undefined;
 }
 
-/** The platform part of the trace. On Windows it is a set of job objects with one completion port. A test gives a fake. */
+/**
+ * The platform part of the trace. On Windows it is a set of job objects with one completion port, and on Linux the process
+ * events of the kernel. A test gives a fake.
+ */
 export interface StartTrace {
   /**
    * This function puts a live process in a new job of the trace. Its next children go into the same job. It gives the
@@ -103,6 +107,8 @@ export interface StartTrace {
   failure(): string | null;
   /** This function stops the reader and closes the handles. The processes go on, and they stay in their jobs. */
   close(): void;
+  /** This function gives the times that the system dropped messages of the trace. Only Linux has it (H285). */
+  losses?(): number;
   /** This function gives the facts of the start log (H193), or `null` when the trace writes no log. */
   log?(): StartLogStats | null;
   /**
@@ -173,6 +179,8 @@ export interface TracedStarts {
   readonly cpuMsPerMinute: number;
   /** The reason when the reader stopped with an error, or `null` while it runs. */
   readonly failure: string | null;
+  /** The times that the system dropped messages of the trace since its start (H285). It is absent for a system that keeps each message. */
+  readonly losses?: number | undefined;
   /** The facts of the start log (H193), or `null` when the trace writes no log. */
   readonly log?: StartLogStats | null | undefined;
   /** The starts that the trace missed since its start, or `null` when the trace does not count them. */
@@ -480,10 +488,11 @@ export class TraceBook {
    * This function gives the traced starts over the window. `allPerMinute` is the rate of all the starts of the computer
    * over the same span, or `null` when it is not exact. It gives `null` before the first root, unless the trace failed.
    */
-  summary(now: number, trace: { readonly jobs: number; readonly failure: string | null; readonly log?: StartLogStats | null | undefined; readonly misses?: StartMisses | null | undefined }, allPerMinute: (spanMs: number) => number | null): TracedStarts | null {
+  summary(now: number, trace: { readonly jobs: number; readonly failure: string | null; readonly losses?: number | undefined; readonly log?: StartLogStats | null | undefined; readonly misses?: StartMisses | null | undefined }, allPerMinute: (spanMs: number) => number | null): TracedStarts | null {
+    const lost = trace.losses === undefined ? {} : { losses: trace.losses };
     if (this.#since === null) {
       if (trace.failure === null) return null;
-      return { perMinute: 0, coverage: null, failedPerMinute: 0, sources: [], named: 1, spanMs: 0, processes: 0, jobs: trace.jobs, refused: this.#refused.size, cpuMsPerMinute: 0, failure: trace.failure, log: trace.log ?? null, misses: trace.misses ?? null };
+      return { perMinute: 0, coverage: null, failedPerMinute: 0, sources: [], named: 1, spanMs: 0, processes: 0, jobs: trace.jobs, refused: this.#refused.size, cpuMsPerMinute: 0, failure: trace.failure, ...lost, log: trace.log ?? null, misses: trace.misses ?? null };
     }
     const spanMs = Math.min(this.#windowMs, now - this.#since);
     const rate = (count: number): number => (spanMs > 0 ? (count * MINUTE_MS) / spanMs : 0);
@@ -534,6 +543,7 @@ export class TraceBook {
       refused: this.#refused.size,
       cpuMsPerMinute: round(cpuMsPerMinute),
       failure: trace.failure,
+      ...lost,
       log: trace.log ?? null,
       misses: trace.misses ?? null,
     };
@@ -596,8 +606,9 @@ export function traceLines(traced: TracedStarts | null | undefined, limit = 5): 
   const coverage = traced.coverage === null ? "" : `, ${percentText(traced.coverage)} of all the starts`;
   const failed = traced.failedPerMinute > 0 ? ` ${Math.round(traced.failedPerMinute).toLocaleString("en-US")} a minute failed with 0xC0000142.` : "";
   const cost = `The trace used ${traced.cpuMsPerMinute.toLocaleString("en-US")} ms of processor time a minute, with ${traced.jobs} jobs and ${traced.processes} live processes.`;
+  const lost = (traced.losses ?? 0) > 0 ? ` The kernel dropped events ${(traced.losses ?? 0).toLocaleString("en-US")} times, so the count is too low.` : "";
   const stopped = traced.failure === null ? "" : ` The trace stopped: ${traced.failure}.`;
-  const lines = [`Traced starts: ${Math.round(traced.perMinute).toLocaleString("en-US")} a minute${coverage}.${failed} ${cost}${stopped}`];
+  const lines = [`Traced starts: ${Math.round(traced.perMinute).toLocaleString("en-US")} a minute${coverage}.${failed} ${cost}${lost}${stopped}`];
   const shown = traced.sources.slice(0, limit);
   if (shown.length > 0) lines.push(`  Most: ${shown.map(sourceText).join(", ")}.`);
   const missed = missesText(traced.misses);

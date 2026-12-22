@@ -7,10 +7,11 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { uptime as systemUptime } from "node:os";
-import { autoReapText, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, safeStopText, ServiceMonitor, userSeal, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
+import { autoReapText, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
+import { withConnection } from "./caller.ts";
 import { answers } from "./client.ts";
 import { CLIENT_TITLE, DeferredStarts, launchClient } from "./deferred.ts";
 import { DeferredFiles } from "./deferred-files.ts";
@@ -32,10 +33,11 @@ import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
 import { conditionMetrics } from "./condition-metrics.ts";
 import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
+import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { ioMetrics } from "./io-metrics.ts";
-import { traceMetrics } from "./trace-metrics.ts";
+import { missedStartMetrics } from "./trace-metrics.ts";
 import { cycleTelemetry } from "./cycle-telemetry.ts";
 import { restoreLine, restoreMetrics } from "./restore-metrics.ts";
 import { waitCauseMetrics } from "./wait-cause-metrics.ts";
@@ -84,10 +86,10 @@ export function daemonRegistry(procedures: readonly AnyProcedure[]): ProcedureRe
 /**
  * This function gives the policy of the host of the daemon: the token, and a span for each procedure call. The span continues
  * the trace of the `traceparent` of the caller, and the handler runs in it. With no context of OpenTelemetry, the interceptor
- * makes no span of the API.
+ * makes no span of the API. The principal of each call has the ports of its connection, so a handler can prove its caller.
  */
 export function daemonPolicy(token: string): HostPolicy {
-  return hostPolicy({ token, interceptors: [tracingInterceptor({ onSpan: () => undefined })] });
+  return hostPolicy({ token, principalOf: withConnection, interceptors: [tracingInterceptor({ onSpan: () => undefined })] });
 }
 
 /** This function adds faces to the options of the host, and puts each of them on each listener of the host (H194). */
@@ -201,7 +203,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   engine.onChange((changed) => stoppedNotices.changed(changed));
   if (unclean !== null) {
     const last = engine.history(Date.now() - 86_400_000).memory.at(-1)?.at;
-    const after = last === undefined ? "" : `, after ${new Date(last).toISOString().slice(11, 16)} UTC`;
+    const after = last === undefined ? "" : `, after ${utcClock(last)}`;
     engine.note({
       id: "stop:daemon",
       kind: "stop",
@@ -362,7 +364,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // The part of the read and written bytes with no owner.
   const unownedMetrics = ioMetrics(() => engine.unownedIo());
   // The starts that the trace of the process starts missed, by the reason.
-  const missedMetrics = traceMetrics(() => engine.startMisses());
+  const missedMetrics = missedStartMetrics(() => engine.startMisses());
   // The processes that the daemon started itself, by its path.
   const ownMetrics = ownStartMetrics(() => ownStarts.read());
   // The time that is left before the end of each certificate, trust, token and key.
@@ -381,6 +383,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
+  const offFault = engine.onFault(engineFaults());
+  const unread = unreadMetric(() => engine.unreadProcesses());
+  const traceCost = traceMetrics(() => engine.traceCost());
   const recordSafeStop = safeStopTelemetry();
   const offSafeStop = engine.onSafeStop((event) => {
     recordSafeStop(event);
@@ -509,6 +514,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     endMetrics.stop();
     ownMetrics.stop();
     ownStarts.stop();
+    offFault();
+    unread.stop();
+    traceCost.stop();
     numberMetrics.stop();
     conditionsMetrics.stop();
     trendsMetrics.stop();

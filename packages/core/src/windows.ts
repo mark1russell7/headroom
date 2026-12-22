@@ -31,9 +31,10 @@ import { execFileSync } from "node:child_process";
 import { statfsSync } from "node:fs";
 import koffi from "koffi";
 import { DEFAULT_DYNAMIC_PORTS, parseDynamicPorts, parseIfTable, parseTcpEndpoints, parseTcpTable } from "./network.ts";
+import type { HeldProcess } from "./process-stop.ts";
 import { fileTimeMs, programName, titleOf } from "./owners.ts";
 import { CONNECTIVITY_HINT_SIZE, parseConnectivityHint, type NetworkCost } from "./network-cost.ts";
-import type { KeyState } from "./reboot.ts";
+import { windowsReboot, type KeyState } from "./reboot.ts";
 import { MB, type Sampler } from "./sampler.ts";
 import { parseResident, parseSystemProcesses, type ProcessTotals, type ResidentMemory } from "./system-information.ts";
 import { windowsStartTrace } from "./trace-windows.ts";
@@ -42,10 +43,14 @@ import type { DiskSpace, NetAdapter, PoolTag, PortRange, ProcessInfo, ProcessLin
 import { readGpu } from "./windows-gpu.ts";
 import { closePower, keepAwake, readBattery, readMeters, readThermal, watchPower } from "./windows-power.ts";
 import { readCalls, readPresence } from "./windows-presence.ts";
-import { servicesOfProcess } from "./windows-services.ts";
+import { closeProcess, imagePath, openQuery } from "./windows-process-facts.ts";
+import { servicePrograms, servicesOfProcess } from "./windows-services.ts";
 
 const TH32CS_SNAPPROCESS = 0x2;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const PROCESS_TERMINATE = 0x0001;
+/** The error of `OpenProcess` for a process ID that no process has. */
+const ERROR_INVALID_PARAMETER = 87;
 
 const kernel32 = koffi.load("kernel32.dll");
 const ntdll = koffi.load("ntdll.dll");
@@ -88,6 +93,8 @@ const processFirst = kernel32.func("int __stdcall Process32FirstW(intptr_t snaps
 const processNext = kernel32.func("int __stdcall Process32NextW(intptr_t snapshot, _Inout_ PROCESSENTRY32W *entry)");
 const openProcess = kernel32.func("intptr_t __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)");
 const closeHandle = kernel32.func("int __stdcall CloseHandle(intptr_t handle)");
+const terminateProcess = kernel32.func("int __stdcall TerminateProcess(intptr_t process, uint32_t exitCode)");
+const getLastError = kernel32.func("uint32_t __stdcall GetLastError()");
 
 const performanceSize = koffi.sizeof(PERFORMANCE_INFORMATION);
 const entrySize = koffi.sizeof(PROCESSENTRY32W);
@@ -373,6 +380,7 @@ const getExtendedTcpTable = iphlpapi.func(
 const AF_INET = 2;
 const AF_INET6 = 23;
 const TCP_TABLE_OWNER_PID_ALL = 5;
+const TCP_TABLE_OWNER_MODULE_ALL = 8;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const IF_ROW_SIZE = 1352;
 let tcpBuffer = Buffer.alloc(64 * 1024);
@@ -415,10 +423,10 @@ function networkCost(): NetworkCost | null {
  * This function reads one table of `GetExtendedTcpTable` into the shared buffer, or gives `null` when the read fails. A
  * table that grows between the calls makes the buffer larger. The caller parses the buffer before the next read.
  */
-function readTcp(family: number): Buffer | null {
+function readTcp(family: number, tableClass: number): Buffer | null {
   for (let attempt = 0; attempt < 5; attempt++) {
     const size = [tcpBuffer.length];
-    const status = getExtendedTcpTable(tcpBuffer, size, 0, family, TCP_TABLE_OWNER_PID_ALL, 0);
+    const status = getExtendedTcpTable(tcpBuffer, size, 0, family, tableClass, 0);
     if (status === ERROR_INSUFFICIENT_BUFFER) {
       tcpBuffer = Buffer.alloc((size[0] ?? tcpBuffer.length) + 16 * 1024);
       continue;
@@ -430,15 +438,15 @@ function readTcp(family: number): Buffer | null {
 
 /** This function reads the connections of one table of `GetExtendedTcpTable`. */
 function tcpTable(family: number): TcpConnection[] {
-  const buffer = readTcp(family);
+  const buffer = readTcp(family, TCP_TABLE_OWNER_PID_ALL);
   return buffer === null ? [] : parseTcpTable(buffer, family === AF_INET6);
 }
 
-/** This function reads the rows of IPv4 and IPv6 with this local port and this remote port (H46). It reads each table one time. */
+/** This function reads the rows of IPv4 and IPv6 with this local port and this remote port (H46). It reads each table one time, with the time of each bind. */
 function tcpEndpoints(localPort: number, remotePort: number): TcpEndpoints[] {
   const rows: TcpEndpoints[] = [];
   for (const family of [AF_INET, AF_INET6]) {
-    const buffer = readTcp(family);
+    const buffer = readTcp(family, TCP_TABLE_OWNER_MODULE_ALL);
     if (buffer !== null) rows.push(...parseTcpEndpoints(buffer, family === AF_INET6, localPort, remotePort));
   }
   return rows;
@@ -503,11 +511,51 @@ function processStart(pid: number): number | undefined {
   const handle = Number(openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
   if (handle === 0) return undefined;
   try {
-    if (getProcessTimes(handle, creationTime, exitTime, kernelTime, userTime) === 0) return undefined;
-    if (exitTime.readBigUInt64LE(0) !== 0n) return undefined;
-    return fileTimeMs(creationTime.readBigInt64LE(0));
+    return startOfHandle(handle);
   } finally {
     closeHandle(handle);
+  }
+}
+
+/** This function gives the start of the process of a handle, or `undefined` when the process ended. */
+function startOfHandle(handle: number): number | undefined {
+  if (getProcessTimes(handle, creationTime, exitTime, kernelTime, userTime) === 0) return undefined;
+  return exitTime.readBigUInt64LE(0) !== 0n ? undefined : fileTimeMs(creationTime.readBigInt64LE(0));
+}
+
+/**
+ * This function opens a handle to a process for a stop, or gives `undefined` when no process has the ID. The read of the
+ * start and the stop use the same handle, so a new process with the same ID gets no stop.
+ */
+function holdProcess(pid: number): HeldProcess | undefined {
+  if (pid === 0) return undefined;
+  const handle = Number(openProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, pid));
+  if (handle === 0) {
+    const error = Number(getLastError());
+    if (error === ERROR_INVALID_PARAMETER) return undefined;
+    throw new Error(`OpenProcess gave the error ${error}`);
+  }
+  return {
+    start: () => startOfHandle(handle),
+    stop: () => {
+      if (terminateProcess(handle, 1) !== 0) return true;
+      const error = Number(getLastError());
+      // Windows refuses a stop of a process that ended. The exit time shows it.
+      if (startOfHandle(handle) === undefined) return false;
+      throw new Error(`TerminateProcess gave the error ${error}`);
+    },
+    close: () => void closeHandle(handle),
+  };
+}
+
+/** This function gives the full path of the program of a live process, or `undefined` when Windows refuses or it ended. */
+function programPath(pid: number): string | undefined {
+  const handle = openQuery(pid);
+  if (handle === 0) return undefined;
+  try {
+    return imagePath(handle) ?? undefined;
+  } finally {
+    closeProcess(handle);
   }
 }
 
@@ -553,7 +601,10 @@ export function windowsSampler(): Sampler {
     tcpEndpoints,
     processTree,
     processStart,
+    holdProcess,
+    programPath,
     servicesOfProcess,
+    servicePrograms,
     bootedAt,
     battery: readBattery,
     power: readMeters,
@@ -561,7 +612,7 @@ export function windowsSampler(): Sampler {
     gpu: readGpu,
     watchPower,
     keepAwake,
-    registryKey,
+    pendingReboot: () => windowsReboot(registryKey),
     presence: readPresence,
     calls: readCalls,
     close: closePower,

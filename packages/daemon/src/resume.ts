@@ -8,7 +8,7 @@
 
 import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { readSessions, type ResumePlanFile, type SessionInfo } from "@headroom/core";
+import { readSessions, utcClock, type ResumePlanFile, type SessionInfo } from "@headroom/core";
 import { resumePlanPath } from "./paths.ts";
 
 /** This function gives the sessions in the order of the plan: the organizer first, then by name. */
@@ -28,11 +28,9 @@ export function resumePlanLines(sessions: readonly SessionInfo[]): string[] {
   return lines;
 }
 
-/** This function writes a time as the local date and clock: "2026-10-25 01:40". */
-function localTime(at: number): string {
-  const date = new Date(at);
-  const two = (value: number): string => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+/** This function writes a time as the UTC date and clock: "2026-10-25 01:40 UTC". */
+function utcTime(at: number): string {
+  return `${new Date(at).toISOString().slice(0, 10)} ${utcClock(at)}`;
 }
 
 /** This function gives the text of the file of the resume plan, in Markdown. */
@@ -41,7 +39,7 @@ export function resumePlanMarkdown(sessions: readonly SessionInfo[], at: number)
   const cell = (text: string): string => text.replaceAll("|", "\\|");
   const rows = ordered.map((session, index) => `| ${index + 1} | ${cell(session.name)} | \`${cell(resumeCommand(session))}\` |`);
   return [
-    `# The resume plan (${localTime(at)}, ${ordered.length} ${ordered.length === 1 ? "session" : "sessions"})`,
+    `# The resume plan (${utcTime(at)}, ${ordered.length} ${ordered.length === 1 ? "session" : "sessions"})`,
     "",
     "headroom wrote this plan from the session files of Claude Code. After the reboot, open one terminal for each session and paste its line.",
     "Start the organizer first: it tells the other sessions to continue. The scheduled task `headroom` starts the daemon at login.",

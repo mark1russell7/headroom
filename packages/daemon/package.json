@@ -8,7 +8,7 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:windows": "vitest run src/restart-job.test.ts src/detach.test.ts src/winshell.test.ts",
+    "test:windows": "vitest run src/restart-job.test.ts src/detach.test.ts src/job-end.test.ts src/winshell.test.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"
   },
   "devDependencies": {

@@ -82,8 +82,11 @@ export interface TreeStopParts {
   readonly read: () => readonly ProcessLink[];
   /** The start of a live process, or `undefined` when it ended. A computer that cannot read a start gives no function. */
   readonly start?: ((pid: number) => number | undefined) | undefined;
-  /** The stop of one process. It throws when the stop fails. */
-  readonly stop: (pid: number) => void;
+  /**
+   * The stop of one process with the start of the read. It throws when the stop fails. It gives `false` when the process
+   * ended before the stop, or a new process has its ID.
+   */
+  readonly stop: (pid: number, startedAt: number | undefined) => boolean | void;
   /** The processes that the stop does not stop, for example the processes of the sessions and the daemon. */
   readonly keep: ReadonlySet<number>;
 }
@@ -115,7 +118,7 @@ export function stopTree(root: number, parts: TreeStopParts): TreeStop {
       if (start === undefined || Math.abs(start - link.startedAt) > 1) return;
     }
     try {
-      parts.stop(link.pid);
+      if (parts.stop(link.pid, link.startedAt) === false) return;
       stopped.push(link.pid);
       done.push(link);
     } catch (error) {

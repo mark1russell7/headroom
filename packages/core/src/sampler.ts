@@ -7,7 +7,8 @@ import type { NetworkCost } from "./network-cost.ts";
 import type { GpuSample } from "./gpu.ts";
 import type { PowerEvent } from "./power.ts";
 import type { CallRead, PresenceRead } from "./presence.ts";
-import type { KeyState } from "./reboot.ts";
+import type { HeldProcess } from "./process-stop.ts";
+import type { WindowsReboot } from "./reboot.ts";
 import type { StdoutKind } from "./reap.ts";
 import type { ThermalRead } from "./thermal.ts";
 import type { StartTrace, StartTraceOptions } from "./trace.ts";
@@ -45,13 +46,14 @@ export interface Sampler {
   stdoutKind?(pid: number): StdoutKind;
   /**
    * This function gives the sequence number of the newest process at the last read of the processes (H29). Windows gives
-   * each new process the next number, so the change between two reads is the exact count of starts. Only Windows has it.
+   * each new process the next number, so the change between two reads is the exact count of starts. On Linux, it is the count of the start trace (H285), and it
+   * is `undefined` with no trace.
    */
   processSequence?(): number | undefined;
   /**
-   * This function starts the trace of the process starts (H188): a name and a parent for each start. Only Windows has it,
-   * with job objects and a completion port. The engine starts it one time, and closes it with `close()` of the trace.
-   * With `logPath`, the trace also writes the start log (H193).
+   * This function starts the trace of the process starts (H188): a name and a parent for each start. Windows has
+   * job objects with a completion port, and Linux has the process events of the kernel (H285). The engine starts it one time, and closes it with `close()` of the trace.
+   * With `logPath`, the trace also writes the start log (H193). Linux writes no log yet.
    */
   startTrace?(options?: StartTraceOptions): StartTrace;
   /** This function reads the use of the kernel pools by each pool tag. Only Windows has pool tags. */
@@ -84,12 +86,19 @@ export interface Sampler {
   /** This function gives the start of a live process, or `undefined` when the process ended or is protected (H46). */
   processStart?(pid: number): number | undefined;
   /**
+   * This function opens a handle to a process for a stop, or gives `undefined` when no process has the ID. The engine reads
+   * the start and stops the process on this one handle (`process-stop.ts`).
+   */
+  holdProcess?(pid: number): HeldProcess | undefined;
+  /**
    * This function gives the path of the program of a live process, or `undefined` when the read fails (H274). Only Linux
    * has it: the target of the link `/proc/<pid>/exe`.
    */
   programPath?(pid: number): string | undefined;
-  /** This function gives the Windows services that run in a process (H266). Only Windows has it. */
+  /** This function gives the services that run in a process: the Windows services (H266), or the systemd service (H284). */
   servicesOfProcess?(pid: number): WindowsService[];
+  /** The images of the registered services of the system, running or not. `headroom reap` keeps a process with such an image. */
+  servicePrograms?(): string[];
   /**
    * This function gives the start of the computer, in milliseconds since the epoch. The engine compares no pool tags
    * and no kernel pools across a start, because a start empties the pools.
@@ -122,10 +131,10 @@ export interface Sampler {
    */
   keepAwake?(reason: string | null): void;
   /**
-   * This function tells if a key of `HKEY_LOCAL_MACHINE` exists (H34). It only opens the key to read it, and closes it. A
-   * key that refuses the read exists. Only Windows has a registry.
+   * This function tells if an update waits for a reboot (H34, H284). Windows reads the keys of `REBOOT_KEYS`, and Linux
+   * reads the file `/var/run/reboot-required`. It gives `null` when the system has no answer.
    */
-  registryKey?(path: string): KeyState;
+  pendingReboot?(): WindowsReboot | null;
   /**
    * This function reads the time since the last input of the session and the notification state of the shell (H33). The
    * engine calls it at each tick. Each read is a few microseconds. Only Windows has it.

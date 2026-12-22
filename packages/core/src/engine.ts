@@ -13,7 +13,8 @@ import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
-import { conditionWait, conditionWaits, FactsReader, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
+import { conditionWait, conditionWaits, FactsReader, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
+import { utcClock } from "./clock-text.ts";
 import { isAbsolute } from "node:path";
 import { CounterTracker, type OwnerCores, type OwnerReads, type OwnerWrites, type ProcessReads } from "./counters.ts";
 import { cpuGroups, LEASE_GROUP, suggestCores, TREE_GROUP, type TrailPoint, type TreeUse } from "./cpu.ts";
@@ -75,9 +76,9 @@ import {
   REAP_KEEP_MS,
   REAP_NOTICE_MS,
   reapCandidate,
-  reapCandidates,
   reapNotice,
   reapStep,
+  reapView,
   READER_PROGRAMS,
   SHADOW_MIN_MB,
   SHADOW_MIN_MS,
@@ -86,6 +87,7 @@ import {
   type AutoReapEvent,
   autoReapText,
   type ReapEntry,
+  type CallerProof,
   type ReapGate,
   reapGate,
   type ShadowMatch,
@@ -93,8 +95,11 @@ import {
   type VerdictResult,
   verdictRefusal,
   type ReapResult,
+  sameSession,
+  type ReapView,
   type ShadowView,
 } from "./reap.ts";
+import { keptProgram, type KeptProgram } from "./reap-kept.ts";
 import { HandleTracker, handleStatus, type HandleStatus } from "./handles.ts";
 import { ioOwners, unownedShare, type UnownedIo } from "./io-owners.ts";
 import { OPEN_FILES_EVERY_MS, topOpenFiles, type OpenFilesRow } from "./open-files.ts";
@@ -119,6 +124,7 @@ import {
   type SafeStopSnapshot,
   type SafeStopStatus,
 } from "./safe-stop.ts";
+import { stopStarted } from "./process-stop.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { itemClass, itemHoldWait, ItemRankBook, type ItemRanksState } from "./item-ranks.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
@@ -170,7 +176,6 @@ import {
   poolLevels,
   poolsPoints,
   rebootBudget,
-  windowsReboot,
   type AutoDrainBudget,
   type Drain,
   type DrainStatus,
@@ -212,6 +217,18 @@ import {
   type SystemMemory,
   type TcpTable,
 } from "./types.ts";
+
+/** One error that the engine caught, so no caller sees it. The engine tries `reap.replay` again. A failed trace stays off. */
+export interface EngineFault {
+  /**
+   * The operation that failed. `reap.replay` is the read of the reap requests after a start of the daemon. `starts.trace` is
+   * the trace of the process starts (H188, H285).
+   */
+  readonly operation: "reap.replay" | "starts.trace";
+  readonly error: unknown;
+  /** True when the last try of the operation failed too. */
+  readonly repeat: boolean;
+}
 
 /** The options of an engine. */
 export interface EngineOptions {
@@ -270,7 +287,8 @@ export interface EngineOptions {
   readonly resumePlan?: (() => ResumePlanFile | null) | undefined;
   /**
    * This function stops one process for `headroom reap <pid>` (H183), for a cancel of a job and for the safe stop. The
-   * default is `process.kill(pid)`. It starts no process, so it also works when the memory is full. The tests give a fake.
+   * default stops the process on one handle of the sampler, after a check of its start. It starts no process, so it also works
+   * when the memory is full. The tests give a fake.
    */
   readonly stopProcess?: ((pid: number) => void) | undefined;
   /**
@@ -465,6 +483,8 @@ export interface ConfigChange {
   readonly worktreeAutoClean?: boolean | null | undefined;
   /** The automatic reap (H183): true for on, false for off. `null` gives the default: off. In this version, on stops no process. */
   readonly reapAuto?: boolean | null | undefined;
+  /** The learned memory limit (H177): true for on, false for off. `null` gives the default: off. */
+  readonly learnedLimit?: boolean | null | undefined;
   /** The quiet hours in local time (H42), for example `22:00-07:00`. `null` removes them, and the condition `night` then waits. */
   readonly night?: string | null | undefined;
   /** The cores that the leases get together in the quiet hours (H42): above 0, up to the count of processors. `null` gives no limit. */
@@ -673,6 +693,8 @@ export interface PoolTagSeries {
 const EVENT_MS = 15 * 60_000;
 /** The window in which two cut clients of `headroom run` start a stop alert. */
 const STOP_WINDOW_MS = 2 * 60_000;
+/** The time for which the engine keeps the images of the registered services. A read opens each service. */
+const SERVICE_PROGRAMS_MS = 10 * 60_000;
 const POOL_TAGS_EVERY_MS = 5 * 60_000;
 const POOL_TAGS_KEEP_MS = 2 * 60 * 60_000;
 /** The window of the pool tags of a call with no time: the last hour. The hour before is only for the lowest sizes. */
@@ -832,6 +854,8 @@ export class Engine {
   #trace: StartTrace | null = null;
   /** The reason when the start of the trace failed. The trace starts again only after a change of the setting. */
   #traceError: string | null = null;
+  /** True after the fault of a trace that failed, so the listeners get it one time. */
+  #traceFaulted = false;
   /** The book of the trace: the live processes of the traced trees and the counts of each source. */
   #book = new TraceBook();
   /** The root of each granted lease, by its process ID and its start. */
@@ -956,10 +980,18 @@ export class Engine {
   #openFilesAt = Number.NEGATIVE_INFINITY;
   /** The tracker of the shadow log of the automatic reap rule (H183). */
   readonly #shadow = new ShadowTracker();
+  /** The images of the registered services, and the time of their read. */
+  #serviceImages: readonly string[] = [];
+  #servicesAt: number | null = null;
+  /** The Windows folder. A path of Linux is not under it. */
+  readonly #systemFolder: string = process.env["SystemRoot"] ?? "C:\\Windows";
   /** The ids of the active alerts of reap requests, with the key of their process (H183). The alert ends when its process ends. */
   readonly #reapNotes = new Map<string, string>();
   /** True after the first read of the processes read the requests of the reap log back (H183). */
   #reapNotesRead = false;
+  /** True after a failed read of the requests, so only the first failure in a row gives a log record. */
+  #reapNotesFailed = false;
+  readonly #faultListeners = new Set<(fault: EngineFault) => void>();
   /**
    * The keys (`processKey()`) of the live processes that a session file named at a read of this daemon (H183). A read can
    * skip a session file that Claude Code writes at that time. The key keeps the process of the session out of `headroom reap`.
@@ -980,7 +1012,7 @@ export class Engine {
   readonly #autoReaped = new Map<string, AutoReapEvent["outcome"]>();
   readonly #autoReapListeners = new Set<(event: AutoReapEvent) => void>();
   /** The stop of one process for `headroom reap <pid>` (H183), for a cancel of a job and for the safe stop. */
-  readonly #stopProcess: (pid: number) => void;
+  readonly #stopProcess: ((pid: number) => void) | undefined;
   /** The role registry: `resources.peer` (H46) and the owners of the containers (H38) read it. */
   readonly #roles: RoleBook;
   readonly #items: ItemRankBook;
@@ -1022,7 +1054,7 @@ export class Engine {
     this.#items = new ItemRankBook(this.#store.config().itemsFile);
     this.#peers = this.#peerResolver(this.#roles);
     this.#dockerSource = options.docker ?? (() => undefined);
-    this.#stopProcess = options.stopProcess ?? ((pid) => process.kill(pid));
+    this.#stopProcess = options.stopProcess;
     this.#safeStop = this.#safeStopConfig();
     this.#readSafeStops();
     this.#usage = new UsageReader(options.readUsage);
@@ -1052,7 +1084,7 @@ export class Engine {
       // H31: a lease waits until each of its conditions holds, and a heavy lease waits on a low battery.
       // H34: in a planned drain, a lease waits for the reboot, unless its job runs with --during-drain.
       condition: (lease) => {
-        const drained = drainWait(lease, this.#drain, this.#now(), localClock, this.#drain?.auto ? this.#poolsMb() : null);
+        const drained = drainWait(lease, this.#drain, this.#now(), utcClock, this.#drain?.auto ? this.#poolsMb() : null);
         if (drained !== null) return drained;
         const heldBack = this.#itemHoldWait(lease);
         if (heldBack !== null) return heldBack;
@@ -1319,7 +1351,7 @@ export class Engine {
       this.#store.saveProcessOwners(this.#records.observe(now, this.#processes, ownerOf, (pid) => this.#commandLine(pid), sessionOf, refused));
       this.#handles.read(now, this.#processes);
       // H183: the shadow log of the automatic reap rule. The gate is read before the write, so a new case does not close it.
-      const shadow = this.#shadow.sample(now, this.#processes, (info) => this.#records.get(info), (pid) => this.#sampler.stdoutKind?.(pid) ?? "unknown");
+      const shadow = this.#shadow.sample(now, this.#processes, (info) => this.#records.get(info), (pid) => this.#sampler.stdoutKind?.(pid) ?? "unknown", (info) => this.#keptProgram(info));
       const gate = shadow.length > 0 && this.#store.config().reapAuto ? reapGate(this.#store.shadowTally(), now) : null;
       this.#store.saveShadow(now, shadow);
       this.#autoReap(now, shadow, gate?.open === true);
@@ -1714,6 +1746,11 @@ export class Engine {
     return this.#gate.entries();
   }
 
+  /** This function gives the count of the processes whose details the last read could not give. */
+  unreadProcesses(): number {
+    return this.#processes.filter((info) => info.unread === true).length;
+  }
+
   /** This function gives the head wait in force, the first request that keeps its place, and the backfill starts (h316). */
   headView(): HeadView {
     return this.#broker.head();
@@ -1910,7 +1947,7 @@ export class Engine {
       const stop =
         lease.pid === null
           ? { stopped: [], missed: [], clientFound: false }
-          : stopTree(lease.pid, { read: () => this.#sampler.processTree?.() ?? this.#processes, start: this.#sampler.processStart?.bind(this.#sampler), stop: this.#stopProcess, keep });
+          : stopTree(lease.pid, { read: () => this.#sampler.processTree?.() ?? this.#processes, start: this.#sampler.processStart?.bind(this.#sampler), stop: (pid, startedAt) => this.#stop(pid, startedAt), keep });
       const count = stop.stopped.length === 1 ? "1 process" : `${stop.stopped.length} processes`;
       const what = stop.clientFound ? `stopped ${count}` : "its client did not run";
       const missed = stop.missed.length === 0 ? "" : `, ${stop.missed.length} not stopped`;
@@ -2041,7 +2078,37 @@ export class Engine {
    * the sessions, the daemon and the clients of the active leases are not in the list.
    */
   reapList(all = false): ReapCandidate[] {
-    return reapCandidates(this.#processes, (info) => this.#records.get(info), this.#now(), all, new Set([...this.#sessionPids(), ...this.#headroomPids()]));
+    return [...this.reapView(all).cases];
+  }
+
+  /**
+   * This function gives the cases of `reapList()`, and the processes that headroom keeps with the reason of each. Such a
+   * process is a service, a program of the system or a known user app. Its owner in the memory view stays the session.
+   */
+  reapView(all = false): ReapView {
+    return reapView(this.#processes, (info) => this.#records.get(info), this.#now(), all, new Set([...this.#sessionPids(), ...this.#headroomPids()]), (info) => this.#keptProgram(info));
+  }
+
+  /** This function gives the reason to keep a process by its program (`reap-kept.ts`), or `null`. */
+  #keptProgram(info: ProcessInfo): KeptProgram | null {
+    const image = this.#sampler.programPath === undefined ? undefined : (this.#sampler.programPath(info.pid) ?? null);
+    return keptProgram({ name: info.name, image, services: this.#servicePrograms(), systemFolder: this.#systemFolder });
+  }
+
+  /**
+   * This function gives the images of the registered services. A read opens each service, so the engine keeps it for
+   * `SERVICE_PROGRAMS_MS`. A failed read keeps the last list, and the next call reads again.
+   */
+  #servicePrograms(): readonly string[] {
+    const now = this.#now();
+    if (this.#sampler.servicePrograms === undefined || (this.#servicesAt !== null && now - this.#servicesAt < SERVICE_PROGRAMS_MS)) return this.#serviceImages;
+    try {
+      this.#serviceImages = this.#sampler.servicePrograms();
+      this.#servicesAt = now;
+    } catch {
+      // The Windows folder, the catalog and an unreadable image still decide.
+    }
+    return this.#serviceImages;
   }
 
   /**
@@ -2086,8 +2153,11 @@ export class Engine {
    * - A process of the session of the caller gets a stop and a row in the reap log.
    * - For a process of another session that runs, it records a request and shows it as an alert. It does not stop it.
    * - For a process of no running session, it records that the process needs the owner of the machine.
+   *
+   * `unproven` is the reason why headroom cannot prove the caller. The process then gets no stop, and the reap log does
+   * not name the caller. The function `reapFrom()` finds the proof for a request over TCP.
    */
-  reap(pid: number, caller: SessionRef | null): ReapResult {
+  reap(pid: number, caller: SessionRef | null, unproven?: string): ReapResult {
     const now = this.#now();
     const info = this.#processes.find((each) => each.pid === pid && each.pid !== 0);
     if (info === undefined) return { pid, outcome: "not-found", process: null, message: `No process has the ID ${pid} at the last read.`, notice: null };
@@ -2111,6 +2181,11 @@ export class Engine {
     if (hostsKept(info, this.#processes, this.#headroomPids())) {
       return { pid, outcome: "headroom", process: null, message: `The headroom daemon or the client of an active lease runs below ${info.name} (pid ${pid}). A stop of ${info.name} can end it, so headroom reap does not stop it.`, notice: null };
     }
+    // The parent link alone does not prove that a session owns a program of the system or of the user.
+    const kept = this.#keptProgram(info);
+    if (kept !== null) {
+      return { pid, outcome: "kept", process: null, message: `headroom reap does not stop ${info.name} (pid ${pid}): ${kept.reason}.`, notice: null, kept };
+    }
     const byPid = new Map(this.#processes.map((each) => [each.pid, each]));
     const record = this.#records.get(info);
     if (record === undefined || !isOrphan(info, byPid, record)) {
@@ -2119,6 +2194,7 @@ export class Engine {
     const target = reapCandidate(info, record, now);
     // Only the running session of the record can get a stop, and only when it is the caller.
     const step = reapStep(record, caller, liveSession(record, this.#sessions, this.#processes));
+    const proven = unproven === undefined ? caller : null;
     const entry = {
       at: now,
       pid,
@@ -2126,12 +2202,15 @@ export class Engine {
       name: info.name,
       session: record.session,
       sessionId: record.sessionId,
-      by: caller?.name ?? null,
-      byId: caller === null || caller.id === "" ? null : caller.id,
+      by: proven?.name ?? null,
+      byId: proven === null || proven.id === "" ? null : proven.id,
       privateMb: target.privateMb,
       command: record.command,
     };
     if (step === "stop") {
+      if (unproven !== undefined) {
+        return { pid, outcome: "not-proven", process: target, message: `${info.name} (pid ${pid}) belongs to the session ${record.session ?? ""}, but headroom cannot prove that this session asks: ${unproven}. Nothing was stopped.`, notice: null };
+      }
       // A new process can have the ID after the last read. The start of the live process decides. It must be the start of
       // the read and the start of the record. With no start to compare, headroom stops nothing.
       const start = this.#sampler.processStart?.(pid);
@@ -2143,7 +2222,9 @@ export class Engine {
         return { pid, outcome: "ended", process: target, message: `${info.name} (pid ${pid}) ended before the stop. Nothing was stopped.`, notice: null };
       }
       try {
-        this.#stopProcess(pid);
+        if (!this.#stop(pid, start)) {
+          return { pid, outcome: "ended", process: target, message: `${info.name} (pid ${pid}) ended before the stop. Nothing was stopped.`, notice: null };
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         this.#store.saveReap({ ...entry, action: "stopped", result: `failed: ${reason}` });
@@ -2152,7 +2233,7 @@ export class Engine {
       this.#store.saveReap({ ...entry, action: "stopped", result: "ok" });
       return { pid, outcome: "stopped", process: target, message: `Stopped ${info.name} (pid ${pid}) of the session ${record.session ?? ""}.`, notice: null };
     }
-    const notice = reapNotice(target, step, caller);
+    const notice = reapNotice(target, step, proven);
     const action = step === "ask" ? "asked" : "needs-owner";
     this.#store.saveReap({ ...entry, action, result: notice });
     const id = `reap:${processKey(info)}`;
@@ -2166,14 +2247,71 @@ export class Engine {
   }
 
   /**
+   * This function handles a request of `headroom reap <pid>` that came over TCP. `claim` is the session that the request
+   * names, and `connection` has the two ports of its connection.
+   *
+   * - The peer of the connection proves the caller: the nearest session above the process that sent the request.
+   * - A request that names another session than the proven one gets `wrong-caller`. headroom stops and records nothing.
+   * - Without a proof, a process of the named session gets no stop. A request to another session is still possible.
+   */
+  reapFrom(pid: number, claim: SessionRef | null, connection: PeerInput | undefined): ReapResult {
+    const proof = this.#callerProof(connection);
+    if ("unproven" in proof) return claim === null ? this.reap(pid, null) : this.reap(pid, claim, proof.unproven);
+    if (claim !== null && !sameSession(claim, proof.session)) {
+      return { pid, outcome: "wrong-caller", process: null, message: `The request names the session ${claim.name}, but the session ${proof.session.name} sent it. Nothing was stopped.`, notice: null };
+    }
+    return this.reap(pid, proof.session);
+  }
+
+  /**
+   * This function stops one process whose start the engine knows. It gives `false` when the process ended before the stop,
+   * or a new process has its ID. One handle of the sampler holds the process from the check of the start to the stop.
+   *
+   * The stop by process ID stays only for a sampler with no handle, and for a process with no start.
+   */
+  #stop(pid: number, startedAt: number | undefined): boolean {
+    if (this.#stopProcess !== undefined) {
+      this.#stopProcess(pid);
+      return true;
+    }
+    const hold = this.#sampler.holdProcess?.bind(this.#sampler);
+    if (hold !== undefined && startedAt !== undefined) return stopStarted(hold, pid, startedAt) === "stopped";
+    process.kill(pid);
+    return true;
+  }
+
+  /** This function finds the session of the process at the other end of a connection, or the reason why it finds none. */
+  #callerProof(connection: PeerInput | undefined): CallerProof {
+    if (connection === undefined) return { unproven: "the request has no TCP connection" };
+    let peer: Peer;
+    try {
+      peer = this.peer(connection);
+    } catch (error) {
+      return { unproven: error instanceof Error ? error.message : String(error) };
+    }
+    if (peer.session === undefined) return { unproven: `no session runs above the process ${peer.exe} (pid ${peer.pid}) that sent the request` };
+    return { session: { name: peer.session, id: peer.sessionId ?? "" } };
+  }
+
+  /**
    * This function shows again the alert of each reap request of the last `REAP_NOTICE_MS` whose process runs (H183). The
    * reap log in the store keeps the requests, so a restart of the daemon does not lose their alerts. Each alert keeps the
    * time of its request.
    */
   #readReapNotes(now: number): void {
+    let requests: readonly ReapEntry[];
+    try {
+      requests = this.#store.reapRequests(now - REAP_NOTICE_MS);
+    } catch (error) {
+      // The mark stays off, so the next read of the processes tries again. The rest of the tick goes on.
+      const repeat = this.#reapNotesFailed;
+      this.#reapNotesFailed = true;
+      for (const listener of this.#faultListeners) listener({ operation: "reap.replay", error, repeat });
+      return;
+    }
     this.#reapNotesRead = true;
     const live = new Set(this.#processes.map((info) => processKey(info)));
-    for (const entry of this.#store.reapRequests(now - REAP_NOTICE_MS)) {
+    for (const entry of requests) {
       const key = `${entry.pid}:${entry.created}`;
       const id = `reap:${key}`;
       if (!live.has(key) || this.#reapNotes.has(id)) continue;
@@ -2257,7 +2395,10 @@ export class Engine {
     } else if (!this.#safeStop.dryRun) {
       const from = this.#now();
       try {
-        this.#stopProcess(info.pid);
+        if (!this.#stop(info.pid, info.startedAt)) {
+          outcome = "kept";
+          cause = ", but it ended before the stop";
+        }
       } catch (error) {
         outcome = "failed";
         cause = `, but the stop failed: ${error instanceof Error ? error.message : String(error)}`;
@@ -2329,6 +2470,12 @@ export class Engine {
     return () => this.#safeStopListeners.delete(listener);
   }
 
+  /** This function calls a listener for each error that the engine catches. It gives the function that stops the calls. */
+  onFault(listener: (fault: EngineFault) => void): () => void {
+    this.#faultListeners.add(listener);
+    return () => this.#faultListeners.delete(listener);
+  }
+
   /** This function gives the records of the safe stop, the newest first, also a record that the store could not write yet. */
   safeStops(): SafeStopRecord[] {
     return [...this.#safeStopsUnsaved.toReversed(), ...this.#store.safeStops()];
@@ -2359,16 +2506,16 @@ export class Engine {
       if (kept === null) {
         const from = this.#now();
         try {
-          this.#stopProcess(match.pid);
-          outcome = "stopped";
-          reason = "ok";
+          const stopped = this.#stop(match.pid, info.startedAt);
+          outcome = stopped ? "stopped" : "kept";
+          reason = stopped ? "ok" : "it ended before the stop";
         } catch (error) {
           outcome = "failed";
           reason = `the stop failed: ${error instanceof Error ? error.message : String(error)}`;
         }
         call = { from, to: this.#now() };
         const { pid, created, name, session, sessionId, privateMb, command } = match;
-        this.#store.saveReap({ at: now, pid, created, name, session, sessionId, by: null, byId: null, action: "auto-stopped", privateMb, command, result: reason });
+        if (outcome !== "kept") this.#store.saveReap({ at: now, pid, created, name, session, sessionId, by: null, byId: null, action: "auto-stopped", privateMb, command, result: reason });
         if (outcome === "stopped") this.#store.saveAutoReap(pid, created, now);
       }
       this.#autoReaped.set(key, outcome);
@@ -2507,6 +2654,8 @@ export class Engine {
     if (autoClean !== undefined && autoClean !== null && typeof autoClean !== "boolean") throw new RangeError("The automatic worktree cleanup must be true, false or null");
     const reapAuto = change.reapAuto;
     if (reapAuto !== undefined && reapAuto !== null && typeof reapAuto !== "boolean") throw new RangeError("The automatic reap must be true, false or null");
+    const learnedLimit = change.learnedLimit;
+    if (learnedLimit !== undefined && learnedLimit !== null && typeof learnedLimit !== "boolean") throw new RangeError("The learned memory limit must be true, false or null");
     const night = change.night === undefined || change.night === null ? change.night : checkNight(change.night);
     const nightCores = change.nightCores;
     const gridFile = change.gridFile;
@@ -2555,6 +2704,7 @@ export class Engine {
     }
     if (autoClean !== undefined) this.#store.setConfig("worktreeAutoClean", autoClean === null ? null : autoClean ? "on" : "off");
     if (reapAuto !== undefined) this.#store.setConfig("reapAuto", reapAuto === null ? null : reapAuto ? "on" : "off");
+    if (learnedLimit !== undefined) this.#store.setConfig("learnedLimit", learnedLimit === null ? null : learnedLimit ? "on" : "off");
     if (night !== undefined) {
       this.#store.setConfig("night", night);
       this.#night = this.#store.config().night;
@@ -3909,7 +4059,7 @@ export class Engine {
     const drain = this.#drain;
     if (drain === null) return;
     if (drain.until !== null && now >= drain.until) {
-      const message = `The drain for the reboot at ${localClock(drain.at)} ended at ${localClock(drain.until)} with no reboot. New jobs start again.`;
+      const message = `The drain for the reboot at ${utcClock(drain.at)} ended at ${utcClock(drain.until)} with no reboot. New jobs start again.`;
       this.#endDrain(now, message);
       return;
     }
@@ -4001,12 +4151,12 @@ export class Engine {
     }
   }
 
-  /** This function reads the reboot keys of the registry, at most one time in 5 minutes (H34). */
+  /** This function reads if an update waits for a reboot, at most one time in 5 minutes (H34). */
   #windowsRebootRead(now: number): WindowsReboot | null {
     const sampler = this.#sampler;
-    if (sampler.registryKey === undefined) return null;
+    if (sampler.pendingReboot === undefined) return null;
     if (this.#windowsReboot !== null && now - this.#windowsReboot.at < REGISTRY_EVERY_MS) return this.#windowsReboot.value;
-    const value = windowsReboot((path) => sampler.registryKey?.(path) ?? "unknown");
+    const value = sampler.pendingReboot();
     this.#windowsReboot = { at: now, value };
     return value;
   }
@@ -4059,6 +4209,24 @@ export class Engine {
    * jobs (H188). It starts the trace at its first call. A start that fails stays failed until a change of the setting.
    */
   #readTrace(now: number): void {
+    this.#readTraceEvents(now);
+    const failure = this.#traceFailure();
+    if (failure === null || this.#traceFaulted) return;
+    this.#traceFaulted = true;
+    for (const listener of this.#faultListeners) listener({ operation: "starts.trace", error: new Error(failure), repeat: false });
+  }
+
+  /** This function gives the reason why the start trace does not operate, or `null`. */
+  #traceFailure(): string | null {
+    return this.#traceError ?? this.#trace?.failure() ?? null;
+  }
+
+  /** This function gives the cost of the start trace and the times that the system dropped its messages, or `null` with no trace. */
+  traceCost(): { readonly cpuMs: number; readonly losses: number } | null {
+    return this.#trace === null ? null : { cpuMs: this.#trace.cpuMs(), losses: this.#trace.losses?.() ?? 0 };
+  }
+
+  #readTraceEvents(now: number): void {
     if (this.#traceKinds.length === 0 || this.#traceError !== null) return;
     if (this.#trace === null) {
       if (this.#sampler.startTrace === undefined) return;
@@ -4093,9 +4261,9 @@ export class Engine {
   /** This function gives the starts of the tracker with the starts of the trace (H188). */
   #startsWithTrace(now: number): ProcessStarts {
     const starts = this.#startTracker.summary(now);
-    const failure = this.#traceError ?? this.#trace?.failure() ?? null;
+    const failure = this.#traceFailure();
     const log = this.#trace?.log?.() ?? null;
-    const traced = this.#book.summary(now, { jobs: this.#trace?.jobs() ?? 0, failure, log, misses: this.startMisses() }, (spanMs) => (starts.exact ? this.#startTracker.recent(now, spanMs) : null));
+    const traced = this.#book.summary(now, { jobs: this.#trace?.jobs() ?? 0, failure, losses: this.#trace?.losses?.(), log, misses: this.startMisses() }, (spanMs) => (starts.exact ? this.#startTracker.recent(now, spanMs) : null));
     return withTrace(starts, traced);
   }
 
@@ -4114,6 +4282,7 @@ export class Engine {
   #setTraceKinds(kinds: readonly OwnerKind[]): void {
     this.#traceKinds = kinds;
     this.#traceError = null;
+    this.#traceFaulted = false;
     if (kinds.length > 0) return;
     this.#trace?.close();
     this.#trace = null;

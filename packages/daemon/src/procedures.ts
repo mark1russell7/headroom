@@ -2,11 +2,12 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import { countedRequest } from "./floor-count.ts";
 import { countLimitStop } from "./limit-count.ts";
 import { nearRequest } from "./near-request.ts";
+import { connectionOf } from "./caller.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
@@ -16,6 +17,12 @@ import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { recordLowShare } from "./fit-share-telemetry.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
+import { MemoryLimitInput, recordMemoryLimit } from "./memory-limit.ts";
+import { PEER_META, PeerInput } from "./peer-face.ts";
+import { recordPeer } from "./peer-telemetry.ts";
+import { recordReap } from "./reap-telemetry.ts";
+import { ScopeStepsInput } from "./scope-steps.ts";
+import { recordScope } from "./scope-telemetry.ts";
 import { GRANT_ADMISSION_SPAN, inChildSpan, itemAttributes, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
 import { DAY_MINUTES, selfMemory, type SelfMemory } from "./self-memory.ts";
 import { trace } from "@opentelemetry/api";
@@ -195,11 +202,14 @@ const ReleaseInput = IdInput.extend({
   exitCode: z.number().int().optional().describe("The exit code of the job"),
   signal: z.string().min(1).max(32).optional().describe("The signal that stopped the job, for example SIGTERM"),
   processes: z.number().int().min(0).optional().describe("The processes that the job started, from its job object"),
+  memoryLimit: MemoryLimitInput.optional().describe("The memory limit of the job: its source (--limit, --loan or the past runs), its amount in MB, and if the job reached it (H177)"),
+  scope: ScopeStepsInput.optional().describe("The steps of the cgroup of the lease on Linux since the last call: the start and each run of busctl and systemctl (H287)"),
 });
 type ReleaseInput = z.infer<typeof ReleaseInput>;
 
 const RenewInput = IdInput.extend({
   processes: z.number().int().min(0).optional().describe("The processes that the job started so far, from its job object"),
+  scope: ScopeStepsInput.optional().describe("The steps of the cgroup of the lease on Linux since the last call: the start and each run of busctl and systemctl (H287)"),
 });
 type RenewInput = z.infer<typeof RenewInput>;
 
@@ -362,6 +372,11 @@ const ConfigSetInput = z.object({
     .nullable()
     .optional()
     .describe("The automatic reap (H183). true: the daemon stops a process of the shadow log, only when its gate is open. null gives the default: false."),
+  learnedLimit: z
+    .boolean()
+    .nullable()
+    .optional()
+    .describe("The learned memory limit (H177). true: --mem auto with a measured run of the job also gives a hard memory limit, which can stop the job. null gives the default: false."),
   safeStopImages: z
     .array(z.string().min(1).max(255))
     .max(SAFE_STOP_IMAGES_MAX)
@@ -423,7 +438,7 @@ const ReapInput = z.object({
     .object({ name: z.string().min(1), id: z.string() })
     .nullable()
     .default(null)
-    .describe("The session that asks: its name and the ID of its session file. A process of this session gets a stop. null: no session."),
+    .describe("The session that asks: its name and the ID of its session file. The daemon proves it from the connection of the request, and refuses the name of another session. null: the session of the connection."),
 });
 type ReapInput = z.infer<typeof ReapInput>;
 
@@ -488,14 +503,6 @@ const SuggestInput = z.object({
   key: JobKeyInput.nullable().optional(),
 });
 type SuggestInput = z.infer<typeof SuggestInput>;
-
-const Port = z.number().int().min(1).max(65_535);
-
-const PeerInput = z.object({
-  localPort: Port.describe("The local port that the site sees: the port of its listener"),
-  remotePort: Port.describe("The remote port that the site sees: the port of the client"),
-});
-type PeerInput = z.infer<typeof PeerInput>;
 
 const Time = z.number().int().min(0).max(8_640_000_000_000_000);
 
@@ -778,6 +785,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       const usage = usageOf(input.usage);
       const lease = found(engine.release(input.id, input.reason, input.peakMb, usage, exit, input.processes), input.id);
       countLimitStop(usage);
+      if (input.scope !== undefined) recordScope(input.id, input.scope);
+      if (input.memoryLimit !== undefined) recordMemoryLimit(input.id, input.memoryLimit);
       return lease;
     })
     .build() as AnyProcedure;
@@ -870,6 +879,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     })
     .handler(async (input: RenewInput): Promise<RenewAnswer> => {
       const lease = found(engine.renew(input.id, input.processes), input.id);
+      if (input.scope !== undefined) recordScope(input.id, input.scope);
       const eco = engine.ecoOf(lease);
       return { ...lease, eco: eco.on, ecoReason: eco.reason, slow: engine.startSlowOf(lease), pace: engine.startPaceOf(lease) };
     })
@@ -1041,14 +1051,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .path(["resources", "peer"])
     .input(zodAdapter<PeerInput>(PeerInput))
     .output(anything<Peer>())
-    .meta({
-      description:
-        "Give the process at the other end of a loopback TCP connection, the nearest claude.exe (on Linux claude, or a program at .../claude/versions/<version>: H272, H274) above it, its session and its role (H46), and on Windows the services of the process and of its parent, with their program and account (H266). Errors: NO_CONNECTION, PEER_GONE, NOT_SUPPORTED.",
-      args: ["localPort", "remotePort"],
-      output: "json",
-      effects: { reads: ["headroom", "process"], writes: [], destructive: false },
-    })
-    .handler(async (input: PeerInput): Promise<Peer> => engine.peer(input))
+    .meta(PEER_META)
+    .handler(async (input: PeerInput): Promise<Peer> => recordPeer(() => engine.peer(input)))
     .build() as AnyProcedure;
 
   const services = createProcedure()
@@ -1115,7 +1119,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Config>())
     .meta({
       description:
-        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. itemsFile: the rank file of the work items. night, nightCores: the quiet hours and their cores (H42). gridFile: the file of the electric grid for grid<N (H43). cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops a process only when its gate is open (H183). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
+        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. itemsFile: the rank file of the work items. night, nightCores: the quiet hours and their cores (H42). gridFile: the file of the electric grid for grid<N (H43). cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops a process only when its gate is open (H183). learnedLimit: the hard memory limit of --mem auto from the past runs (H177). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
@@ -1144,6 +1148,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           autoDrainMb: input.autoDrainMb,
           worktreeAutoClean: input.worktreeAutoClean,
           reapAuto: input.reapAuto,
+          learnedLimit: input.learnedLimit,
           safeStopImages: input.safeStopImages,
           safeStopDryRun: input.safeStopDryRun,
           startTrace: input.startTrace,
@@ -1192,18 +1197,36 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (input: ReapListInput): Promise<ReapCandidate[]> => engine.reapList(input.all))
     .build() as AnyProcedure;
 
+  const reapKept = createProcedure()
+    .path(["resources", "reapKept"])
+    .input(zodAdapter<ReapListInput>(ReapListInput))
+    .output(anything<ReapRefusal[]>())
+    .meta({
+      description:
+        "List the processes with an ended parent that headroom reap keeps, with the reason of each: a registered service, a program in the Windows folder, a known user app, or an image that headroom cannot read. By default only the processes of a session.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom", "process"], writes: [], destructive: false },
+    })
+    .handler(async (input: ReapListInput): Promise<ReapRefusal[]> => [...engine.reapView(input.all).refusals])
+    .build() as AnyProcedure;
+
   const reap = createProcedure()
     .path(["resources", "reap"])
     .input(zodAdapter<ReapInput>(ReapInput))
     .output(anything<ReapResult>())
     .meta({
       description:
-        "Reap one process whose parent is proven gone (H183). A process of the session of the caller gets a stop. For a process of another session, headroom records a request and shows it as an alert. It does not stop it. A process of no running session needs the owner of the machine.",
+        "Reap one process whose parent is proven gone (H183). A process of the session of the caller gets a stop, when the TCP connection of the request proves that session. For a process of another session, headroom records a request and shows it as an alert. It does not stop it. A process of no running session needs the owner of the machine. A service, a program of the system or a known user app gets a refusal with its reason.",
       args: ["pid"],
       output: "json",
       effects: { reads: ["headroom", "process"], writes: ["headroom", "process"], destructive: true },
     })
-    .handler(async (input: ReapInput): Promise<ReapResult> => engine.reap(input.pid, input.caller))
+    .handler(async (input: ReapInput, ctx?: ProcedureContext): Promise<ReapResult> => {
+      const result = engine.reapFrom(input.pid, input.caller, connectionOf(ctx?.principal));
+      recordReap(result);
+      return result;
+    })
     .build() as AnyProcedure;
 
   const reapShadow = createProcedure()
@@ -1265,7 +1288,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapVerdict, reapLog, safeStops];
+  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops];
 }
 
 const RestartWhenIdleInput = z.object({

@@ -56,6 +56,7 @@ export {
   LINK_CACHE_MS,
   LinkCache,
   linkRefusal,
+  unlinkCommand,
   linksInto,
   MODULE_FOLDER_DEPTH,
   moduleFolders,
@@ -281,7 +282,6 @@ export {
   NO_USAGE_FILE,
   NO_USAGE_FILE_WAIT,
   leaseConditions,
-  localClock,
   nextUnmet,
   parseCondition,
   parseUsage,
@@ -369,6 +369,7 @@ export type {
   DiskStatus,
   EcoState,
   EndedAlert,
+  EngineFault,
   EngineOptions,
   History,
   HistoryPart,
@@ -434,6 +435,7 @@ export {
   reapGate,
   reapNotice,
   reapStep,
+  reapView,
   SHADOW_MIN_MB,
   SHADOW_MIN_MS,
   ShadowTracker,
@@ -441,8 +443,10 @@ export {
   verdictRefusal,
   writesFile,
 } from "./reap.ts";
-export type { AutoReapEvent, ReapAction, ReapCandidate, ReapEntry, ReapGate, ReapOutcome, ReapResult, ReapStep, ShadowMatch, ShadowRow, ShadowTally, ShadowVerdict, ShadowView, StdoutKind, VerdictResult } from "./reap.ts";
-export type { Peer, PeerErrorCode, PeerInput, PeerSources, Role, RolesState } from "./peer.ts";
+export { keptProgram, USER_APPS } from "./reap-kept.ts";
+export type { KeptClass, KeptProgram, ProgramFacts, UserApp } from "./reap-kept.ts";
+export type { AutoReapEvent, ReapAction, ReapCandidate, ReapEntry, ReapGate, ReapOutcome, ReapRefusal, ReapResult, ReapStep, ReapView, ShadowMatch, ShadowRow, ShadowTally, ShadowVerdict, ShadowView, StdoutKind, VerdictResult } from "./reap.ts";
+export type { Peer, PeerErrorCode, PeerInput, PeerRefusal, PeerSources, Role, RolesState } from "./peer.ts";
 export {
   DEFAULT_DYNAMIC_PORTS,
   dynamicUse,
@@ -464,6 +468,8 @@ export {
 export type { Flow, Flows, ListeningPort, OwnerConnections, ProcTcpEndpoints, TcpPorts, TcpSummary } from "./network.ts";
 export { createJob, environmentBlock, startOutsideJob, startUnderShell } from "./enforce.ts";
 export type { Job, JobLimits, ShellStart, StartedProcess } from "./enforce.ts";
+export { SCOPE_OPERATIONS, SCOPE_REFUSALS } from "./cgroup.ts";
+export type { ScopeOperation, ScopeRefusal, ScopeStep } from "./cgroup.ts";
 export { platformOf } from "./platform.ts";
 export type { Platform, PlatformName } from "./platform.ts";
 export { PLATFORM_PARTS, platformTable } from "./platform-survey.ts";
@@ -960,3 +966,4 @@ export type {
 export { driveTrend } from "./forecast.ts";
 export { hourLow, hourLows, robustTrend, swingOf } from "./robust-trend.ts";
 export type { HourLow, Reading, RobustTrend, Swing } from "./robust-trend.ts";
+export { utcClock, utcDayClock, utcMinutes, utcNear } from "./clock-text.ts";

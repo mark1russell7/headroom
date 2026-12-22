@@ -17,6 +17,8 @@ export const RUN_OPTIONS = {
   wait: { type: "string" },
   disk: { type: "string", multiple: true },
   limit: { type: "boolean" },
+  // H177: no learned memory limit from --mem auto.
+  "no-limit": { type: "boolean" },
   keep: { type: "boolean" },
   "keep-temp": { type: "boolean" },
   "no-auto-slot": { type: "boolean" },

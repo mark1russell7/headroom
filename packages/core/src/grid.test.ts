@@ -2,7 +2,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isConditionWait, localClock } from "./conditions.ts";
+import { utcClock } from "./clock-text.ts";
+import { isConditionWait } from "./conditions.ts";
 import { Engine } from "./engine.ts";
 import { gridAt, gridProblem, nextClean, NO_GRID_WAIT, parseGrid, readGrid, type GridPoint } from "./grid.ts";
 import type { Sampler } from "./sampler.ts";
@@ -65,7 +66,7 @@ describe("the condition grid<N (H43)", () => {
     writeFileSync(file, text(DAY));
     engine.setConfig({ gridFile: file });
     const lease = engine.request(job);
-    expect(lease).toMatchObject({ state: "waiting", reason: `waits until the electric grid is in its cleanest 30% (now 308 g/kWh, 50% of the hours are cleaner, next at ${localClock(START + 10 * HOUR)})` });
+    expect(lease).toMatchObject({ state: "waiting", reason: `waits until the electric grid is in its cleanest 30% (now 308 g/kWh, 50% of the hours are cleaner, next at ${utcClock(START + 10 * HOUR)})` });
     expect(engine.gridNow()?.gramsPerKwh).toBe(308);
     to(START + 10 * HOUR);
     expect(engine.get(lease.id)?.state).toBe("granted");

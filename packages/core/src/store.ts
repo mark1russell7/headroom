@@ -824,6 +824,11 @@ export interface Config {
    * of the shadow log only after 7 days of shadow log with no wrong case.
    */
   readonly reapAuto: boolean;
+  /**
+   * The learned memory limit (H177): false by default. True: `--mem auto` also gives a hard memory limit to a job with a
+   * measured run. The limit stops a job, so the owner of the computer turns it on.
+   */
+  readonly learnedLimit: boolean;
   /** The quiet hours in local time (H42), for example `22:00-07:00`. It has no default: `null` with no setting, and the condition `night` then waits. */
   readonly night: string | null;
   /** The cores that the leases get together in the quiet hours (H42), or `null` for no limit. */
@@ -1237,6 +1242,7 @@ export class Store {
       autoDrainMb: autoDrainOf(values.get("autoDrainMb")),
       worktreeAutoClean: values.get("worktreeAutoClean") === "on",
       reapAuto: values.get("reapAuto") === "on",
+      learnedLimit: values.get("learnedLimit") === "on",
       night: nightOf(values.get("night")),
       nightCores: nightCoresOf(values.get("nightCores")),
       gridFile: values.get("gridFile") ?? null,
@@ -1252,7 +1258,7 @@ export class Store {
 
   /**
    * This function sets one setting. `null` removes it. The value of `health`, `expiry`, `alerts`, `startCap`,
-   * `safeStopImages` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * `safeStopImages` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {

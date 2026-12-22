@@ -5,6 +5,7 @@
  * the reads of one tick. It has no clock and no input or output of its own, so the tests use fixed reads.
  */
 
+import { utcClock } from "./clock-text.ts";
 import type { Alert, AlertKind, AlertRules } from "./alerts.ts";
 import type { Lease } from "./broker.ts";
 import type { JobLimits } from "./jobs.ts";
@@ -626,9 +627,6 @@ export const DISK_HINT = "Run `headroom disk report` to see what uses the space.
 /** An active forecast alert ends only past this part of its horizon. Thus a small change of the rate does not end it and start it again. */
 const FORECAST_CLEAR = 1.25;
 
-/** This function gives the clock time of a forecast in UTC, as the other alerts give it: "06:40". */
-const utcClock = (at: number): string => new Date(at).toISOString().slice(11, 16);
-
 /** This function gives the forecast of the instance of the facts to a target, from a fit. */
 function forecastTo(facts: InstanceFacts, name: TargetName): Forecast | undefined {
   return facts.readings.forecasts?.get(facts.measurement.id)?.find((each) => each.source === "fit" && each.target.name === name);
@@ -657,7 +655,7 @@ function forecastRule(name: TargetName, horizonMs: number, text: (facts: Instanc
 }
 
 /** This function gives "in 3 h 10 min, at 06:40 UTC" for a forecast. */
-const whenText = (forecast: Forecast): string => `in ${spanText(forecast.minutes)}, at ${utcClock(forecast.at)} UTC`;
+const whenText = (forecast: Forecast): string => `in ${spanText(forecast.minutes)}, at ${utcClock(forecast.at)}`;
 
 /** A range of the free space below this size is not a swing that the text names. */
 const SWING_SHOWN_MB = 100;
@@ -1370,12 +1368,12 @@ function serviceText({ measurement }: InstanceFacts): AlertText {
   if (health.type === "mcp") return { subject, mb: 0, message: `${health.title} does not start: ${(health.error ?? "no reason").replace(/\.+$/, "")}.` };
   // H194: the error of the check of the hook is the whole sentence: the port of the hook and the port of the daemon, or no read.
   if (health.type === "hook") return { subject, mb: 0, message: health.error ?? `${health.title} does not reach this daemon.` };
-  const since = new Date(health.since).toISOString().slice(11, 16);
+  const since = utcClock(health.since);
   const needs = health.needs === null ? "" : ` ${health.needs}`;
   return {
     subject,
     mb: 0,
-    message: `${health.title} does not answer since ${since} UTC (${span(health.checkedAt - health.since)}).${needs} headroom does not restart it.`,
+    message: `${health.title} does not answer since ${since} (${span(health.checkedAt - health.since)}).${needs} headroom does not restart it.`,
   };
 }
 

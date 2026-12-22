@@ -172,4 +172,28 @@ describe.skipIf(process.platform !== "win32" && process.env["HEADROOM_CGROUP_TES
     expect(text().match(/stopped at its memory limit/g)).toHaveLength(1);
     cleanUp(Number(/grandchild (\d+)/.exec(text())?.[1] ?? 0));
   });
+
+  it("stops a job that goes over the lease that --mem auto learned, and not its first run (H177)", { timeout: 120_000 }, async () => {
+    const run = (name: string, script: string): Promise<Ended> =>
+      headroom(home, ["run", "--mem", "auto", "--wait", "30s", "--job", "learned", "--log", join(home, `${name}.log`), "--", process.execPath, "-e", script]);
+    const first = await run("first", "setTimeout(() => {}, 200)");
+    expect(first.code).toBe(0);
+    expect(first.err).not.toContain("the job cannot use more than");
+    // The setting is off by default, so a job with a measured run gets no limit.
+    const off = await run("off", "setTimeout(() => {}, 200)");
+    expect(off.code).toBe(0);
+    expect(off.err).toContain("at the rung job");
+    expect(off.err).not.toContain("the job cannot use more than");
+    expect((await headroom(home, ["config", "learned-limit", "on"])).code).toBe(0);
+    // A command that ran before has a floor of its own. Thus this text is not the text of the test above.
+    const second = await run("second", `void "learned";${command(true)}`);
+    try {
+      expect(second.err).toContain("at the rung job");
+      expect(second.err).toMatch(/the job cannot use more than .*its past runs give its memory/);
+      expect(second.code).not.toBe(0);
+      expect(second.err).toContain("the job reached its memory limit, which --mem auto learned from its past runs.");
+    } finally {
+      cleanUp(second.grandchild);
+    }
+  });
 });

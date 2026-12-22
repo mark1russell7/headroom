@@ -103,4 +103,14 @@ describe("the procedure config.set", () => {
     await expect(configSet(procedures, { reapAuto: "on" })).rejects.toThrow();
     each.close();
   });
+
+  it("carries the setting of the learned memory limit to the engine, with off as the default (H177)", async () => {
+    const each = engine();
+    const procedures = resourceProcedures(each);
+    expect((await configSet(procedures, { batteryFloor: 25 })).learnedLimit).toBe(false);
+    expect((await configSet(procedures, { learnedLimit: true })).learnedLimit).toBe(true);
+    expect((await configSet(procedures, { learnedLimit: null })).learnedLimit).toBe(false);
+    await expect(configSet(procedures, { learnedLimit: "on" })).rejects.toThrow();
+    each.close();
+  });
 });
