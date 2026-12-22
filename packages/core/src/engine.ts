@@ -159,6 +159,7 @@ import { DriveSpeeds, driveSamples, parseDriveWrites } from "./disk-speed.ts";
 import { DISK_TREND_WINDOW_MS, diskTrend, driveLoss, type DiskTrend, type DriveLoss, type FreeReading } from "./disk-trend.ts";
 import type { Step } from "./step.ts";
 import { driveTrend, fitTrend, forecastFrom, FORECAST_WINDOW_MS, lossRate, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
+import { WINDOWS_KERNEL_POOLS, type KernelPools } from "./platform.ts";
 import {
   DISK_HINT,
   fitsHistory,
@@ -265,6 +266,11 @@ export interface EngineFault {
 /** The options of an engine. */
 export interface EngineOptions {
   readonly sampler: Sampler;
+  /**
+   * The reading of each kernel pool on the platform of the sampler, from `platformOf()`. A pool whose reading gets no
+   * forecast has no forecast in the status and in the reboot budget. The default is the record of Windows.
+   */
+  readonly kernelPools?: KernelPools | undefined;
   readonly store: Store;
   readonly now?: (() => number) | undefined;
   /** The memory that the broker keeps free at the start, in MB. The default is the setting `memoryReserveMb` (H60). */
@@ -895,6 +901,7 @@ function stopText(stop: Pick<TreeStop, "stopped" | "missed">): string {
 /** The engine. */
 export class Engine {
   readonly #sampler: Sampler;
+  readonly #kernelPools: KernelPools;
   readonly #store: Store;
   readonly #broker: Broker;
   /** The gate of this box: the last applied number of each broker that sends grants to it. */
@@ -1200,6 +1207,7 @@ export class Engine {
 
   constructor(options: EngineOptions) {
     this.#sampler = options.sampler;
+    this.#kernelPools = options.kernelPools ?? WINDOWS_KERNEL_POOLS;
     this.#store = options.store;
     this.#driveSpeeds = new DriveSpeeds(parseDriveWrites(this.#store.driveWrites()));
     this.#now = options.now ?? Date.now;
@@ -1447,10 +1455,16 @@ export class Engine {
     return { drives, pools };
   }
 
+  /** This function tells if an instance gets a forecast on this platform. Only a kernel pool can have no forecast. */
+  #forecastsPool(id: ResourceId): boolean {
+    return !(id === "pool:nonpaged" || id === "pool:paged") || this.#kernelPools[id].forecast;
+  }
+
   /** This function gives the forecasts of each instance at a time, the nearest first, from the fits of the last sample (H32). */
   #forecasts(now: number): Map<ResourceId, Forecast[]> {
     const forecasts = new Map<ResourceId, Forecast[]>();
     for (const each of this.#measurements) {
+      if (!this.#forecastsPool(each.id)) continue;
       const list = forecastsOf(each, (part) => this.#trends.get(`${each.id}|${part}`) ?? null, this.#alertRules, now);
       if (list.length > 0) forecasts.set(each.id, list);
     }

@@ -561,8 +561,8 @@ export { createJob, environmentBlock, startOutsideJob, startUnderShell } from ".
 export type { DiskCap, Job, JobLimits, ShellStart, StartedProcess } from "./enforce.ts";
 export { DISK_CAP_STATES, SCOPE_OPERATIONS, SCOPE_REFUSALS } from "./cgroup.ts";
 export type { DiskCapState, ScopeOperation, ScopeRefusal, ScopeStep } from "./cgroup.ts";
-export { platformOf } from "./platform.ts";
-export type { Platform, PlatformName } from "./platform.ts";
+export { LINUX_KERNEL_POOLS, platformOf, WINDOWS_KERNEL_POOLS } from "./platform.ts";
+export type { KernelPoolReading, KernelPools, Platform, PlatformName } from "./platform.ts";
 export { PLATFORM_PARTS, platformTable } from "./platform-survey.ts";
 export type { LinuxState, PlatformArea, PlatformPart } from "./platform-survey.ts";
 export {
