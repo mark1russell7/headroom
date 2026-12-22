@@ -33,6 +33,7 @@ import {
   findMains,
   freedLine,
   freeSpace,
+  isEmptyFolder,
   isInside,
   nodeRunner,
   ORPHAN_IDLE_MS,
@@ -40,6 +41,7 @@ import {
   readHooks,
   readSessions,
   recordedMain,
+  removeEmptyFolder,
   removeWorktree,
   samePath,
   scanWorktrees,
@@ -599,6 +601,17 @@ async function mainOf(path: string, runner: WorktreeRunner, record: string): Pro
   return recordedMain(path, record, runner);
 }
 
+/** This function names the condition that a path with no main checkout failed, so that the reader knows what is in the way. */
+function notWorktreeReason(path: string, runner: WorktreeRunner): string {
+  const kind = runner.stat(path)?.kind;
+  if (kind === undefined) return "The path does not exist.";
+  if (kind !== "dir") return `The path is a ${kind}, not a folder.`;
+  const entries = runner.entries(path);
+  if (entries === null) return "headroom cannot read the folder.";
+  const git = entries.some((entry) => entry.name === ".git") ? "git cannot read its .git entry" : "It has no .git file";
+  return `${git}, headroom has no record of a removal that it started there, and the folder is not empty (${entries.length} ${entries.length === 1 ? "entry" : "entries"}).`;
+}
+
 /** This function gives the output of `headroom worktree remove <path>`, and its exit code: 0 when the tree is gone, else 1. */
 async function removeCommand(argv: readonly string[], deps: WorktreeDeps): Promise<number> {
   const { runner, output, cwd } = deps;
@@ -615,14 +628,17 @@ async function removeCommand(argv: readonly string[], deps: WorktreeDeps): Promi
   }
   const record = worktreeRemovalsPath();
   const main = existsSync(path) ? await mainOf(path, runner, record) : null;
-  if (main === null) {
-    output.err(`headroom worktree remove: ${path} is not a git worktree. Nothing changed.`);
+  // A folder that a removal left empty has no .git file, and its entry in the record can be gone. It is safe to delete.
+  const empty = main === null && isEmptyFolder(path, runner);
+  if (main === null && !empty) {
+    output.err(`headroom worktree remove: ${path} is not a git worktree. ${notWorktreeReason(path, runner)} Nothing changed.`);
     return 1;
   }
   const before = freeSpace(args.roots, runner);
-  const mains = [...findMains(args.roots, runner), main];
+  const mains = [...findMains(args.roots, runner), ...(main === null ? [] : [main])];
   const hooks = hooksFor(args.roots, runner, mains);
-  const result = await removeWorktree(path, { roots: args.roots, mains, runner, main, record, hooks, holders: deps.treeProcesses ?? systemTreeProcesses });
+  const context = { roots: args.roots, mains, runner, record, hooks, holders: deps.treeProcesses ?? systemTreeProcesses, sleep: deps.sleep };
+  const result = main === null ? await removeEmptyFolder(path, context) : await removeWorktree(path, { ...context, main });
   // H257: each outcome of a removal has a line in the worktree log, also with --root outside the default roots. The
   // record of removals in flight (H235) is empty again after a removal by design.
   // H260: each link that the removal unlinked before git ran gets its own line.

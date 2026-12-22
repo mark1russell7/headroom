@@ -1300,7 +1300,8 @@ async function listedEntry(main: string, path: string, context: SafetyContext, r
  *
  * Before step 3, the removal adds an entry for the tree to `record`. When the folder is gone, the entry goes. A run on a
  * path that git does not list can finish an earlier removal that stopped partway (H235). The conditions are in
- * {@link halfRemovedRefusal}. Each other path that git does not list gets a refusal.
+ * {@link halfRemovedRefusal}. An empty folder that git does not list goes too ({@link removeEmptyFolder}). Each other path
+ * that git does not list gets a refusal.
  */
 export async function removeWorktree(path: string, options: RemoveOptions): Promise<RemoveResult> {
   const runner = options.runner;
@@ -1333,6 +1334,11 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     }
   };
   if (listed.entry === undefined) {
+    if (isEmptyFolder(path, runner)) {
+      const result = await removeEmptyFolder(path, options);
+      if (result.ok && options.dryRun !== true) keep(null);
+      return result;
+    }
     const half = halfRemovedRefusal(path, options.main, entries, options);
     if (half !== null) return refuse(`git does not list ${path} as a worktree of ${options.main}. ${half}`);
     steps.push("git does not list the tree, and headroom started its removal before. An earlier run stopped partway.");
@@ -1444,6 +1450,67 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   steps.push(gone ? "git did not list the tree any more, so the rest of the folder was deleted, links first." : "The rest of the folder is still there.");
   if (gone) keep(null);
   return { path, ok: gone, refused: null, steps, nodeModules: modules.removed, rest, ...withBackup, ...unlinked };
+}
+
+/** This function tells if a path is a folder with no entry. A link to a folder is not a folder here. */
+export function isEmptyFolder(path: string, runner: Pick<WorktreeRunner, "entries" | "stat">): boolean {
+  return runner.stat(path)?.kind === "dir" && runner.entries(path)?.length === 0;
+}
+
+/** This function gives the main checkout whose git folder names a path as a linked worktree, or `null`. It starts no git command. */
+export function mainNaming(path: string, mains: readonly string[], runner: WorktreeRunner, platform: NodeJS.Platform = process.platform): string | null {
+  return mains.find((main) => repoCheckouts(main, runner)?.checkouts.some((checkout) => !samePath(checkout, main, platform) && samePath(checkout, path, platform))) ?? null;
+}
+
+/**
+ * This function removes one empty folder that git does not list, for example the rest of a removal that stopped at the
+ * folder itself. An empty folder has no file and no link, so its delete loses nothing, and it needs no entry in the
+ * record of the removals. The rules of safety apply as before. A lock gets the waits of {@link DELETE_RETRY_MS}, also on
+ * Windows. The function reads the folder again before each try, and it stops when the folder has an entry.
+ */
+export async function removeEmptyFolder(path: string, options: Omit<RemoveOptions, "main">): Promise<RemoveResult> {
+  const runner = options.runner;
+  const platform = options.platform ?? process.platform;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const steps: string[] = [];
+  const refuse = (reason: string): RemoveResult => ({ path, ok: false, refused: reason, steps, nodeModules: [] });
+  const unsafe = refusal(path, options);
+  if (unsafe !== null) return refuse(unsafe);
+  if (!isEmptyFolder(path, runner)) return refuse(`${path} is not an empty folder.`);
+  const main = mainNaming(path, options.mains, runner, platform);
+  if (main !== null) return refuse(`${main} still names ${path} as a worktree. headroom worktree clean prunes it.`);
+  steps.push("git does not list the folder. The folder is empty and has no links, so its removal loses nothing.");
+  if (options.dryRun === true) {
+    steps.push("A dry run: the removal changed nothing.");
+    return { path, ok: true, refused: null, steps, nodeModules: [] };
+  }
+  const end = (ok: boolean): RemoveResult => ({ path, ok, refused: null, steps, nodeModules: [], rest: { before: 1, after: ok ? 0 : 1 } });
+  for (let tries = 1; ; tries += 1) {
+    let error: unknown = null;
+    try {
+      runner.removeTree(path);
+    } catch (thrown) {
+      error = thrown;
+    }
+    if (runner.stat(path) === null) {
+      steps.push(`The empty folder was deleted${tries === 1 ? "" : ` in ${tries} tries`}.`);
+      return end(true);
+    }
+    const code = errorCode(error);
+    const wait = DELETE_RETRY_MS[tries - 1];
+    if (code === null || !RETRY_CODES.has(code) || wait === undefined) {
+      steps.push(...deleteFailureSteps(path, error ?? new Error("the folder is still there after the delete"), platform, code !== null && RETRY_CODES.has(code) ? "folders" : "none"));
+      if (code === "EPERM" || code === "EBUSY") steps.push(...treeProcessSteps((await options.holders?.(path).catch(() => null)) ?? null));
+      steps.push(`The empty folder is still there after ${tries} ${tries === 1 ? "try" : "tries"}.`);
+      return end(false);
+    }
+    steps.push(`The delete of the empty folder stopped with ${code}. It tries again in ${wait / 1000} s.`);
+    await sleep(wait);
+    if (runner.stat(path) !== null && !isEmptyFolder(path, runner)) {
+      steps.push(`${path} is not empty any more, so the removal stops.`);
+      return end(false);
+    }
+  }
 }
 
 /** One entry of the record of the removals: a removal that this command started, after its checks of the tree (H235). */
