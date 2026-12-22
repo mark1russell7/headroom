@@ -33,7 +33,7 @@ export const HOLD_GROWTH_LEVEL = 0.95;
 export const HOLD_GROWTHS_KEPT = 500;
 
 /** The part of the longest past run of a job that the window of its peak covers. */
-export const RUN_WINDOW_PART = 1 / 4;
+export const RUN_WINDOW_PART: number = 1 / 4;
 
 /** The count of past runs of a job that gives a window of its peak below the full window. */
 export const RUN_WINDOW_RUNS = 5;

@@ -23,7 +23,7 @@ export const TICK_WAIT = "tick";
  * - `restart`: the client of the lease did not call yet after a restart of the daemon.
  * - `tick`: the time from the request to the first tick.
  */
-export const WAIT_CAUSES = ["memory", "cpu", "slot", "start-cap", "condition", "conflict", "head", "inner", "restart", TICK_WAIT] as const;
+export const WAIT_CAUSES = ["memory", "cpu", "slot", "start-cap", "condition", "conflict", "head", "inner", "restart", "tick"] as const;
 
 /** One cause of a wait. */
 export type WaitCause = (typeof WAIT_CAUSES)[number];

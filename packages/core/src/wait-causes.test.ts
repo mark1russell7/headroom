@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "@mark1russell7/sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fc from "fast-check";
@@ -157,7 +157,7 @@ describe("the causes of the waits in the broker", () => {
       next.release("l1");
       next.tick(cap(1000));
       save(next);
-      const read = new DatabaseSync(path, { readOnly: true });
+      const read = openDatabase(path, { readOnly: true });
       const waits = leaseWaitCauses(read, 0);
       read.close();
       expect(waits.get("l2")).toEqual({ memory: 5 * MINUTE, restart: MINUTE });
@@ -167,7 +167,7 @@ describe("the causes of the waits in the broker", () => {
       next.release("l2");
       save(next);
       store.prune(now + 1);
-      const after = new DatabaseSync(path, { readOnly: true });
+      const after = openDatabase(path, { readOnly: true });
       expect(after.prepare("SELECT COUNT(*) AS n FROM lease_waits").get()).toEqual({ n: 0 });
       after.close();
     } finally {

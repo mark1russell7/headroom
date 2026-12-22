@@ -186,7 +186,7 @@ describe("the starts through a crash of the daemon", () => {
     const leases = new Map([["a", lease("a", "waiting")]]);
     const full: StartKeeper = {
       save: () => {
-        throw Object.assign(new Error("ENOSPC: no space left on device, open '/home/someone/secret-value'"), { code: "ENOSPC" });
+        throw Object.assign(new Error("ENOSPC: no space left on device, open '/srv/headroom/secret-value'"), { code: "ENOSPC" });
       },
       drop: () => undefined,
       read: () => [],
