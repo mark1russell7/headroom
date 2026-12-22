@@ -38,6 +38,8 @@ import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
 import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
 import { headMetrics } from "./head-metrics.ts";
+import { diskSpeedMetrics } from "./disk-speed-metrics.ts";
+import { diskTrendMetrics } from "./disk-trend-metrics.ts";
 import { kernelJumpMetrics } from "./kernel-jump-metrics.ts";
 import { readerMetrics } from "./reader-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
@@ -285,7 +287,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       setTimeout(() => stopSelf(reason), CLEAN_STOP_DELAY_MS);
       return deferred.size;
     }),
-    ...diskProcedures(() => readSummary(diskReportPath())),
+    ...diskProcedures(() => readSummary(diskReportPath()), () => engine.driveSpeeds().speeds()),
     // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
     readingsProcedure(() => readingsOf(engine.status(), computer)),
     // The count of the starts of a command line reads the start log in a worker thread.
@@ -417,6 +419,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const ownMetrics = ownStartMetrics(() => ownStarts.read());
   // The jumps of the kernel memory in RAM, and the size of the last one.
   const jumpMetrics = kernelJumpMetrics(() => engine.kernelJumps());
+  const driveMetrics = diskTrendMetrics(() => engine.diskTrends());
+  // The bytes and the busy time of each drive.
+  const speedMetrics = diskSpeedMetrics(() => engine.driveSpeeds().counters());
   const flaggedMetrics = readerMetrics(() => engine.flaggedReaders());
   // The time that is left before the end of each certificate, trust, token and key.
   const endMetrics = expiryMetrics(() => engine.expiries());
@@ -599,6 +604,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     unownedMetrics.stop();
     missedMetrics.stop();
     jumpMetrics.stop();
+    driveMetrics.stop();
+    speedMetrics.stop();
     flaggedMetrics.stop();
     endMetrics.stop();
     ownMetrics.stop();

@@ -61,6 +61,7 @@ import {
   createSampler,
   diskLevel,
   diskSize,
+  driveSize,
   forecastLine,
   forecastText,
   gpuLines,
@@ -554,7 +555,7 @@ function printStatus(status: DaemonStatus): void {
   const disks = status.disks ?? [];
   if (disks.length > 0) {
     const each = disks.map((disk) => {
-      return `${disk.mount} ${diskSize(disk.freeMb)} free of ${diskSize(disk.totalMb)}${driveChange(disk)}`;
+      return `${disk.mount} ${driveSize(disk.freeMb)} free of ${driveSize(disk.totalMb)}${driveChange(disk)}`;
     });
     console.log(`Disks: ${each.join(", ")}.`);
   }

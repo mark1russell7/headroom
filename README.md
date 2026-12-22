@@ -485,6 +485,9 @@ headroom tells the time until each resource reaches a limit, so the sessions act
 
 - **The fit**: the daemon fits a robust line to the points of each instance at each sample, one time each minute. The slope is the median of the slopes of all the pairs of points (Theil–Sen), so one outlier does not move it.
 - **The confidence**: Kendall's tau of the points, from 0 to 1. A fit below 0.5 gives no forecast. A fit also needs 30 minutes of points. A sleep, a restart of the computer or a gap of more than 5 minutes starts the fit again.
+- **A step**: when the largest change in one minute is more than half of the total change and stays, it is a step. The text names it, and the rate is the rate of the rest. The rule is the same for each resource. Example: `C: 227 GiB free of 756 GiB (410 MiB less each hour over 6 hours, a step of -15.5 GiB at 02:43 UTC)`.
+- **The bursts of a drive**: a drop of 1 GiB or more that comes back in 2 hours is a burst. The line and the alert of the drive give the bursts apart. Example: `C: 88 GiB free of 952 GiB (5 bursts, the largest 3 GiB, back in 13 min)`.
+- **The second fit of a drive**: after 2 hours of readings, the drive also gets a least-squares slope with no bursts and no step. Its 95% interval comes from a bootstrap with blocks of 30 minutes. `headroom status --json` gives it in the field `fit`, and the metric `headroom.disk.trend` exports it. It decides no forecast and no alert.
 - **The targets**: the limits of the alerts. A drive gets 20 GB free, 5 GB free and full. A kernel pool gets its warning level. The commit charge gets 90% of its limit. The memory gets 1 GB available. The TCP ports get 80% and 95%.
 - **The battery**: on battery, the forecast is the time left that Windows estimates, with no fit.
 - The processors, the network, the process starts and the slots have no forecast. A target more than 30 days away gives no forecast.
@@ -492,7 +495,7 @@ headroom tells the time until each resource reaches a limit, so the sessions act
 `headroom forecast` lists the forecast of each instance to its nearest limit, for example `Drive D: 20 GB free in 4 days (at 1.1 GB an hour, confidence 0.65).` `--json` gives the data. `headroom status` adds the line `Forecast (24 h)` with the forecasts under 24 hours. Each card of the dashboard shows its forecast in one line, and `Status.resources` gives the field `forecast`.
 
 - **Alerts** (kind `forecast`): a warning before a limit. A drive reaches its critical level within 24 hours, or the commit charge 90% within 30 minutes. The two kernel pools together reach the level of the automatic drain within 2 hours (H279). The forecast of one pool to its warning level gives no alert.
-- The message names the rate and the time, for example `Drive C: loses 4.1 GB an hour (interval: 3.9 GB to 4.4 GB an hour). At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC.` A drive message ends with the hint of H21.
+- The message names the rate and the time, for example `Drive C: loses 4.1 GiB an hour (interval: 3.9 GiB to 4.4 GiB an hour). At this rate, it has 5 GiB free in 3 h 10 min, at 06:40 UTC.` A drive message ends with the hint of H21.
 - A drive swings with the temporary files of the builds. So its forecast does not use the last minutes. It uses the lowest use of each hour, over 3 to 6 hours, and it gives nothing before 4 hours of readings. Thus space that comes back after some minutes gives no time to full.
 - The forecast alert of the non-paged pool names the owners with the most process starts. A pool alert names the pool tags that grow and do not fall back. A commit alert names the owners with the most private memory.
 - An active forecast alert ends past 1.25 times its horizon, so a small change of the rate does not end it and start it again.
@@ -524,6 +527,7 @@ headroom disk report                     # the known places, 30 seconds
 headroom disk report --drive C: --deep   # also the largest folders to depth 3, 3 minutes
 headroom disk clean                      # a dry run: what the cleanup deletes
 headroom disk clean --apply              # delete it, and log each delete
+headroom disk speed --rated-tb 600       # how busy each drive is, and the use of its write life
 ```
 
 - The report runs in the process of the command, not in the daemon. It sizes a fixed list of places: the free space of each drive and the temp folders.
@@ -546,6 +550,19 @@ headroom disk clean --apply              # delete it, and log each delete
 - The cleanup refuses each path with `.before-devdrive` in it, each disk image and each path in `~/git`. It does not touch the temp folder of a live job.
 - `~/.headroom/disk-clean.log` gets one line for each delete: the time, the kind, the size and the path.
 - The disk alert and the disk forecast alert end with the hint `Run headroom disk report to see what uses the space.`
+
+### The speed and the write life of the drives (H37)
+
+`headroom disk speed` gives for each drive the busy time, the read rate and the write rate of the last minute. It also gives the written bytes of at most 30 days.
+
+- The maker of an SSD gives a rating in terabytes written, and the years of the warranty. `--rated-tb 600 --rated-years 5` compares the written bytes with it.
+- The answer gives the part of one rated year that one week uses, and the years until the rated bytes are written. It needs one day of readings.
+- Linux gives the counters of the whole device of a partition. Windows gives the counters of each volume, so add the volumes of one SSD.
+- The daemon reads the counters with the processes, with no program start. It saves the bytes of each day, so a restart loses no byte.
+- A sleep of the computer gives no rate. After a start of the computer, the counters begin at 0, and the daemon adds the new bytes.
+- The same answer is the procedure `disk.speed`. The metrics are `system.disk.io` and `system.disk.io_time`, by `system.device`.
+- A job has no limit of its disk rate. Windows does not support the disk rate control of a job object from version 1607 of Windows 10.
+- On Linux, the limit needs the `io` controller, which systemd does not give to the services of a user by default.
 
 ### The git worktrees of the sessions (H175)
 
@@ -593,6 +610,9 @@ Each linked worktree has one state:
   - The commits come from the loose objects and the pack files. A walk of at most 5,000 commits from the remote refs counts the commits that are not on a remote.
   - A tree is clean when three facts are true. The cache tree of its index is the tree of HEAD. Each tracked file has the data of the index. Each other file matches a rule of `.gitignore` or `info/exclude`.
   - When the files do not make a fact sure, the scan asks git as before. For example, a file with new data can have the same content, so `git status` decides.
+  - An idle tree with changes gets `git status` one time. The answer stays in `~/.headroom/worktree-changes.json`.
+  - The scan asks again after a new index, a new commit or a new top entry of the tree, and after 7 days. A removal reads the changes again.
+  - The removal reads the same files just before it removes a tree. For a clean tree, it starts one git command: `git worktree remove`.
 - When git cannot give a fact, the tree is `keep`.
 - The removal keeps the local branch.
 
@@ -1093,7 +1113,7 @@ The alerts tell about a problem before the memory runs out. `headroom status` sh
 | `commit` | The commit charge is above 90% of its limit. |
 | `desktop` | More than 1000 processes run in the session. The desktop heap can run out, and new processes then fail at their start. |
 | `pool` | The kernel pools have an effect (H279): the two pools together are at the level of the automatic drain, or process starts fail with 0xC0000142 while the non-paged pool is above 3 GB or the paged pool above 4 GB. A pool level or a growth alone gives no alert. The alert names the size and the lowest size of the last hour. It gives a growth only when the lowest size grows against the hour before. It names the pool tags that grow in the same way, so a tag that falls back is absent. |
-| `disk` | A fixed drive has less than 20 GB free (a warning), or less than 5 GB free (critical). The alert leads with the trend and its interval, for example `It loses 102 MB an hour over 6 hours (98% interval: 100 MB to 104 MB).` The trend comes from the lowest use of each hour, so one build does not move it. Then the alert gives the range of the free space, and the difference of two readings as context. It names the 3 owners that wrote most in the last hour, each above 100 MB. The counters of a process have no drive. Thus on a computer with more than one fixed drive, the alert says `Most writes on all drives`. It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. A drive smaller than 100 GB uses 20% and 5% of its size. |
+| `disk` | A fixed drive has less than 20 GB free (a warning), or less than 5 GB free (critical). The alert leads with the trend and its interval, for example `It loses 102 MiB an hour over 6 hours (98% interval: 100 MiB to 104 MiB).` The trend comes from the lowest use of each hour, so one build does not move it. Then the alert gives the range of the free space, and the difference of two readings as context. It names the 3 owners that wrote most in the last hour, each above 100 MB. The counters of a process have no drive. Thus on a computer with more than one fixed drive, the alert says `Most writes on all drives`. It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. A drive smaller than 100 GB uses 20% and 5% of its size. |
 | `ports` | More than 80% of the dynamic TCP ports are in use (a warning), or more than 95% (critical). When no dynamic port is free, new connections fail. The alert names the 3 owners with the most connections, and the count in `TIME_WAIT`. |
 | `service` | A shared service does not answer for 2 checks in a row (one minute): critical for Docker and the MCP servers, a warning for a URL of the setting `health`. An answer after more than 1 second for 3 checks in a row is a warning. The id is `service:<name>`, for example `The Docker engine does not answer since 18:42 UTC (3 min). Containers such as Mongo and the test databases need it. headroom does not restart it.` An idle MCP server and an absent Docker engine give no alert. |
 | `expiry` | A certificate, a trust, a token or a key ends in less than 14 days (a warning), or in less than 3 days (critical). The alert stays after the end. It tells how to renew the record. The id is `expiry:<name>`. |

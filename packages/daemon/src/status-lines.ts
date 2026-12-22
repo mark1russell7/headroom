@@ -3,7 +3,7 @@
  * file because `cli.ts` starts its command at each import, so a test cannot import it.
  */
 
-import { conditionsText, diskSize, NO_GRID_WAIT, NO_NIGHT_WAIT, NO_USAGE_FILE_WAIT, spreadText, unmetText, type DiskStatus, type Lease, type LeaseDraw, type Leaseless, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
+import { conditionsText, diskSize, driveNotes, driveSize, NO_GRID_WAIT, NO_NIGHT_WAIT, NO_USAGE_FILE_WAIT, spreadText, unmetText, type DiskStatus, type Lease, type LeaseDraw, type Leaseless, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
 import { loanText } from "./loan.ts";
 
 /** The command that sets the registry of the roles, as an instruction. */
@@ -28,13 +28,22 @@ const DROP_SHOWN_MB = 1024;
  * of the last hour lost space, and it has its spread. Else the text gives only the amount and its time. Thus a reader does
  * not calculate a time to full from space that comes back. A daemon of an older version gives no spread and no amount.
  */
-export function diskDropText(disk: Pick<DiskStatus, "dropMbPerHour"> & Partial<Pick<DiskStatus, "dropSpread" | "droppedMb" | "windowMinutes">>): string {
+export function diskDropText(disk: DropFacts): string {
+  const text = dropText(disk);
+  return text === null ? "" : ` (${text})`;
+}
+
+/** The fields of a drive that the text of its loss reads. */
+type DropFacts = Pick<DiskStatus, "dropMbPerHour"> & Partial<Pick<DiskStatus, "dropSpread" | "droppedMb" | "windowMinutes">>;
+
+/** This function gives the text of `diskDropText` with no brackets, or `null` for a small loss. */
+function dropText(disk: DropFacts): string | null {
   const spread = disk.dropSpread ?? null;
   if (spread !== null && spread.low > 0 && disk.dropMbPerHour >= DROP_SHOWN_MB) {
-    return ` (${diskSize(disk.dropMbPerHour)} less each hour, ${spreadText(spread.low, spread.high)} over the parts of the last hour)`;
+    return `${driveSize(disk.dropMbPerHour)} less each hour, ${spreadText(spread.low, spread.high, driveSize)} over the parts of the last hour`;
   }
   const lost = disk.droppedMb ?? 0;
-  return lost >= DROP_SHOWN_MB ? ` (${diskSize(lost)} less than ${disk.windowMinutes ?? 0} minutes ago)` : "";
+  return lost >= DROP_SHOWN_MB ? `${driveSize(lost)} less than ${disk.windowMinutes ?? 0} minutes ago` : null;
 }
 
 /**
@@ -146,11 +155,13 @@ export function rolesFileLine(file: string | null): string {
 
 /**
  * This function gives the change of the free space of a drive for `headroom status`. A clear trend comes first, for example
- * " (400 MB less each hour over 6 hours)". With no clear trend, the text comes from the last hour (`diskDropText()`). A
- * difference is no rate, because one build can move it. A daemon of an older version gives no trend and no difference.
+ * " (400 MiB less each hour over 6 hours)". With no clear trend, the text comes from the last hour (`diskDropText()`). A
+ * difference is no rate, because one build can move it. The step and the bursts of the drive come last (`driveNotes()`). A
+ * daemon of an older version gives none of these.
  */
-export function driveChange(disk: Partial<Pick<DiskStatus, "trend" | "dropMbPerHour" | "dropSpread" | "droppedMb" | "windowMinutes">>): string {
+export function driveChange(disk: Partial<Pick<DiskStatus, "trend" | "dropMbPerHour" | "dropSpread" | "droppedMb" | "windowMinutes" | "fit" | "step">>): string {
   const trend = disk.trend ?? null;
-  if (trend !== null && trend.clear) return ` (${diskSize(Math.abs(trend.perHour))} ${trend.perHour > 0 ? "less" : "more"} each hour over ${trend.hours} hours)`;
-  return diskDropText({ dropMbPerHour: 0, ...disk });
+  const clear = trend !== null && trend.clear ? `${driveSize(Math.abs(trend.perHour))} ${trend.perHour > 0 ? "less" : "more"} each hour over ${trend.hours} hours` : null;
+  const parts = [clear ?? dropText({ dropMbPerHour: 0, ...disk }), driveNotes(disk)].filter((part) => part !== null);
+  return parts.length === 0 ? "" : ` (${parts.join(", ")})`;
 }

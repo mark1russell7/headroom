@@ -282,11 +282,11 @@ describe("the forecast alerts", () => {
     expect(rest).toEqual([]);
     expect(alert).toMatchObject({ id: "forecast:disk:C:", kind: "forecast", severity: "warning", subject: "drive C:", mb: 26_000 });
     expect(alert?.message).toBe(
-      "Drive C: loses 4.1 GB an hour. At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC. Most writes in the last hour: session:shop 3.2 GB. Run `headroom disk report` to see what uses the space.",
+      "Drive C: loses 4.1 GiB an hour. At this rate, it has 5 GiB free in 3 h 10 min, at 06:40 UTC. Most writes in the last hour: session:shop 3.2 GB. Run `headroom disk report` to see what uses the space.",
     );
     // A fit gives the spread of the rate, and the text shows it.
     const spread = forecastAlerts(detect(input({ "disk:C:": [{ ...toCritical(190), low: 3994, high: 4506 }] })))[0]?.message;
-    expect(spread).toMatch(/^Drive C: loses 4\.1 GB an hour \(interval: 3\.9 GB to 4\.4 GB an hour\)\. At this rate,/);
+    expect(spread).toMatch(/^Drive C: loses 4\.1 GiB an hour \(interval: 3\.9 GiB to 4\.4 GiB an hour\)\. At this rate,/);
     // The warning level alone does not alert, and a critical level after 24 hours does not alert.
     expect(forecastAlerts(detect(input({ "disk:C:": [warning] })))).toEqual([]);
     expect(forecastAlerts(detect(input({ "disk:C:": [toCritical(25 * 60)] })))).toEqual([]);

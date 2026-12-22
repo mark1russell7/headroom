@@ -149,6 +149,9 @@ import { stopTree, type TreeStop, type TreeStopMiss } from "./stop-tree.ts";
 import { itemClass, itemHoldWait, ItemRankBook, type ItemRanksState } from "./item-ranks.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { hourLow, robustTrend, swingOf, TREND_WINDOW_MS, type HourLow, type Reading, type RobustTrend, type Swing } from "./robust-trend.ts";
+import { DriveSpeeds, parseDriveWrites } from "./disk-speed.ts";
+import { DISK_TREND_WINDOW_MS, diskTrend, driveLoss, type DiskTrend, type DriveLoss, type FreeReading } from "./disk-trend.ts";
+import type { Step } from "./step.ts";
 import { driveTrend, fitTrend, forecastFrom, FORECAST_WINDOW_MS, lossRate, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
 import {
   DISK_HINT,
@@ -363,6 +366,10 @@ export interface DiskStatus extends DiskSpace {
   readonly trend: RobustTrend | null;
   /** The range of the free space over the window of the trend. It is `null` with no reading. */
   readonly swing: Swing | null;
+  /** The least-squares fit of the last 6 hours, with its bursts. It decides no forecast. It is absent with less than 2 hours of readings. */
+  readonly fit?: DiskTrend | undefined;
+  /** The step of the free space in the last hour: more than half of the change in one minute. It is absent with none. */
+  readonly step?: Step | undefined;
 }
 
 /** A row of the tree of the active leases in the status (h321). */
@@ -796,8 +803,12 @@ const POOL_TAGS_EVERY_MS = 5 * 60_000;
 const POOL_TAGS_KEEP_MS = 2 * 60 * 60_000;
 /** The window of the pool tags of a call with no time: the last hour. The hour before is only for the lowest sizes. */
 const POOL_TAGS_WINDOW_MS = 60 * 60_000;
+/** The time between two writes of the drive bytes to the store. */
+const DRIVE_WRITES_SAVE_MS = 5 * 60_000;
 /** The window of the readings of the free space of the drives. */
 const DISK_KEEP_MS = 60 * 60_000;
+/** The time between two fits of the trend of a drive. One fit reads up to 6 hours of samples. */
+const DISK_TREND_MS = 5 * 60_000;
 /** The shortest time that the store keeps an ended lease, for `headroom job` (H26). With a shorter retention, the leases stay this long. */
 const LEASE_KEEP_MS = 7 * 24 * 3_600_000;
 /** H178: the engine keeps the expected run time of a job for this time. Thus a tick reads the store at most one time a minute for each job. */
@@ -1064,6 +1075,11 @@ export class Engine {
   #trends = new Map<string, Trend>();
   /** The trend of each drive from the lowest use of each hour, by the id of the instance. */
   #driveTrends = new Map<string, RobustTrend | null>();
+  readonly #driveSpeeds: DriveSpeeds;
+  #driveWritesAt = Number.NEGATIVE_INFINITY;
+  /** The least-squares fit of each drive by its instance, for example `disk:C:`, and the time of the last fit. It decides no forecast. */
+  #diskTrends = new Map<string, DiskTrend>();
+  #diskTrendsAt = Number.NEGATIVE_INFINITY;
   /** The planned drain for a reboot (H34), from the settings. */
   #drain: Drain | null = null;
   readonly #onDrainStart: () => void;
@@ -1159,6 +1175,7 @@ export class Engine {
   constructor(options: EngineOptions) {
     this.#sampler = options.sampler;
     this.#store = options.store;
+    this.#driveSpeeds = new DriveSpeeds(parseDriveWrites(this.#store.driveWrites()));
     this.#now = options.now ?? Date.now;
     this.#reserveMb = options.reserveMb ?? this.#store.config().memoryReserveMb;
     this.#processors = options.processors ?? availableParallelism();
@@ -1291,6 +1308,7 @@ export class Engine {
       list.push([row.at, point(row.used), point(row.free)]);
       this.#trendPoints.set(row.id, list);
     }
+    this.#fitDisks(this.#startedAt);
     this.#fitTrends(this.#startedAt);
   }
 
@@ -1307,7 +1325,28 @@ export class Engine {
       if (old < 0) this.#trendPoints.delete(id);
       else if (old > 0) list.splice(0, old);
     }
+    this.#fitDisks(now);
     this.#fitTrends(now);
+  }
+
+  /** This function fits each drive on its points of the last 6 hours, at most one time in 5 minutes. */
+  #fitDisks(now: number): void {
+    if (now - this.#diskTrendsAt < DISK_TREND_MS) return;
+    this.#diskTrendsAt = now;
+    const from = now - DISK_TREND_WINDOW_MS;
+    const since = Math.max(from, this.#bootedAt, this.#resumedAt, this.#store.sleepsSince(from).at(-1)?.[1] ?? 0);
+    const trends = new Map<string, DiskTrend>();
+    for (const [id, list] of this.#trendPoints) {
+      if (!id.startsWith("disk:")) continue;
+      const trend = diskTrend(list.flatMap((each): FreeReading[] => (each[2] === null || each[0] < since ? [] : [[each[0], each[2]]])));
+      if (trend !== null) trends.set(id, trend);
+    }
+    this.#diskTrends = trends;
+  }
+
+  /** This function gives the least-squares fit of each drive by its mount point, for the metrics. */
+  diskTrends(): ReadonlyMap<string, DiskTrend> {
+    return new Map([...this.#diskTrends].map(([id, trend]) => [id.slice("disk:".length), trend]));
   }
 
   /**
@@ -1346,11 +1385,15 @@ export class Engine {
     return hourLow((this.#trendPoints.get(id) ?? []).flatMap((each): Reading[] => (each[1] === null || each[0] < since ? [] : [[each[0], each[1]]])), now);
   }
 
-  /** This function gives the history of a drive: its two readings, its trend and its range. */
-  #driveHistory(mount: string, now: number): { droppedMb: number; windowMinutes: number; trend: RobustTrend | null; swing: Swing | null } {
+  /** This function gives the history of a drive: its two readings, its step, its trend, its range and its least-squares fit. */
+  #driveHistory(mount: string, now: number): { droppedMb: number; windowMinutes: number; trend: RobustTrend | null; swing: Swing | null; fit: DiskTrend | undefined; step: Step | undefined } {
     const points = (this.#trendPoints.get(`disk:${mount}`) ?? []).flatMap((each): Reading[] => (each[2] === null ? [] : [[each[0], each[2]]]));
     const readings = (this.#diskReadings.get(mount) ?? []).map((each): Reading => [each.at, each.freeMb]);
-    return { ...this.#diskWindow(mount), trend: this.#driveTrends.get(`disk:${mount}`) ?? null, swing: swingOf([...points, ...readings], now) };
+    const { droppedMb, windowMinutes, step } = this.#diskWindow(mount);
+    return {
+      droppedMb, windowMinutes, step: step ?? undefined,
+      trend: this.#driveTrends.get(`disk:${mount}`) ?? null, swing: swingOf([...points, ...readings], now), fit: this.#diskTrends.get(`disk:${mount}`),
+    };
   }
 
   /** This function gives the trend of each drive and the lowest size of each kernel pool, for the metrics. */
@@ -1543,6 +1586,7 @@ export class Engine {
         this.#store.savePoolTags(now, read, this.#bootedAt);
       }
       this.#readDisks(now);
+      this.#readDriveSpeeds(now);
       this.#readNetwork(now);
       this.#readBattery();
       this.#readMeters();
@@ -3616,8 +3660,8 @@ export class Engine {
     }
     this.#checkPoolForecast(now, first?.at ?? now);
     const disks: DiskInput[] = this.#disks.map((disk) => {
-      const { droppedMb, windowMinutes, trend, swing } = this.#driveHistory(disk.mount, now);
-      return { ...disk, droppedMb, windowMinutes, trend, swing };
+      const { droppedMb, windowMinutes, trend, swing, fit, step } = this.#driveHistory(disk.mount, now);
+      return { ...disk, droppedMb, windowMinutes, trend, swing, fit, step };
     });
     const found = detect(
       {
@@ -3815,6 +3859,24 @@ export class Engine {
     return { written: inMb(sums.get("writeBytes")), read: inMb(sums.get("readBytes")) };
   }
 
+  /** This function reads the counters of the drives (H37), and writes the bytes by day to the store each 5 minutes. */
+  #readDriveSpeeds(now: number): void {
+    if (!this.#sampler.driveCounters) return;
+    try {
+      this.#driveSpeeds.add(now, this.#sampler.driveCounters());
+    } catch {
+      return;
+    }
+    if (now - this.#driveWritesAt < DRIVE_WRITES_SAVE_MS) return;
+    this.#driveWritesAt = now;
+    this.#store.setDriveWrites(JSON.stringify(this.#driveSpeeds.writes()));
+  }
+
+  /** This function gives the speeds of the drives and their written bytes (H37). */
+  driveSpeeds(): DriveSpeeds {
+    return this.#driveSpeeds;
+  }
+
   /** This function reads the free space of the fixed drives, and keeps the readings of the last hour. */
   #readDisks(now: number): void {
     if (!this.#sampler.disks) return;
@@ -3854,16 +3916,9 @@ export class Engine {
     }
   }
 
-  /**
-   * This function gives the free space that a drive lost over the window, from the oldest to the newest reading.
-   * It also gives the length of the window. A loss is 0 when the free space grew.
-   */
-  #diskWindow(mount: string): { droppedMb: number; windowMinutes: number } {
-    const readings = this.#diskReadings.get(mount) ?? [];
-    const oldest = readings[0];
-    const newest = readings.at(-1);
-    if (!oldest || !newest || newest.at <= oldest.at) return { droppedMb: 0, windowMinutes: 0 };
-    return { droppedMb: Math.max(0, oldest.freeMb - newest.freeMb), windowMinutes: (newest.at - oldest.at) / 60_000 };
+  /** This function gives the free space that a drive lost over the last hour, with the step apart. */
+  #diskWindow(mount: string): DriveLoss {
+    return driveLoss((this.#diskReadings.get(mount) ?? []).map((each): FreeReading => [each.at, each.freeMb]));
   }
 
   /**
@@ -3872,14 +3927,14 @@ export class Engine {
    */
   #diskStatus({ mount, freeMb, totalMb }: DiskSpace): DiskStatus {
     const loss = lossRate(this.#trendPoints.get(`disk:${mount}`) ?? [], { since: Math.max(this.#bootedAt, this.#resumedAt) });
-    const { droppedMb, windowMinutes, trend, swing } = this.#driveHistory(mount, this.#now());
+    const { droppedMb, windowMinutes, trend, swing, fit, step } = this.#driveHistory(mount, this.#now());
     return {
       mount, freeMb, totalMb,
       dropMbPerHour: Math.max(0, Math.round(loss?.rate ?? 0)),
       dropSpread: loss === null ? null : { low: Math.round(loss.low), high: Math.round(loss.high), samples: loss.samples },
       droppedMb: Math.round(droppedMb),
       windowMinutes: Math.round(windowMinutes),
-      trend, swing,
+      trend, swing, fit, step,
     };
   }
 
@@ -4117,6 +4172,8 @@ export class Engine {
     this.#trendPoints.clear();
     this.#trends = new Map();
     this.#driveTrends = new Map();
+    this.#diskTrends = new Map();
+    this.#diskTrendsAt = Number.NEGATIVE_INFINITY;
     this.#poolsTrend = null;
     // H34: the times of the automatic drain do not span the sleep.
     this.#autoHighSince = null;

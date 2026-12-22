@@ -94,6 +94,11 @@ export function worktreeRemovalsPath(): string {
   return join(headroomHome(), "worktree-removals.json");
 }
 
+/** The idle worktrees with changes, from the last scans. Thus a scan does not start `git status` again for each of them. */
+export function worktreeChangesPath(): string {
+  return join(headroomHome(), "worktree-changes.json");
+}
+
 /** The plan of the worktree cleanup (H175): the actions of the last dry run. The daemon removes no tree before it writes one. */
 export function worktreePlanPath(): string {
   return join(headroomHome(), "worktree-plan.json");

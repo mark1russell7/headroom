@@ -56,7 +56,7 @@ describe("the alert of a drive that swings", () => {
 
   it("leads with the slope and its interval, then gives the range and the difference", () => {
     const [alert] = detect(input([history(swingingFree)]));
-    expect(alert?.message).toMatch(/^Drive D: has 12\.2 GB free of 195 GB\. It loses 1\d\d MB an hour over 6 hours \(98% interval: \d+ MB to \d+ MB\)\. In the last 6 hours, its free space was between 12\.2 GB and 15\.\d GB\. It is 2\.\d GB less than one hour ago\./);
+    expect(alert?.message).toMatch(/^Drive D: has 12\.2 GiB free of 195 GiB\. It loses 1\d\d MiB an hour over 6 hours \(98% interval: \d+ MiB to \d+ MiB\)\. In the last 6 hours, its free space was between 12\.2 GiB and 15\.\d GiB\. It is 2\.\d GiB less than one hour ago\./);
   });
 
   it("gives no loss for a swing with no net growth", () => {

@@ -45,7 +45,7 @@ const READS = [
   "history", "holdView", "innerWaits", "jobs", "leaseTree", "mcpServers", "nativeRefusalCounts", "note", "onCapHold", "onChange", "onSafeStop", "peaks", "peer", "poolTags", "ports", "powerEvent",
   "powerStatus", "predictMemory", "reapList", "reapLog", "reapShadow", "runEstimate", "runLeftEstimate", "safeStops", "services", "spawnClass", "startBudgetOf", "startCapNotice",
   "startCapStatus", "startPaceOf", "startSlowOf", "status", "suggest", "thermalStatus", "tick", "treeMb", "waitFor",
-  "leaseStartBudget", "onSafeStopList", "personHolders", "safeStopListChanges",
+  "diskTrends", "driveSpeeds", "leaseStartBudget", "onSafeStopList", "personHolders", "safeStopListChanges",
 ];
 
 const dirs: string[] = [];

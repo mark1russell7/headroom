@@ -67,6 +67,8 @@ import type { Lease } from "./broker.ts";
 import type { StartBudget } from "./start-budget.ts";
 import type { StartCapReading } from "./start-cap.ts";
 import type { TrailPoint, TreeUse } from "./cpu.ts";
+import type { DiskTrend } from "./disk-trend.ts";
+import type { Step } from "./step.ts";
 import type { Forecast } from "./forecast.ts";
 import type { HourLow, RobustTrend, Swing } from "./robust-trend.ts";
 import { dockerAlerts, type DockerStatus } from "./docker.ts";
@@ -397,6 +399,10 @@ export interface DiskInput extends DiskSpace {
   readonly trend?: RobustTrend | null | undefined;
   /** The range of the free space over the window of the trend. */
   readonly swing?: Swing | null | undefined;
+  /** The least-squares fit of the last 6 hours. The text of the alert names its bursts and its step. */
+  readonly fit?: DiskTrend | undefined;
+  /** The step of the last hour: more than half of the change in one minute. */
+  readonly step?: Step | undefined;
 }
 
 /**
@@ -519,7 +525,7 @@ function changesOf(input: AlertInput): Map<ResourceId, Change> {
     if (low !== undefined && low !== null) changes.set(id, { windowMs: HOUR_MS, usedGain: low.growthMb ?? undefined, low });
   }
   for (const disk of input.disks ?? []) {
-    changes.set(`disk:${disk.mount}`, { windowMs: (disk.windowMinutes ?? 0) * 60_000, freeLoss: disk.droppedMb ?? 0, trend: disk.trend, swing: disk.swing });
+    changes.set(`disk:${disk.mount}`, { windowMs: (disk.windowMinutes ?? 0) * 60_000, freeLoss: disk.droppedMb ?? 0, trend: disk.trend, swing: disk.swing, fit: disk.fit, step: disk.step });
   }
   // The rate of the process starts is an average over the time that the reads cover (H29).
   if (input.starts !== undefined) changes.set("procs", { windowMs: input.starts.spanMs });
