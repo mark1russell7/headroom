@@ -3,7 +3,7 @@
 headroom operates on Windows and on Linux. The parts that differ by operating system go through one platform record: `platformOf()` of `packages/core/src/platform.ts` (H283). The record has four parts:
 
 1. `createSampler()`: the readings of the computer and the process table.
-2. `createJob(limits)`: the limits of a lease. Windows uses a job object. Linux gives `null` until H7 adds a cgroup v2 scope for each lease.
+2. `createJob(limits)`: the limits of a lease. Windows uses a job object. Linux uses a cgroup v2 scope of the systemd user manager for each lease (H7). A lease in a lease is a child cgroup of that scope (H286).
 3. `startOutsideJob()`: a start outside the limits of the caller. Only Windows needs it.
 4. `startUnderShell()`: a start with the shell of the desktop as the parent (H190). Only Windows needs it.
 
@@ -66,8 +66,8 @@ After a change to the data, write the output of `platformTable()` between the tw
 | job | `peakMb` | QueryInformationJobObject (PeakJobMemoryUsed) | `core/src/jobs.ts` | memory.peak, or the highest memory.current | done | - |
 | job | `enclose` | AssignProcessToJobObject into an inner job with the memory limit | `core/src/jobs.ts` | not needed: at the limit, the kernel stops the largest process of the scope (OOMPolicy=continue), not the small holder | not needed | - |
 | job | `processes` | QueryInformationJobObject (TotalProcesses) | `core/src/jobs.ts` | a count of the processes seen in cgroup.procs (cgroup v2 keeps no total, H285) | done | - |
-| job | `pids` | QueryInformationJobObject (JobObjectBasicProcessIdList) | `core/src/jobs.ts` | cgroup.procs | done | - |
-| job | `eco` | SetProcessInformation (ProcessPowerThrottling) | `core/src/jobs.ts` | CPUWeight=1 of the scope | done | - |
+| job | `pids` | QueryInformationJobObject (JobObjectBasicProcessIdList) | `core/src/jobs.ts` | cgroup.procs of the scope and of each cgroup below it | done | - |
+| job | `eco` | SetProcessInformation (ProcessPowerThrottling) | `core/src/jobs.ts` | CPUWeight=1 of the scope, or cpu.weight of an inner lease | done | - |
 | job | `capCpu` | SetInformationJobObject (the CPU rate) | `core/src/jobs.ts` | CPUQuota of systemctl set-property | done | - |
 | job | `suspend` | NtSuspendProcess and NtResumeProcess | `core/src/jobs.ts` | SIGSTOP and SIGCONT to each other process | done | - |
 | job | `close` | CloseHandle of the job (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) | `core/src/jobs.ts` | cgroup.kill | done | - |

@@ -60,21 +60,55 @@ if (close) job.close();
 else { sleeper.kill(); }
 `;
 
+/**
+ * The fixture of a lease in a lease (H286). The outer holder makes a job of 700 MB and starts the inner holder, which makes a
+ * job of 200 MB. The inner holder starts a child of 400 MB. Then the outer holder starts the same child.
+ */
+const NESTED = `
+import { spawn, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createLinuxJob, linuxCgroupHost } from ${JSON.stringify(cgroupModule)};
+const inner = process.argv[2] === "inner";
+const read = (path) => { try { return readFileSync(path, "utf8").trim(); } catch { return null; } };
+const job = await createLinuxJob({ memoryMb: inner ? 200 : 700, cpuRate: inner ? 2500 : 5000 }, linuxCgroupHost());
+const path = read("/proc/self/cgroup").split("\\n").find((line) => line.startsWith("0::")).slice(3);
+const dir = "/sys/fs/cgroup" + path;
+const hog = () => spawnSync(process.execPath, ["-e", "const a = []; for (let i = 0; i < 25; i++) a.push(Buffer.alloc(16 * 1024 * 1024, 1)); console.log('alive')"], { encoding: "utf8" });
+if (inner) {
+  const big = hog();
+  const eco = job.eco(true);
+  const weight = read(dir + "/cpu.weight");
+  const capped = job.capCpu(1000);
+  console.log(JSON.stringify({ path, self: process.pid, limitMb: job.limitMb, memoryMax: read(dir + "/memory.max"), cpu: job.cpu, weight, capped, cpuMax: read(dir + "/cpu.max"), bigSignal: big.signal, eco, pids: job.pids() }));
+  process.stdin.resume();
+} else {
+  const child = spawn(process.execPath, [process.argv[1], "inner"], { stdio: ["pipe", "pipe", "inherit"] });
+  let text = "";
+  for await (const part of child.stdout) { text += part; if (text.includes("\\n")) break; }
+  const own = read("/proc/self/cgroup").split("\\n").find((line) => line.startsWith("0::")).slice(3);
+  const pids = job.pids();
+  const big = hog();
+  console.log(JSON.stringify({ inner: JSON.parse(text), path, own, self: process.pid, memoryMax: read(dir + "/memory.max"), bigOut: big.stdout.trim(), pids }));
+  job.close();
+}
+`;
+
 // A fixture run takes about 40 s on a CI runner: MemoryHigh slows the child over the limit before the OOM killer stops it.
 // The run blocks the event loop, so a short timeout of vitest fires after the run and hides its result.
 describe.runIf(enabled)("a lease in a real cgroup v2 scope (H7)", { timeout: 90_000 }, () => {
   let folder: string | null = null;
-  const script = (): string => {
+  const script = (text = FIXTURE): string => {
     folder ??= mkdtempSync(join(tmpdir(), "headroom-cgroup-"));
-    const path = join(folder, "fixture.mjs");
-    writeFileSync(path, FIXTURE);
+    const path = join(folder, text === FIXTURE ? "fixture.mjs" : "nested.mjs");
+    writeFileSync(path, text);
     return path;
   };
   afterAll(() => {
     if (folder !== null) rmSync(folder, { recursive: true, force: true });
   });
-  const run = (memoryMb: number, close: boolean) => {
-    const result = spawnSync(process.execPath, [script(), String(memoryMb), close ? "close" : "keep"], { encoding: "utf8", timeout: 60_000 });
+  const run = (memoryMb: number, close: boolean) => facts([script(), String(memoryMb), close ? "close" : "keep"]);
+  const facts = (args: readonly string[]) => {
+    const result = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 80_000 });
     const line = result.stdout.trim().split("\n").at(-1) ?? "";
     if (!line.startsWith("{")) {
       const tail = (text: string): string => text.trim().split("\n").slice(-12).join("\n");
@@ -121,6 +155,35 @@ describe.runIf(enabled)("a lease in a real cgroup v2 scope (H7)", { timeout: 90_
     let gone = false;
     for (let read = 0; read < 50 && !gone; read += 1) {
       gone = spawnSync("kill", ["-0", sleeper]).status !== 0;
+      if (!gone) spawnSync("sleep", ["0.1"]);
+    }
+    expect(gone).toBe(true);
+  });
+
+  it("gives a lease in a lease its own limits below the outer limits (H286)", () => {
+    const { result, facts: outer } = facts([script(NESTED), "outer"]);
+    const inner = outer["inner"] as Record<string, unknown>;
+    expect(outer["path"]).toMatch(/\/headroom-job-\d+-[0-9a-z]+\.scope$/);
+    expect(inner["path"]).toMatch(new RegExp(`^${String(outer["path"]).replaceAll(".", "\\.")}/headroom-job-${inner["self"]}-[0-9a-z]+$`));
+    expect(outer["own"]).toBe(`${outer["path"]}/headroom-own`);
+    expect(outer["memoryMax"]).toBe(String(700 * 1024 * 1024));
+    expect(inner["memoryMax"]).toBe(String(200 * 1024 * 1024));
+    expect(inner["limitMb"]).toBe(200);
+    // The same child of 400 MB stops in the inner lease, and it completes in the outer lease.
+    expect(inner["bigSignal"]).toBe("SIGKILL");
+    expect(outer["bigOut"]).toBe("alive");
+    expect(inner["pids"]).toEqual([inner["self"]]);
+    expect(outer["pids"]).toEqual(expect.arrayContaining([outer["self"], inner["self"]]));
+    if (inner["cpu"] !== null) {
+      expect(inner["weight"]).toBe("1");
+      expect(inner["capped"]).toBe(true);
+      expect(inner["cpuMax"]).toMatch(/^\d+ 100000$/);
+    }
+    // The close of the outer lease also stops the inner lease.
+    expect(result.signal, result.stderr).toBe("SIGKILL");
+    let gone = false;
+    for (let read = 0; read < 50 && !gone; read += 1) {
+      gone = spawnSync("kill", ["-0", String(inner["self"])]).status !== 0;
       if (!gone) spawnSync("sleep", ["0.1"]);
     }
     expect(gone).toBe(true);

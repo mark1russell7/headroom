@@ -10,12 +10,17 @@
  * - The changes while the job runs: `systemctl --user set-property --runtime` sets a cap and the efficiency mode. Signals
  *   suspend and resume the processes, and `cgroup.kill` stops the scope.
  *
+ * A lease in a lease (H286) gets no new scope, because a new scope is outside the limits of the outer lease. The outer scope
+ * has `Delegate=yes`, so the holder can make cgroups below it. The inner lease is a child cgroup with its own limits, and the
+ * limits of the outer lease hold it too. The kernel gives a controller to child cgroups only when their parent has no
+ * process. Thus the processes of the parent first go into its child `headroom-own`, which has no limit.
+ *
  * The scope ends when its last process ends. The daemon is not in the scope, so a restart of the daemon does not stop a
  * job. The functions operate through an injected host, so the tests operate on each platform.
  */
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import type { CpuControl } from "./cpu.ts";
 import type { Job, JobLimits } from "./jobs.ts";
@@ -27,6 +32,15 @@ export const CGROUP_ROOT = "/sys/fs/cgroup";
 
 /** The start of the name of each scope of a lease. */
 export const SCOPE_PREFIX = "headroom-job-";
+
+/** The child cgroup that takes the processes of a lease when the lease gets an inner lease (H286). */
+export const OWN_GROUP = "headroom-own";
+
+/** The controllers that an inner lease uses for its limits. */
+const INNER_CONTROLLERS = ["cpu", "memory"] as const;
+
+/** The tries to empty a cgroup, because one of its processes can start a child between the read and the move. */
+const EMPTY_TRIES = 50;
 
 /** The count of reads of `/proc/<pid>/cgroup` while the process moves into its scope, and the time between two reads. */
 const MOVE_READS = 100;
@@ -63,6 +77,12 @@ export interface CgroupHost {
   read(path: string): string | null;
   /** This function writes a text into a file. It throws when the write fails. */
   write(path: string, text: string): void;
+  /** This function makes a folder. It does nothing when the folder exists, and it throws when the system refuses. */
+  mkdir(path: string): void;
+  /** This function removes an empty folder. For a cgroup, its files do not count. It gives false when the system refuses. */
+  rmdir(path: string): boolean;
+  /** This function gives the names of the folders in a folder, or an empty list when it cannot read the folder. */
+  folders(path: string): string[];
   /** This function sends a signal to a process. It gives false when the process does not exist. */
   signal(pid: number, signal: JobSignal): boolean;
   /** This function waits for a time in ms. */
@@ -77,7 +97,7 @@ export interface CgroupHost {
 }
 
 /** One property of a transient unit: its name, its D-Bus type and its value. */
-export type UnitProperty = readonly [name: string, type: "s" | "t", value: string | number];
+export type UnitProperty = readonly [name: string, type: "s" | "t" | "b", value: string | number | boolean];
 
 /** This function gives the `CPUWeight` of a Windows weight from 1 to 9 (H23). The weight 5 gives 100, the default of systemd. */
 export function cpuWeightOf(weight: number): number {
@@ -97,22 +117,48 @@ export function cpuQuotaPercentOf(rate: number, processors: number): number {
   return Math.max(1, Math.round((rate * processors) / 100));
 }
 
+/** This function gives the memory limit of a lease in bytes, and the mark at 90 % of it. Over the mark, the kernel slows the job. */
+function memoryBytesOf(memoryMb: number): { readonly max: number; readonly high: number } {
+  const max = Math.round(memoryMb * MB);
+  return { max, high: Math.floor(max * 0.9) };
+}
+
+/** This function gives the text of `cpu.max` for a cap: the CPU time in µs for each period of 100 ms. */
+export function cpuMaxOf(rate: number, processors: number): string {
+  return `${Math.round(cpuQuotaUsecOf(rate, processors) / 10)} 100000`;
+}
+
+/** This function gives the files of the limits of an inner lease and their texts (H286). They are the limits of `scopeProperties()`. */
+export function innerFiles(limits: JobLimits, processors: number): (readonly [file: string, text: string])[] {
+  const files: (readonly [string, string])[] = [];
+  if (limits.memoryMb !== undefined) {
+    const { max, high } = memoryBytesOf(limits.memoryMb);
+    files.push(["memory.max", String(max)], ["memory.high", String(high)], ["memory.swap.max", "0"]);
+  }
+  if (limits.cpuRate !== undefined) files.push(["cpu.max", cpuMaxOf(limits.cpuRate, processors)]);
+  else if (limits.cpuWeight !== undefined) files.push(["cpu.weight", String(cpuWeightOf(limits.cpuWeight))]);
+  return files;
+}
+
 /**
  * This function gives the properties of the scope of a lease. A cap wins over a weight, as on Windows.
  *
  * `OOMPolicy=continue`: the OOM killer of the kernel stops the largest process of a scope over its limit, and the other
  * processes go on. On Windows, an allocation over the limit of a job fails, and the job goes on too. From systemd 253, the
  * default policy of a scope is `stop`, which stops all the processes of the scope, the holder too.
+ *
+ * `Delegate=yes`: systemd does not change the cgroups below the scope, so an inner lease can have one (H286).
  */
 export function scopeProperties(limits: JobLimits, processors: number): UnitProperty[] {
   const properties: UnitProperty[] = [
     ["Description", "s", "a lease of headroom"],
     ["CollectMode", "s", "inactive-or-failed"],
     ["OOMPolicy", "s", "continue"],
+    ["Delegate", "b", true],
   ];
   if (limits.memoryMb !== undefined) {
-    const max = Math.round(limits.memoryMb * MB);
-    properties.push(["MemoryMax", "t", max], ["MemoryHigh", "t", Math.floor(max * 0.9)], ["MemorySwapMax", "t", 0]);
+    const { max, high } = memoryBytesOf(limits.memoryMb);
+    properties.push(["MemoryMax", "t", max], ["MemoryHigh", "t", high], ["MemorySwapMax", "t", 0]);
   }
   if (limits.cpuRate !== undefined) properties.push(["CPUQuotaPerSecUSec", "t", cpuQuotaUsecOf(limits.cpuRate, processors)]);
   else if (limits.cpuWeight !== undefined) properties.push(["CPUWeight", "t", cpuWeightOf(limits.cpuWeight)]);
@@ -179,17 +225,18 @@ function firstLine(text: string): string {
  * This function makes a cgroup v2 scope for a lease, moves the current process into it, and gives the job. The children of
  * the process start in the scope too.
  *
- * The function throws when the computer has no cgroup v2, or when the user manager of systemd refuses the scope. It also
- * throws when the process runs in the scope of a lease already. Then the process keeps the limits of the outer lease, until
- * H286 gives a nested lease.
+ * When the process runs in the scope of a lease already, the job is a child cgroup of that scope (H286).
+ *
+ * The function throws when the computer has no cgroup v2, or when the user manager of systemd refuses the scope.
  */
 export async function createLinuxJob(limits: JobLimits, host: CgroupHost): Promise<Job> {
   const ownPath = `/proc/${host.pid}/cgroup`;
   const from = cgroupPathOf(host.read(ownPath) ?? "");
   if (from === null) throw new Error(`${ownPath} has no cgroup v2 path`);
-  const outer = from.split("/").pop() ?? "";
-  if (outer.startsWith(SCOPE_PREFIX)) throw new Error(`the process runs in the lease ${outer} already, and keeps its limits (H286)`);
-  const unit = `${SCOPE_PREFIX}${host.pid}-${host.now().toString(36)}.scope`;
+  const name = `${SCOPE_PREFIX}${host.pid}-${host.now().toString(36)}`;
+  const outer = from.split("/").find((part) => part.startsWith(SCOPE_PREFIX) && part.endsWith(".scope"));
+  if (outer !== undefined) return innerJob(limits, host, outer, from, name);
+  const unit = `${name}.scope`;
   const properties = scopeProperties(limits, host.processors);
   let started = host.exec("busctl", startScopeArgs(unit, host.pid, properties));
   if (started.code !== 0 && started.err.includes("OOMPolicy")) {
@@ -201,14 +248,119 @@ export async function createLinuxJob(limits: JobLimits, host: CgroupHost): Promi
   }
   for (let read = 0; read < MOVE_READS; read += 1) {
     const path = cgroupPathOf(host.read(ownPath) ?? "");
-    if (path?.endsWith(`/${unit}`)) return linuxJob(limits, host, unit, `${CGROUP_ROOT}${path}`);
+    if (path?.endsWith(`/${unit}`)) return linuxJob(limits, host, `${CGROUP_ROOT}${path}`, scopeControl(host, unit));
     await host.sleep(MOVE_STEP_MS);
   }
   throw new Error(`the process did not move into the scope ${unit}`);
 }
 
-/** This function gives the job of a scope `unit` with the cgroup folder `dir`. */
-function linuxJob(limits: JobLimits, host: CgroupHost, unit: string, dir: string): Job {
+/** The changes of the CPU limits of a job while it runs. Each function gives false when the system refuses the change. */
+interface CpuLimits {
+  weight(weight: number): boolean;
+  cap(rate: number): boolean;
+}
+
+/** This function gives the changes of the CPU limits of a scope. systemd makes them, so its own record of the unit stays correct. */
+function scopeControl(host: CgroupHost, unit: string): CpuLimits {
+  const set = (assignment: string): boolean => host.exec("systemctl", ["--user", "set-property", "--runtime", unit, assignment]).code === 0;
+  return {
+    weight: (weight) => set(`CPUWeight=${weight}`),
+    cap: (rate) => set(`CPUQuota=${cpuQuotaPercentOf(rate, host.processors)}%`),
+  };
+}
+
+/** This function writes a text into a file of a cgroup. It gives the error, or `null`. */
+function tryWrite(host: CgroupHost, path: string, text: string): string | null {
+  try {
+    host.write(path, text);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/**
+ * This function gives the controllers of the limits to the child cgroups of `dir`. The kernel refuses it while `dir` has a
+ * process, so each process of `dir` first goes into the child `headroom-own`. An ended process has nothing to move.
+ */
+async function shareControllers(host: CgroupHost, dir: string): Promise<void> {
+  const words = (file: string): string[] => (host.read(`${dir}/${file}`) ?? "").split(/\s+/).filter(Boolean);
+  const available = words("cgroup.controllers");
+  const shared = words("cgroup.subtree_control");
+  const missing = INNER_CONTROLLERS.filter((controller) => available.includes(controller) && !shared.includes(controller));
+  if (missing.length === 0) return;
+  host.mkdir(`${dir}/${OWN_GROUP}`);
+  let error: string | null = null;
+  for (let tries = 0; tries < EMPTY_TRIES; tries += 1) {
+    for (const pid of pidsOf(host.read(`${dir}/cgroup.procs`) ?? "")) tryWrite(host, `${dir}/${OWN_GROUP}/cgroup.procs`, String(pid));
+    error = tryWrite(host, `${dir}/cgroup.subtree_control`, missing.map((controller) => `+${controller}`).join(" "));
+    if (error === null) return;
+    await host.sleep(MOVE_STEP_MS);
+  }
+  throw new Error(`the outer lease gives no controller to an inner lease (${error})`);
+}
+
+/**
+ * This function removes the cgroups of the inner leases that ended. The holder of an inner lease is in its cgroup until its
+ * exit, so it cannot remove the cgroup. The next inner lease does it. The name of a cgroup has the process ID of its holder.
+ */
+function removeEnded(host: CgroupHost, dir: string): void {
+  for (const name of host.folders(dir)) {
+    const holder = /^headroom-job-(\d+)-/.exec(name)?.[1];
+    // A holder that lives can be between the start of its cgroup and its own move.
+    if (holder === undefined || host.read(`/proc/${holder}/cgroup`) !== null) continue;
+    removeTree(host, `${dir}/${name}`);
+  }
+}
+
+/** This function removes a cgroup and the cgroups below it. The kernel refuses it for a cgroup that has a process. */
+function removeTree(host: CgroupHost, dir: string): void {
+  for (const name of host.folders(dir)) removeTree(host, `${dir}/${name}`);
+  host.rmdir(dir);
+}
+
+/**
+ * This function makes the job of an inner lease (H286): a child cgroup of the cgroup `from`, in the scope `scope` of the
+ * outer lease. It moves the current process into it.
+ *
+ * The function throws when a headroom of an older version started the scope, with no `Delegate`. Then systemd can change the
+ * cgroups below the scope, so the process keeps the limits of the outer lease only.
+ */
+async function innerJob(limits: JobLimits, host: CgroupHost, scope: string, from: string, name: string): Promise<Job> {
+  const delegate = host.exec("systemctl", ["--user", "show", "--property=Delegate", "--value", scope]);
+  if (delegate.out.trim() !== "yes") throw new Error(`the outer lease ${scope} has no Delegate, so the process keeps only the limits of the outer lease`);
+  // A process of a lease that has an inner lease is in the child for its own processes. The new cgroup goes next to it.
+  const parent = `${CGROUP_ROOT}${from.endsWith(`/${OWN_GROUP}`) ? from.slice(0, -OWN_GROUP.length - 1) : from}`;
+  removeEnded(host, parent);
+  await shareControllers(host, parent);
+  const dir = `${parent}/${name}`;
+  host.mkdir(dir);
+  const available = (host.read(`${dir}/cgroup.controllers`) ?? "").split(/\s+/);
+  let error: string | null = null;
+  for (const [file, text] of innerFiles(limits, host.processors)) {
+    if (!available.includes(file.split(".")[0] ?? "")) continue;
+    const refused = tryWrite(host, `${dir}/${file}`, text);
+    // A kernel with no swap has no memory.swap.max.
+    if (file !== "memory.swap.max") error ??= refused;
+  }
+  error ??= tryWrite(host, `${dir}/cgroup.procs`, String(host.pid));
+  if (error !== null) {
+    host.rmdir(dir);
+    throw new Error(`the system refused the inner lease in ${scope} (${error})`);
+  }
+  return linuxJob(limits, host, dir, {
+    weight: (weight) => tryWrite(host, `${dir}/cpu.weight`, String(weight)) === null,
+    cap: (rate) => tryWrite(host, `${dir}/cpu.max`, cpuMaxOf(rate, host.processors)) === null,
+  });
+}
+
+/** This function gives the process IDs of a cgroup and of each cgroup below it: an inner lease is a cgroup below (H286). */
+function pidsUnder(host: CgroupHost, dir: string): number[] {
+  return [...pidsOf(host.read(`${dir}/cgroup.procs`) ?? ""), ...host.folders(dir).flatMap((name) => pidsUnder(host, `${dir}/${name}`))];
+}
+
+/** This function gives the job of a lease with the cgroup folder `dir`. */
+function linuxJob(limits: JobLimits, host: CgroupHost, dir: string, control: CpuLimits): Job {
   const controllers = (): Set<string> => new Set((host.read(`${dir}/cgroup.controllers`) ?? "").split(/\s+/).filter(Boolean));
   const available = controllers();
   const asked: CpuControl | null =
@@ -222,12 +374,11 @@ function linuxJob(limits: JobLimits, host: CgroupHost, unit: string, dir: string
   let peakBytes = 0;
   let eco = false;
   const procs = (): number[] => {
-    const pids = pidsOf(host.read(`${dir}/cgroup.procs`) ?? "");
+    const pids = pidsUnder(host, dir);
     for (const pid of pids) seen.add(pid);
     return pids;
   };
   const others = (): number[] => procs().filter((pid) => pid !== host.pid);
-  const setProperty = (assignment: string): boolean => host.exec("systemctl", ["--user", "set-property", "--runtime", unit, assignment]).code === 0;
   // cgroup v2 keeps no count of the processes that ended, so the job counts each process that it sees in the scope.
   const stopCount = host.every(COUNT_STEP_MS, procs);
   procs();
@@ -246,11 +397,11 @@ function linuxJob(limits: JobLimits, host: CgroupHost, unit: string, dir: string
     },
     pids: procs,
     eco: (on) => {
-      if (on === eco || !setProperty(`CPUWeight=${on ? ECO_WEIGHT : baseWeight}`)) return 0;
+      if (on === eco || !control.weight(on ? ECO_WEIGHT : baseWeight)) return 0;
       eco = on;
       return others().length;
     },
-    capCpu: (rate) => setProperty(`CPUQuota=${cpuQuotaPercentOf(rate, host.processors)}%`) && controllers().has("cpu"),
+    capCpu: (rate) => control.cap(rate) && controllers().has("cpu"),
     // The memory limit of a scope holds the holder too. At the limit, the kernel stops the largest process of the scope
     // (OOMPolicy=continue), not the small holder. Thus no process moves.
     enclose: () => ({ moved: 0, refused: 0 }),
@@ -301,6 +452,24 @@ export function linuxCgroupHost(): CgroupHost {
     },
     write(path, text) {
       writeFileSync(path, text);
+    },
+    mkdir(path) {
+      mkdirSync(path, { recursive: true });
+    },
+    rmdir(path) {
+      try {
+        rmdirSync(path);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    folders(path) {
+      try {
+        return readdirSync(path, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+      } catch {
+        return [];
+      }
     },
     signal(pid, signal) {
       try {
