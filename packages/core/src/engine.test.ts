@@ -167,6 +167,39 @@ describe("Engine suggest", () => {
     engine.close();
   });
 
+  it("gives a short window of the peak only to a job with 5 past runs of its own, all of a few hours", () => {
+    let now = 1_000_000;
+    const store = new Store(":memory:");
+    const engine = new Engine({ sampler, store, sessionsDir: "/nowhere", now: () => now });
+    const hour = 3_600_000;
+    const start = (job: string): string => {
+      const { id } = engine.request({ holder: "driver", job, amounts: { memory: 10 }, ttlMs: 48 * hour });
+      engine.tick();
+      return id;
+    };
+    const run = (job: string, ranMs: number): void => {
+      const id = start(job);
+      now += ranMs;
+      engine.release(id, "the job ended", 10, undefined, { code: 0, signal: null });
+    };
+    for (let round = 0; round < 4; round += 1) run("worker", 3 * hour);
+    start("worker");
+    // Four runs are too few.
+    expect(engine.holdView()).toMatchObject({ statedMb: 10, shortWindows: 0 });
+    run("worker", 2 * hour);
+    now += 61_000;
+    expect(engine.holdView()).toMatchObject({ shortWindows: 1 });
+    // A server has no finished run of its own, and the runs of the other jobs do not count for it.
+    start("serve");
+    expect(engine.holdView()).toMatchObject({ statedMb: 20, shortWindows: 1 });
+    // A job with one run of a day or more keeps the full window.
+    for (let round = 0; round < 5; round += 1) run("nightly", round === 2 ? 25 * hour : hour);
+    now += 61_000;
+    start("nightly");
+    expect(engine.holdView().shortWindows).toBe(0);
+    engine.close();
+  });
+
   it("writes the key of a request, and sizes a new job name from the runs of its key, then of its kind (H78)", () => {
     let now = 1_000_000;
     const store = new Store(":memory:");

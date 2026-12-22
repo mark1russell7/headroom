@@ -11,6 +11,7 @@ import {
   GRANT_MARGIN_METRIC,
   GRANT_MEMBERS_METRIC,
   GRANT_POLICY_ATTRIBUTE,
+  GRANT_SHORT_WINDOWS_METRIC,
   GRANT_STATED_METRIC,
   grantMetrics,
   holdMetrics,
@@ -72,12 +73,13 @@ describe("the metrics of the long holds (h308)", () => {
     const reader = new TestReader();
     const provider = new MeterProvider({ readers: [reader] });
     // 2026-12-12 08:30Z: four leases stated 4374 MB. A server and a worker held less after 30 minutes of measures.
-    let view: HoldView = { statedMb: 4374, heldMb: 2883, lowered: 2, margin: 1.25 };
+    let view: HoldView = { statedMb: 4374, heldMb: 2883, lowered: 2, shortWindows: 1, margin: 1.25 };
     const metrics = holdMetrics(() => view, provider.getMeter("test"));
     expect(Object.fromEntries(await collect(reader))).toEqual({
       [GRANT_STATED_METRIC]: { value: 4374, attributes: {} },
       [GRANT_HELD_METRIC]: { value: 2883, attributes: {} },
       [GRANT_LOWERED_METRIC]: { value: 2, attributes: {} },
+      [GRANT_SHORT_WINDOWS_METRIC]: { value: 1, attributes: {} },
       [GRANT_HOLD_MARGIN_METRIC]: { value: 1.25, attributes: {} },
     });
     view = { ...view, heldMb: 4374, lowered: 0 };

@@ -14,7 +14,7 @@ import type { JobUsage, ResourceId, Room } from "./resources.ts";
 import type { SpawnClass } from "./spawn.ts";
 import type { JobKey } from "./predict.ts";
 import { addGrowth, EMPTY_POOL, growthOf, HOLDS_POLICY, POOLED_LEVEL, poolMargin, type GrantPolicy, type Growth, type PoolSums, type RatioTable } from "./pool.ts";
-import { growthRatio, HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, type LongHoldRule } from "./long-hold.ts";
+import { growthRatio, HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, peakWindow, type LongHoldRule } from "./long-hold.ts";
 import { deadlockStep, drawnOf, drawOf as treeDraw, heldNodes, unusedOf, type Draw, type DrawSource, type TreeFacts, type Waiter, type WaitNode } from "./lease-tree.ts";
 import { MEMORY, type Amounts } from "./types.ts";
 import { waitCycles, type WaitGraphNode } from "./wait-graph.ts";
@@ -410,6 +410,11 @@ export interface BrokerOptions {
    * old burst stops to hold room, and a job that peaks each day keeps its hold. The default is 24 hours.
    */
   readonly peakWindowMs?: number | undefined;
+  /**
+   * This function gives the longest past run of the job of a lease in ms. With too few runs of the same job, it gives
+   * `null`. A job that always ends in a few hours gets a shorter window of its peak (`peakWindow`). The default gives `null`.
+   */
+  readonly longestRunMs?: ((lease: Lease) => number | null) | undefined;
   /** The memory that the broker keeps free, in MB. The default is 1024. */
   readonly reserveMb?: number | undefined;
   /** A waiting request gains 1 of priority for each period of this length. The default is 1 minute. */
@@ -602,6 +607,8 @@ export interface HoldView {
   readonly heldMb: number;
   /** The count of the leases with a hold below their stated memory. */
   readonly lowered: number;
+  /** The count of the leases with a window of the peak below the full window, because their job always ends in a few hours. */
+  readonly shortWindows: number;
   /** The margin of the long holds on their recent peaks. */
   readonly margin: number;
 }
@@ -710,6 +717,7 @@ export class Broker {
   readonly #holdRule: LongHoldRule;
   readonly #peakSlotMs: number;
   readonly #peakWindowMs: number;
+  readonly #longestRunMs: (lease: Lease) => number | null;
   readonly #reserveMb: number;
   readonly #agingMs: number;
   readonly #headWaitMs: number;
@@ -785,6 +793,7 @@ export class Broker {
     this.#floorOf = options.floorOf ?? (() => null);
     this.#holdRule = options.holdRule ?? longHold;
     this.#peakWindowMs = options.peakWindowMs ?? PEAK_WINDOW_DEFAULT_MS;
+    this.#longestRunMs = options.longestRunMs ?? (() => null);
     this.#peakSlotMs = this.#peakWindowMs / PEAK_WINDOW_SLOTS;
     this.#reserveMb = options.reserveMb ?? 1024;
     this.#agingMs = options.agingMs ?? 60_000;
@@ -1147,6 +1156,7 @@ export class Broker {
     let statedMb = 0;
     let heldMb = 0;
     let lowered = 0;
+    let shortWindows = 0;
     for (const lease of this.#leases.values()) {
       const stated = lease.state === "granted" ? lease.amounts[MEMORY] : undefined;
       if (stated === undefined) continue;
@@ -1154,8 +1164,9 @@ export class Broker {
       statedMb += stated;
       heldMb += held;
       if (held < (heldAmounts(lease)[MEMORY] ?? 0)) lowered += 1;
+      if (this.#windowOf(lease, now) < this.#peakWindowMs) shortWindows += 1;
     }
-    return { statedMb, heldMb, lowered, margin: this.#holdMargin(MEMORY) };
+    return { statedMb, heldMb, lowered, shortWindows, margin: this.#holdMargin(MEMORY) };
   }
 
   #free(capacity: Capacity, more: Iterable<ResourceId>, now = this.#now()): Record<string, number> {
@@ -1881,7 +1892,7 @@ export class Broker {
         const amount = heldAmounts(lease)[id] ?? 0;
         const broke = long && last.held !== undefined && last.held < amount && used > last.held;
         // h308: the growth of this measure over the peak of the recent window before it.
-        const ratio = long ? growthRatio(used, this.#recentPeak(last.slots, now)) : null;
+        const ratio = long ? growthRatio(used, this.#recentPeak(last.slots, now, this.#windowOf(lease, now))) : null;
         const growth = ratio === null ? last?.growth : Math.max(last?.growth ?? 0, ratio);
         // h232: a new object each time, so the copy of a dry tick keeps its own records.
         const measured: PeakRecord = {
@@ -1912,13 +1923,18 @@ export class Broker {
   }
 
   /** This function gives the peak of the slots in the recent window at a time (h232), or 0 with no slot. */
-  #recentPeak(slots: PeakRecord["slots"], now: number): number {
-    return Math.max(0, ...this.#recentSlots(slots, now).map((slot) => slot.peak));
+  #recentPeak(slots: PeakRecord["slots"], now: number, windowMs: number): number {
+    return Math.max(0, ...this.#recentSlots(slots, now, windowMs).map((slot) => slot.peak));
   }
 
-  /** This function gives the slots that are in the recent window at a time (h232). */
-  #recentSlots(slots: PeakRecord["slots"], now: number): PeakRecord["slots"] {
-    return slots.filter((slot) => slot.start + this.#peakSlotMs > now - this.#peakWindowMs);
+  /** This function gives the slots that are in the recent window at a time (h232). A record keeps the slots of the full window. */
+  #recentSlots(slots: PeakRecord["slots"], now: number, windowMs: number = this.#peakWindowMs): PeakRecord["slots"] {
+    return slots.filter((slot) => slot.start + this.#peakSlotMs > now - windowMs);
+  }
+
+  /** This function gives the window of the peak of a granted lease from the longest past run of its job. */
+  #windowOf(lease: Lease, now: number): number {
+    return peakWindow(this.#longestRunMs(lease), now - (lease.grantedAt ?? now), this.#peakWindowMs, this.#longRunMs);
   }
 
   /**
@@ -1926,6 +1942,7 @@ export class Broker {
    * measures, it is the amount. After it, the rule `longHold` gives it (h308): the peak of the recent window times the
    * margin, or the use plus the step. It is not above the amount, and not below the floor or the claim. Thus a server that
    * asked for 1024 MB and uses 32 MB holds 96 MB after 30 minutes. A burst older than the window holds no room (h232).
+   * The window is shorter for a job that always ends in a few hours.
    */
   #holdOf(lease: Lease, id: ResourceId, now: number): number {
     const record = this.#peaks.get(lease.id)?.get(id);
@@ -1941,7 +1958,7 @@ export class Broker {
     const memory = id === MEMORY;
     return this.#holdRule({
       amount,
-      recentPeak: this.#recentPeak(record.slots, now),
+      recentPeak: this.#recentPeak(record.slots, now, this.#windowOf(lease, now)),
       used,
       margin: this.#holdMargin(id),
       // The step and the floor are amounts of memory.

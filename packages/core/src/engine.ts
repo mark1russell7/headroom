@@ -5,7 +5,7 @@
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
 import { Broker, cycleText, isActive, type Capacity, type CycleBreak, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
-import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
+import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
@@ -926,6 +926,8 @@ export class Engine {
       conflict: spawnConflict,
       // H178: the expected run time of a job, for the reservation of a first request after its long wait.
       runMs: (lease) => this.#runMs(lease),
+      // The window of the peak of a lease is shorter when each past run of its job ended in a few hours.
+      longestRunMs: (lease) => this.#longestRunMs(lease),
       // H225: the time that an overdue job has left, from the runs that were longer. A server has no expected end.
       runLeftMs: (lease, elapsedMs) => this.#runLeftMs(lease, elapsedMs),
       // H47: beside a browser test, the sum of the start rates of the other leases stays at or below the limit.
@@ -1390,6 +1392,30 @@ export class Engine {
     const kept = this.#runTimes.get(key);
     if (kept !== undefined && now - kept.at < RUN_TIME_KEEP_MS) return kept.ms;
     const ms = this.runEstimate(lease.job, lease.holder, lease.amounts, jobKey).ms;
+    if (this.#runTimes.size >= 500) for (const [k, v] of this.#runTimes) if (now - v.at >= RUN_TIME_KEEP_MS) this.#runTimes.delete(k);
+    this.#runTimes.set(key, { at: now, ms });
+    return ms;
+  }
+
+  /**
+   * This function gives the longest of the last runs of the job of a lease in ms. The runs of the job by the same holder
+   * come first, then the runs of the job, then the runs of the same key. A source needs `RUN_WINDOW_RUNS` runs. The runs of
+   * other jobs do not count, because a server has no finished run of its own. The engine keeps each value for one minute.
+   */
+  #longestRunMs(lease: Lease): number | null {
+    const jobKey = this.#keyOf(lease.id);
+    const key = JSON.stringify(["longest", lease.holder, lease.job, jobKey]);
+    const now = this.#now();
+    const kept = this.#runTimes.get(key);
+    if (kept !== undefined && now - kept.at < RUN_TIME_KEEP_MS) return kept.ms;
+    const reads = this.#runReads(lease.job, lease.holder, lease.amounts, jobKey);
+    let ms: number | null = null;
+    for (const read of [reads.own, reads.job, reads.key]) {
+      const runs = read();
+      if (runs.length < RUN_WINDOW_RUNS) continue;
+      ms = Math.max(...runs);
+      break;
+    }
     if (this.#runTimes.size >= 500) for (const [k, v] of this.#runTimes) if (now - v.at >= RUN_TIME_KEEP_MS) this.#runTimes.delete(k);
     this.#runTimes.set(key, { at: now, ms });
     return ms;

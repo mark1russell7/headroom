@@ -24,6 +24,8 @@ export const GRANT_STATED_METRIC = "headroom.grant.stated";
 export const GRANT_HELD_METRIC = "headroom.grant.held";
 /** The count of the granted leases with a hold below their stated memory (h308). */
 export const GRANT_LOWERED_METRIC = "headroom.grant.lowered";
+/** The count of the granted leases with a window of the peak below 24 hours, because their job always ends in a few hours. */
+export const GRANT_SHORT_WINDOWS_METRIC = "headroom.grant.short_windows";
 /** The margin of the long holds on their recent peaks, from the growths of the past long leases (h308). */
 export const GRANT_HOLD_MARGIN_METRIC = "headroom.grant.hold_margin";
 
@@ -57,16 +59,17 @@ export function grantMetrics(read: () => PoolView, meter: Meter = metrics.getMet
 }
 
 /**
- * This function starts the metrics of the long holds (h308). They are the stated memory of the granted leases, their
- * holds in the grant check, the count of the lowered holds and the margin. `read` gives the hold view of the engine. A read that
- * throws gives no observation.
+ * This function starts the metrics of the long holds (h308). They are the stated memory of the granted leases and
+ * their holds in the grant check. The other ones are the counts of the lowered holds and of the short windows, and the
+ * margin. `read` gives the hold view of the engine. A read that throws gives no observation.
  */
 export function holdMetrics(read: () => HoldView, meter: Meter = metrics.getMeter(SERVICE_NAME)): GrantMetrics {
   const stated = meter.createObservableGauge(GRANT_STATED_METRIC, { description: "The stated memory of the granted leases", unit: "MB" });
   const held = meter.createObservableGauge(GRANT_HELD_METRIC, { description: "The holds of the granted leases in the grant check", unit: "MB" });
   const lowered = meter.createObservableGauge(GRANT_LOWERED_METRIC, { description: "The granted leases with a hold below their stated memory", unit: "{lease}" });
   const margin = meter.createObservableGauge(GRANT_HOLD_MARGIN_METRIC, { description: "The margin of the long holds on their recent peaks", unit: "1" });
-  const observables = [stated, held, lowered, margin];
+  const windows = meter.createObservableGauge(GRANT_SHORT_WINDOWS_METRIC, { description: "The granted leases with a short window of the peak", unit: "{lease}" });
+  const observables = [stated, held, lowered, windows, margin];
   const observe = (result: BatchObservableResult): void => {
     let view: HoldView;
     try {
@@ -77,6 +80,7 @@ export function holdMetrics(read: () => HoldView, meter: Meter = metrics.getMete
     result.observe(stated, view.statedMb);
     result.observe(held, view.heldMb);
     result.observe(lowered, view.lowered);
+    result.observe(windows, view.shortWindows);
     result.observe(margin, view.margin);
   };
   meter.addBatchObservableCallback(observe, observables);
