@@ -31,6 +31,7 @@ import { trace } from "@opentelemetry/api";
 import { tracedSuggestion } from "./suggest-telemetry.ts";
 import { MATCH_HOURS_DEFAULT, MATCH_HOURS_MAX, MATCH_TEXT_MAX, readStartsMatchInWorker, tracedStartsMatch, type StartsMatchAnswer, type StartsMatchInput } from "./starts-match.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
+import { roomProcedures } from "./rooms.ts";
 import { z } from "zod";
 
 const Amounts = z
@@ -1361,7 +1362,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopListChange[]> => engine.safeStopListChanges())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops, worktreeRemovals, safeStopChanges];
+  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops, worktreeRemovals, safeStopChanges, ...roomProcedures(engine)];
 }
 
 const RestartWhenIdleInput = z.object({

@@ -3,6 +3,7 @@
  * calls `tick()` every few seconds, and after each request and each release.
  */
 
+import { randomUUID } from "node:crypto";
 import { GRID_CACHE_MS, GRID_UNSET, gridAt, readGrid, type GridFacts, type GridNow } from "./grid.ts";
 import { checkNight, nightReserve, nightState, type NightState, type NightStatus } from "./night.ts";
 import { downloadOf, type NetworkCost } from "./network-cost.ts";
@@ -12,6 +13,8 @@ import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-
 import { KERNEL_JUMP_ID, KernelJumps, kernelJumpMessage, startedInJump, type KernelJumpCount } from "./kernel-jump.ts";
 import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
+import type { RoomAnswer, RoomOrder, RoomReport, RoomState } from "./room-grant.ts";
+import { RoomShares, type BoxChange, type ReportAnswer, type RoomSharesView, type ShareChange } from "./room-shares.ts";
 import { kindPeak, runKind } from "./young-hold.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
@@ -871,6 +874,8 @@ export class Engine {
   readonly #broker: Broker;
   /** The gate of this box: the last applied number of each broker that sends grants to it. */
   readonly #gate = new GrantGate();
+  /** H333: the room of the last write to the store. */
+  #savedRoom: RoomState | null = null;
   /** H178: the expected run time of each job and holder, with the time of the read. */
   readonly #runTimes = new Map<string, { readonly at: number; readonly ms: number | null }>();
   /** H78: the key of each lease, or `null` for a lease with no key. */
@@ -1237,6 +1242,9 @@ export class Engine {
     });
     if (!this.#readOnly) this.#broker.restore(this.#store.activeLeases());
     this.#gate.restore(this.#store.grantGate());
+    // H333: the room from the parent. A restart keeps the last grant, also with no word of the parent.
+    this.#savedRoom = this.#store.room();
+    this.#broker.restoreRoom(this.#savedRoom);
     // h289: the measured peaks of the granted leases. A restart does not start the long run of each lease again.
     this.#broker.restorePeaks(this.#store.leasePeaks());
     this.#broker.restoreWaits(this.#store.leaseWaits());
@@ -1952,6 +1960,111 @@ export class Engine {
     if (admission.applied) this.#store.saveGrantGate(source, admission.number);
     this.#gate.apply(admission);
     return admission;
+  }
+
+  /** This function gives the room that the parent of this broker gave it (H333), or `null` for a broker with no parent. */
+  room(): RoomState | null {
+    return this.#broker.room();
+  }
+
+  /**
+   * This function gives this broker a parent (H333). `box` is the name of this broker at its parent. The answer is the first
+   * report to the parent. Until its first order, the broker starts jobs only in the memory that its leases hold. A second
+   * call with the same names gives the report of the room as it is. A broker with another parent throws.
+   */
+  attachRoom(parent: string, box: string): RoomReport {
+    this.#changes("attachRoom");
+    const room = this.#broker.room();
+    if (room !== null && (room.parent !== parent || room.box !== box)) throw new RangeError(`This broker is the box ${room.box} of ${room.parent}. Detach it first.`);
+    if (room === null) this.#broker.attachRoom(parent, box, randomUUID());
+    return this.roomReport() as RoomReport;
+  }
+
+  /** This function takes the parent of this broker away (H333). The broker uses the memory of its computer again. */
+  detachRoom(): void {
+    this.#changes("detachRoom");
+    this.#broker.detachRoom();
+    this.#saveRoom();
+  }
+
+  /** This function applies an order of the parent (H333). The store has the new room before the answer tells it to the parent. */
+  applyRoom(order: RoomOrder): RoomAnswer {
+    this.#changes("applyRoom");
+    const before = this.#broker.room();
+    const answer = this.#broker.applyRoom(order);
+    if (!answer.applied) return answer;
+    try {
+      this.#saveRoom();
+    } catch (error) {
+      // A failed write applies nothing, so the retry of the order applies it.
+      this.#broker.restoreRoom(before);
+      throw error;
+    }
+    return answer;
+  }
+
+  /**
+   * This function gives the report of this broker for its parent (H333), or `null` for a broker with no parent. The store
+   * has the room before the parent hears it. Thus a restart after the report cannot give a higher limit again.
+   */
+  roomReport(): RoomReport | null {
+    const report = this.#broker.roomReport();
+    if (!this.#readOnly) this.#saveRoom();
+    return report;
+  }
+
+  /** This function writes the room to the store when it changed since the last write (H333). */
+  #saveRoom(): void {
+    const room = this.#broker.room();
+    if (room === this.#savedRoom) return;
+    this.#store.saveRoom(room);
+    this.#savedRoom = room;
+  }
+
+  /** This function gives the shares of the boxes of this broker (H333). */
+  rooms(): RoomSharesView {
+    return this.#roomShares().view();
+  }
+
+  /** This function applies a report of a box, and gives the order that the box must apply (H333). */
+  reportRoom(report: RoomReport): ReportAnswer {
+    this.#changes("reportRoom");
+    return this.#changeShares((shares) => shares.report(report, this.#clock()));
+  }
+
+  /** This function changes the share of a box (H333): a new box, a limit, a stop by the host or the next start. */
+  setBox(change: BoxChange): ShareChange {
+    this.#changes("setBox");
+    return this.#changeShares((shares) => {
+      if (change.do === "expect") return shares.expect(change.box, change.mb);
+      if (change.do === "limit") return shares.limit(change.box, change.mb);
+      return change.do === "stopped" ? shares.stopped(change.box) : shares.started(change.box);
+    });
+  }
+
+  /** This function starts a move of room from one box to another one (H335): the first box shrinks, then the second one grows. */
+  moveRoom(from: string, to: string, mb: number): ShareChange {
+    this.#changes("moveRoom");
+    return this.#changeShares((shares) => shares.move(from, to, mb, this.#clock()));
+  }
+
+  /** This function cancels a move that waits for the shrink of its first box (H335). */
+  cancelRoomMove(from: string): ShareChange {
+    this.#changes("cancelRoomMove");
+    return this.#changeShares((shares) => shares.cancelMove(from));
+  }
+
+  /** This function gives the shares from the store. The memory of the boxes is the memory of the computer less the reserve. */
+  #roomShares(): RoomShares {
+    return new RoomShares({ memoryMb: Math.max(0, this.#memory.totalMb - this.#reserveMb), epoch: this.#broker.grantNumber().epoch, state: this.#store.roomShares() ?? undefined });
+  }
+
+  /** This function changes the shares. The store has the change before the caller gets the answer, so no order can be lost by a crash. */
+  #changeShares<T>(change: (shares: RoomShares) => T): T {
+    const shares = this.#roomShares();
+    const result = change(shares);
+    this.#store.saveRoomShares(shares.state());
+    return result;
   }
 
   /** This function gives the last applied number of each source of this box. */

@@ -36,6 +36,7 @@ import { grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics } from "./gr
 import { conditionMetrics } from "./condition-metrics.ts";
 import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
+import { roomMetrics } from "./rooms.ts";
 import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { kernelJumpMetrics } from "./kernel-jump-metrics.ts";
@@ -422,6 +423,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const endMetrics = expiryMetrics(() => engine.expiries());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
+  // H333: the room from the parent, and the memory of each box of this host.
+  const roomGauges = roomMetrics(engine, undefined, undefined, gaugeReadFailed);
   // H39: the waiting leases of each condition, and the state of the network.
   const conditionsMetrics = conditionMetrics(engine);
   const trendsMetrics = trendMetrics(engine);
@@ -607,6 +610,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     unread.stop();
     traceCost.stop();
     numberMetrics.stop();
+    roomGauges.stop();
     conditionsMetrics.stop();
     trendsMetrics.stop();
     offSelfMemoryMetrics();

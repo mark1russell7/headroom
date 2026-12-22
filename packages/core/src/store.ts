@@ -35,6 +35,8 @@ import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
 import type { GrantNumber } from "./grant-number.ts";
+import type { RoomState } from "./room-grant.ts";
+import type { RoomSharesState } from "./room-shares.ts";
 import type { FloorRefusal } from "./floor-week.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, windowStartRate, type RunStarts, type SpawnClass } from "./spawn.ts";
@@ -281,6 +283,10 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     addMissingColumns(db, "lease_keys", { test_set: "TEXT" });
   },
+  // H333: the room of this broker from its parent, and the shares of its own boxes.
+  (db) => {
+    db.exec(ROOMS_SCHEMA);
+  },
 ];
 
 /** The table of the refusals of the floor of a command (H218), with the signature of the command. */
@@ -334,6 +340,14 @@ CREATE TABLE IF NOT EXISTS lease_waits (
 const GRANT_NUMBERS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS grant_epoch (id INTEGER PRIMARY KEY CHECK (id = 1), epoch INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS grant_gate (source TEXT PRIMARY KEY, epoch INTEGER NOT NULL, seq INTEGER NOT NULL);
+`;
+
+/**
+ * The table of the rooms (H333). The row `own` has the room that the parent of this broker gave it. The row `shares` has the
+ * shares of the boxes of this broker. Each value is a JSON text.
+ */
+const ROOMS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS rooms (name TEXT PRIMARY KEY, state TEXT NOT NULL);
 `;
 
 /**
@@ -1343,6 +1357,41 @@ export class Store {
       .prepare("SELECT source, epoch, seq FROM grant_gate ORDER BY source")
       .all()
       .map((row) => [String(row["source"]), { epoch: Number(row["epoch"]), seq: Number(row["seq"]) }] as const);
+  }
+
+  /**
+   * This function writes the room of this broker from its parent, or removes it with `null` (H333). The write is on the disk
+   * when the function returns, so a crash cannot lose a state that the parent heard.
+   */
+  saveRoom(state: RoomState | null): void {
+    this.#saveRooms("own", state);
+  }
+
+  /** This function reads the room of this broker from its parent (H333), or gives `null` for a broker with no parent. */
+  room(): RoomState | null {
+    return this.#rooms("own") as RoomState | null;
+  }
+
+  /** This function writes the shares of the boxes of this broker (H333). The write is on the disk when the function returns. */
+  saveRoomShares(state: RoomSharesState): void {
+    this.#saveRooms("shares", state);
+  }
+
+  /** This function reads the shares of the boxes of this broker (H333), or gives `null` when it has no box. */
+  roomShares(): RoomSharesState | null {
+    return this.#rooms("shares") as RoomSharesState | null;
+  }
+
+  #saveRooms(name: string, state: unknown): void {
+    this.#synced(() => {
+      if (state === null) this.#db.prepare("DELETE FROM rooms WHERE name = ?").run(name);
+      else this.#db.prepare("INSERT INTO rooms VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET state = excluded.state").run(name, JSON.stringify(state));
+    });
+  }
+
+  #rooms(name: string): unknown {
+    const row = this.#db.prepare("SELECT state FROM rooms WHERE name = ?").get(name);
+    return row === undefined ? null : JSON.parse(String(row["state"]));
   }
 
   /** This function reads the settings. A setting that the store does not have is `null`. */

@@ -1387,6 +1387,21 @@ A box is a receiver of the messages of a broker, for example a broker whose room
 
 The procedure `resources.grantNumber` gives the epoch and the number of the last decision. The procedure `resources.admitGrant` gives the verdict on the number of a message of a source. Each admission is a span `grant admission` and adds 1 to `headroom.grant.messages`, by verdict. A refusal also gives a log record `headroom.grant.refused` in the trace of its call. The gauges `headroom.grant.epoch` and `headroom.grant.sequence` give the numbers to the telemetry.
 
+### A room from a parent
+
+A broker with no parent uses the memory of its computer. A broker with a parent is a box: its room is a grant of the broker of the host. The host can move room from one box to another one. The sum of the limits is not above the memory of the host at any time.
+
+- **attach:** `resources.roomAttach` gives a broker its parent. The answer is a report for the host, with the memory that the leases hold. The box starts no new job in new room before its first order.
+- **grow, shrink:** the host answers each report with an order in `resources.boxReport`. The box applies it with `resources.roomApply`. An order has a number, a limit and the attach name of the box. The box refuses an older number, and an order for an earlier life.
+- **shrink done:** after a shrink, the box stops no job and starts no job above its new limit. Its report tells the limit that its leases still need. The host counts the memory of the box down only with this report.
+- **move:** `resources.boxMove` shrinks the first box. When the report of that box shows the lower limit, the second box grows. `resources.boxMoveCancel` cancels a move before that time.
+- **silence:** a box that hears nothing keeps its last grant, also across a restart. A box that the host does not hear keeps its count, so its memory goes to no other box.
+- **stop:** a box that the host stopped holds no memory. Before the host starts it again, `resources.boxSet` with `started` takes its memory back, or refuses the start.
+
+A lost message is not a fault, because each report gets the last order again. `resources.boxes` gives the limit and the counted memory of each box. The procedures are the messages. The loop that carries them between a host and its boxes is not part of the broker.
+
+Each order, report and change is a span. The counts `headroom.room.messages` and `headroom.room.changes` have the verdict of each one. The gauges `headroom.room.limit`, `headroom.room.box.memory`, `headroom.room.free` and `headroom.room.move.age` give the state. A refusal gives a log record `headroom.room.refused`, and an ended move gives `headroom.room.moved`.
+
 ### The read-only daemon of a hypervisor node
 
 `headroom serve --read-only` gives the readings of a computer. It changes nothing on the computer, apart from its own folder: it writes only the samples in `headroom.db`, `daemon.json` and `daemon.log` there. It is for a computer whose jobs headroom does not control, for example a Proxmox node.
