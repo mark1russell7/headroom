@@ -500,6 +500,7 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
           ...(lease.loanMs === null ? {} : { loanMs: lease.loanMs }),
           ...(lease.parent === undefined ? {} : { parent: lease.parent }),
           ...(lease.runKind === undefined ? {} : { kind: lease.runKind }),
+          startBudget: cap?.startBudgetOf(lease.id),
         },
         cap?.spawnOf(lease.id),
       );

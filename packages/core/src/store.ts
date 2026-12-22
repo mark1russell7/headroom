@@ -2587,7 +2587,7 @@ export function readCapHistory(path: string, until: number): CapHistory {
     const settings = new Map(db.prepare("SELECT name, value FROM settings").all().map((row) => [String(row["name"]), String(row["value"])]));
     const leases = db
       .prepare(
-        `SELECT id, job, holder, requested_at, granted_at, ended_at, processes, peak_starts_per_min, spawn FROM leases
+        `SELECT id, job, holder, requested_at, granted_at, ended_at, processes, peak_starts_per_min, spawn, start_budget FROM leases
          WHERE requested_at < ? AND granted_at IS NOT NULL AND ended_at IS NOT NULL ORDER BY requested_at, id`,
       )
       .all(until)
@@ -2601,6 +2601,7 @@ export function readCapHistory(path: string, until: number): CapHistory {
         processes: number(row["processes"]),
         peakStartsPerMin: number(row["peak_starts_per_min"]),
         spawn: row["spawn"] === null || row["spawn"] === undefined ? null : (JSON.parse(String(row["spawn"])) as SpawnClass),
+        ...(row["start_budget"] === null || row["start_budget"] === undefined ? {} : { startBudget: Number(row["start_budget"]) }),
       }));
     const pools = db
       .prepare("SELECT at, kernel_paged_mb, kernel_nonpaged_mb FROM memory WHERE at < ? ORDER BY at")

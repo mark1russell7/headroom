@@ -3472,7 +3472,7 @@ export class Engine {
    * This function gives the starts in one minute that the start cap expects of a lease at this time (H197). The metrics
    * compare it with the real rate of the run.
    */
-  expectedStartRate(lease: Pick<Lease, "spawn">): number {
+  expectedStartRate(lease: Pick<Lease, "spawn" | "startBudget">): number {
     const { spawnHeavy } = this.#store.config();
     return expectedRate(lease, this.#firstRunRate(this.#now()) ?? spawnHeavy, spawnHeavy, START_CAP_RATE_RULE);
   }

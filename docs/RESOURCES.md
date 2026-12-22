@@ -1564,6 +1564,7 @@ All 5 bugchecks of 2026-11-15 to 2026-11-17 came at a high 10-minute start rate 
 
 - A job with `--no-spawn-heavy` counts as 0, and a job with `--spawn-heavy` counts as the spawn-heavy limit.
 - Each other job counts as the 90th percentile of the real peaks of the last 200 first runs. A first run is a run with no past runs at its request. The engine reads them again every 10 minutes. With no first runs, the value is the spawn-heavy limit.
+- A stated `--starts N` bounds these values (H328). A run with N starts has at most N of them in one minute. When the job has its own runs, their peak decides.
 - On 2026-11-17, the 5,592 first runs had a median of 18 and a 90th percentile of 150. Of them, 1.9 % went above 600. The last 200 gave 162.
 
 **Progress.** A light job, at most 1 % of the cap, does not wait: under the square law, it adds at most 2 % to the risk. A lease that waits longer than the head wait of H178 (10 minutes) stops counting its own rate. Then it starts when the computer and the new leases are under the cap. That alone is not a bound: see H294.

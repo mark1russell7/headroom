@@ -299,7 +299,7 @@ A lease also waits while the computer starts too many processes. All 5 bugchecks
 
 - **The sum.** The starts of the computer in the last 2 minutes, plus the expected rate of this job. Each new lease also adds the part of its starts that the window does not hold yet.
 - **The cap.** The default is 3,500 starts a minute, and 1,822 in the first hour after a boot. `headroom config start-cap 2000@0,3000@60m` sets other steps. `off` turns the cap off, and `--clear` sets the default again.
-- **The expected rate.** The learned peak of the job (H47). A job with no runs counts as the 90th percentile of the last 200 first runs of other jobs.
+- **The expected rate.** The learned peak of the job (H47). A job with no runs counts as the 90th percentile of the last 200 first runs of other jobs. A stated `--starts N` bounds that value (H328).
 - **No wait.** A light job, at most 1 % of the cap, does not wait. After 10 minutes, a lease stops counting its own rate. Then it starts when the computer and the new leases are under the cap.
 - **A bound on the wait (H294).** The oldest lease that waited 5 minutes for the cap gets a pass and starts. The passes come one at a time, 2 minutes apart. With k leases in the line, each one starts at most 5 + 2 (k - 1) minutes after its wait started. No pass comes while the kernel pools are at the level of the automatic drain.
 - **A foreground run that cannot start in time.** The client asks the forecast of its wait for the cap. When the forecast is longer than `--wait`, the run ends at once with exit 75. Its line gives the forecast, the place in the line and the same command with `--detach`. A detached run keeps its place.

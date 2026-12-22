@@ -217,6 +217,12 @@ describe("the records of the store for the replay of the cap", () => {
     expect(cap.starts.get("c")?.spawn).toMatchObject({ perMinute: 180, runs: 1 });
   });
 
+  it("keeps the stated start budget of a run for the rule of the engine (H328)", () => {
+    const cap = replayStartCap({ ...base, leases: [row("a", START, { startBudget: 40 }), row("b", START)] });
+    expect(cap.starts.get("a")?.startBudget).toBe(40);
+    expect(cap.starts.get("b")).not.toHaveProperty("startBudget");
+  });
+
   it("takes the rate of a job with no runs from the first runs that ended before each sample", () => {
     const pools = [0, 2, 4].map((minute) => ({ at: START + minute * MINUTE, pagedMb: 2000, nonpagedMb: 1000 }));
     const cap = replayStartCap({ ...base, pools, leases: [row("a", START + MINUTE - 1000), row("no-first", START, { spawn: { heavy: false, source: "history", perMinute: 900, runs: 3 } })] });
@@ -297,13 +303,13 @@ describe("the history of the cap from a store file", () => {
     const store = new Store(path);
     const lease = (id: string, requestedAt: number): Lease =>
       ({ id, holder: "shop", job: "pnpm push", amounts: { memory: 1000 }, priority: 0, state: "released", requestedAt, grantedAt: requestedAt + 1000, endedAt: requestedAt + MINUTE, heartbeatAt: requestedAt, pid: null, ttlMs: 1000, reason: "done", peakMb: null, processes: 80, peakStartsPerMin: 120, spawn: learned(100) }) as unknown as Lease;
-    store.saveLease(lease("a", START));
+    store.saveLease({ ...lease("a", START), startBudget: 90 });
     store.saveLease(lease("late", START + HOUR));
     store.openCapHold({ leaseId: "a", job: "pnpm push", holder: "shop", since: START, reason: START_CAP_WAIT_START });
     store.closeCapHold("a", START + 1000, "granted");
     store.close();
     const history = readCapHistory(path, START + 30 * MINUTE);
-    expect(history.leases).toEqual([{ id: "a", job: "pnpm push", holder: "shop", requestedAt: START, grantedAt: START + 1000, endedAt: START + MINUTE, processes: 80, peakStartsPerMin: 120, spawn: learned(100) }]);
+    expect(history.leases).toEqual([{ id: "a", job: "pnpm push", holder: "shop", requestedAt: START, grantedAt: START + 1000, endedAt: START + MINUTE, processes: 80, peakStartsPerMin: 120, spawn: learned(100), startBudget: 90 }]);
     expect(history.holds).toMatchObject([{ leaseId: "a", since: START, until: START + 1000, outcome: "granted" }]);
     expect(history.heavyLimit).toBeGreaterThan(0);
     expect(history.cap.length).toBeGreaterThan(0);
