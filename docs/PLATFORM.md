@@ -40,6 +40,7 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `gui` | GetGuiResources | `core/src/windows.ts` | no desktop objects | not needed | - |
 | sampler | `disks` | GetLogicalDrives, GetDriveTypeW, statfs | `core/src/windows.ts` | statfs of each mount | done | - |
 | sampler | `network` | GetIfTable2 | `core/src/windows.ts` | /proc/net/dev and /sys/class/net | done | - |
+| sampler | `networkCost` | GetNetworkConnectivityHint | `core/src/windows.ts` | the default route in /proc/net/route and ipv6_route. Linux gives no cost | done | - |
 | sampler | `tcp` | GetExtendedTcpTable | `core/src/windows.ts` | /proc/net/tcp and tcp6 | done | - |
 | sampler | `tcpEndpoints` | GetExtendedTcpTable (the owner of each row) | `core/src/windows.ts` | the socket inodes of /proc/\<pid\>/fd (H272) | done | - |
 | sampler | `processTree` | CreateToolhelp32Snapshot, Process32FirstW and Process32NextW | `core/src/windows.ts` | the parent, the name and the start time in /proc/\<pid\>/stat | done | - |
@@ -62,6 +63,7 @@ After a change to the data, write the output of `platformTable()` between the tw
 | job | `cpuError` | the error of the CPU rate control | `core/src/jobs.ts` | a missing cpu controller in the scope (Delegate= of user@.service) | done | - |
 | job | `cpuMs` | QueryInformationJobObject (the basic accounting) | `core/src/jobs.ts` | usage_usec of cpu.stat | done | - |
 | job | `peakMb` | QueryInformationJobObject (PeakJobMemoryUsed) | `core/src/jobs.ts` | memory.peak, or the highest memory.current | done | - |
+| job | `oomKills` | - | - | oom_kill of memory.events | done | - |
 | job | `enclose` | AssignProcessToJobObject into an inner job with the memory limit | `core/src/jobs.ts` | not needed: at the limit, the kernel stops the largest process of the scope (OOMPolicy=continue), not the small holder | not needed | - |
 | job | `processes` | QueryInformationJobObject (TotalProcesses) | `core/src/jobs.ts` | a count of the processes seen in cgroup.procs (cgroup v2 keeps no total, H285) | done | - |
 | job | `pids` | QueryInformationJobObject (JobObjectBasicProcessIdList) | `core/src/jobs.ts` | cgroup.procs | done | - |
