@@ -1868,7 +1868,8 @@ The daemon finds the running session of the record. When the record and the sess
 - **A process of another session that runs**: the daemon does not stop it. It writes a request to the reap log and adds the alert `reap:<pid>:<start>` for 24 hours. The alert ends when the process ends.
 - The reap log in the store keeps each request. At its first read of the processes, a daemon that starts again reads the requests of the last 24 hours. It shows again the alert of each request whose process runs, with the time of the request. After a failed read, the daemon tries again at the next read of the processes.
 - **A process of a session that ended, or of no session**: the daemon does not stop it. This is also true when the caller has the name of that session. The record and the alert say that the process needs the owner of the machine.
-- headroom has no path that sends a notice to one session. The CLI prints the text of the request, and the alert shows it in `headroom alerts` and on the dashboard.
+- The hook gives the request to the session of the process with its next command, one time (`Engine.reapRequestNotice()`). The counter `headroom.reap.notices` counts these notices.
+- The session decides, because only it knows if the process is in use. The CLI prints the text of the request, and the alert shows it in `headroom alerts` and on the dashboard.
 - The daemon proves the caller from the TCP connection of the request. It finds the process at the other end, then the nearest session above that process (see `resources.peer`).
 - A request that names another session than the proven session gets `wrong-caller`. The daemon stops nothing and records nothing.
 - Without a proof, a process of the named session gets no stop, and the result is `not-proven`. This occurs when a shell between the session and the CLI ended. A request to another session still goes to the reap log, with no name of the caller.
@@ -1883,7 +1884,11 @@ The daemon finds the running session of the record. When the record and the sess
 - It is not a writer. A process whose standard output is a file is a writer. `sort -o <file>` is also a writer.
 - Its program is not a program that headroom keeps.
 
-**The writer test on Windows.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file. On Windows, the kind of the standard output of another process needs its table of handles. The daemon has no such read yet, so the kind is `unknown`, and only `sort -o` shows a writer. On Linux, a failed read of the link also gives `unknown`, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. The automatic rule does not stop a process with the kind `unknown`. Thus on Windows it stops nothing until this read exists.
+**The writer test on each system.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file.
+
+On Windows, `stdoutKind()` of `windows-process-facts.ts` reads the handle from the process parameters and makes a copy of it. It opens the file of the copy again with no access, and reads the type of the new handle. A read of the type of the copy itself waits while the process waits in a write to a pipe. The kinds are `file`, `pipe` and `unknown`.
+
+A failed read gives `unknown` on each system, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. The automatic rule does not stop a process with the kind `unknown`.
 
 **The verdicts.** `headroom reap --right <pid>` says that a stop of the process is correct. `headroom reap --wrong <pid>` says that a stop does harm, for example because a program still reads its output. The procedure is `resources.reapVerdict`.
 

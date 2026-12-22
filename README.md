@@ -372,7 +372,7 @@ headroom reap --log      # the stops and the requests
 ```
 
 - A row has the process ID, the private memory, the age, the session and the command line. `(yours)` marks a process of your session.
-- For a process of another session, headroom does not stop it. It records a request and shows it in `headroom alerts`. headroom has no path that sends a notice to one session.
+- For a process of another session, headroom does not stop it. It records a request and shows it in `headroom alerts`. The hook gives the request to that session with its next command.
 - headroom does not stop a registered service, a program in the Windows folder or a known user app, for example OneDrive. The list gives the reason of each.
 - A process of a session that ended needs the owner of the machine. headroom records it in the same way.
 - The shadow log records each reader with no parent that reads the files of a session: grep, rg, sort, findstr or cat. It records the reader when it holds more than 500 MB for more than 30 minutes.

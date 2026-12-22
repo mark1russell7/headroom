@@ -1,10 +1,12 @@
 /**
  * The facts of one process on Windows, through a handle with `PROCESS_QUERY_LIMITED_INFORMATION`. These are its program,
- * its parent, its command line, its creation time and its exit code. Only the working folder needs a right to read the memory. The reader thread of the start trace (H188, H193) uses it. It
- * imports no module of the engine, so the thread stays small.
+ * its parent, its command line, its creation time and its exit code. The working folder and the kind of the standard output
+ * need a right to read the memory. The reader thread of the start trace (H188, H193) uses it. It imports no module of the
+ * engine, so the thread stays small.
  */
 
 import koffi from "koffi";
+import type { StdoutKind } from "./reap.ts";
 
 const kernel32 = koffi.load("kernel32.dll");
 const ntdll = koffi.load("ntdll.dll");
@@ -18,7 +20,18 @@ const exitCodeOf = kernel32.func("int __stdcall GetExitCodeProcess(intptr_t proc
 const lastError = kernel32.func("uint32_t __stdcall GetLastError()");
 const closeHandle = kernel32.func("int __stdcall CloseHandle(intptr_t handle)");
 const readMemory = kernel32.func("int __stdcall ReadProcessMemory(intptr_t process, uint64_t address, _Out_ uint8_t *buffer, uintptr_t size, _Out_ uintptr_t *read)");
+const currentProcess = kernel32.func("intptr_t __stdcall GetCurrentProcess()");
+const duplicateHandle = kernel32.func("int __stdcall DuplicateHandle(intptr_t from, intptr_t handle, intptr_t to, _Out_ intptr_t *copy, uint32_t access, int inherit, uint32_t options)");
+const reopenFile = kernel32.func("intptr_t __stdcall ReOpenFile(intptr_t file, uint32_t access, uint32_t share, uint32_t flags)");
+const fileType = kernel32.func("uint32_t __stdcall GetFileType(intptr_t file)");
 
+const PROCESS_DUP_HANDLE = 0x0040;
+const DUPLICATE_SAME_ACCESS = 2;
+const SHARE_ALL = 7;
+const INVALID_HANDLE = -1;
+const ERROR_PIPE_BUSY = 231;
+const FILE_TYPE_DISK = 1;
+const FILE_TYPE_PIPE = 3;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 const PROCESS_VM_READ = 0x0010;
 const NAME_CHARS = 1024;
@@ -31,6 +44,8 @@ const PARENT_OFFSET = 40;
 const PEB_OFFSET = 8;
 const PARAMETERS_OFFSET = 0x20n;
 const CURRENT_FOLDER_OFFSET = 0x38n;
+// The parameters have the handle of the standard output at 0x28.
+const STANDARD_OUTPUT_OFFSET = 0x28n;
 /** The longest text of a UNICODE_STRING, in bytes. */
 const FOLDER_BYTES = 65_534;
 // ProcessCommandLineInformation (class 60, Windows 8.1 and later): a UNICODE_STRING of 16 bytes on 64-bit Windows, with
@@ -102,6 +117,41 @@ export function workingFolder(pid: number): string | null {
     return folder === null ? null : Buffer.from(folder.buffer).toString("utf16le");
   } finally {
     closeHandle(handle);
+  }
+}
+
+/**
+ * This function gives the kind of the standard output of a process (H183): `file`, `pipe` or `unknown`. It copies the handle
+ * that the process parameters name, and closes the copy.
+ *
+ * A read of a pipe or of its type waits while the process waits in a write to that pipe. Such a wait holds the daemon.
+ * Thus this function asks nothing of the copy: it opens the file again with no access, and reads the type of the new handle.
+ * A new open does not wait for the write. A pipe refuses the new open, and that refusal can give `unknown`.
+ */
+export function stdoutKind(pid: number): StdoutKind {
+  const process = Number(openProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE, 0, pid));
+  if (process === 0) return "unknown";
+  const copy = [0];
+  try {
+    const pointer = (address: bigint): bigint => {
+      const bytes = new Uint8Array(8);
+      return readMemory(process, address, bytes, 8, [0]) === 0 ? 0n : new DataView(bytes.buffer).getBigUint64(0, true);
+    };
+    if (queryProcess(process, 0, basic, BASIC_SIZE, returned) !== 0) return "unknown";
+    const peb = basicView.getBigUint64(PEB_OFFSET, true);
+    const parameters = peb === 0n ? 0n : pointer(peb + PARAMETERS_OFFSET);
+    const output = parameters === 0n ? 0n : BigInt.asIntN(64, pointer(parameters + STANDARD_OUTPUT_OFFSET));
+    // 0 is no standard output. A negative value is a name of a process or of a thread, not a handle of a file.
+    if (output <= 0n) return "unknown";
+    if (duplicateHandle(process, output, currentProcess(), copy, 0, 0, DUPLICATE_SAME_ACCESS) === 0) return "unknown";
+    const again = Number(reopenFile(copy[0] ?? 0, 0, SHARE_ALL, 0));
+    if (again === INVALID_HANDLE) return lastError() === ERROR_PIPE_BUSY ? "pipe" : "unknown";
+    const type = fileType(again);
+    closeHandle(again);
+    return type === FILE_TYPE_DISK ? "file" : type === FILE_TYPE_PIPE ? "pipe" : "unknown";
+  } finally {
+    if (copy[0]) closeHandle(copy[0]);
+    closeHandle(process);
   }
 }
 

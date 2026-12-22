@@ -39,7 +39,7 @@ export const PLATFORM_PARTS: readonly PlatformPart[] = [
   { area: "sampler", part: "memory", windows: "K32GetPerformanceInfo, NtQuerySystemInformation", file: W, linux: "/proc/meminfo, the lowest memory.max above the process in a container, and the memory stalls of /proc/pressure/memory (PSI), which Windows does not give", state: "done" },
   { area: "sampler", part: "processes", windows: "NtQuerySystemInformation (SystemProcessInformation)", file: W, linux: "/proc/<pid>/stat and status", state: "done" },
   { area: "sampler", part: "commandLine", windows: "NtQueryInformationProcess", file: W, linux: "/proc/<pid>/cmdline", state: "done" },
-  { area: "sampler", part: "stdoutKind", windows: null, file: null, linux: "/proc/<pid>/fd/1", state: "done" },
+  { area: "sampler", part: "stdoutKind", windows: "NtQueryInformationProcess, ReadProcessMemory, DuplicateHandle, ReOpenFile, GetFileType", file: "core/src/windows-process-facts.ts", linux: "/proc/<pid>/fd/1", state: "done" },
   { area: "sampler", part: "processSequence", windows: "NtQuerySystemInformation (the start sequence of each process)", file: W, linux: "the count of the start trace. The processes line of /proc/stat counts each new thread too, so it is no count of starts", state: "done" },
   { area: "sampler", part: "startTrace", windows: "CreateIoCompletionPort and a job object for each start", file: "core/src/trace-windows.ts", linux: "the process connector of netlink (trace-linux.ts). Linux before 6.6 needs CAP_NET_ADMIN", state: "done" },
   { area: "sampler", part: "poolTags", windows: "NtQuerySystemInformation (the pool tags)", file: W, linux: "/proc/slabinfo (it needs root)", state: "not needed" },

@@ -828,6 +828,27 @@ describe("Engine reap (H183)", () => {
     expect(engine.reapShadow().rows).toMatchObject([{ pid: 27308, aboveSince: again, samples: 2 }]);
   });
 
+  it("gives a reap request to the session of the process one time, while the process runs", () => {
+    const id = "6f1c-kestrel";
+    expect(engine.reapRequestNotice(id)).toBeNull();
+    expect(engine.reap(27308, OTTER).outcome).toBe("asked");
+    // The session that asked gets no notice.
+    expect(engine.reapRequestNotice("9a2d-otter")).toBeNull();
+    const notice = engine.reapRequestNotice(id);
+    expect(notice).toContain("headroom: grep.exe (pid 27308) holds");
+    expect(notice).toContain("The session otter asks the session kestrel to stop it with: headroom reap 27308");
+    expect(notice).toContain("Stop it only when you do not use it.");
+    expect(engine.reapRequestNotice(id)).toBeNull();
+  });
+
+  it("gives no notice of a reap request after the end of the process", () => {
+    expect(engine.reap(27308, OTTER).outcome).toBe("asked");
+    grep = null;
+    now += 10_000;
+    engine.tick();
+    expect(engine.reapRequestNotice("6f1c-kestrel")).toBeNull();
+  });
+
   it("shows the alert of a reap request again after a restart of the daemon, until the process ends", () => {
     const file = join(dir, "headroom.db");
     restart(undefined, undefined, new Store(file));

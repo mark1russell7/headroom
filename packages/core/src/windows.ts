@@ -45,7 +45,7 @@ import type { DiskSpace, NetAdapter, PoolTag, PortRange, ProcessInfo, ProcessLin
 import { readGpu } from "./windows-gpu.ts";
 import { closePower, keepAwake, readBattery, readMeters, readThermal, watchPower } from "./windows-power.ts";
 import { readCalls, readPresence } from "./windows-presence.ts";
-import { closeProcess, imagePath, openQuery } from "./windows-process-facts.ts";
+import { closeProcess, imagePath, openQuery, stdoutKind } from "./windows-process-facts.ts";
 import { servicePrograms, servicesOfProcess } from "./windows-services.ts";
 
 const TH32CS_SNAPPROCESS = 0x2;
@@ -635,6 +635,7 @@ export function windowsSampler(): Sampler {
     processStart,
     holdProcess,
     programPath,
+    stdoutKind,
     servicesOfProcess,
     servicePrograms,
     bootedAt,

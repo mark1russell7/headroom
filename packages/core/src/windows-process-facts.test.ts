@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { filetimeMs } from "./start-log.ts";
 
@@ -48,6 +49,44 @@ describe.runIf(windows)("the facts of a Windows process (H193)", () => {
       // Windows keeps the folder with a backslash at its end.
       expect(facts.workingFolder(child.pid ?? 0)?.replace(/\\$/, "").toLowerCase()).toBe(cwd.toLowerCase());
       expect(facts.workingFolder(3)).toBeNull();
+    } finally {
+      child.kill();
+    }
+  });
+
+  it("reads the kind of the standard output of a child (H183)", async () => {
+    const facts = await import("./windows-process-facts.ts");
+    const folder = mkdtempSync(join(tmpdir(), "headroom-stdout-"));
+    const file = openSync(join(folder, "out.txt"), "w");
+    const kindWith = (stdout: number | "ignore"): string => {
+      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { stdio: ["ignore", stdout, "ignore"] });
+      try {
+        return facts.stdoutKind(child.pid ?? 0);
+      } finally {
+        child.kill();
+      }
+    };
+    try {
+      expect(kindWith(file)).toBe("file");
+      expect(kindWith("ignore")).not.toBe("file");
+      expect(facts.stdoutKind(3)).toBe("unknown");
+    } finally {
+      closeSync(file);
+      rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
+  it("does not wait for a child that waits in a write to a full pipe", async () => {
+    const facts = await import("./windows-process-facts.ts");
+    // The child writes more than the pipe holds, and the first process does not read it.
+    const child = spawn(process.execPath, ["-e", "process.stderr.write('up'); require('node:fs').writeSync(1, 'x'.repeat(4_000_000))"], { stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.pause();
+    try {
+      await new Promise((resolve) => child.stderr.once("data", resolve));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const before = performance.now();
+      expect(facts.stdoutKind(child.pid ?? 0)).not.toBe("file");
+      expect(performance.now() - before).toBeLessThan(2000);
     } finally {
       child.kill();
     }
