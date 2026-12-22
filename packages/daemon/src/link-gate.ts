@@ -11,7 +11,9 @@
  * 2. The second line refuses the delete. It refuses `git worktree remove` and a recursive delete of a folder while a
  *    link in another checkout of the repository points inside the folder. The recursive deletes are `rm -r`,
  *    `Remove-Item -Recurse` and its aliases, `rmdir /s` and `rimraf`. The refusal names the link. A recursive delete of a link into another
- *    checkout gets a refusal too, because `Remove-Item` of Windows PowerShell 5.1 follows a junction.
+ *    checkout gets a refusal too, because `Remove-Item` of Windows PowerShell 5.1 follows a junction. On Linux, `rm -r`
+ *    unlinks a symbolic link, so that delete is safe. A slash at the end of the path makes `rm -r` delete the files of
+ *    the target. Thus on Linux only the path with the slash gets the refusal.
  *
  * `headroom worktree remove` and the cleanup of worktrees apply the second line too, with no time limit (`worktrees.ts`).
  *
@@ -29,7 +31,7 @@
 
 import { homedir } from "node:os";
 import { dirname } from "node:path";
-import { installLinkRefusal, LinkCache, linkRefusal, linksInto, moduleFolders, nodeRunner, repoCheckouts, samePath, type ModuleLink, type WorktreeRunner } from "@headroom/core";
+import { installLinkRefusal, LinkCache, linkRefusal, linksInto, moduleFolders, nodeRunner, repoCheckouts, samePath, unlinkCommand, type ModuleLink, type WorktreeRunner } from "@headroom/core";
 import { commandParts, placeFrom, type CommandPart } from "./native-paths.ts";
 import { programName } from "./slots.ts";
 
@@ -109,6 +111,8 @@ export type DeleteKind = "worktree" | "shell" | "cmd";
 export interface DeletePart {
   readonly kind: DeleteKind;
   readonly paths: readonly string[];
+  /** The paths of `paths` that have a slash at the end. On Linux, `rm -r` follows a link there. */
+  readonly slashed?: readonly string[];
 }
 
 /** This function gives the words of a part with no wrapper: `npx pnpm@9 install` gives `pnpm install`. */
@@ -160,6 +164,12 @@ function placed(part: CommandPart, paths: readonly string[]): string[] {
   return paths.filter((path) => !/[*?[]/.test(path)).flatMap((path) => part.place(path) ?? []);
 }
 
+/** This function gives the delete of a shell, with its paths that have a slash at the end. */
+function shellDelete(part: CommandPart, paths: readonly string[]): DeletePart {
+  const slashed = placed(part, paths.filter((path) => /[\\/]$/.test(path)));
+  return { kind: "shell", paths: placed(part, paths), ...(slashed.length === 0 ? {} : { slashed }) };
+}
+
 /** This function gives the folders that a part deletes, or `undefined` when the part deletes no folder. */
 export function deleteTargets(part: CommandPart, home: string = homedir()): DeletePart | undefined {
   const words = unwrap(part.words);
@@ -179,7 +189,7 @@ export function deleteTargets(part: CommandPart, home: string = homedir()): Dele
     const path = words.slice(at + 2).find((word) => !word.startsWith("-"));
     return path === undefined ? undefined : { kind: "worktree", paths: placed(base, [path]) };
   }
-  if (program === "rimraf") return { kind: "shell", paths: placed(part, words.slice(1).filter((word) => !word.startsWith("-"))) };
+  if (program === "rimraf") return shellDelete(part, words.slice(1).filter((word) => !word.startsWith("-")));
   const cmdSwitch = (word: string): boolean => /^\/[a-z?]$/i.test(word);
   if ((program === "rmdir" || program === "rd") && words.some((word) => /^\/s$/i.test(word))) {
     return { kind: "cmd", paths: placed(part, words.slice(1).filter((word) => !cmdSwitch(word))) };
@@ -193,7 +203,7 @@ export function deleteTargets(part: CommandPart, home: string = homedir()): Dele
     else if (REMOVE_ITEM_VALUES.has(lower)) at++;
     else if (!word.startsWith("-")) paths.push(...word.split(",").filter((path) => path !== ""));
   }
-  return { kind: "shell", paths: placed(part, paths) };
+  return shellDelete(part, paths);
 }
 
 /**
@@ -251,7 +261,7 @@ export class LinkGate {
       }
       const deleted = deleteTargets(part, this.#home);
       for (const target of deleted?.paths ?? []) {
-        const refused = await this.#deleteRefusal(target, deleted?.kind ?? "shell", started);
+        const refused = await this.#deleteRefusal(target, deleted?.kind ?? "shell", deleted?.slashed?.includes(target) ?? false, started);
         if (refused !== null) return `headroom: ${refused}`;
       }
     }
@@ -259,7 +269,7 @@ export class LinkGate {
   }
 
   /** This function gives the refusal of the delete of one folder, or `null`. */
-  async #deleteRefusal(target: string, kind: DeleteKind, started: number): Promise<string | null> {
+  async #deleteRefusal(target: string, kind: DeleteKind, slashed: boolean, started: number): Promise<string | null> {
     const runner = this.#runner;
     const platform = this.#platform;
     const what = runner.stat(target)?.kind;
@@ -267,13 +277,15 @@ export class LinkGate {
     if (what === "link") {
       // git does not remove a link as a worktree. For rmdir /s of cmd, the safe form with no /s is also the advice.
       if (kind === "worktree") return null;
+      // On Linux, a recursive delete unlinks a symbolic link. Only a slash at the end makes it follow the link.
+      if (platform !== "win32" && !slashed) return null;
       const to = runner.readLink(target);
       const own = repoCheckouts(dirname(target), runner)?.top ?? null;
-      const fix = ` Remove only the link: cmd /c rmdir "${target}", with no /s.`;
+      const fix = ` Remove only the link: ${unlinkCommand(target, platform)}.`;
       if (to === null) return `headroom cannot read the link ${target}, so it cannot tell what a recursive delete of it deletes.${fix}`;
       const other = repoCheckouts(to, runner)?.top ?? null;
       if (other === null || (own !== null && samePath(other, own, platform))) return null;
-      return `${target} is a link to ${to}, in the checkout ${other}. A recursive delete can follow the link (Remove-Item of Windows PowerShell 5.1 does) and delete the files of ${other}.${fix}`;
+      return `${target} is a link to ${to}, in the checkout ${other}. A recursive delete can follow the link (${platform === "win32" ? "Remove-Item of Windows PowerShell 5.1 does" : "rm -r does when the path ends with a slash"}) and delete the files of ${other}.${fix}`;
     }
     const repo = repoCheckouts(target, runner);
     if (repo === null || !holdsLinkTargets(target, repo.top, runner, platform)) return null;
@@ -297,7 +309,7 @@ export class LinkGate {
       await this.#pause();
     }
     const inbound = linksInto(target, links, repo.top, platform);
-    return inbound.length === 0 ? null : linkRefusal(target, inbound);
+    return inbound.length === 0 ? null : linkRefusal(target, inbound, platform);
   }
 
   /** This function reads the links of checkouts into the cache, one checkout at each turn of the daemon. */

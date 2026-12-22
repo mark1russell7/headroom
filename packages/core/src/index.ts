@@ -56,6 +56,7 @@ export {
   LINK_CACHE_MS,
   LinkCache,
   linkRefusal,
+  unlinkCommand,
   linksInto,
   MODULE_FOLDER_DEPTH,
   moduleFolders,

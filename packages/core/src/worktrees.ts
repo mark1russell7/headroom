@@ -745,8 +745,16 @@ export function linksInto(target: string, links: readonly ModuleLink[], owner: s
   return links.filter((link) => (owner === null || !samePath(link.checkout, owner, platform)) && !inTarget(link.link) && (link.target === null || inTarget(link.target)));
 }
 
+/**
+ * This function gives the command that removes only a link, and not its target. On Linux, `rm` with no slash at the end
+ * of the path unlinks the link. With a slash, `rm -r` deletes the files of the target.
+ */
+export function unlinkCommand(link: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? `cmd /c rmdir "${link}", with no /s` : `rm "${link}", with no slash at the end`;
+}
+
 /** This function gives the text of a refusal for the links that a delete of `target` breaks. It names the first link. */
-export function linkRefusal(target: string, links: readonly ModuleLink[]): string {
+export function linkRefusal(target: string, links: readonly ModuleLink[], platform: NodeJS.Platform = process.platform): string {
   const first = links[0];
   if (first === undefined) return "";
   const what =
@@ -757,7 +765,7 @@ export function linkRefusal(target: string, links: readonly ModuleLink[]): strin
   const more = others === 0 ? "" : ` ${others} other ${others === 1 ? "link also points" : "links also point"} into ${target}.`;
   const fix =
     baseName(first.link) === "node_modules"
-      ? ` Remove only the link (on Windows: cmd /c rmdir "${first.link}", with no /s), then run the install of ${first.checkout}.`
+      ? ` Remove only the link (${unlinkCommand(first.link, platform)}), then run the install of ${first.checkout}.`
       : ` Run the install of ${first.checkout} first (for example pnpm install --frozen-lockfile --prefer-offline). Then its links point into its own node_modules.`;
   return `${what}${more}${fix}`;
 }
@@ -774,7 +782,7 @@ export function inboundRefusal(target: string, owner: string, context: Pick<Safe
   const read = context.linksOf ?? ((checkout: string): readonly ModuleLink[] => moduleLinks(checkout, context.runner));
   const links = repo.checkouts.filter((checkout) => !samePath(checkout, owner, platform)).flatMap((checkout) => read(checkout));
   const inbound = linksInto(target, links, owner, platform);
-  return inbound.length === 0 ? null : linkRefusal(target, inbound);
+  return inbound.length === 0 ? null : linkRefusal(target, inbound, platform);
 }
 
 /**
@@ -798,7 +806,7 @@ export function installLinkRefusal(folder: string, runner: WorktreeRunner, platf
     const link = each.kind === "link" ? each.path : runner.stat(store)?.kind === "link" ? store : null;
     if (link === null) continue;
     const target = runner.readLink(link);
-    const fix = ` Remove only the link (on Windows: cmd /c rmdir "${link}", with no /s), then run the install again.`;
+    const fix = ` Remove only the link (${unlinkCommand(link, platform)}), then run the install again.`;
     if (target === null) return `headroom cannot read the link ${link}, so it cannot tell where an install in ${folder} writes.${fix}`;
     const other = repoCheckouts(target, runner)?.top ?? null;
     if (other === null || (top !== null && samePath(other, top, platform))) continue;

@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -125,11 +126,36 @@ describe("the gate of links between checkouts (H223)", () => {
   it("refuses a recursive delete of a link into another checkout, and gives the delete of only the link", async () => {
     const { main, tree } = repo("link");
     junction(join(main, "node_modules"), join(tree, "node_modules"));
-    const gate = new LinkGate({ home });
+    const gate = new LinkGate({ home, platform: "win32" });
     const refused = await gate.refusal("Remove-Item -Recurse -Force node_modules", tree);
     expect(refused).toContain(`${join(tree, "node_modules")} is a link to`);
     expect(refused).toContain(`cmd /c rmdir "${join(tree, "node_modules")}", with no /s`);
     expect(await gate.refusal('cmd /c "rmdir /s /q node_modules"', tree)).toContain("is a link to");
+  });
+
+  it("lets rm -r of a symbolic link go on on Linux, and refuses the path with a slash, which deletes the files of the target", async () => {
+    const { main, tree } = repo("symlink");
+    junction(join(main, "node_modules"), join(tree, "node_modules"));
+    const gate = new LinkGate({ home, platform: "linux" });
+    expect(await gate.refusal("rm -rf node_modules", tree)).toBeNull();
+    expect(await gate.refusal(`rm -rf ${join(tree, "node_modules")}`, main)).toBeNull();
+    const refused = await gate.refusal("rm -rf node_modules/", tree);
+    expect(refused).toContain(`${join(tree, "node_modules")} is a link to`);
+    expect(refused).toContain("rm -r does when the path ends with a slash");
+    expect(refused).toContain(`rm "${join(tree, "node_modules")}", with no slash at the end`);
+    expect(refused).not.toContain("cmd /c");
+    expect(await gate.refusal("pnpm install", tree)).toContain(`rm "${join(tree, "node_modules")}", with no slash at the end`);
+  });
+
+  it.runIf(process.platform === "linux")("follows the real rm: no slash unlinks the link, and a slash deletes the files of the target", () => {
+    for (const [end, left] of [["", true], ["/", false]] as const) {
+      const { main, tree } = repo(`real-rm${end === "" ? "" : "-slash"}`);
+      const file = join(main, "node_modules", "a.js");
+      writeFileSync(file, "guard\n");
+      junction(join(main, "node_modules"), join(tree, "node_modules"));
+      spawnSync("rm", ["-rf", `${join(tree, "node_modules")}${end}`]);
+      expect(existsSync(file)).toBe(left);
+    }
   });
 
   it("refuses when the read of the links passes its time, reads on in the daemon, and then answers from the cache", async () => {
