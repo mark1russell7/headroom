@@ -605,6 +605,8 @@ export interface PoolTagSeries {
 
 /** The time that an event alert stays active. */
 const EVENT_MS = 15 * 60_000;
+/** The longest time between two heartbeats of an open wait of a lease. */
+const WAIT_BEAT_MS = 60_000;
 /** The window in which two cut clients of `headroom run` start a stop alert. */
 const STOP_WINDOW_MS = 2 * 60_000;
 const POOL_TAGS_EVERY_MS = 5 * 60_000;
@@ -2419,6 +2421,8 @@ export class Engine {
   /**
    * This function waits until a lease is no longer waiting, the signal aborts, or the time ends. The call counts as a
    * heartbeat of an active lease, because its client runs. Thus a waiting lease from the store keeps its place after a restart.
+   * H4: the open call stays a heartbeat for its whole time. Thus a lease with no process does not end in a wait that is longer
+   * than its heartbeat limit.
    */
   waitFor(id: string, options: { readonly signal?: AbortSignal | undefined; readonly timeoutMs?: number | undefined } = {}): Promise<Lease> {
     return new Promise((resolve, reject) => {
@@ -2429,6 +2433,7 @@ export class Engine {
       const done = (): void => {
         off();
         clearTimeout(timer);
+        clearInterval(beat);
         options.signal?.removeEventListener("abort", aborted);
         resolve(this.#broker.get(id) ?? lease);
       };
@@ -2437,6 +2442,8 @@ export class Engine {
         if (changed.some((each) => each.id === id && each.state !== "waiting")) done();
       });
       const timer = setTimeout(done, options.timeoutMs ?? 600_000);
+      const beat = setInterval(() => this.renew(id), Math.max(1, Math.min(WAIT_BEAT_MS, Math.floor(lease.ttlMs / 3))));
+      beat.unref();
       options.signal?.addEventListener("abort", aborted, { once: true });
     });
   }

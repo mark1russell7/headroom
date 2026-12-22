@@ -41,6 +41,7 @@
     "@opentelemetry/sdk-trace": "^3.1.1",
     "@opentelemetry/semantic-conventions": "^1.45.0",
     "@procedures/client": "^0.55.2",
+    "@procedures/mcp-server": "^0.55.2",
     "@procedures/peer": "^0.55.0",
     "@procedures/server": "^0.55.0",
     "zod": "^4.6.7"

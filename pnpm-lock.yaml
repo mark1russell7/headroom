@@ -324,6 +324,9 @@ importers:
       '@procedures/client':
         specifier: ^0.55.2
         version: 0.55.2(express@5.3.0)
+      '@procedures/mcp-server':
+        specifier: ^0.55.2
+        version: 0.55.2(@procedures/client@0.55.2(express@5.3.0))
       '@procedures/peer':
         specifier: ^0.55.0
         version: 0.55.2(@opentelemetry/api@1.10.0)(express@5.3.0)(ws@8.23.0)
@@ -1012,6 +1015,10 @@ packages:
     engines: {node: '>=22.12'}
     hasBin: true
 
+  '@mark1russell7/text@0.0.2':
+    resolution: {integrity: sha512-m1aIB8X+PDekktzr1fYOp1/7gvlh9iL/2M7ktj/GnmPmVrWin0rTADgTm00dKFdWFRzXraCUYkjyCl3jQZHEVg==}
+    engines: {node: '>=22.12'}
+
   '@mark1russell7/text@0.0.21':
     resolution: {integrity: sha512-Y0ZNBrHHeIo9LPJc0dWJrhjQUoK+PQHgotitEaJo3J6xppYPIBqJ0AXQBHjzpdoL7xUWYCqriFNe+WA/4S15KQ==}
     engines: {node: '>=22.12'}
@@ -1146,6 +1153,18 @@ packages:
   '@procedures/git@0.70.7':
     resolution: {integrity: sha512-RErvSOQIrGl/SQ7+fSCA3f6j7sMx++PwgIpO6O6VtY7k5kuzMMR3XLrHoQDJaccOBQ39Y06nTc3BOMNI4J3AjQ==}
     engines: {node: '>=22'}
+
+  '@procedures/mcp-server@0.55.2':
+    resolution: {integrity: sha512-JWDV4VwOe9vxo1cE1DC7KBAWVvFrbGwuN0w+MGtLDJP+GYzhWCoaQ/a1zEQ3og2FaFo4RKONL/NF9/iGwyYDhw==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@procedures/client': ^0.55.2
+
+  '@procedures/mcp@0.55.2':
+    resolution: {integrity: sha512-nY6sPPYjLGuVz2hzUXtFkglmLNlY3XJqajH+WaKvCJ8Db44rOm3iTN6R0Tf4Hd7VFGVT1Iis7mXeFUnL+3s3qA==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@procedures/client': ^0.55.2
 
   '@procedures/peer@0.55.2':
     resolution: {integrity: sha512-TT02PnDe0BhSeRpxzRokWkaVVNN8LtjFN5BCdxRPTJljq5GU3b/bINDfToLleG1VlkLbCXbC7rcg3vemqQvesg==}
@@ -2518,6 +2537,8 @@ snapshots:
     dependencies:
       '@clack/prompts': 1.9.0
 
+  '@mark1russell7/text@0.0.2': {}
+
   '@mark1russell7/text@0.0.21': {}
 
   '@mark1russell7/text@0.0.40': {}
@@ -2720,6 +2741,21 @@ snapshots:
       - mongodb
       - pg
       - utf-8-validate
+
+  '@procedures/mcp-server@0.55.2(@procedures/client@0.55.2(express@5.3.0))':
+    dependencies:
+      '@mark1russell7/text': 0.0.2
+      '@modelcontextprotocol/sdk': 1.32.2(zod@4.6.7)
+      '@procedures/client': 0.55.2(express@5.3.0)
+      '@procedures/mcp': 0.55.2(@procedures/client@0.55.2(express@5.3.0))
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - '@cfworker/json-schema'
+      - supports-color
+
+  '@procedures/mcp@0.55.2(@procedures/client@0.55.2(express@5.3.0))':
+    dependencies:
+      '@procedures/client': 0.55.2(express@5.3.0)
 
   '@procedures/peer@0.55.2(@opentelemetry/api@1.10.0)(express@5.3.0)(ws@8.23.0)':
     dependencies:

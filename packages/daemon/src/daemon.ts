@@ -18,6 +18,7 @@ import { openEarlyListener } from "./early-listener.ts";
 import { hookCheck } from "./hook-check.ts";
 import { hookFace } from "./hook-face.ts";
 import { McpGateway } from "./gateway.ts";
+import { toolsFace } from "./tools-face.ts";
 import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
@@ -276,7 +277,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     declare: (svc) => {
       svc.onPhase(STOP_WORK_PHASE, () => stopWork());
     },
-    host: withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
+    // The tools of headroom come before the gateway, because their path /mcp/headroom is below the path of the gateway.
+    host: withFaces(base, { tools: toolsFace({ version: daemonVersion() }), mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
         status: () => engine.status(),
         native: async (command, cwd, sessionId) => {
           const long = await nativeLongPath(nativeImages, { command, cwd, budgetMs: HOOK_MEASURE_BUDGET_MS });

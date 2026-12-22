@@ -48,7 +48,7 @@ A client that cannot reach the daemon runs the job and prints a warning. It does
 | H1 | The sampler: the memory counters, the owner of each process tree, the history in SQLite | done (v0) |
 | H2 | The leases: the pools, the admission rule, the queue, the release on process exit | done (v0) |
 | H3 | The daemon: the `resources.*` procedures on `runProcedureHost` over HTTP, and the `headroom` CLI | done (v0) |
-| H4 | The MCP face: the tools, and a long wait as an MCP task (after client CLI-11 and CLI-35) | later |
+| H4 | The MCP face: the tools of the daemon for a session at `/mcp/headroom`, with `mcpFace()` of `@procedures/mcp-server`. A long wait can run as an MCP task, and the open wait is the heartbeat of its lease. | done |
 | H5 | The hub: the organizer writes the state of headroom into the `resources` collection of the hub | later |
 | H6 | Enforce on Windows: a job object with a memory limit, and a stop when the job closes | done: the job object, `--limit` and `--keep` |
 | H7 | The leases on Linux (tracker h7). `packages/core/src/cgroup.ts` puts each lease in its own cgroup v2 scope of the systemd user manager: `busctl --user` starts a transient scope with the process of the client. The limits are `MemoryMax`, `MemoryHigh` (90 % of the limit), `MemorySwapMax=0`, `CPUQuota` and `CPUWeight`. When the kernel stops the largest process at the limit, `OOMPolicy=continue` keeps the other processes, as on Windows. The job reads `cpu.stat`, `memory.peak` and `cgroup.procs`. Signals suspend the processes, and `cgroup.kill` stops the scope. The gates: `cgroup.test.ts` with a fake host on each platform, and `cgroup.linux.test.ts` in real cgroups in the CI job `linux-leases`. A lease in a lease keeps the outer limits (H286). | done |

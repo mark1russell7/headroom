@@ -1237,6 +1237,15 @@ headroom mcp list
 - Use the gateway only for a server that keeps no state for a session. A server with one browser for each session stays a stdio server.
 - The gateway sends the progress of a call to its session. It also sends a question of the server (MCP elicitation) to the session of the call. Stdio does not tell which call asks. Thus, when more than one session waits for the server, the answer is `decline`.
 
+### The tools of headroom itself
+
+The daemon also serves its own tools at `http://127.0.0.1:4730/mcp/headroom`. A session then asks for a slot itself, with no command line. `headroom mcp config headroom` gives the configuration.
+
+- The tools are `resources_status`, `resources_suggest`, `resources_lease`, `resources_wait`, `resources_renew`, `resources_release`, `resources_job` and `resources_alerts`. No tool stops the work of another session.
+- `resources_wait` can run as an MCP task. The client gets the task at once and polls it, so a long wait does not hold a tool call open. A cancel of the task ends the wait, and the lease keeps its place until its heartbeat limit.
+- An open wait is the heartbeat of its lease. After the grant, call `resources_renew` before each `ttlMs` ends, and `resources_release` at the end of the job.
+- The gateway refuses another server with the name `headroom`.
+
 Claude Code waits 30 seconds for each MCP server of a session. When many sessions start at the same time, the first start of a server can take more time. `headroom mcp warm` starts the servers before the sessions start:
 
 ```sh
