@@ -335,6 +335,14 @@ The broker then has one rule for each id, with no name of a kind in it:
 - `Broker.restore()` gives each active lease from the store a new limit from the start of the daemon. No heartbeat came while the daemon was stopped.
 - A waiting lease from the store also ends after that limit when its client does not call `resources.wait` or `resources.renew`. A live process ID does not keep it. Windows can give the process ID of a stopped client to a new process. The reason is `NO_REJOIN_REASON`.
 
+**The graph of the waits.** After the grants of each tick, `Broker.#waitGraph()` makes a node for each granted lease and for each waiting inner lease.
+
+- An outer lease has an edge to each active inner lease, because its job waits for the end of the inner job.
+- A waiting inner lease has an edge to each lease that holds the room that it is short of. It also has an edge to each lease that it conflicts with.
+- `stuckNodes()` removes each lease that the end of another lease can help. `waitCycles()` gives the cycles of the rest, from `stronglyConnectedComponents()` of `@mark1russell7/collections`.
+- For each cycle, the youngest lease with an unused hold gives back its measured amounts (the field `gaveBack` of the lease). It gets them again before a waiting lease gets a grant.
+- A cycle of only counted ids is a cycle of locks. The broker cancels its youngest waiting lease, because a job can be inside its lock.
+
 ### 5. Enforce
 
 `headroom run` holds each job in a job object (H6). The enforce part of a kind tells what the job object can limit. Without a limit, headroom only reports the use of the job at its release.

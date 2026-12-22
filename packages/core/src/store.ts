@@ -11,7 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
-import { isActive, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord } from "./broker.ts";
+import { isActive, type GivenBack, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord } from "./broker.ts";
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
 import type { MemoryPeak, PeakKind, PeakPoint, PeakSummary } from "./memory-peaks.ts";
@@ -214,6 +214,11 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     addMissingColumns(db, "leases", { number_epoch: "INTEGER", number_seq: "INTEGER" });
     db.exec(GRANT_NUMBERS_SCHEMA);
+  },
+  // The time that a job waited before its request, and the amounts that a granted lease gave back while its job waits. A
+  // restart keeps both, so the job keeps its place and the amounts do not count again.
+  (db) => {
+    addMissingColumns(db, "leases", { waited_ms: "INTEGER", gave_back: "TEXT" });
   },
 ];
 
@@ -828,14 +833,14 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq, waited_ms, gave_back)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
            peak_starts_per_min = excluded.peak_starts_per_min, spawn = excluded.spawn, conditions_met_at = excluded.conditions_met_at,
            unmet = excluded.unmet, peak_cores = excluded.peak_cores, peak_gpu_mb = excluded.peak_gpu_mb, cancelled_by = excluded.cancelled_by,
-           loan = excluded.loan, number_epoch = excluded.number_epoch, number_seq = excluded.number_seq`,
+           loan = excluded.loan, number_epoch = excluded.number_epoch, number_seq = excluded.number_seq, gave_back = excluded.gave_back`,
       )
       .run(
         lease.id, lease.holder, lease.job, JSON.stringify(lease.amounts), lease.priority, lease.pid, lease.ttlMs,
@@ -849,6 +854,7 @@ export class Store {
         lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
         lease.parent ?? null, lease.claim ?? null, lease.detached === true ? 1 : null,
         lease.number?.epoch ?? null, lease.number?.seq ?? null,
+        lease.waitedMs ?? null, lease.gaveBack === undefined ? null : JSON.stringify(lease.gaveBack),
       );
   }
 
@@ -1866,6 +1872,8 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["parent"] === null || row["parent"] === undefined ? {} : { parent: String(row["parent"]) }),
     ...(row["claim"] === null || row["claim"] === undefined ? {} : { claim: Number(row["claim"]) }),
     ...(Number(row["detached"]) === 1 ? { detached: true } : {}),
+    ...(row["waited_ms"] === null || row["waited_ms"] === undefined ? {} : { waitedMs: Number(row["waited_ms"]) }),
+    ...(row["gave_back"] === null || row["gave_back"] === undefined ? {} : { gaveBack: JSON.parse(String(row["gave_back"])) as GivenBack }),
     ...grantNumberOfRow(row),
   };
 }

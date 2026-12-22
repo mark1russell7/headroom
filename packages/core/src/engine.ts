@@ -4,7 +4,7 @@
  */
 
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, isActive, type Capacity, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
+import { Broker, cycleText, isActive, type Capacity, type CycleBreak, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
 import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
@@ -809,6 +809,7 @@ export class Engine {
   readonly #capNoticeAt = new Map<string, number>();
   /** H294: the listeners of the ends of the holds of the start cap. */
   readonly #capListeners = new Set<(hold: StartCapHold) => void>();
+  readonly #cycleListeners = new Set<(cycle: CycleBreak) => void>();
   /** The expected start rate of a job with no runs and the time of its read (H197). The engine reads it again after 10 minutes. */
   #firstRuns: { readonly at: number; readonly rate: number | null } | null = null;
   /**
@@ -1637,6 +1638,41 @@ export class Engine {
     return lease;
   }
 
+  /**
+   * This function records that the job of a lease waits for an outside result. The lease gives back its measured amounts at
+   * once, and the waiting leases that fit get their grants. It gives `undefined` for an unknown id.
+   */
+  giveBack(id: string, reason: string): Lease | undefined {
+    this.#clock();
+    const before = this.#broker.get(id);
+    const lease = this.#broker.startOutsideWait(id, redactCommand(reason), this.capacity());
+    if (lease === undefined || lease === before) return lease;
+    this.#persist([lease]);
+    this.#persist(this.#broker.tick(this.capacity()));
+    return this.#broker.get(id) ?? lease;
+  }
+
+  /**
+   * This function ends the outside wait of a lease. Then it waits until the lease holds its amounts again, or until the
+   * lease ends. The signal or the time limit also ends the wait. A second call for the same lease continues the wait.
+   */
+  async takeBack(id: string, options: { readonly signal?: AbortSignal | undefined; readonly timeoutMs?: number | undefined } = {}): Promise<Lease> {
+    this.#clock();
+    const before = this.#broker.get(id);
+    const lease = this.#broker.endOutsideWait(id);
+    if (lease !== undefined && lease !== before) {
+      this.#persist([lease]);
+      this.#persist(this.#broker.tick(this.capacity()));
+    }
+    return this.waitFor(id, { ...options, until: (each) => each.state !== "granted" || each.gaveBack === undefined });
+  }
+
+  /** This function calls the listener at each cycle of waits that the broker ended. It gives a function that removes the listener. */
+  onCycle(listener: (cycle: CycleBreak) => void): () => void {
+    this.#cycleListeners.add(listener);
+    return () => this.#cycleListeners.delete(listener);
+  }
+
   /** This function records a heartbeat of a lease. `processes` is the count of processes that its job started so far (H29). */
   renew(id: string, processes?: number): Lease | undefined {
     this.#clock();
@@ -2317,13 +2353,15 @@ export class Engine {
   /**
    * This function waits until a lease is no longer waiting, the signal aborts, or the time ends. The call counts as a
    * heartbeat of an active lease, because its client runs. Thus a waiting lease from the store keeps its place after a restart.
+   * With `until`, the wait ends at the first state of the lease that `until` accepts.
    */
-  waitFor(id: string, options: { readonly signal?: AbortSignal | undefined; readonly timeoutMs?: number | undefined } = {}): Promise<Lease> {
+  waitFor(id: string, options: { readonly signal?: AbortSignal | undefined; readonly timeoutMs?: number | undefined; readonly until?: ((lease: Lease) => boolean) | undefined } = {}): Promise<Lease> {
     return new Promise((resolve, reject) => {
       const known = this.#broker.get(id);
       if (!known) return reject(new Error(`No lease has the id ${id}`));
       const lease = isActive(known) ? (this.renew(id) ?? known) : known;
-      if (lease.state !== "waiting" || options.signal?.aborted) return resolve(lease);
+      const ready = options.until ?? ((each: Lease): boolean => each.state !== "waiting");
+      if (ready(lease) || options.signal?.aborted) return resolve(lease);
       const done = (): void => {
         off();
         clearTimeout(timer);
@@ -2332,7 +2370,7 @@ export class Engine {
       };
       const aborted = (): void => done();
       const off = this.onChange((changed) => {
-        if (changed.some((each) => each.id === id && each.state !== "waiting")) done();
+        if (changed.some((each) => each.id === id && ready(each))) done();
       });
       const timer = setTimeout(done, options.timeoutMs ?? 600_000);
       options.signal?.addEventListener("abort", aborted, { once: true });
@@ -3470,6 +3508,23 @@ export class Engine {
     this.#trackCapHolds(changed);
     for (const listener of this.#listeners) listener(changed);
     this.#notice(changed);
+    for (const cycle of this.#broker.takeCycles()) this.#noteCycle(cycle);
+  }
+
+  /** This function notes a cycle of waits that the broker ended, and tells each listener. */
+  #noteCycle(cycle: CycleBreak): void {
+    const victim = cycle.leases.find((lease) => lease.id === cycle.victim);
+    this.note({
+      id: `wait-cycle:${cycle.victim}`,
+      kind: "wait-cycle",
+      subject: victim?.job ?? cycle.victim,
+      pid: null,
+      mb: 0,
+      message: cycleText(cycle),
+      severity: "warning",
+      sessions: [...new Set(cycle.leases.map((lease) => lease.holder))],
+    });
+    for (const listener of this.#cycleListeners) listener(cycle);
   }
 
   /**

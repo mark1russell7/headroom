@@ -1075,10 +1075,29 @@ A job can start other jobs with `headroom run`, for example a worker session tha
 - The room of an inner lease is the unused hold of its parent, plus the free room when the free room is above 0. A free room below 0 does not cancel the hold of the parent.
 - The part from the parent adds no new promise, because the parent can grow to its hold anyway. Only the rest comes off the free room.
 - `headroom run --claim 3g --mem 1g -- <command>` asks for a lease that holds 3 GB for the job and its inner jobs. The lease starts only when the claim fits.
-- The lease holds its claim to its end, also after a long run (H187). It lends no part of the claim to a loan (H219).
+- The lease holds its claim to its end, also after a long run (H187). It gives the claim back only in a wait of [the job](#a-job-that-waits-holds-no-memory). It lends no part of the claim to a loan (H219).
 - An inner job that fits in the unused part of the claim does not wait for memory at any time. Thus the outer job always gets the room of its inner jobs.
 - `headroom fits --claim 3g` tests a claim with a dry tick. The store keeps the claim of each lease (step 15 of the store).
 - The gauges `headroom.lease.inner.waiting` and `headroom.lease.inner.oldest_wait` give the inner leases that wait. The histogram `headroom.lease.inner.wait.duration` gives the wait of each inner lease.
+
+### A job that waits holds no memory
+
+A job can wait for a resource that is not memory: a turn in a merge queue, a CI run or a release. When it holds memory in that wait, other jobs wait for the memory. When one of them has the turn, no job ends.
+
+- `headroom run --turn owner/repo --mem 300 -- <command>` takes one ordered slot, for example the merge queue of one repository. The broker owns the turn and the memory, and it grants the two together. Thus a job that waits for its turn holds no memory.
+- The jobs of one turn start one at a time, in the order of the queue. A smaller job does not go before the job that asked first.
+- State a small amount for a merge job, for example `--mem 300`, not `--mem auto`. A merge job uses little memory.
+- Ask for the lease after the outside wait, not before it. `headroom run --waited 12m` states the age of that wait, and the age counts in the order of the queue. The largest age is 24 hours.
+- A job that already has its lease puts its wait in `headroom wait --for "the CI run" -- <command>`. The lease gives back its memory while the command waits, and keeps its slots, because a slot is a lock.
+- `headroom wait` returns when the lease has its memory again. The exit code is the code of the command, or 75 when the memory did not come back in the time of `--wait` (30 minutes).
+- The procedures are `resources.giveBack` and `resources.takeBack`.
+
+The broker also ends each cycle of waits at the tick that finds it. In a cycle, each job holds a resource and waits for a resource of another job of the cycle.
+
+- The youngest job of the cycle with an unused hold gives its memory back. Its lease stays granted, and it takes the memory again when it fits.
+- A cycle of only locks has no memory to give back. Then the broker cancels the youngest waiting inner lease of the cycle.
+- A cycle whose memory is in real use ends after 10 minutes, as before.
+- The alert `wait-cycle` names the jobs of the cycle. Each end of a cycle is a span `wait cycle break` and one count of `headroom.wait_cycles`.
 
 ### The tree of the leases (h243, h321)
 

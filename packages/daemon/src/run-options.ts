@@ -3,7 +3,8 @@
  * foreground runs in the hook (H208) read a run with this one table. Thus the two readings of a run agree.
  */
 
-import { parseMemory } from "./parse.ts";
+import { turnId, WAITED_MAX_MS } from "@headroom/core";
+import { parseMemory, parseTime } from "./parse.ts";
 
 /** The options of `headroom run`. */
 export const RUN_OPTIONS = {
@@ -39,6 +40,10 @@ export const RUN_OPTIONS = {
   starts: { type: "string" },
   // h305: the claim of the lease: the most memory of the job and its inner jobs at one time.
   claim: { type: "string" },
+  // The ordered slot of one queue, for example the merge queue of one repository.
+  turn: { type: "string", multiple: true },
+  // The time that the job waited for an outside result before this run.
+  waited: { type: "string" },
 } as const;
 
 /**
@@ -66,6 +71,32 @@ export function startsOption(value: string | undefined): number | null | { reado
   const starts = Number(value.trim().replaceAll(",", "").replaceAll("_", ""));
   if (!Number.isInteger(starts) || starts <= 0 || starts > 10_000_000) return { error: `--starts needs a whole number of process starts above 0, for example --starts 200, not "${value}".` };
   return starts;
+}
+
+/**
+ * This function reads `--turn <name>`: the ids of the ordered slots of the run. A name has 1 to 120 characters with no
+ * space, for example `owner/repo`. It gives an error text for a wrong name.
+ */
+export function turnOption(values: readonly string[] | undefined): { readonly ids: readonly string[] } | { readonly error: string } {
+  const wrong = (values ?? []).find((value) => !/^\S{1,120}$/.test(value.trim()));
+  if (wrong !== undefined) return { error: `--turn needs a name with no space, for example --turn owner/repo, not "${wrong}".` };
+  return { ids: [...new Set((values ?? []).map(turnId))] };
+}
+
+/**
+ * This function reads `--waited 12m`: the time that the job waited before this run, in ms. The longest age is 24 hours. It
+ * gives `null` without the option, and an error text for a wrong value.
+ */
+export function waitedOption(value: string | undefined): number | null | { readonly error: string } {
+  if (value === undefined) return null;
+  let ms: number;
+  try {
+    ms = parseTime(value);
+  } catch {
+    ms = Number.NaN;
+  }
+  if (!(Number.isFinite(ms) && ms >= 0)) return { error: `--waited needs a time, for example --waited 12m, not "${value}".` };
+  return Math.min(Math.round(ms), WAITED_MAX_MS);
 }
 
 /** The longest wait of `headroom run` for its grant when the run gives no `--wait`. */
