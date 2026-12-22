@@ -16,7 +16,7 @@
  *   the limit gets a refusal. This applies also under `headroom run` and with a lot of free memory. See `native-paths.ts`.
  * - The gate of links between checkouts (H223) comes next. It refuses an install that writes the links of another
  *   checkout, and a delete that breaks them. The refusal names the link. See `link-gate.ts`.
- * - H294: a call that goes on can get a notice of the start cap for its session. The answer then has
+ * - H294: a call that goes on can get a notice for its session: the start cap, or a job that stopped. The answer then has
  *   `hookSpecificOutput.additionalContext` and no permission decision.
  */
 
@@ -52,10 +52,16 @@ export interface HookFaceOptions {
    */
   readonly links?: ((command: string, cwd: string | null, sessionId: string | null) => Promise<string | null>) | undefined;
   /**
-   * The notice of the start cap for a session (H294), or `null`. A call that goes on gets it as more context. A
-   * failure gives no notice. The function keeps the rate limit of the notices.
+   * The notice for a session, or `null`: a job that stopped before its end, or the start cap (H294). A call that goes on
+   * gets it as more context. A failure gives no notice. The function keeps the rate limit of the notices.
    */
-  readonly notice?: ((sessionId: string) => string | null) | undefined;
+  readonly notice?: ((sessionId: string) => HookNotice | null) | undefined;
+}
+
+/** A notice of the hook for a session. The kind goes to the span, and the text goes to the session. */
+export interface HookNotice {
+  readonly kind: "start-cap" | "job-stopped";
+  readonly text: string;
 }
 
 function answer(res: ServerResponse, code: number, body: string, type: string): void {
@@ -140,9 +146,9 @@ export async function hookVerdict(
 }
 
 /**
- * This function adds the notice of the start cap of a session to an answer that lets the call go on (H294). A refusal and
+ * This function adds the notice of a session to an answer that lets the call go on (H294). A refusal and
  * an answer for no session stay as they are. A notice that throws gives no notice. The active span gets the attribute
- * `headroom.hook.notice`.
+ * `headroom.hook.notice` with the kind of the notice.
  */
 function withNotice(
   rated: { readonly code: number; readonly json: string },
@@ -150,15 +156,15 @@ function withNotice(
   notice: HookFaceOptions["notice"],
 ): { readonly code: number; readonly json: string } {
   if (notice === undefined || sessionId === null || rated.code !== 200 || rated.json !== "{}") return rated;
-  let text: string | null = null;
+  let found: HookNotice | null = null;
   try {
-    text = notice(sessionId);
+    found = notice(sessionId);
   } catch (error) {
     trace.getActiveSpan()?.recordException(error instanceof Error ? error : String(error));
   }
-  if (text === null) return rated;
-  trace.getActiveSpan()?.setAttribute("headroom.hook.notice", "start-cap");
-  return { code: 200, json: JSON.stringify(noticed(text)) };
+  if (found === null) return rated;
+  trace.getActiveSpan()?.setAttribute("headroom.hook.notice", found.kind);
+  return { code: 200, json: JSON.stringify(noticed(found.text)) };
 }
 
 /** This function gives the face of the hook for the host of the daemon. */

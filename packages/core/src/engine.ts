@@ -2361,6 +2361,11 @@ export class Engine {
     return startCapNoticeText(source, reading.waiting, reading.cap);
   }
 
+  /** This function gives the name of the session with an ID, or `null`. The name is the holder of the leases of the session. */
+  sessionName(sessionId: string): string | null {
+    return this.#sessions.find((each) => each.sessionId === sessionId)?.name ?? null;
+  }
+
   /**
    * This function waits until a lease is no longer waiting, the signal aborts, or the time ends. The call counts as a
    * heartbeat of an active lease, because its client runs. Thus a waiting lease from the store keeps its place after a restart.

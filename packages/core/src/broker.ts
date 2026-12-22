@@ -563,7 +563,7 @@ export const NO_REJOIN_REASON = "no client came back after a restart of the daem
 export const REJOIN_WAIT_REASON = "waits for its client to come back after a restart of the daemon";
 
 /** The reason of a lease whose process exited with no release. */
-const EXITED = "the process exited";
+export const EXITED_REASON = "the process exited";
 
 /**
  * This function gives the reason of an inner lease that ended with its outer lease (h321), for example "its outer lease
@@ -1335,7 +1335,7 @@ export class Broker {
       if (reason === null) continue;
       this.#held.delete(lease.id);
       // H202: the client wrote the end of its job, and the daemon did not answer its release. The lease ends as released.
-      const end = reason === EXITED ? this.#recordedEnd(lease) : null;
+      const end = reason === EXITED_REASON ? this.#recordedEnd(lease) : null;
       if (end !== null) {
         changed.push(this.#set(endedLease(lease, end, now)));
         continue;
@@ -1552,7 +1552,7 @@ export class Broker {
    * the daemon also ends when its client does not call in that limit.
    */
   #endOf(lease: Lease, now: number): string | null {
-    if (lease.pid !== null && !this.#isAlive(lease.pid)) return EXITED;
+    if (lease.pid !== null && !this.#isAlive(lease.pid)) return EXITED_REASON;
     if (now - lease.heartbeatAt <= lease.ttlMs) return null;
     if (this.#rejoin.has(lease.id)) return NO_REJOIN_REASON;
     return lease.pid === null ? "no heartbeat" : null;

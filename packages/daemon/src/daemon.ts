@@ -31,6 +31,7 @@ import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
+import { stoppedMetrics, StoppedNotices } from "./stopped-notices.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
@@ -174,6 +175,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     // H202: a job that ends while no daemon answers keeps its exit in an end record.
     leaseEndsDir: leaseEndsDir(),
   });
+  // The end of a job whose client another process stopped goes to its holder: in the hook, in `headroom status` and in the log.
+  const stoppedNotices = new StoppedNotices({ note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id), log });
+  engine.onChange((changed) => stoppedNotices.changed(changed));
   if (unclean !== null) {
     const last = engine.history(Date.now() - 86_400_000).memory.at(-1)?.at;
     const after = last === undefined ? "" : `, after ${new Date(last).toISOString().slice(11, 16)} UTC`;
@@ -281,11 +285,18 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
           if (refusal !== null) log(`The hook refused a command for a link between checkouts (H223): ${refusal.slice(0, 400)}`);
           return refusal;
         },
+        // A session gets the jobs that stopped before their end, with the command that starts each one again.
         // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap.
         notice: (sessionId) => {
+          const holder = engine.sessionName(sessionId);
+          const stopped = holder === null ? null : stoppedNotices.take(holder);
+          if (stopped !== null) {
+            log(`The hook gave the notice of a stopped job to the session ${sessionId}.`);
+            return { kind: "job-stopped", text: stopped };
+          }
           const text = engine.startCapNotice(sessionId);
           if (text !== null) log(`The hook gave the notice of the start cap to the session ${sessionId} (H294).`);
-          return text;
+          return text === null ? null : { kind: "start-cap", text };
         },
       }),
     }),
@@ -320,6 +331,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   // h243: the counts of the lease trees go with the waits of the inner leases.
+  // The count of the jobs whose client ended with no release.
+  const offStoppedMetrics = stoppedMetrics(() => stoppedNotices.stopped);
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
@@ -424,6 +437,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     longHoldMetrics.stop();
     queueHeadMetrics.stop();
     numberMetrics.stop();
+    offStoppedMetrics();
     offInnerChange();
     leaseInnerMetrics.stop();
     unwatch?.();
