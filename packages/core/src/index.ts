@@ -344,6 +344,7 @@ export type { ProcessRecord, RecordChanges } from "./orphans.ts";
 export { gainAt, gainPerMinute, HANDLE_HOLDERS_SHOWN, HandleTracker, handleStatus, handlesLines, handlesText, HANDLES_FLOOR, HANDLES_TRAIL_MS } from "./handles.ts";
 export type { HandleHolder, HandleStatus } from "./handles.ts";
 export type { KernelJump, KernelJumpCount } from "./kernel-jump.ts";
+export type { FlaggedReaderCount, ReaderRule } from "./orphan-readers.ts";
 export { ioOwners, unownedShare } from "./io-owners.ts";
 export type { IoOwners, UnownedIo } from "./io-owners.ts";
 export { OPEN_FILES_EVERY_MS, OPEN_FILES_TOP, topOpenFiles } from "./open-files.ts";

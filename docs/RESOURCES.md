@@ -1817,6 +1817,18 @@ On 2026-10-25, the available memory fell two times, and the reaper of Claude Cod
 
 **What headroom does not do.** headroom does not stop, pause or slow the reader. The owner of the machine does the next step, with the commands of H50.
 
+### The search programs that nobody waits for
+
+A search program can run after its parent ends, and no session knows that the process is its process. The engine looks for such programs at each read of the processes (`orphan-readers.ts`). The class has `grep`, `rg`, `find`, `findstr`, `sort`, `cat`, `fd`, `du`, `awk` and their variants.
+
+- **The orphan rule.** The parent of the program is proven gone for one minute.
+- **The rate rule.** The program reads `readerRateMb` (500) or more in each of the last 5 minutes. A live parent does not stop this rule. `headroom config alerts readerRateMb 0` turns it off.
+- **The notice.** Each program gets one alert of the kind `reader`, at most 10 at one time. The alert names the program, its command line, its reads each minute, its session and the next step. It goes to that session.
+- **The level.** The level is a warning. It is critical while the available memory is under the reserve.
+- **The owner.** The record of the process names the session. When the parent ended before the first read, the record has no session. Then the engine reads the row of the process and the rows of its parents in the log of the starts (`sessionOfStart`). The row must have the pid and the creation time of the process.
+- **The reap.** `headroom reap` uses the same owner. Thus a session can stop its own orphan when the parent ended before the first read. The session ID comes from the one running session with that name that started before the process.
+- **The metrics.** `headroom.readers.flagged` and `headroom.readers.notices` give the programs with a notice, by rule.
+
 ### H78: the key of a job and the memory ladder
 
 **The problem.** The amount of `--mem auto` came from the past runs of the same job name. In the 7 days before 2026-11-16, 6932 leases had a memory request and a peak. 40.9% of them asked for the default of 1024 MB. The requests were 2.12 times the peaks, and 5.1% of the leases used more than their request. Most job names are new: a `--job` name or a command with a new path.

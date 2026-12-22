@@ -59,7 +59,8 @@ import { findJobs, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-sta
 import { availableParallelism, homedir } from "node:os";
 import { listeningPorts, tcpSummary, type TcpPorts, type TcpSummary } from "./network.ts";
 import { attribute, isOrphan, liveSessions, processKey, readSessions, sameStart, sessionsDir, treeMb, unattributedMb, type SessionRef } from "./owners.ts";
-import { OwnerRecords } from "./orphans.ts";
+import { OwnerRecords, type ProcessRecord } from "./orphans.ts";
+import { readerNotice, ReaderWatch, StartSessions, withStartSession, type FlaggedReader, type FlaggedReaderCount, type ReaderRule } from "./orphan-readers.ts";
 import {
   hostsKept,
   isSessionProgram,
@@ -883,6 +884,13 @@ export class Engine {
   #openFilesAt = Number.NEGATIVE_INFINITY;
   /** The tracker of the shadow log of the automatic reap rule (H183). */
   readonly #shadow = new ShadowTracker();
+  /** The search programs whose parent ended, or that read above the limit. */
+  readonly #readerWatch = new ReaderWatch();
+  /** The sessions of the processes from the log of the starts, for a record with no session. */
+  readonly #startSessions: StartSessions;
+  /** The readers with a notice at the last read, by the ID of the alert. */
+  #flaggedReaders: ReadonlyMap<string, FlaggedReader> = new Map();
+  readonly #flaggedTotal: Record<ReaderRule, number> = { orphan: 0, rate: 0 };
   /** The ids of the active alerts of reap requests, with the key of their process (H183). The alert ends when its process ends. */
   readonly #reapNotes = new Map<string, string>();
   /** True after the first read of the processes read the requests of the reap log back (H183). */
@@ -931,6 +939,7 @@ export class Engine {
     this.#peaks = new PeakTracker(this.#peakMinMb, PEAK_LIMIT);
     this.#sessionsDir = options.sessionsDir ?? sessionsDir();
     this.#startLogPath = options.startLogPath ?? null;
+    this.#startSessions = new StartSessions(this.#startLogPath);
     this.#leaseEndsDir = options.leaseEndsDir ?? null;
     this.#servers = options.servers ?? (() => new Map());
     this.#services = options.services ?? (() => []);
@@ -1197,6 +1206,7 @@ export class Engine {
       this.#store.saveShadow(now, shadow);
       if (!this.#reapNotesRead) this.#readReapNotes(now);
       this.#endReapNotes();
+      this.#checkReaders(now);
       // H38: the containers of Docker get their part of the owner `docker`. The rest is `docker (VM)`. The processes of
       // Docker keep the owner `docker`, so the kinds keep it too.
       const docker = this.#readDocker();
@@ -1764,7 +1774,51 @@ export class Engine {
    * the sessions, the daemon and the clients of the active leases are not in the list.
    */
   reapList(all = false): ReapCandidate[] {
-    return reapCandidates(this.#processes, (info) => this.#records.get(info), this.#now(), all, new Set([...this.#sessionPids(), ...this.#headroomPids()]));
+    return reapCandidates(this.#processes, (info) => this.#ownedRecord(info), this.#now(), all, new Set([...this.#sessionPids(), ...this.#headroomPids()]));
+  }
+
+  /**
+   * This function gives the record of a process with its session. A parent can end before the first read of its child. Then
+   * the record has no session, and the log of the starts can name the session that started the process. Only an orphan
+   * gets a search of the log, because the live parents of another process name its owner.
+   */
+  #ownedRecord(info: ProcessInfo): ProcessRecord | undefined {
+    const record = this.#records.get(info);
+    if (record === undefined || record.session !== null) return record;
+    const byPid = new Map(this.#processes.filter((each) => each.pid === info.ppid).map((each) => [each.pid, each]));
+    if (!isOrphan(info, byPid, record)) return record;
+    const session = this.#startSessions.sessionOf(this.#now(), record);
+    return session === null ? record : withStartSession(record, session, this.#sessions, this.#processes);
+  }
+
+  /**
+   * This function gives a notice to the session of each search program whose parent ended, or that reads above the limit.
+   * The notice is critical when the available memory is under the reserve. It ends when the program ends or reads less.
+   */
+  #checkReaders(now: number): void {
+    this.#startSessions.keep(this.#processes);
+    const found = this.#readerWatch.observe(now, this.#processes, (info) => this.#records.get(info), this.#alertRules.readerRateMb, this.#headroomPids());
+    const flagged = new Map<string, FlaggedReader>();
+    for (const reader of found) {
+      const info = reader.session === null ? this.#processes.find((each) => each.pid === reader.pid) : undefined;
+      const session = info === undefined ? reader.session : (this.#ownedRecord(info)?.session ?? null);
+      flagged.set(`reader:${reader.key}`, { ...reader, session });
+    }
+    const severity = this.#memory.availableMb < this.#reserveMb ? "critical" : "warning";
+    for (const [id, reader] of flagged) {
+      if (!this.#flaggedReaders.has(id)) this.#flaggedTotal[reader.rule] += 1;
+      const sessions = reader.session === null ? {} : { sessions: [reader.session] };
+      this.note({ id, kind: "reader", subject: `${reader.name} (${reader.pid})`, pid: reader.pid, mb: reader.privateMb, message: readerNotice(reader), severity, ...sessions });
+    }
+    for (const id of this.#flaggedReaders.keys()) if (!flagged.has(id)) this.endNote(id);
+    this.#flaggedReaders = flagged;
+  }
+
+  /** This function gives the count of the search programs with a notice, now and since the start of the daemon. */
+  flaggedReaders(): FlaggedReaderCount {
+    const count: Record<ReaderRule, number> = { orphan: 0, rate: 0 };
+    for (const reader of this.#flaggedReaders.values()) count[reader.rule] += 1;
+    return { now: count, total: { ...this.#flaggedTotal } };
   }
 
   /**
@@ -1835,7 +1889,7 @@ export class Engine {
       return { pid, outcome: "headroom", process: null, message: `The headroom daemon or the client of an active lease runs below ${info.name} (pid ${pid}). A stop of ${info.name} can end it, so headroom reap does not stop it.`, notice: null };
     }
     const byPid = new Map(this.#processes.map((each) => [each.pid, each]));
-    const record = this.#records.get(info);
+    const record = this.#ownedRecord(info);
     if (record === undefined || !isOrphan(info, byPid, record)) {
       return { pid, outcome: "not-orphan", process: null, message: `The parent of ${info.name} (pid ${pid}) is not proven gone, so headroom does not reap it.`, notice: null };
     }
@@ -3032,6 +3086,7 @@ export class Engine {
     this.#autoLowSince = null;
     // H183: the time of a reader above the line of the shadow log does not span the sleep.
     this.#shadow.clear();
+    this.#readerWatch.clear();
     this.#kernelJumps.clear();
     this.#resumedAt = to;
     this.#lastSleep = { from, to };

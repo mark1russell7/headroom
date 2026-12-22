@@ -167,6 +167,11 @@ export interface AlertRules {
   readonly readerMb: number;
   /** A heavy reader with less available memory than this, in MB, starts a reader warning (H192). The default is 2048. */
   readonly readerAvailableMb: number;
+  /**
+   * A search program (grep, find, rg) that reads this much or more in each minute, for 5 minutes, starts a notice to its
+   * session, in MB. The default is 500. 0 turns it off.
+   */
+  readonly readerRateMb: number;
   /** A commit charge above this part of its limit starts an alert. The default is 0.9. */
   readonly commitRatio: number;
   /** The warning level of the non-paged pool, in MB. Above it, failed starts are an effect and start an alert (H279). The default is 3072. */
@@ -266,6 +271,7 @@ export const DEFAULT_ALERT_RULES: AlertRules = {
   cacheAvailableMb: 6144,
   readerMb: 51_200,
   readerAvailableMb: 2048,
+  readerRateMb: 500,
   commitRatio: 0.9,
   poolMb: 3072,
   poolGrowthMb: 500,

@@ -961,6 +961,47 @@ export function parentsOf(db: DatabaseSync, start: LoggedStart, depth = 8): Logg
   return parents;
 }
 
+/** The time, in ms, before the start of a process in which `sessionOfStart` looks for each parent. The table has no index on the pid. */
+export const START_LOG_PARENT_SPAN_MS = 3_600_000;
+
+/** The part of a start row that `sessionOfStart` reads. */
+interface HolderRow {
+  readonly id: number;
+  readonly at: number;
+  readonly pid: number;
+  readonly ppid: number | null;
+  readonly kind: string | null;
+  readonly holder: string | null;
+}
+
+/**
+ * This function gives the name of the session that started a process, from the log, or `null`. The process is its pid and
+ * its creation time, in ms since the Unix epoch, so a row of another process with the pid does not count.
+ *
+ * The owner of the row of the process comes first. When it names no session, the search goes up the parents. A parent is
+ * the newest start of the parent pid before its child, with no exit before its child.
+ */
+export function sessionOfStart(db: DatabaseSync, pid: number, createdAt: number, depth = 8): string | null {
+  if (createdAt <= 0 || !hasColumn(db, "starts", "holder")) return null;
+  const columns = "s.rowid AS id, s.at, s.pid, s.ppid, s.holder_kind AS kind, h.text AS holder FROM starts s LEFT JOIN texts h ON h.id = s.holder";
+  const low = msFiletime(createdAt - 1);
+  let row = db
+    .prepare(`SELECT ${columns} WHERE s.rowid >= ? AND s.pid = ? AND s.created >= ? AND s.created <= ? ORDER BY s.rowid LIMIT 1`)
+    .get(firstRowFrom(db, "starts", createdAt - 1000), pid, low, low + 20_000n) as HolderRow | undefined;
+  const oldest = firstRowFrom(db, "starts", createdAt - START_LOG_PARENT_SPAN_MS);
+  const parentOf = db.prepare(`SELECT ${columns} WHERE s.rowid >= ? AND s.rowid < ? AND s.pid = ? ORDER BY s.rowid DESC LIMIT 1`);
+  const exitOf = db.prepare("SELECT 1 FROM exits WHERE rowid >= ? AND at < ? AND pid = ? LIMIT 1");
+  for (let step = 0; row !== undefined && step <= depth; step += 1) {
+    if (row.kind === "session" && row.holder?.startsWith("session:") === true) return row.holder.slice("session:".length);
+    if (row.ppid === null || row.ppid === 0) return null;
+    const child: HolderRow = row;
+    row = parentOf.get(oldest, child.id, row.ppid) as HolderRow | undefined;
+    // An exit of the pid before the child shows that another process had the pid at that time.
+    if (row !== undefined && exitOf.get(firstRowFrom(db, "exits", row.at), child.at, row.pid) !== undefined) return null;
+  }
+  return null;
+}
+
 /**
  * This function gives the starts with a time from `from` to `to`, the oldest first, with their exits. The search of the
  * exits reads no row after `until`, when it is given (see `withExits`).

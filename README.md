@@ -332,6 +332,7 @@ headroom reap --log      # the stops and the requests
 - For a process of another session, headroom does not stop it. It records a request and shows it in `headroom alerts`. headroom has no path that sends a notice to one session.
 - A process of a session that ended needs the owner of the machine. headroom records it in the same way.
 - The shadow log records each reader with no parent that reads the files of a session: grep, rg, sort, findstr or cat. It records the reader when it holds more than 500 MB for more than 30 minutes. No rule stops a process in this version.
+- A search program (`grep`, `find`, `rg`) whose parent is gone for one minute gives an alert to its session. The alert names the command that stops it. A search program that reads 500 MB or more each minute for 5 minutes gives the same alert.
 - `headroom config reap-auto on|off` is the setting of the later automatic mode. Off is the default, and in this version on stops no process.
 
 The rule and the tables are in [docs/RESOURCES.md](docs/RESOURCES.md#h183-headroom-reap-and-the-shadow-log).
