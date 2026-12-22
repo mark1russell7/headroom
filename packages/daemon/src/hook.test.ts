@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { dashboardFace } from "./dashboard.ts";
 import { DEFAULT_PORT, withFaces } from "./daemon.ts";
 import { HOOK_CLIENT, HOOK_HEADER, HOOK_PATH, hookAnswer, hookFace, hookVerdict } from "./hook-face.ts";
-import { FALSE_CASES, HEAVY_CASES, LEASE_CASES, RUNNER_CASES, RUNNER_FILE_CASES, VERDICT_COMMANDS } from "./fixtures/hook-commands.ts";
+import { ARGUMENT_CASES, FALSE_CASES, HEAVY_CASES, LAUNCHER_CASES, LEASE_CASES, RUNNER_CASES, RUNNER_FILE_CASES, VERDICT_COMMANDS } from "./fixtures/hook-commands.ts";
 import {
   CALL_TIMEOUT_DEFAULT_MS,
   CALL_TIMEOUT_MAX_MS,
@@ -32,6 +32,16 @@ describe("the rating of a command line (H55)", () => {
   });
 
   it.each(HEAVY_CASES)("rates %j as heavy", (command) => {
+    expect(isHeavy(command)).toBe(true);
+  });
+});
+
+describe("the program that a command starts", () => {
+  it.each(ARGUMENT_CASES)("does not rate %j as heavy, because the word is an argument", (command) => {
+    expect(isHeavy(command)).toBe(false);
+  });
+
+  it.each(LAUNCHER_CASES)("rates %j as heavy, because it starts the program", (command) => {
     expect(isHeavy(command)).toBe(true);
   });
 });

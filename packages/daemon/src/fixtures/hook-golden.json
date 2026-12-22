@@ -63,7 +63,6 @@
     "if pnpm test; then echo ok; fi",
     "git status it's && pnpm test",
     "# do not stop, it's a gate\npnpm test\n# it's the end",
-    "git log --grep vitest",
     "cat <<'MSG' > a.md && pnpm test\nbody\nMSG",
     "cat > a.md <<'MSG'\nbody\nMSG\npnpm test",
     "bash <<'EOF'\npnpm test\nEOF",
@@ -245,7 +244,6 @@
       null,
       null,
       null,
-      null,
       null
     ],
     "tight": [
@@ -310,7 +308,6 @@
       "headroom: this is a heavy command, and only 1200 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: if headroom run --mem auto -- pnpm test; then echo ok; fi",
       "headroom: this is a heavy command, and only 1200 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: git status it's && headroom run --mem auto -- pnpm test",
       "headroom: this is a heavy command, and only 1200 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: # do not stop, it's a gate\nheadroom run --mem auto -- pnpm test\n# it's the end",
-      "headroom: this is a heavy command, and only 1200 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: headroom run --mem auto -- git log --grep vitest",
       "headroom: this is a heavy command, and only 1200 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat <<'MSG' > a.md && headroom run --mem auto -- pnpm test\nbody\nMSG",
       "headroom: this is a heavy command, and only 1200 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat > a.md <<'MSG'\nbody\nMSG\nheadroom run --mem auto -- pnpm test",
       "headroom: this is a heavy command, and only 1200 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: bash <<'EOF'\nheadroom run --mem auto -- pnpm test\nEOF",
@@ -338,7 +335,6 @@
       "headroom: this is a heavy command, and only 1200 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat <<'EOF' | sh\nheadroom run --mem auto -- vitest run\nEOF"
     ],
     "atLimit": [
-      null,
       null,
       null,
       null,
@@ -488,7 +484,6 @@
       "headroom: this is a heavy command, and only 4095 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: if headroom run --mem auto -- pnpm test; then echo ok; fi",
       "headroom: this is a heavy command, and only 4095 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: git status it's && headroom run --mem auto -- pnpm test",
       "headroom: this is a heavy command, and only 4095 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: # do not stop, it's a gate\nheadroom run --mem auto -- pnpm test\n# it's the end",
-      "headroom: this is a heavy command, and only 4095 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: headroom run --mem auto -- git log --grep vitest",
       "headroom: this is a heavy command, and only 4095 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat <<'MSG' > a.md && headroom run --mem auto -- pnpm test\nbody\nMSG",
       "headroom: this is a heavy command, and only 4095 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat > a.md <<'MSG'\nbody\nMSG\nheadroom run --mem auto -- pnpm test",
       "headroom: this is a heavy command, and only 4095 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: bash <<'EOF'\nheadroom run --mem auto -- pnpm test\nEOF",
@@ -577,7 +572,6 @@
       "headroom: this is a heavy command, and 1 job already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: if headroom run --mem auto -- pnpm test; then echo ok; fi",
       "headroom: this is a heavy command, and 1 job already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: git status it's && headroom run --mem auto -- pnpm test",
       "headroom: this is a heavy command, and 1 job already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: # do not stop, it's a gate\nheadroom run --mem auto -- pnpm test\n# it's the end",
-      "headroom: this is a heavy command, and 1 job already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: headroom run --mem auto -- git log --grep vitest",
       "headroom: this is a heavy command, and 1 job already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat <<'MSG' > a.md && headroom run --mem auto -- pnpm test\nbody\nMSG",
       "headroom: this is a heavy command, and 1 job already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat > a.md <<'MSG'\nbody\nMSG\nheadroom run --mem auto -- pnpm test",
       "headroom: this is a heavy command, and 1 job already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: bash <<'EOF'\nheadroom run --mem auto -- pnpm test\nEOF",
@@ -666,7 +660,6 @@
       "headroom: this is a heavy command, and 2 jobs already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: if headroom run --mem auto -- pnpm test; then echo ok; fi",
       "headroom: this is a heavy command, and 2 jobs already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: git status it's && headroom run --mem auto -- pnpm test",
       "headroom: this is a heavy command, and 2 jobs already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: # do not stop, it's a gate\nheadroom run --mem auto -- pnpm test\n# it's the end",
-      "headroom: this is a heavy command, and 2 jobs already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: headroom run --mem auto -- git log --grep vitest",
       "headroom: this is a heavy command, and 2 jobs already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat <<'MSG' > a.md && headroom run --mem auto -- pnpm test\nbody\nMSG",
       "headroom: this is a heavy command, and 2 jobs already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat > a.md <<'MSG'\nbody\nMSG\nheadroom run --mem auto -- pnpm test",
       "headroom: this is a heavy command, and 2 jobs already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: bash <<'EOF'\nheadroom run --mem auto -- pnpm test\nEOF",
@@ -694,7 +687,6 @@
       "headroom: this is a heavy command, and 2 jobs already wait for memory. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat <<'EOF' | sh\nheadroom run --mem auto -- vitest run\nEOF"
     ],
     "waitsForSlot": [
-      null,
       null,
       null,
       null,
@@ -844,7 +836,6 @@
       "headroom: this is a heavy command, and only 0 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: if headroom run --mem auto -- pnpm test; then echo ok; fi",
       "headroom: this is a heavy command, and only 0 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: git status it's && headroom run --mem auto -- pnpm test",
       "headroom: this is a heavy command, and only 0 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: # do not stop, it's a gate\nheadroom run --mem auto -- pnpm test\n# it's the end",
-      "headroom: this is a heavy command, and only 0 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: headroom run --mem auto -- git log --grep vitest",
       "headroom: this is a heavy command, and only 0 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat <<'MSG' > a.md && headroom run --mem auto -- pnpm test\nbody\nMSG",
       "headroom: this is a heavy command, and only 0 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat > a.md <<'MSG'\nbody\nMSG\nheadroom run --mem auto -- pnpm test",
       "headroom: this is a heavy command, and only 0 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: bash <<'EOF'\nheadroom run --mem auto -- pnpm test\nEOF",
@@ -872,7 +863,6 @@
       "headroom: this is a heavy command, and only 0 MB is free for a lease. Run it under a lease, so it waits for room and does not push other sessions out of memory. Send it again as: cat <<'EOF' | sh\nheadroom run --mem auto -- vitest run\nEOF"
     ],
     "noDaemon": [
-      null,
       null,
       null,
       null,

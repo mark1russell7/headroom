@@ -5,7 +5,7 @@
  */
 
 /** The window of the samples: the last 6 hours. */
-export const FIT_SHARE_WINDOW_MS = 6 * 3_600_000;
+export const FIT_SHARE_WINDOW_MS: number = 6 * 3_600_000;
 /** The share under which the owner of a waiting job gets one line. */
 export const FIT_SHARE_LOW = 0.1;
 /** The least number of samples for a line. With fewer samples, the share tells nothing about the size. */

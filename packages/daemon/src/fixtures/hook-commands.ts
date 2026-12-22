@@ -74,8 +74,6 @@ export const HEAVY_CASES: readonly string[] = [
   "git status it's && pnpm test",
   // A comment with an apostrophe does not hide the next line.
   "# do not stop, it's a gate\npnpm test\n# it's the end",
-  // A program that is not a text reader keeps its unquoted words.
-  "git log --grep vitest",
   // A here-document: a heavy part on the line of the operator or after the body counts.
   "cat <<'MSG' > a.md && pnpm test\nbody\nMSG",
   "cat > a.md <<'MSG'\nbody\nMSG\npnpm test",
@@ -167,6 +165,56 @@ export const RUNNER_CASES: readonly string[] = [
   "python -m pytest tests",
   "$(npm bin)/vitest run",
   "sh -c 'cd app && vitest run'",
+];
+
+/**
+ * The commands whose program starts no test, although an argument has the name of a runner or the words of a build. Each
+ * is light. The process hook rated them as heavy, so the golden verdicts do not have them.
+ */
+export const ARGUMENT_CASES: readonly string[] = [
+  "gh api repos/o/r/contents/packages/vitest",
+  "gh api repos/o/r/contents/packages/core/src/a.ts --jq .content vitest",
+  "rm packages/core/vitest.local.config.ts",
+  "rm -rf node_modules/vitest",
+  "rm notes/pnpm test",
+  "git log --grep vitest",
+  "git log --oneline -- packages/vitest",
+  "git checkout -b vitest",
+  "cp a.ts vitest",
+  "curl https://example.com/jest",
+  "find . -name vitest",
+  "find . -name x -exec rm vitest +",
+  "git ls-files | xargs grep vitest",
+  "timeout 5 grep vitest a.txt",
+  "for x in vitest jest; do echo $x; done",
+  "node scripts/check.mjs vitest",
+  "python scripts/read.py pytest",
+  "npm view vitest version",
+  "pnpm add -D vitest",
+  "pnpm why jest",
+  "docker logs vitest",
+  "bash -c \"echo 'vitest'\"",
+];
+
+/** The commands that start a test or a build behind a program that starts its argument. Each is heavy. */
+export const LAUNCHER_CASES: readonly string[] = [
+  "rm $(pnpm test)",
+  "x=$(vitest run)",
+  "diff <(vitest list) a.txt",
+  "sudo docker run mongo:7",
+  "find . -name a.test.ts -exec vitest run {} +",
+  "git bisect run pnpm test",
+  "cat a.txt | xargs -n 1 vitest related",
+  "timeout 60 bash -c \"pnpm test\"",
+  "nice -n 5 pnpm build",
+  "env CI=1 npx playwright test",
+  "node --import tsx node_modules/vitest/vitest.mjs run",
+  "python3.12 -m pytest",
+  "uv run pytest",
+  "docker exec db vitest run",
+  "npx -p vitest vitest run",
+  "pnpm --filter core exec vitest run",
+  "& vitest run",
 ];
 
 /** Each command of the golden verdicts, in a fixed order with no duplicate. */
