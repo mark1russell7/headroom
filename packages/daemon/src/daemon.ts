@@ -31,7 +31,7 @@ import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
-import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
+import { daemonVersion, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
@@ -113,8 +113,9 @@ export const STOP_WORK_PHASE = "tear down dependencies";
 /** This function runs the daemon until a signal stops it. It gives the exit code. */
 export async function serve(options: ServeOptions = {}): Promise<number> {
   const startedAt = Date.now();
-  // Each line in a span (a procedure call or a call of the hook) has the trace ids of the span.
-  const log = withTraceIds(options.log ?? ((line: string) => console.log(line)));
+  // Each line in a span (a procedure call or a call of the hook) has the trace ids of the span. Each line is also a log
+  // record with the same trace context.
+  const log = withDiagnostics(withTraceIds(options.log ?? ((line: string) => console.log(line))));
   mkdirSync(headroomHome(), { recursive: true });
   const running = readDiscovery();
   if (running && running.pid !== process.pid && (await answers(running))) {
@@ -235,12 +236,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     { id: `headroom-${process.pid}`, transports: [{ type: "http", port, host, basePath: "/api" }], registry, policy: daemonPolicy(token) },
     "headroom",
   );
-  // The export of the spans and the metrics, from `otel.env` in the folder of headroom. The early listener answers the hook
+  // The export of the spans, the metrics and the log records, from `otel.env` in the folder of headroom. The early listener answers the hook
   // during the load. A bad settings file does not stop the daemon: the daemon then keeps each span in the process.
   const spanExport = await exportProcessors(otelEnvPath());
   if (spanExport.problem !== undefined) log(`headroom does not export its spans: the settings file ${otelEnvPath()} is bad: ${spanExport.problem}`);
   if (spanExport.endpoint !== undefined) {
-    log(`headroom exports its spans${spanExport.meterProvider === undefined ? "" : " and metrics"} to ${spanExport.endpoint}`);
+    const signals = ["spans", ...(spanExport.meterProvider === undefined ? [] : ["metrics"]), ...(spanExport.loggerProvider === undefined ? [] : ["log records"])];
+    log(`headroom exports its ${signals.join(" and ")} to ${spanExport.endpoint}`);
   }
   // The MCP gateway, the dashboard and the hook (H194) are faces on the same listener as the procedures: /mcp/<name>, / and
   // /hooks/pre-tool-use next to /api.
@@ -297,6 +299,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
         version: daemonVersion(),
         spanProcessors: spanExport.spanProcessors,
         ...(spanExport.meterProvider === undefined ? {} : { meterProvider: spanExport.meterProvider }),
+        ...(spanExport.loggerProvider === undefined ? {} : { loggerProvider: spanExport.loggerProvider }),
       }),
   });
   if (started.life.state !== "running") {
