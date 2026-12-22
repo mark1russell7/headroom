@@ -8,6 +8,7 @@
  */
 
 import type { DatabaseSync } from "node:sqlite";
+import { parseNight } from "./night.ts";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
@@ -726,6 +727,10 @@ export interface Config {
    * of the shadow log only after 7 days of shadow log with no wrong case.
    */
   readonly reapAuto: boolean;
+  /** The quiet hours in local time (H42), for example `22:00-07:00`. It has no default: `null` with no setting, and the condition `night` then waits. */
+  readonly night: string | null;
+  /** The cores that the leases get together in the quiet hours (H42), or `null` for no limit. */
+  readonly nightCores: number | null;
   /**
    * The images that the safe stop can stop (`safe-stop.ts`). The default has only `SystemSettings.exe`, and an empty list
    * turns the safe stop off. A new image is a decision of the owner of the computer.
@@ -779,6 +784,17 @@ export const AWAY_AFTER_MIN_MS = 30_000;
 function msOf(value: string | undefined, min: number, fallback: number): number {
   const ms = Number(value);
   return value !== undefined && Number.isInteger(ms) && ms >= min && ms <= PRESENCE_TIME_MAX_MS ? ms : fallback;
+}
+
+/** This function reads the setting `night` (H42). A text that is not two local times gives no hours. */
+function nightOf(value: string | undefined): string | null {
+  return value === undefined || parseNight(value) === null ? null : value;
+}
+
+/** This function reads the setting `nightCores` (H42). A value that is not above 0 gives no limit. */
+function nightCoresOf(value: string | undefined): number | null {
+  const cores = Number(value);
+  return value !== undefined && Number.isFinite(cores) && cores > 0 ? cores : null;
 }
 
 /** This function reads the setting `cpuReserve` or `presentReserve`. A negative value or a value that is not a number gives the default. */
@@ -1099,6 +1115,8 @@ export class Store {
       autoDrainMb: autoDrainOf(values.get("autoDrainMb")),
       worktreeAutoClean: values.get("worktreeAutoClean") === "on",
       reapAuto: values.get("reapAuto") === "on",
+      night: nightOf(values.get("night")),
+      nightCores: nightCoresOf(values.get("nightCores")),
       safeStopImages: safeStopImagesOf(values.get("safeStopImages")),
       safeStopDryRun: values.get("safeStopDryRun") === "on",
       startTrace: traceKindsOf(values.get("startTrace")),

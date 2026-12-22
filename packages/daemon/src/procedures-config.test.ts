@@ -53,6 +53,16 @@ describe("the procedure config.set", () => {
     each.close();
   });
 
+  it("carries the quiet hours and their cores to the engine (H42)", async () => {
+    const each = engine();
+    const procedures = resourceProcedures(each);
+    expect(await configSet(procedures, { night: "22:00-7:00", nightCores: 1 })).toMatchObject({ night: "22:00-07:00", nightCores: 1 });
+    await expect(configSet(procedures, { night: "late" })).rejects.toThrow(/two different local times/);
+    await expect(configSet(procedures, { nightCores: 0 })).rejects.toThrow();
+    expect(await configSet(procedures, { night: null, nightCores: null })).toMatchObject({ night: null, nightCores: null });
+    each.close();
+  });
+
   it("carries a change of the alert limits to the engine, and refuses an unknown limit at the schema (H179)", async () => {
     const each = engine();
     const procedures = resourceProcedures(each);

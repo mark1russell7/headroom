@@ -12,7 +12,7 @@
  * - `headroom alerts [--watch]`: a runaway process, an orphan, many handles, low memory, the commit charge, the kernel pool and low free space on a drive.
  * - `headroom forecast [--json]`: the time of each resource to its nearest limit, from the fit of its history (H32).
  * - `headroom thermal [--json]`: the speed limits, the speed and the thermal zones of the CPU, and the throttle (H35).
- * - `headroom config [job-temp <folder>] [health <name> <url>] [spawn-heavy <n>] [battery-floor <pct>] [usage-file <path>] [roles-file <path>] [cpu-reserve <cores>]`: show or change the settings.
+ * - `headroom config [job-temp <folder>] [health <name> <url>] [spawn-heavy <n>] [battery-floor <pct>] [usage-file <path>] [roles-file <path>] [cpu-reserve <cores>] [night <hours>] [night-cpu <cores>]`: show or change the settings.
  * - `headroom config [presence on|off] [away-after <time>] [busy-wait <time>] [present-reserve <cores>]`: the presence rules (H33).
  * - `headroom config auto-drain <size>|off`: the level of the kernel pools that starts an automatic drain (H34).
  * - `headroom config worktree-auto-clean on|off`: the removals of the daemon worktree cleanup (H175).
@@ -66,6 +66,7 @@ import {
   limitStopOf,
   MB,
   networkLine,
+  nightLine,
   powerLine,
   isBrowserLease,
   isSpawnWait,
@@ -86,6 +87,7 @@ import {
   CPU_RESERVE_DEFAULT,
   MEMORY_RESERVE_DEFAULT_MB,
   cpuLine,
+  parseNight,
   parseWhen,
   AWAY_AFTER_DEFAULT_MS,
   BUSY_WAIT_DEFAULT_MS,
@@ -244,6 +246,7 @@ const HELP = `headroom: the memory and job broker of this computer
                browser, or spawn-heavy. --battery-ok: start it anyway.
                --when unmetered: wait until the network is not metered. --when online: wait for the network.
                An install, a Docker pull and a git clone wait for both. --any-network: start it anyway.
+               --when night: wait until the quiet hours start (headroom config night 22:00-07:00).
                In a planned drain for a reboot, a new job waits. --during-drain: start it anyway.
                In an automatic drain, only a heavy job waits: 2 GB or more, 4 cores or more, the slot
                browser, or spawn-heavy. A light job starts.
@@ -259,6 +262,8 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom config spawn-heavy [<n> | --clear]
                The limit of a spawn-heavy job, in process starts a minute. The default: ${SPAWN_HEAVY_DEFAULT}.
   headroom config battery-floor [<pct> | --clear]
+  headroom config night [<HH:MM-HH:MM> | --clear]   (the quiet hours: --when night waits for them)
+  headroom config night-cpu [<cores> | --clear]   (the cores that the jobs share in the quiet hours)
                On battery below this charge, a heavy job waits. 0: no floor. The default: ${BATTERY_FLOOR_DEFAULT}.
   headroom config usage-file [<path> | --clear]
                The usage file for --when usage<N. It has no default. With no file, a job with usage<N waits.
@@ -493,6 +498,9 @@ function printStatus(status: DaemonStatus): void {
   // H39: a line only while the network is metered or offline. A daemon of an older version gives no state.
   const network = networkLine(status.network);
   if (network !== null) console.log(network);
+  // H42: a line only in the quiet hours.
+  const night = nightLine(status.night, localClock);
+  if (night !== null) console.log(night);
   // H35: a line only while the CPU is throttled or hot. A daemon of an older version gives no state.
   const heat = thermalLine(status.thermal);
   if (heat !== null) console.log(heat);
@@ -1520,6 +1528,11 @@ function printConfig(config: Config): void {
         : `battery-floor: ${config.batteryFloor}%${named}. On battery below it, a heavy job waits. --battery-ok starts it.`,
     );
   }
+  // H42: the quiet hours have no default. A daemon of an older version has no such setting.
+  if (config.night !== undefined) {
+    console.log(`night: ${config.night ?? "(none: headroom config night <HH:MM-HH:MM> sets the quiet hours, and --when night waits until then)"}`);
+    console.log(`night-cpu: ${config.nightCores == null ? "(no limit)" : `${coresText(config.nightCores)}. In the quiet hours, the jobs share them and run in efficiency mode.`}`);
+  }
   // H57: these settings have no default. A daemon of an older version has no roles file, so it gives no line.
   if (config.usageFile !== undefined) console.log(usageFileLine(config.usageFile));
   if (config.rolesFile !== undefined) console.log(rolesFileLine(config.rolesFile));
@@ -1828,6 +1841,27 @@ async function batteryFloorConfig(connection: Connection, value: string | undefi
   return 0;
 }
 
+/** `headroom config night <HH:MM-HH:MM>` sets the quiet hours (H42), and `--clear` removes them. */
+async function nightConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  if ((value === undefined) === !clear || extra || (value !== undefined && parseNight(value) === null)) {
+    console.error("Usage: headroom config night <HH:MM-HH:MM>, for example 22:00-07:00, or headroom config night --clear (no quiet hours)");
+    return 2;
+  }
+  printConfig(await connection.call<Config>(["config", "set"], { night: value ?? null }));
+  return 0;
+}
+
+/** `headroom config night-cpu <cores>` sets the cores that the jobs share in the quiet hours (H42), and `--clear` removes the limit. */
+async function nightCoresConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  const cores = value === undefined ? null : Number(value);
+  if ((value === undefined) === !clear || extra || (cores !== null && !(Number.isFinite(cores) && cores > 0))) {
+    console.error("Usage: headroom config night-cpu <cores>, with a number above 0, or headroom config night-cpu --clear (no limit)");
+    return 2;
+  }
+  printConfig(await connection.call<Config>(["config", "set"], { nightCores: cores }));
+  return 0;
+}
+
 /** `headroom config usage-file <path>` sets the usage file for `usage<N` (H31), and `--clear` removes the setting. */
 async function usageFileConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra) {
@@ -1895,6 +1929,8 @@ async function configCommand(argv: string[]): Promise<number> {
   }
   if (name === "spawn-heavy") return spawnHeavyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "battery-floor") return batteryFloorConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "night") return nightConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "night-cpu") return nightCoresConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "usage-file") return usageFileConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "roles-file") return rolesFileConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "memory-reserve") return memoryReserveConfig(connection, value, values.clear === true, positionals.length > 2);
@@ -1917,7 +1953,7 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "grant-policy" || name === "grantPolicy") return grantPolicyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     console.error(
-      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
+      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
     );
     return 2;
   }

@@ -21,6 +21,7 @@ import {
   parseCondition,
   parseUsage,
   parseWhen,
+  PLANNED_CONDITIONS,
   readUsage,
   unmetCheck,
   unmetText,
@@ -56,14 +57,14 @@ function lease(id: string, fields: Partial<Lease> = {}): Lease {
 
 describe("the registry of the conditions (H31)", () => {
   it("knows ac, battery>=N, usage<N, starts<N and away, each with a reason in STE", () => {
-    expect(CONDITIONS.map((each) => each.name)).toEqual(["ac", "battery", "usage", "starts", "away", "cool", "unmetered", "online"]);
+    expect(CONDITIONS.map((each) => each.name)).toEqual(["ac", "battery", "usage", "starts", "away", "cool", "unmetered", "online", "night"]);
     expect(parseCondition("Away")).toEqual({ name: "away", value: null, text: "away" });
     expect(parseCondition("starts < 700")).toEqual({ name: "starts", value: 700, text: "starts<700" });
     expect(parseCondition("ac")).toEqual({ name: "ac", value: null, text: "ac" });
     expect(parseCondition(" Battery >= 50 ")).toEqual({ name: "battery", value: 50, text: "battery>=50" });
     expect(parseCondition("usage<80")).toEqual({ name: "usage", value: 80, text: "usage<80" });
     expect(knownConditionsText()).toBe(
-      "The known conditions: ac (the laptop is plugged in), battery>=N (the battery is at N% or more, or the laptop is plugged in), usage<N (the five-hour usage window of Claude is under N%), starts<N (the computer starts fewer than N processes a minute), away (Mark is away from the laptop), cool (the CPU runs at full speed, with no power or heat limit for 2 minutes), unmetered (the network is not metered), online (the network reaches the internet). Planned: night (H42).",
+      "The known conditions: ac (the laptop is plugged in), battery>=N (the battery is at N% or more, or the laptop is plugged in), usage<N (the five-hour usage window of Claude is under N%), starts<N (the computer starts fewer than N processes a minute), away (Mark is away from the laptop), cool (the CPU runs at full speed, with no power or heat limit for 2 minutes), unmetered (the network is not metered), online (the network reaches the internet), night (the quiet hours of the setting night).",
     );
   });
 
@@ -73,8 +74,8 @@ describe("the registry of the conditions (H31)", () => {
     expect(() => parseCondition("ac!")).toThrow(/^"ac!" is not a condition\. The known conditions:/);
   });
 
-  it("names the item that adds a planned condition", () => {
-    expect(() => parseCondition("night")).toThrow(/^"night" is a planned condition: H42 adds it\. The known conditions:/);
+  it("has no planned condition at this time", () => {
+    expect(PLANNED_CONDITIONS).toEqual({});
   });
 
   it("refuses a wrong value", () => {
@@ -93,7 +94,7 @@ describe("--when (H31)", () => {
   it("reads lists with commas and repeated options, and removes a condition that comes twice", () => {
     expect(parseWhen(["ac,usage<80", "battery>=50", "AC", " "]).map((spec) => spec.text)).toEqual(["ac", "usage<80", "battery>=50"]);
     expect(parseWhen([])).toEqual([]);
-    expect(() => parseWhen(["ac,night"])).toThrow(/H42/);
+    expect(() => parseWhen(["ac,moon"])).toThrow(/"moon" is not a known condition/);
     expect(parseWhen(["ac,cool"]).map((spec) => spec.text)).toEqual(["ac", "cool"]);
     expect(parseWhen(["ac,away"]).map((spec) => spec.text)).toEqual(["ac", "away"]);
   });
@@ -102,7 +103,7 @@ describe("--when (H31)", () => {
     expect(leaseConditions(undefined, undefined, undefined)).toBeUndefined();
     expect(leaseConditions(["ac", "usage < 80"], false, false)).toEqual({ when: ["ac", "usage<80"] });
     expect(leaseConditions([], true, true)).toEqual({ when: [], timing: true, batteryOk: true });
-    expect(() => leaseConditions(["night"], false, false)).toThrow(ConditionError);
+    expect(() => leaseConditions(["moon"], false, false)).toThrow(ConditionError);
     // H34: --during-drain alone gives conditions too.
     expect(leaseConditions(undefined, false, false, true)).toEqual({ when: [], duringDrain: true });
     expect(conditionsText({ when: ["ac"], duringDrain: true })).toBe("when ac, --during-drain");
@@ -321,7 +322,7 @@ describe("Broker conditions (H31)", () => {
 
   it("refuses an unknown condition at the request", () => {
     const { broker } = setup();
-    expect(() => broker.request({ holder: "shop", job: "bench", amounts: {}, when: ["night"] })).toThrow(/H42/);
+    expect(() => broker.request({ holder: "shop", job: "bench", amounts: {}, when: ["moon"] })).toThrow(/"moon" is not a known condition/);
     expect(broker.leases()).toEqual([]);
   });
 
@@ -451,9 +452,9 @@ describe("Engine conditions (H31)", () => {
     engine.close();
   });
 
-  it("refuses an unknown or a planned condition at the request", () => {
+  it("refuses an unknown condition at the request, before a lease exists", () => {
     const { engine } = setup();
-    expect(() => engine.request({ holder: "shop", job: "x", amounts: {}, ...ttl, when: ["night"] })).toThrow(/"night" is a planned condition: H42 adds it/);
+    expect(() => engine.request({ holder: "shop", job: "x", amounts: {}, ...ttl, when: ["moon"] })).toThrow(/"moon" is not a known condition/);
     expect(() => engine.request({ holder: "shop", job: "x", amounts: {}, ...ttl, when: ["plugged"] })).toThrow(/not a known condition/);
     expect(engine.status().leases).toEqual([]);
   });

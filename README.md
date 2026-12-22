@@ -675,10 +675,11 @@ headroom run --when "starts<700" -- pnpm e2e
 | `cool` | The CPU was not throttled in the last 2 minutes (H35). A computer with no read of the speed counters counts as cool. |
 | `unmetered` | The network is not metered (H39). A phone hotspot is metered. A computer that does not tell the cost counts as not metered. |
 | `online` | The network reaches the internet (H39). A computer that does not tell it counts as online. |
+| `night` | The quiet hours of the setting `night` (H42). With no hours, the job waits, and its reason gives the command. |
 
 - **The wait.** The lease waits until each condition holds and its amounts fit. A lease that waits for a condition does not hold the queue: later leases go before it.
 - **A power event.** When the charger goes in or out, Windows tells the daemon. The daemon reads the battery and runs the admission at once. Thus a lease that waits for `ac` starts in less than a second.
-- **A wrong name.** `headroom run` refuses an unknown condition, with the list of the known conditions. A planned condition names its item: `night` (H42).
+- **A wrong name.** `headroom run` refuses an unknown condition, with the list of the known conditions.
 - **A running job.** A job continues when a condition stops, for example when the charger goes out. The lease records it, and `headroom status` shows `runs without its condition: on battery since 01:20`.
 - **`--timing`.** A job that measures time waits for AC power and a cool CPU (`ac` and `cool`). Its reason tells you to run timing tests in CI.
 
@@ -690,6 +691,18 @@ headroom run --when "starts<700" -- pnpm e2e
 - `headroom status` has a line `Network:` only while the network is metered or offline.
 - Windows tells the cost and the reach. Linux tells only if a default route exists, so a metered network of Linux holds no job.
 - A state that the computer does not tell holds no job.
+
+**The quiet hours (H42).** You pick the hours, so there is no default. The hours are local times, and they can cross midnight.
+
+```sh
+headroom config night 22:00-07:00
+headroom run --when night,ac,away -- pnpm test:all   # a big suite waits for the night
+headroom config night-cpu 4                          # quiet fans: the jobs share 4 cores at night
+```
+
+- The two uses are apart. With only `night`, the night has the full speed. `night-cpu` also limits the cores of the leases and puts their jobs in efficiency mode.
+- `night-cpu` stops no job. A job that got more cores before the night keeps them, in efficiency mode. `--no-eco` keeps the full speed of one job.
+- `headroom status` has a line `Quiet hours:` while they are on. `--clear` removes each setting.
 
 **The usage data.** `usage<N` reads the usage file, at most one time in 30 seconds. The file has no default. `headroom config usage-file <path>` sets it, and `--clear` removes it. `headroom config roles-file <path>` sets the registry of the roles in the same way. The condition fails closed:
 

@@ -1001,9 +1001,10 @@ export interface Condition {
 | `cool` | No throttle of the CPU in the last 2 minutes (H35). No read of the speed counters counts as cool. | `waits until the CPU runs at full speed (now 62%, a power or heat limit)` |
 | `unmetered` | The network is not metered (H39). No read of the cost counts as not metered. | `waits until the network is not metered` |
 | `online` | The network reaches the internet (H39). No read counts as online. | `waits until the network is online` |
+| `night` | The quiet hours of the setting `night` (H42). No setting fails closed. | `waits until the quiet hours start at 22:00 (22:00-07:00)` |
 
 - `parseWhen()` reads `--when`. A value can have a list with commas, and the option can come more than one time. A condition that comes twice counts one time.
-- An unknown name gives a `ConditionError` with the list of the known conditions. A planned name also names its item: `night` (H42).
+- An unknown name gives a `ConditionError` with the list of the known conditions. The list of the planned names is empty at this time.
 - `headroom run` reads the conditions before it connects, so a wrong name stops the run with exit code 2. The broker reads them again at the request.
 - A later item adds a condition with one entry in `CONDITIONS` and one field in `ConditionFacts`. It removes the name from `PLANNED_CONDITIONS`.
 
@@ -1027,6 +1028,13 @@ The first check that does not hold gives the reason. Each reason starts with "wa
 - The engine reads the network at each tick with a waiting lease that needs it. Thus a lease starts within one tick after the change, and headroom registers no callback of Windows.
 - The key of the job (H78) tells the download. The lease keeps it in the field `download` of its conditions. A request with no key has no such rule.
 - The gauge `headroom.lease.condition.waiting` counts the waiting leases of each condition. The gauges `headroom.network.online` and `headroom.network.metered` give the state.
+
+**The quiet hours (H42).** `night.ts` reads the hours with the time windows of `@mark1russell7/algebra/clock`, so a change of the clock in spring or autumn is right.
+
+- The settings are `night` (two local times, no default) and `nightCores` (no default). The time zone is the zone of the computer.
+- With `nightCores`, the CPU reserve in the hours is the count of processors less these cores. The reserve of the presence (H33) applies when it is larger.
+- With `nightCores`, `ecoOf()` gives efficiency mode to each job in the hours, with the reason `the quiet hours keep the fans quiet`.
+- The gauge `headroom.night.active` is 1 in the hours.
 
 **The process starts.** `starts<N` lets a job wait for a quiet computer. On 2026-10-25, the browsers of shop failed with `0xC0000142` again, at approximately 1,108 starts in one minute.
 

@@ -289,6 +289,8 @@ export type {
   UnmetCondition,
   UsageFacts,
 } from "./conditions.ts";
+export { checkNight, NO_NIGHT, NO_NIGHT_WAIT, nightLine, nightReserve, nightState, parseNight } from "./night.ts";
+export type { NightState, NightStatus } from "./night.ts";
 export { CONNECTIVITY_HINT_SIZE, downloadOf, networkLine, parseConnectivityHint, parseRoutes } from "./network-cost.ts";
 export type { NetworkCost } from "./network-cost.ts";
 export { ALL_JOBS_MS, findJobs, jobState, MIN_ID_PREFIX } from "./job-state.ts";

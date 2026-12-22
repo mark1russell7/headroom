@@ -215,6 +215,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@mark1russell7/algebra':
+        specifier: ^0.9.18
+        version: 0.9.18(zod@4.6.7)
       '@mark1russell7/rigor-statistics':
         specifier: ^0.2.9
         version: 0.2.19

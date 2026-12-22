@@ -3,7 +3,7 @@
  * file because `cli.ts` starts its command at each import, so a test cannot import it.
  */
 
-import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
+import { conditionsText, diskSize, NO_NIGHT_WAIT, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
 import { loanText } from "./loan.ts";
 
 /** The command that sets the registry of the roles, as an instruction. */
@@ -14,7 +14,7 @@ export const SET_ROLES_FILE = "Set it with: headroom config roles-file <path>";
  * starts such a job. Only the setting starts it.
  */
 export function problemLines(leases: readonly Lease[]): string[] {
-  return leases.flatMap((lease) => (lease.state === "waiting" && lease.reason === NO_USAGE_FILE_WAIT ? [`Problem: ${lease.job} ${lease.reason}`] : []));
+  return leases.flatMap((lease) => (lease.state === "waiting" && (lease.reason === NO_USAGE_FILE_WAIT || lease.reason === NO_NIGHT_WAIT) ? [`Problem: ${lease.job} ${lease.reason}`] : []));
 }
 
 /**

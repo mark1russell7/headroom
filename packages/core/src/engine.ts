@@ -3,6 +3,7 @@
  * calls `tick()` every few seconds, and after each request and each release.
  */
 
+import { checkNight, nightReserve, nightState, type NightState, type NightStatus } from "./night.ts";
 import { downloadOf, type NetworkCost } from "./network-cost.ts";
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
 import { Broker, isActive, type Capacity, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
@@ -346,6 +347,8 @@ export interface Status {
   readonly power: PowerStatus;
   /** The reach and the cost of the network (H39), or `null` on a computer that does not tell them. A daemon of an older version gives no field. */
   readonly network?: NetworkCost | null | undefined;
+  /** The quiet hours (H42) with the cores of the leases in them. A daemon of an older version gives no field. */
+  readonly night?: NightStatus | undefined;
   /**
    * The cores that the broker keeps out of the counted `cpu` pool for Mark at this time (H23). `free.cpu` is after this
    * reserve. While Mark is present, it is the setting plus `presentReserve`. While Mark is away, it is 0 (H33).
@@ -419,6 +422,10 @@ export interface ConfigChange {
   readonly worktreeAutoClean?: boolean | null | undefined;
   /** The automatic reap (H183): true for on, false for off. `null` gives the default: off. In this version, on stops no process. */
   readonly reapAuto?: boolean | null | undefined;
+  /** The quiet hours in local time (H42), for example `22:00-07:00`. `null` removes them, and the condition `night` then waits. */
+  readonly night?: string | null | undefined;
+  /** The cores that the leases get together in the quiet hours (H42): above 0, up to the count of processors. `null` gives no limit. */
+  readonly nightCores?: number | null | undefined;
   /**
    * The images that the safe stop can stop, for example `["SystemSettings.exe"]`. An empty list turns the safe stop off, and
    * `null` gives the default.
@@ -723,6 +730,10 @@ export class Engine {
   #leaseCores: ReadonlyMap<string, number> = new Map();
   /** The cores that the broker keeps for Mark (H23), from the settings. */
   #cpuReserve: number;
+  /** The quiet hours and their cores (H42). */
+  #night: string | null;
+  #nightCores: number | null;
+  #nightKept: { readonly at: number; readonly state: NightState } | null = null;
   /** The state of Mark at the laptop (H33), with the last events and a short history. */
   readonly #presence = new PresenceTracker();
   /** The presence rules from the settings (H33). */
@@ -987,6 +998,8 @@ export class Engine {
     this.#records.restore(this.#store.processOwners());
     const config = this.#store.config();
     this.#cpuReserve = config.cpuReserve;
+    this.#night = config.night;
+    this.#nightCores = config.nightCores;
     this.#autoDrainMb = config.autoDrainMb;
     this.#traceKinds = config.startTrace;
     this.#traceHold = config.startTraceHold;
@@ -1070,6 +1083,8 @@ export class Engine {
     // H33: the reserve is 0 while Mark is away, so a lease above the reserve of this time waits and is not cancelled.
     const cpu = result["cpu"];
     if (cpu !== undefined && this.#policy.enabled && this.#presence.current !== null) result["cpu"] = { ...cpu, lowestReserve: 0 };
+    // H42: a lease above the cores of the night waits for the morning and is not cancelled.
+    else if (cpu !== undefined && this.#nightCores !== null) result["cpu"] = { ...cpu, lowestReserve: this.#cpuReserve };
     return { totalMb: this.#memory.totalMb, availableMb: this.#memory.availableMb, pools: readings.pools, rooms: result };
   }
 
@@ -2113,6 +2128,11 @@ export class Engine {
     if (autoClean !== undefined && autoClean !== null && typeof autoClean !== "boolean") throw new RangeError("The automatic worktree cleanup must be true, false or null");
     const reapAuto = change.reapAuto;
     if (reapAuto !== undefined && reapAuto !== null && typeof reapAuto !== "boolean") throw new RangeError("The automatic reap must be true, false or null");
+    const night = change.night === undefined || change.night === null ? change.night : checkNight(change.night);
+    const nightCores = change.nightCores;
+    if (typeof nightCores === "number" && !(Number.isFinite(nightCores) && nightCores > 0 && nightCores <= this.#processors)) {
+      throw new RangeError(`The cores of the night must be a number above 0 and up to ${this.#processors}, the count of processors`);
+    }
     const safeStopImages = change.safeStopImages === undefined || change.safeStopImages === null ? change.safeStopImages : checkSafeStopImages(change.safeStopImages);
     const safeStopDryRun = change.safeStopDryRun;
     if (safeStopDryRun !== undefined && safeStopDryRun !== null && typeof safeStopDryRun !== "boolean") throw new RangeError("The dry run of the safe stop must be true, false or null");
@@ -2149,6 +2169,14 @@ export class Engine {
     }
     if (autoClean !== undefined) this.#store.setConfig("worktreeAutoClean", autoClean === null ? null : autoClean ? "on" : "off");
     if (reapAuto !== undefined) this.#store.setConfig("reapAuto", reapAuto === null ? null : reapAuto ? "on" : "off");
+    if (night !== undefined) {
+      this.#store.setConfig("night", night);
+      this.#night = this.#store.config().night;
+    }
+    if (nightCores !== undefined) {
+      this.#store.setConfig("nightCores", nightCores === null ? null : String(nightCores));
+      this.#nightCores = this.#store.config().nightCores;
+    }
     if (safeStopImages !== undefined) this.#store.setConfig("safeStopImages", safeStopImages === null ? null : JSON.stringify(safeStopImages));
     if (safeStopDryRun !== undefined) this.#store.setConfig("safeStopDryRun", safeStopDryRun === null ? null : safeStopDryRun ? "on" : "off");
     if (safeStopImages !== undefined || safeStopDryRun !== undefined) this.#safeStop = this.#safeStopConfig();
@@ -2287,6 +2315,7 @@ export class Engine {
       startCap: this.#startCapStatus(),
       power: this.powerStatus(),
       network: this.networkCost(),
+      night: { ...this.nightNow(), cores: this.#nightCores },
       cpuReserve: this.#reserveNow(),
       presence: presenceStatus(this.#presence, this.#policy),
       reboot: this.#rebootBudget(now, forecasts),
@@ -2847,12 +2876,13 @@ export class Engine {
 
   /**
    * This function gives the efficiency mode of the job of a lease (H30, H33). On battery, each job runs in efficiency
-   * mode. While Mark is present or busy, each heavy job does, unless it has `--ignore-presence`.
+   * mode. In the quiet hours with a limit of cores (H42), each job does too. While Mark is present or busy, each heavy job does, unless it has `--ignore-presence`.
    */
   ecoOf(lease: Lease): EcoState {
     const slow = this.startSlowOf(lease);
     if (slow !== null) return { on: true, reason: slow.reason };
     if (this.powerStatus().eco) return { on: true, reason: "the laptop runs on battery" };
+    if (this.#nightCores !== null && this.nightNow().active) return { on: true, reason: "the quiet hours keep the fans quiet" };
     const current = this.#presence.current;
     if (current === null || !presenceEco(lease, current, this.#policy)) return { on: false, reason: null };
     return { on: true, reason: current.state === "busy" ? `Mark ${busyText(current.busy)}` : "Mark works at the laptop" };
@@ -2877,9 +2907,20 @@ export class Engine {
     return startPaceOf(this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET);
   }
 
-  /** This function gives the CPU reserve for Mark at this time (H23, H33): larger while Mark is present, 0 while Mark is away. */
+  /** This function gives the quiet hours at this time (H42). It keeps the state until the next start or end. */
+  nightNow(): NightState {
+    const now = this.#now();
+    const kept = this.#nightKept;
+    if (kept !== null && kept.state.hours === this.#night && now >= kept.at && (kept.state.nextAt === null || now < kept.state.nextAt)) return kept.state;
+    const state = nightState(this.#night, now);
+    this.#nightKept = { at: now, state };
+    return state;
+  }
+
+  /** This function gives the CPU reserve for Mark at this time (H23, H33): larger while Mark is present, 0 while Mark is away. In the quiet hours, it leaves only the cores of the night (H42). */
   #reserveNow(): number {
-    return presenceReserve(this.#cpuReserve, this.#presence.current, this.#policy, this.#processors);
+    const reserve = presenceReserve(this.#cpuReserve, this.#presence.current, this.#policy, this.#processors);
+    return this.#nightCores === null ? reserve : nightReserve(reserve, this.nightNow(), this.#nightCores, this.#processors);
   }
 
   /**
@@ -3013,6 +3054,7 @@ export class Engine {
       percent: this.#battery === undefined ? null : batteryState(this.#battery).percent,
       presence: this.#sampler.presence === undefined ? null : (this.#presence.current?.state ?? null),
       thermal: this.#thermal.state(now),
+      night: this.nightNow(),
       get network(): NetworkCost | null {
         if (network === undefined) network = read();
         return network;

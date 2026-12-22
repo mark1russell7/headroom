@@ -12,6 +12,7 @@
 import { readFileSync, statSync } from "node:fs";
 import type { Lease } from "./broker.ts";
 import type { NetworkCost } from "./network-cost.ts";
+import { NO_NIGHT_WAIT, type NightState } from "./night.ts";
 import type { PresenceState } from "./presence.ts";
 import { BROWSER_SLOT, isSpawnHeavy } from "./spawn.ts";
 import { countText } from "./starts.ts";
@@ -61,6 +62,8 @@ export interface ConditionFacts {
   readonly thermal?: ThermalState | null | undefined;
   /** The cost and the reach of the network (H39). A computer that does not tell them gives `null` or no field, and then `unmetered` and `online` hold. */
   readonly network?: NetworkCost | null | undefined;
+  /** The quiet hours (H42). With no setting, the condition `night` fails closed. */
+  readonly night?: NightState | undefined;
 }
 
 /** The operator of a condition with a value. */
@@ -283,15 +286,24 @@ export const CONDITIONS: readonly Condition[] = [
     reason: () => "waits until the network is online",
     state: () => "with no network",
   },
+  {
+    name: "night",
+    about: "the quiet hours of the setting night",
+    test: (facts) => facts.night?.active === true,
+    reason: (facts) => {
+      const night = facts.night;
+      if (night === undefined || night.hours === null) return NO_NIGHT_WAIT;
+      return `waits until the quiet hours start${night.nextAt === null ? "" : ` at ${localClock(night.nextAt)}`} (${night.hours})`;
+    },
+    state: () => "outside the quiet hours",
+  },
 ];
 
 /** The conditions of the start of a job with a big download (H39). */
 export const DOWNLOAD_CONDITIONS: readonly string[] = ["online", "unmetered"];
 
 /** The planned conditions, with the item that adds each one. */
-export const PLANNED_CONDITIONS: Readonly<Record<string, { readonly item: string; readonly about: string }>> = {
-  night: { item: "H42", about: "the quiet hours" },
-};
+export const PLANNED_CONDITIONS: Readonly<Record<string, { readonly item: string; readonly about: string }>> = {};
 
 /** This function gives the condition of a name, or `undefined` for a name that is not in the registry. */
 export function conditionOf(name: string): Condition | undefined {
