@@ -11,6 +11,8 @@ import {
   cleanWorktrees,
   DELETE_RETRY_MS,
   deleteFailureSteps,
+  ENDED_REMOVALS_KEPT,
+  endedRemovals,
   findBuildOutputs,
   findNodeModules,
   hookNaming,
@@ -41,6 +43,8 @@ import {
   unpushedByHead,
   worktreeRulesSource,
   WORKTREE_CLEAN_EVERY_MS,
+  type CleanOptions,
+  type CleanResult,
   type EntryKind,
   type GitResult,
   type WorktreeRunner,
@@ -1106,6 +1110,48 @@ describe("cleanWorktrees", () => {
     expect(fake.removed).toEqual([]);
     expect(fake.order).toEqual([]);
     expect(result.actions.map((action) => action.action).sort()).toEqual(["node_modules", "prune", "remove", "skip"]);
+  });
+});
+
+describe("the record of the removals of a cleanup", () => {
+  const RECORD = "/home/u/.headroom/worktree-removals.json";
+  const build = (): Fake => new Fake().repo("app", ["a", "b", "c"].map((name) => ({ path: `${ROOT}/app-wt/${name}`, branch: name })));
+  const clean = async (fake: Fake, more: Partial<CleanOptions> = {}): Promise<CleanResult> =>
+    cleanWorktrees(await scanWorktrees(options(fake)), { runner: fake, dryRun: false, platform: "linux", pauseMs: 0, record: RECORD, now: () => NOW, ...more });
+
+  it("adds each removal when it ends, before the next tree, and keeps a removal in flight of another run", async () => {
+    const fake = build();
+    const other = { path: "/r/git/other-wt/x", main: "/r/git/other", at: "2026-12-01T00:00:00.000Z" };
+    fake.writeText(RECORD, JSON.stringify([other]));
+    const counts: number[] = [];
+    const result = await clean(fake, { onAction: () => counts.push(endedRemovals(RECORD, fake).length) });
+    expect(counts).toEqual([1, 2, 3]);
+    expect(result.actions.map((action) => action.detail.includes("record"))).toEqual([false, false, false]);
+    expect(endedRemovals(RECORD, fake).map(({ path, ok, endedAt }) => ({ path, ok, endedAt }))).toEqual(["a", "b", "c"].map((name) => ({ path: `${ROOT}/app-wt/${name}`, ok: true, endedAt: new Date(NOW).toISOString() })));
+    expect(readRemovals(RECORD, fake)).toEqual([other]);
+  });
+
+  it("goes on when a write of the record fails, and the line of each removal names the failure", async () => {
+    const fake = build();
+    fake.writeText = () => {
+      throw new Error("ENOSPC: no space left on device");
+    };
+    const result = await clean(fake);
+    expect(result.actions.map(({ action, ok }) => ({ action, ok }))).toEqual(Array.from({ length: 3 }, () => ({ action: "remove", ok: true })));
+    for (const action of result.actions) expect(action.detail).toContain(`Could not write the record ${RECORD}: ENOSPC: no space left on device`);
+    expect(["a", "b", "c"].some((name) => fake.exists(`${ROOT}/app-wt/${name}`))).toBe(false);
+  });
+
+  it("writes no record in a dry run, and keeps the newest ended removals up to the limit", async () => {
+    const fake = build();
+    await clean(fake, { dryRun: true });
+    expect(fake.writes).toEqual([]);
+    const old = Array.from({ length: ENDED_REMOVALS_KEPT }, (_, index) => ({ path: `/old/${index}`, main: "/old", repo: "old", endedAt: "2026-11-01T00:00:00.000Z", ok: true }));
+    fake.writeText(RECORD, JSON.stringify(old));
+    await clean(fake);
+    const kept = endedRemovals(RECORD, fake);
+    expect(kept).toHaveLength(ENDED_REMOVALS_KEPT);
+    expect([kept[0]?.path, kept.at(-1)?.path]).toEqual(["/old/3", `${ROOT}/app-wt/c`]);
   });
 });
 

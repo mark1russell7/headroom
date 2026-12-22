@@ -63,8 +63,9 @@ export function worktreeSummaryPath(): string {
 }
 
 /**
- * The record of the removals that `headroom worktree remove` started and did not finish (H235). Only a tree with an entry
- * here can finish after git stopped to list it.
+ * The record of the worktree removals. An entry with `at` is a removal that headroom started and did not finish (H235). Only
+ * a tree with such an entry can finish after git stopped to list it. An entry with `endedAt` is a removal of a cleanup that
+ * ended, with its backup.
  */
 export function worktreeRemovalsPath(): string {
   return join(headroomHome(), "worktree-removals.json");

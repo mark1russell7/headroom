@@ -338,7 +338,16 @@ function writePlan(plan: WorktreePlan): string | null {
   }
 }
 
-/** This function writes the record and one log line for each action. A file that cannot be written does not stop the cleanup. */
+/**
+ * This function writes the log lines of one action when the action ends, so a cancel of the cleanup keeps each line before
+ * it. A link that a removal unlinked before git ran gets its own line, before the line of its tree (H260).
+ */
+function logAction(action: CleanAction): void {
+  for (const link of action.unlinked ?? []) logLine("unlink", true, link, `in ${action.path}`);
+  logLine(action.action, action.ok, action.path, action.detail);
+}
+
+/** This function writes the record of a cleanup at its end. A file that cannot be written does not stop the cleanup. */
 function record(scan: WorktreeScan, result: CleanResult): void {
   const summary = summarize(scan);
   const entry: WorktreeRecord = {
@@ -358,10 +367,6 @@ function record(scan: WorktreeScan, result: CleanResult): void {
   try {
     mkdirSync(headroomHome(), { recursive: true });
     writeFileSync(worktreeSummaryPath(), `${JSON.stringify(entry, null, 2)}\n`);
-    const at = entry.clean.at;
-    // H260: each link that a removal unlinked before git ran gets its own line, before the line of its tree.
-    const lines = result.actions.flatMap((action) => [...(action.unlinked ?? []).map((link) => `${at} unlink ok ${link} in ${action.path}\n`), `${at} ${action.action} ${action.ok ? "ok" : "failed"} ${action.path} ${action.detail}\n`]);
-    appendFileSync(worktreeLogPath(), lines.join(""));
   } catch {
     // The record is for the daemon and the reader. The cleanup is done.
   }
@@ -571,7 +576,7 @@ async function cleanCommand(argv: readonly string[], deps: WorktreeDeps): Promis
     const availableMb = dryRun ? undefined : await memory();
     const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, gate });
     const hooks = hooksFor(args.roots, runner, scan.mains);
-    const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate, hooks });
+    const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate, hooks, record: worktreeRemovalsPath(), onAction: dryRun ? undefined : logAction });
     if (!dryRun) record(scan, result);
     // The plan of a run that the gate stopped is not whole, so the dry run writes no plan then.
     const planPath = dryRun && result.stopped !== "held" ? writePlan(planOf(scan, result, worktreeVersion(), worktreeRulesKey(args))) : null;

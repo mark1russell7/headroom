@@ -1327,7 +1327,7 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     const others = all.filter((entry) => !samePath(entry.path, path, platform));
     if (add === null && others.length === all.length) return;
     try {
-      runner.writeText(record, `${JSON.stringify([...others, ...(add === null ? [] : [add])], null, 2)}\n`);
+      runner.writeText(record, recordText([...endedRemovals(record, runner), ...others, ...(add === null ? [] : [add])]));
     } catch (error) {
       steps.push(`Could not write the record ${record}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1455,19 +1455,60 @@ export interface RemovalEntry {
   readonly at: string;
 }
 
-/** This function reads the record of the removals. A record that is missing or that it cannot read gives no entries. */
-export function readRemovals(record: string, runner: Pick<WorktreeRunner, "readText">): RemovalEntry[] {
+/**
+ * One removal of a cleanup that ended, in the same record. Its time has the name `endedAt`, not `at`. So no reader takes it
+ * for a removal in flight, and a later tree at the same path gets each check again.
+ */
+export interface EndedRemoval {
+  readonly path: string;
+  readonly main: string;
+  readonly repo: string;
+  /** The time of the end of the removal, as an ISO 8601 text. */
+  readonly endedAt: string;
+  readonly ok: boolean;
+  /** The backup of the tree at its remote. It is absent when the tree needed no backup. */
+  readonly backup?: Pick<Backup, "remote" | "ref" | "commit"> | undefined;
+}
+
+/** The count of the ended removals that the record keeps, the newest ones. */
+export const ENDED_REMOVALS_KEPT = 1000;
+
+/** This function reads the rows of the record of the removals. A record that is missing or that it cannot read gives no rows. */
+function recordRows(record: string, runner: Pick<WorktreeRunner, "readText">): Partial<Record<string, unknown>>[] {
   const text = runner.readText(record);
   if (text === null) return [];
   try {
     const value: unknown = JSON.parse(text);
     if (!Array.isArray(value)) return [];
-    return value.filter(
-      (entry): entry is RemovalEntry =>
-        typeof entry === "object" && entry !== null && typeof entry.path === "string" && typeof entry.main === "string" && typeof entry.at === "string",
-    );
+    return value.filter((entry) => typeof entry === "object" && entry !== null && typeof entry.path === "string" && typeof entry.main === "string");
   } catch {
     return [];
+  }
+}
+
+/** This function gives the text of the record of the removals. */
+function recordText(rows: readonly (RemovalEntry | EndedRemoval)[]): string {
+  return `${JSON.stringify(rows, null, 2)}\n`;
+}
+
+/** This function reads the removals in flight from the record. A record that is missing or that it cannot read gives no entries. */
+export function readRemovals(record: string, runner: Pick<WorktreeRunner, "readText">): RemovalEntry[] {
+  return recordRows(record, runner).filter((row): row is Partial<Record<string, unknown>> & RemovalEntry => typeof row["at"] === "string");
+}
+
+/** This function reads the ended removals of the cleanups from the record, the oldest first. */
+export function endedRemovals(record: string, runner: Pick<WorktreeRunner, "readText">): EndedRemoval[] {
+  return recordRows(record, runner).filter((row): row is Partial<Record<string, unknown>> & EndedRemoval => typeof row["endedAt"] === "string" && typeof row["ok"] === "boolean");
+}
+
+/** This function adds one ended removal to the record, with an atomic write. It gives the text of the error when the write fails, else `null`. */
+function addEnded(record: string, entry: EndedRemoval, runner: WorktreeRunner): string | null {
+  try {
+    const ended = [...endedRemovals(record, runner), entry].slice(-ENDED_REMOVALS_KEPT);
+    runner.writeText(record, recordText([...ended, ...readRemovals(record, runner)]));
+    return null;
+  } catch (error) {
+    return `Could not write the record ${record}: ${error instanceof Error ? error.message : String(error)}`;
   }
 }
 
@@ -1679,6 +1720,15 @@ export interface CleanOptions {
    * throws, the run stops with `held`, and the next run examines the rest.
    */
   readonly gate?: (() => Promise<void>) | undefined;
+  /**
+   * The JSON file of the removals. The run adds each removal to it when the removal ends, so a cancel loses no record. A
+   * removal in flight has its entry there too, so `headroom worktree remove` can finish it (H235).
+   */
+  readonly record?: string | undefined;
+  /** The run calls this function after each action, for example for a log. A dry run also calls it. */
+  readonly onAction?: ((action: CleanAction) => void) | undefined;
+  /** This function gives the time of the end of a removal. The default is the clock of the computer. */
+  readonly now?: (() => number) | undefined;
 }
 
 /**
@@ -1766,6 +1816,19 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const freeBefore = freeSpace(scan.roots, options.runner);
   const actions: CleanAction[] = [];
+  /** This function keeps an action. A removal goes to the record at this time, and an error of that write goes to its line. */
+  const done = (action: CleanAction, main: string): void => {
+    let kept = action;
+    if (!options.dryRun && action.action === "remove" && options.record !== undefined) {
+      const { remote, ref, commit } = action.backup ?? {};
+      const backup = remote === undefined || ref === undefined || commit === undefined ? {} : { backup: { remote, ref, commit } };
+      const entry: EndedRemoval = { path: action.path, main, repo: action.repo, endedAt: new Date((options.now ?? Date.now)()).toISOString(), ok: action.ok, ...backup };
+      const failed = addEnded(options.record, entry, options.runner);
+      if (failed !== null) kept = { ...action, detail: `${action.detail} ${failed}` };
+    }
+    actions.push(kept);
+    options.onAction?.(kept);
+  };
   const pruned = new Set<string>();
   let changed = 0;
   let stopped: CleanStop | null = null;
@@ -1797,7 +1860,7 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
       continue;
     }
     if (!tree.inRoots) {
-      actions.push({ ...base, action: "skip", ok: true, detail: "outside the roots" });
+      done({ ...base, action: "skip", ok: true, detail: "outside the roots" }, tree.main);
       continue;
     }
     if (tree.state === "broken") {
@@ -1808,12 +1871,12 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
       }
       pruned.add(tree.main);
       if (options.dryRun) {
-        actions.push({ ...base, path: tree.main, action: "prune", ok: true, detail: "git worktree prune (dry run)" });
+        done({ ...base, path: tree.main, action: "prune", ok: true, detail: "git worktree prune (dry run)" }, tree.main);
         continue;
       }
       const result = await options.runner.git(["-C", tree.main, "worktree", "prune"]);
       changed += 1;
-      actions.push({ ...base, path: tree.main, action: "prune", ok: result.code === 0, detail: result.code === 0 ? "git worktree prune" : `git worktree prune failed: ${result.stderr.trim()}` });
+      done({ ...base, path: tree.main, action: "prune", ok: result.code === 0, detail: result.code === 0 ? "git worktree prune" : `git worktree prune failed: ${result.stderr.trim()}` }, tree.main);
       continue;
     }
     if (stopped !== null) {
@@ -1832,22 +1895,22 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
           continue;
         }
         granted = true;
-        const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads });
+        const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads, record: options.record });
         if (result.refused === null) {
           if (!options.dryRun) changed += 1;
-          actions.push({ ...base, action: "remove", ok: result.ok, detail: result.steps.join(" "), ...(result.backup === undefined ? {} : { backup: result.backup }), ...(result.unlinked === undefined ? {} : { unlinked: result.unlinked }) });
+          done({ ...base, action: "remove", ok: result.ok, detail: result.steps.join(" "), ...(result.backup === undefined ? {} : { backup: result.backup }), ...(result.unlinked === undefined ? {} : { unlinked: result.unlinked }) }, tree.main);
           continue;
         }
         kept = `Not removed: ${result.refused}`;
       }
       const folders = findNodeModules(tree.path, options.runner);
       if (folders.length === 0) {
-        if (granted) actions.push({ ...base, action: "skip", ok: true, detail: kept });
+        if (granted) done({ ...base, action: "skip", ok: true, detail: kept }, tree.main);
         continue;
       }
       if (options.dryRun) {
         const unsafe = refusal(tree.path, context) ?? inboundRefusal(tree.path, tree.path, context);
-        actions.push({ ...base, action: unsafe === null ? "node_modules" : "skip", ok: true, detail: unsafe ?? `delete ${folders.length} node_modules (dry run). ${kept}` });
+        done({ ...base, action: unsafe === null ? "node_modules" : "skip", ok: true, detail: unsafe ?? `delete ${folders.length} node_modules (dry run). ${kept}` }, tree.main);
         continue;
       }
       if (!granted && !(await proceed())) {
@@ -1857,16 +1920,16 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
       const result = await removeNodeModules(tree.path, context);
       if (result.refused === null) changed += 1;
       const detail = result.refused ?? `deleted ${result.removed.length} node_modules${result.failed.length > 0 ? `, ${result.failed.length} failed` : ""}. ${kept}`;
-      actions.push({ ...base, action: result.refused === null ? "node_modules" : "skip", ok: result.refused === null && result.failed.length === 0, detail });
+      done({ ...base, action: result.refused === null ? "node_modules" : "skip", ok: result.refused === null && result.failed.length === 0, detail }, tree.main);
       continue;
     }
     if (!(await proceed())) {
       remaining += 1;
       continue;
     }
-    const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads });
+    const result = await removeWorktree(tree.path, { ...context, main: tree.main, dryRun: options.dryRun, reads, record: options.record });
     if (result.refused === null && !options.dryRun) changed += 1;
-    actions.push({ ...base, action: result.refused === null ? "remove" : "skip", ok: result.ok, detail: result.refused ?? result.steps.join(" "), ...(result.unlinked === undefined ? {} : { unlinked: result.unlinked }) });
+    done({ ...base, action: result.refused === null ? "remove" : "skip", ok: result.ok, detail: result.refused ?? result.steps.join(" "), ...(result.backup === undefined ? {} : { backup: result.backup }), ...(result.unlinked === undefined ? {} : { unlinked: result.unlinked }) }, tree.main);
   }
   const freeAfter = options.dryRun ? freeBefore : freeSpace(scan.roots, options.runner);
   return { dryRun: options.dryRun, actions, stopped, remaining, availableMb, freeBefore, freeAfter };
