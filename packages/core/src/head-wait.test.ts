@@ -2,7 +2,7 @@ import { seedOf } from "@mark1russell7/rigor-generators";
 import { uniformDouble } from "@mark1russell7/rigor-testkit/arbitrary";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { Broker, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, type Capacity, type Lease } from "./broker.ts";
+import { Broker, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, PERSON_PRIORITY, type Capacity, type Lease } from "./broker.ts";
 
 const SECOND = 1000;
 const MINUTE = 60_000;
@@ -212,5 +212,64 @@ describe("no starvation in the queue (h316)", () => {
     expect(result.failed).toBe(true);
     const counterexample = result.counterexample?.[0];
     expect(counterexample === undefined ? null : starvation(runQueue(counterexample, OLD_HEAD_WAIT_MS))).toMatch(/waited .* s as the first request/);
+  });
+});
+
+describe("a lease that a person waits on", () => {
+  function setup(runMs: number | null = null) {
+    let now = 1_000_000;
+    let next = 0;
+    const broker = new Broker({ now: () => now, newId: () => `p${next++}`, isAlive: () => true, used: () => 0, reserveMb: 1000, runMs: () => runMs });
+    const ask = (job: string, memory: number, priority = 0): Lease => broker.request({ holder: "site", job, amounts: { memory }, pid: 7, priority });
+    const stateOf = (lease: Lease): string | undefined => broker.get(lease.id)?.state;
+    return { broker, ask, stateOf, advance: (ms: number): void => void (now += ms) };
+  }
+
+  it("keeps its place from its first tick, so a smaller lease with no known run does not go before it", () => {
+    for (const [priority, state] of [
+      [PERSON_PRIORITY, "waiting"],
+      [PERSON_PRIORITY - 1, "granted"],
+    ] as const) {
+      const { broker, ask, stateOf } = setup();
+      ask("build", 5000);
+      broker.tick(CAPACITY);
+      const first = ask("first", 7000, priority);
+      const small = ask("small", 1500);
+      broker.tick(CAPACITY);
+      expect(stateOf(first)).toBe("waiting");
+      expect(stateOf(small), `the priority ${priority}`).toBe(state);
+    }
+  });
+
+  it("goes before a lease that waited for 5 hours", () => {
+    const { broker, ask, stateOf, advance } = setup();
+    const build = ask("build", 7000);
+    broker.tick(CAPACITY);
+    const old = ask("old", 4000);
+    advance(5 * 60 * MINUTE);
+    const person = ask("person", 4000, PERSON_PRIORITY);
+    broker.tick(CAPACITY);
+    broker.release(build.id);
+    broker.tick(CAPACITY);
+    expect(stateOf(person)).toBe("granted");
+    expect(stateOf(old)).toBe("waiting");
+  });
+
+  it("can get its priority while it waits, and it keeps the time of its request", () => {
+    const { broker, ask, stateOf, advance } = setup();
+    const build = ask("build", 7000);
+    broker.tick(CAPACITY);
+    const other = ask("other", 4000, 50);
+    const person = ask("person", 4000);
+    advance(MINUTE);
+    expect(broker.raise(person.id, PERSON_PRIORITY)).toMatchObject({ priority: PERSON_PRIORITY, requestedAt: person.requestedAt, state: "waiting" });
+    // A lower priority changes nothing, and a granted lease does not change.
+    expect(broker.raise(person.id, 3)?.priority).toBe(PERSON_PRIORITY);
+    expect(broker.raise(build.id, PERSON_PRIORITY)?.priority).toBe(0);
+    expect(broker.raise("no-lease", PERSON_PRIORITY)).toBeUndefined();
+    broker.release(build.id);
+    broker.tick(CAPACITY);
+    expect(stateOf(person)).toBe("granted");
+    expect(stateOf(other)).toBe("waiting");
   });
 });

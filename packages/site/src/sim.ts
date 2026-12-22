@@ -130,7 +130,7 @@ export class Simulation {
       reserveMb: RESERVE_MB,
       used: (lease, id) => (id === MEMORY ? (this.#jobs.get(lease.id)?.memoryMb ?? 0) : 0),
       conflict: spawnConflict,
-      groupConflict: (lease, granted, before) => startsSumConflict(lease, granted, before, (each) => this.#rate(each), SPAWN_HEAVY_DEFAULT),
+      groupConflict: (lease, granted, before, next) => startsSumConflict(lease, granted, before, (each) => this.#rate(each), SPAWN_HEAVY_DEFAULT, next),
     });
   }
 

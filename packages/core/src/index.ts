@@ -149,9 +149,11 @@ export {
   snapshotTree,
 } from "./worktree-backup.ts";
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
-export { Broker, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
+export { Broker, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, PERSON_PRIORITY, processIsAlive, RECORDED_END_NOTE, REJOIN_WAIT_REASON } from "./broker.ts";
+export { FIT_SHARE_LOW, FIT_SHARE_MIN_SAMPLES, FIT_SHARE_WINDOW_MS, fitShare, fitShareText, isLowShare } from "./fit-share.ts";
+export type { FitShare } from "./fit-share.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
-export type { BrokerOptions, Capacity, Fits, GrantNumberView, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
+export type { BrokerOptions, Capacity, Fits, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
 export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber } from "./grant-number.ts";
 export type { GrantAdmission, GrantNumber, GrantVerdict } from "./grant-number.ts";
 export { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, leaseTreeOrder, liveTempIds, unusedOf } from "./lease-tree.ts";
@@ -170,7 +172,7 @@ export {
 export type { LongHoldInput, LongHoldRule } from "./long-hold.ts";
 export { addGrowth, EMPTY_POOL, grantPolicyOf, growthOf, HOLDS_POLICY, isGrantPolicy, parseGrantPolicy, POOL_MIN_RUNS, poolMargin, POOLED_LEVEL, POOLED_POLICY, policyText, ratioTable } from "./pool.ts";
 export type { GrantPolicy, Growth, HoldsPolicy, PooledPolicy, PoolSums, RatioTable } from "./pool.ts";
-export { poolGate, poolReplay, poolRunMeasures, poolTables, REPLAY_DRAIN_MS, REPLAY_TICK_MS, RISK_MARGIN, tableOf, useAt } from "./pool-replay.ts";
+export { curveAt, measuredShare, poolGate, poolReplay, poolRunMeasures, poolTables, REPLAY_DRAIN_MS, REPLAY_TICK_MS, RISK_MARGIN, tableOf, useAt } from "./pool-replay.ts";
 export type { PoolGate, PoolGateOptions, PoolLease, PoolMemorySample, PoolReplayOptions, PoolReplayRun, PoolRunMeasures, PoolTables, PoolTablesOptions, ReplayBrokerOptions, ReplayMinute, ReplayWait, StandingLease } from "./pool-replay.ts";
 export {
   averageRate,
@@ -301,6 +303,8 @@ export {
   RUNGS,
 } from "./predict.ts";
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
+export { noteOwnStart, OWN_STARTS_BUDGET, OwnStartCounter, ownStartPath, ownStartsLine, overOwnBudget, type HelperStarts, type OwnPathStarts, type OwnStarts } from "./own-starts.ts";
+export { certificateAddress, checkExpiry, EXPIRY_MAX, expiries, expiryText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
 export { keyedLeases, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
@@ -316,6 +320,7 @@ export type {
   Alerts,
   CancelQuery,
   CancelResult,
+  RaiseResult,
   StoppedJob,
   ConfigChange,
   DiskStatus,
@@ -338,6 +343,10 @@ export { COMMAND_CUT, COMMAND_HEAD, COMMAND_MAX, commandText, isOrphanOwner, kee
 export type { ProcessRecord, RecordChanges } from "./orphans.ts";
 export { gainAt, gainPerMinute, HANDLE_HOLDERS_SHOWN, HandleTracker, handleStatus, handlesLines, handlesText, HANDLES_FLOOR, HANDLES_TRAIL_MS } from "./handles.ts";
 export type { HandleHolder, HandleStatus } from "./handles.ts";
+export { ioOwners, unownedShare } from "./io-owners.ts";
+export type { IoOwners, UnownedIo } from "./io-owners.ts";
+export { OPEN_FILES_EVERY_MS, OPEN_FILES_TOP, topOpenFiles } from "./open-files.ts";
+export type { OpenFilesRow } from "./open-files.ts";
 export {
   checkSafeStopImages,
   decide as decideSafeStop,
@@ -764,7 +773,7 @@ export {
   statedStartBudget,
 } from "./start-budget.ts";
 export type { JobOverBudget, MachineStartRate, PaceStep, StartBudget, StartLimit, StartReads, StartPaceRule, StartRung, StartSlow, StartState } from "./start-budget.ts";
-export { isOver, leaseUse, overText } from "./lease-use.ts";
+export { isOver, leaseUse, overNoticeText, overNowText, OVER_NOTICE_EVERY_MS, overText } from "./lease-use.ts";
 export type { LeaseUse, OverRules } from "./lease-use.ts";
 export { leaseContainers, leaseMemoryMb } from "./lease-containers.ts";
 export type { LeaseContainerFrom, LeaseContainers, LeaseContainerUse, LeasedContainer } from "./lease-containers.ts";
@@ -776,6 +785,7 @@ export {
   COVER_AFTER_MS,
   COVERS_PER_READ,
   DLL_INIT_FAILED,
+  missesText,
   NAMED_PART,
   percentText,
   SOURCES_KEPT,
@@ -793,6 +803,8 @@ export {
   traceLines,
   withTrace,
 } from "./trace.ts";
+export { MissCounter, missReason } from "./start-misses.ts";
+export type { JobMessage, MissReason, StartMisses, StartRead } from "./start-misses.ts";
 export type { CoverInput, StartSource, StartTrace, StartTraceOptions, TraceBatch, TraceContext, TraceCover, TraceCoverOptions, TracedStarts, TraceEvent, TraceRoot } from "./trace.ts";
 export {
   dailyByHolder,

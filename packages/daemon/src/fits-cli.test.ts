@@ -93,10 +93,10 @@ describe("headroom fits (H220)", () => {
   });
 
   it("exits 2 for a wrong use, and calls nothing", async () => {
-    for (const argv of [[], ["--cpu", "0"], ["--mem", "1g", "--priority", "1.5"], ["--mem", "1g", "extra"], ["--mem", "lots"], ["--cpu", "1", "--loan", "60s"], ["--mem", "1g", "--loan", "0s"]]) {
+    for (const argv of [[], ["--cpu", "0"], ["--mem", "1g", "--priority", "1.5"], ["--mem", "1g", "extra"], ["--mem", "lots"], ["--mem", "2"], ["--cpu", "1", "--loan", "60s"], ["--mem", "1g", "--loan", "0s"]]) {
       expect(await fitsCommand(argv, connection, io())).toBe(2);
     }
     expect(calls).toEqual([]);
-    expect(errors.filter((line) => line.startsWith("Usage: headroom fits"))).toHaveLength(7);
+    expect(errors.filter((line) => line.startsWith("Usage: headroom fits"))).toHaveLength(8);
   });
 });

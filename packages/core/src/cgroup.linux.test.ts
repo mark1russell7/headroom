@@ -113,6 +113,20 @@ describe.runIf(enabled)("a lease in a real cgroup v2 scope (H7)", { timeout: 90_
     }
   });
 
+  // A Docker container with a memory limit has its own cgroup tree, and its /proc/meminfo is of the host.
+  it("reads the memory limit of a container, not the memory of the host", () => {
+    const repo = fileURLToPath(new URL("../../../", import.meta.url));
+    const linux = pathToFileURL(fileURLToPath(new URL("./linux.ts", import.meta.url))).href;
+    const code = `import { linuxSampler } from ${JSON.stringify(linux)}; console.log(JSON.stringify(linuxSampler().memory()));`;
+    const args = ["run", "--rm", "--network", "none", "-m", "512m", "-v", `${repo}:${repo}:ro`, "node:26-slim", "node", "--input-type=module", "-e", code];
+    const result = spawnSync("docker", args, { encoding: "utf8", timeout: 80_000 });
+    expect(result.status, result.stderr).toBe(0);
+    const memory = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "") as { totalMb: number; availableMb: number; limitedBy?: string };
+    expect(memory).toMatchObject({ totalMb: 512, limitedBy: "/" });
+    expect(memory.availableMb).toBeGreaterThan(0);
+    expect(memory.availableMb).toBeLessThan(512);
+  });
+
   it("stops each process of the scope, the holder too, at the close", () => {
     const { result, facts } = run(300, true);
     expect(result.signal, result.stderr).toBe("SIGKILL");

@@ -43,6 +43,7 @@ import { migrate, openDatabase, transaction, type Migration } from "@mark1russel
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { redactCommand } from "./redact.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
+import type { MissReason } from "./start-misses.ts";
 import { commandProgram, PairCounter, type RankedPair, type WasteFinding } from "./start-pairs.ts";
 import type { OwnerKind } from "./types.ts";
 
@@ -119,6 +120,8 @@ export interface StartRow {
   readonly parentCommand: string | null;
   /** The time from the exit of the last traced process with the same pid to this creation, under `START_LOG_REUSE_MS`. */
   readonly reuseMs: number | null;
+  /** The reason when the row has no program or no command line. `null` or no value: the row has them. */
+  readonly miss?: MissReason | null | undefined;
 }
 
 /** The end of a process, as the reader writes it. */
@@ -290,6 +293,8 @@ const MIGRATIONS: readonly Migration<DatabaseSync>[] = [
    INSERT INTO daily_starts_6 (day, holder, holder_kind, owner, image, starts) SELECT day, '', '', owner, image, starts FROM daily_starts;
    DROP TABLE daily_starts;
    ALTER TABLE daily_starts_6 RENAME TO daily_starts;`,
+  // Step 7: the reason of a start with no program or no command line (`MissReason`).
+  "ALTER TABLE starts ADD COLUMN miss TEXT;",
 ];
 
 /** This function gives the first 8 bytes of the SHA-256 of a text, as a signed 64-bit integer. */
@@ -465,7 +470,7 @@ export class StartLogWriter {
       migrate(this.#db, MIGRATIONS);
       this.#db.exec(`PRAGMA wal_autocheckpoint = ${BACKSTOP_FRAMES}`);
       this.#insertStart = this.#db.prepare(
-        "INSERT INTO starts (at, key, pid, ppid, created, image, command, parent_command, reuse_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO starts (at, key, pid, ppid, created, image, command, parent_command, reuse_ms, miss) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       );
       this.#insertExit = this.#db.prepare("INSERT INTO exits (at, key, pid, code, created) VALUES (?, ?, ?, ?, ?)");
       this.#findText = this.#db.prepare("SELECT id, text, last FROM texts WHERE hash = ?");
@@ -575,7 +580,7 @@ export class StartLogWriter {
       for (const row of starts) {
         const id = this.#insertStart.run(
           row.at, row.key, row.pid, row.ppid, row.created,
-          this.#textId(row.image, now), this.#textId(row.command, now), this.#textId(row.parentCommand, now), row.reuseMs,
+          this.#textId(row.image, now), this.#textId(row.command, now), this.#textId(row.parentCommand, now), row.reuseMs, row.miss ?? null,
         ).lastInsertRowid;
         this.#recentRows.set(rowKey(row.key, row.pid, row.at), { id: Number(id), at: row.at });
       }
@@ -773,6 +778,8 @@ export interface LoggedStart {
   readonly command: string | null;
   readonly parentCommand: string | null;
   readonly reuseMs: number | null;
+  /** The reason when the row has no program or no command line, or `null`. A row of an older version has no reason. */
+  readonly miss: MissReason | null;
   /** True for an adoption: the process ran before the trace put it in a job, so its row is no start. */
   readonly adopted: boolean;
   /** The first exit of the pid after the start, before the next start of the pid. */
@@ -801,6 +808,15 @@ export function startLogSpan(db: DatabaseSync): StartLogSpan {
   return { from: firsts.length === 0 ? null : Math.min(...firsts), to: lasts.length === 0 ? null : Math.max(...lasts), starts: starts.n, exits: exits.n };
 }
 
+/**
+ * This function gives the columns of a start with its texts. A read opens the file with no migration, so a file of an older
+ * version has no column `miss`.
+ */
+function startColumns(db: DatabaseSync): string {
+  const miss = db.prepare("SELECT 1 FROM pragma_table_info('starts') WHERE name = 'miss'").get() === undefined ? "NULL" : "s.miss";
+  return `${miss} AS miss, ${START_COLUMNS}`;
+}
+
 const START_COLUMNS = `s.rowid AS id, s.at, s.key, s.pid, s.ppid, CAST(s.created AS TEXT) AS created, s.reuse_ms AS reuseMs, ${adoptedSql("s.")} AS adopted,
   i.text AS image, c.text AS command, p.text AS parentCommand
   FROM starts s LEFT JOIN texts i ON i.id = s.image LEFT JOIN texts c ON c.id = s.command LEFT JOIN texts p ON p.id = s.parent_command`;
@@ -813,6 +829,7 @@ interface StartRecord {
   readonly ppid: number | null;
   readonly created: string | null;
   readonly reuseMs: number | null;
+  readonly miss: MissReason | null;
   readonly adopted: number;
   readonly image: string | null;
   readonly command: string | null;
@@ -920,7 +937,7 @@ function withExits(db: DatabaseSync, records: readonly StartRecord[], until: num
 
 /** This function gives the starts of a pid in the log, the newest first, each with its exit. */
 export function startsOfPid(db: DatabaseSync, pid: number, limit = 20): LoggedStart[] {
-  const records = db.prepare(`SELECT ${START_COLUMNS} WHERE s.pid = ? ORDER BY s.rowid DESC LIMIT ?`).all(pid, limit) as unknown as StartRecord[];
+  const records = db.prepare(`SELECT ${startColumns(db)} WHERE s.pid = ? ORDER BY s.rowid DESC LIMIT ?`).all(pid, limit) as unknown as StartRecord[];
   return records.map((record) => withExit(db, record));
 }
 
@@ -930,7 +947,7 @@ export function startsOfPid(db: DatabaseSync, pid: number, limit = 20): LoggedSt
  */
 export function parentsOf(db: DatabaseSync, start: LoggedStart, depth = 8): LoggedStart[] {
   const parents: LoggedStart[] = [];
-  const find = db.prepare(`SELECT ${START_COLUMNS} WHERE s.pid = ? AND s.at <= ? ORDER BY s.rowid DESC LIMIT 1`);
+  const find = db.prepare(`SELECT ${startColumns(db)} WHERE s.pid = ? AND s.at <= ? ORDER BY s.rowid DESC LIMIT 1`);
   let child = start;
   while (parents.length < depth && child.ppid !== null && child.ppid !== 0) {
     const record = find.get(child.ppid, child.at) as unknown as StartRecord | undefined;
@@ -950,7 +967,7 @@ export function parentsOf(db: DatabaseSync, start: LoggedStart, depth = 8): Logg
  */
 export function startsBetween(db: DatabaseSync, from: number, to: number, limit = 100_000, until?: number): LoggedStart[] {
   const first = firstRowFrom(db, "starts", from);
-  const records = db.prepare(`SELECT ${START_COLUMNS} WHERE s.rowid >= ? AND s.at <= ? ORDER BY s.rowid LIMIT ?`).all(first, to, limit) as unknown as StartRecord[];
+  const records = db.prepare(`SELECT ${startColumns(db)} WHERE s.rowid >= ? AND s.at <= ? ORDER BY s.rowid LIMIT ?`).all(first, to, limit) as unknown as StartRecord[];
   return withExits(db, records, until);
 }
 

@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { uptime as systemUptime } from "node:os";
-import { createSampler, DockerReader, Engine, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
+import { createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, safeStopText, ServiceMonitor, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -18,6 +18,7 @@ import { openEarlyListener } from "./early-listener.ts";
 import { hookCheck } from "./hook-check.ts";
 import { hookFace } from "./hook-face.ts";
 import { McpGateway } from "./gateway.ts";
+import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
@@ -29,7 +30,10 @@ import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
+import { ioMetrics } from "./io-metrics.ts";
+import { traceMetrics } from "./trace-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
+import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
@@ -37,6 +41,7 @@ import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
 import { defaultRoots, readWorktreePlan, readWorktreeRecord, worktreeRulesKey } from "./worktree-cli.ts";
+import { ownBudgetCheck, ownStartMetrics } from "./own-start-metrics.ts";
 import { launchClean, WorktreeSchedule } from "./worktree-schedule.ts";
 
 /** The default port of the daemon. */
@@ -145,6 +150,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   }
   const port = early instanceof Error ? requested : early.port;
 
+  // The processes that the daemon starts itself. The count starts before the first part that can start one.
+  const ownStarts = new OwnStartCounter();
+
   // In a span of the host, each write of a lease row is a child span.
   const store = new TracedStore(databasePath());
   const gateway = new McpGateway({ specs: () => store.mcpServers(), log });
@@ -154,13 +162,17 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const monitor = new ServiceMonitor({ checks: () => serviceChecks(store.config().health, gateway.list(), undefined, [hook]) });
   // H38: the containers of Docker every 30 seconds, and the disk use of Docker every 10 minutes. The tick starts each read.
   const docker = new DockerReader({ get: dockerGet(), log });
+  // The end of the certificate of each address of the setting expiry. The tick starts each read that is due.
+  const certificates = new CertificateReader({ records: () => store.config().expiry });
   const sampler = await createSampler();
   const engine = new Engine({
+    ownStarts: () => ownStarts.read(),
     sampler,
     store,
     reserveMb: options.reserveMb,
     servers: () => gateway.pids(),
     services: () => monitor.list(),
+    certificates: () => certificates.last(),
     docker: () => docker.last(),
     sleepGapMs: SLEEP_GAP_MS,
     // H34: at the start of a planned drain, the daemon writes the resume plan (H13) again, for the reboot.
@@ -196,7 +208,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     restart: (start) => {
       log(idleRestartLine(start));
       recordIdleRestart(start);
-      restartFromDaemon(process.pid, log).then(
+      ownStartPath("restart", () => restartFromDaemon(process.pid, log)).then(
         (stops) => {
           if (stops) stopSelf("the restart for an idle queue");
         },
@@ -281,12 +293,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
           if (refusal !== null) log(`The hook refused a command for a link between checkouts (H223): ${refusal.slice(0, 400)}`);
           return refusal;
         },
-        // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap.
-        notice: (sessionId) => {
-          const text = engine.startCapNotice(sessionId);
-          if (text !== null) log(`The hook gave the notice of the start cap to the session ${sessionId} (H294).`);
-          return text;
-        },
+        // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap. A session
+        // with a job over its lease gets a notice too.
+        notice: (sessionId) => sessionNotice(engine, sessionId, log),
       }),
     }),
     log,
@@ -316,6 +325,14 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const longHoldMetrics = holdMetrics(() => engine.holdView());
   // h316: the head wait in force, the first request that keeps its place and the backfill starts ahead of it.
   const queueHeadMetrics = headMetrics(() => engine.headView());
+  // The part of the read and written bytes with no owner.
+  const unownedMetrics = ioMetrics(() => engine.unownedIo());
+  // The starts that the trace of the process starts missed, by the reason.
+  const missedMetrics = traceMetrics(() => engine.startMisses());
+  // The processes that the daemon started itself, by its path.
+  const ownMetrics = ownStartMetrics(() => ownStarts.read());
+  // The time that is left before the end of each certificate, trust, token and key.
+  const endMetrics = expiryMetrics(() => engine.expiries());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
@@ -354,6 +371,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   stopSelf = (reason) => void started.life.shutdown(reason, { code: 0 });
   // h291: a lease from the store whose client did not come back ends with a line in its log, so the log tells why.
   engine.onChange((changed) => deferred.noteEnded(changed));
+  const ownBudget = ownBudgetCheck({ read: () => ownStarts.read(), note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id), log });
   const tick = (): void => {
     try {
       engine.tick();
@@ -361,6 +379,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       idle.tick();
       // A read of Docker is due every 30 seconds. The reader skips the poll while a read runs.
       docker.poll();
+      ownBudget();
+      certificates.poll().catch((error: unknown) => log(`The read of the certificates failed: ${error instanceof Error ? error.message : String(error)}`));
     } catch (error) {
       log(`The tick failed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -399,6 +419,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     key: () => worktreeRulesKey({ roots, idleMs: WORKTREE_IDLE_MS }),
     launch: launchClean(service.node, service.cli),
     record: () => readWorktreeRecord(),
+    helperRan: (run) => ownStarts.helperRan(run),
     plan: () => readWorktreePlan(),
     note: (alert, forMs) => engine.note(alert, forMs),
     endNote: (id) => engine.endNote(id),
@@ -423,6 +444,11 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     poolMetrics.stop();
     longHoldMetrics.stop();
     queueHeadMetrics.stop();
+    unownedMetrics.stop();
+    missedMetrics.stop();
+    endMetrics.stop();
+    ownMetrics.stop();
+    ownStarts.stop();
     numberMetrics.stop();
     offInnerChange();
     leaseInnerMetrics.stop();

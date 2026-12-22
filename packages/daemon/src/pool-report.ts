@@ -5,8 +5,10 @@
  * replays the leases of each day of the window on the real broker, under the rule of the holds and under the pooled
  * policy. The tables of the peak ratios of a day come only from the leases that ended before that day.
  *
- * - The store keeps the peak of each lease, not its use at each minute. Thus the replay has two models of the use of a
- *   job. Ramp 0 is its peak from the grant. Ramp 1 is a straight line to its peak at its end.
+ * - The store keeps the use of each lease at each minute. When these measures cover most of the run time of the leases
+ *   (`MEASURED_SHARE`), the gate of the measured use decides. A lease with no measure then uses its peak from the grant.
+ * - An older history has only the peak of each lease. For it, the replay has two models of the use of a job. Ramp 0 is
+ *   its peak from the grant. Ramp 1 is a straight line to its peak at its end. The gate must pass at each model.
  * - The gate of each model passes when the p90 of the waits goes down and the risk does not go up beyond its noise
  *   floor. The risk is the share of the minutes with a use over the budget. The intervals are cluster bootstraps over
  *   the hours of the window. The noise floor comes from an A/A run: the rule of the holds again, on a second grid of
@@ -23,6 +25,7 @@ import {
   poolReplay,
   readPoolHistory,
   REPLAY_TICK_MS,
+  measuredShare,
   type GrantPolicy,
   type PoolGate,
   type PoolHistory,
@@ -35,6 +38,9 @@ export const POOL_REPORT_USAGE = "headroom report pool [--days 7] [--level 0.99]
 
 /** The two models of the use of a job over its run. Ramp 0 is its peak from the grant. Ramp 1 is a straight line to its peak. */
 export const POOL_RAMPS: readonly number[] = [0, 1];
+
+/** The part of the run time of the leases of the window with a measured use, from which the measured gate decides. */
+export const MEASURED_SHARE = 0.9;
 
 /** The factor of the peak ratios of the flip: a margin that is too small. */
 export const FLIP_SCALE = 0.5;
@@ -51,13 +57,17 @@ export interface PoolReport {
   /** The count of the leases and of the memory samples in the window. */
   readonly leases: number;
   readonly samples: number;
-  /** The gate of the pooled policy at each model of the use. */
+  /** The part of the run time of the leases of the window with a measured use, from 0 to 1. */
+  readonly measuredShare: number;
+  /** True when the gate of the measured use decides. False: the gates of the two models decide. */
+  readonly measured: boolean;
+  /** The gate of the pooled policy at each model of the use, and the gate of the measured use when a lease has a measure. */
   readonly gates: readonly PoolGate[];
   /** The gate of the flip at each model of the use: the ratios of the tables at `FLIP_SCALE` of their value. */
   readonly flips: readonly PoolGate[];
-  /** True when the gate passes at each model. */
+  /** True when each gate that decides passes. */
   readonly passed: boolean;
-  /** True when the gate of the flip fails at one model or more. */
+  /** True when one gate of the flip that decides fails, or more. */
   readonly flipFailed: boolean;
 }
 
@@ -79,6 +89,12 @@ export function localFolds(until: number, days: number): number[] {
   return folds;
 }
 
+/** One model of the use of a job in the replay: the measured use, or a ramp. */
+interface UseModel {
+  readonly ramp: number;
+  readonly measured: boolean;
+}
+
 /** The options of the report. */
 export interface PoolReportOptions {
   readonly folds: readonly number[];
@@ -96,28 +112,36 @@ export function poolReport(history: PoolHistory, options: PoolReportOptions): Po
   const leases = history.leases.map((lease) => (lease.kind === null ? { ...lease, kind: kindOf(lease.job) } : lease));
   const level = options.level ?? POOLED_LEVEL;
   const pooled: GrantPolicy = { mode: "pooled", level };
-  const run = (ramp: number, policy: GrantPolicy, ratioScale = 1, tickMs = REPLAY_TICK_MS): PoolReplayRun =>
-    poolReplay(leases, history.memory, { policy, ramp, reserveMb: options.reserveMb, folds: options.folds, ratioScale, tickMs });
-  const gates: PoolGate[] = [];
-  const flips: PoolGate[] = [];
-  for (const ramp of POOL_RAMPS) {
-    const holds = run(ramp, HOLDS_POLICY);
-    const aa = run(ramp, HOLDS_POLICY, 1, AA_TICK_MS);
-    gates.push(poolGate(holds, run(ramp, pooled), { runs: options.runs, aa }));
-    flips.push(poolGate(holds, run(ramp, pooled, FLIP_SCALE), { runs: options.runs, aa }));
-  }
   const start = options.folds[0] ?? 0;
   const end = options.folds[options.folds.length - 1] ?? 0;
+  const inWindow = leases.filter((lease) => lease.requestedAt >= start && lease.requestedAt < end);
+  const share = measuredShare(inWindow);
+  const run = (model: UseModel, policy: GrantPolicy, ratioScale = 1, tickMs = REPLAY_TICK_MS): PoolReplayRun =>
+    poolReplay(leases, history.memory, { policy, ...model, reserveMb: options.reserveMb, folds: options.folds, ratioScale, tickMs });
+  const gates: PoolGate[] = [];
+  const flips: PoolGate[] = [];
+  const models: UseModel[] = POOL_RAMPS.map((ramp) => ({ ramp, measured: false }));
+  if (share > 0) models.push({ ramp: 0, measured: true });
+  for (const model of models) {
+    const holds = run(model, HOLDS_POLICY);
+    const aa = run(model, HOLDS_POLICY, 1, AA_TICK_MS);
+    gates.push(poolGate(holds, run(model, pooled), { runs: options.runs, aa }));
+    flips.push(poolGate(holds, run(model, pooled, FLIP_SCALE), { runs: options.runs, aa }));
+  }
+  const measured = share >= MEASURED_SHARE;
+  const decides = (gate: PoolGate): boolean => gate.measured === measured;
   return {
     folds: options.folds,
     reserveMb: options.reserveMb,
     level,
-    leases: leases.filter((lease) => lease.requestedAt >= start && lease.requestedAt < end).length,
+    leases: inWindow.length,
     samples: history.memory.filter((sample) => sample.at >= start && sample.at < end).length,
+    measuredShare: share,
+    measured,
     gates,
     flips,
-    passed: gates.every((gate) => gate.passed),
-    flipFailed: flips.some((gate) => !gate.passed),
+    passed: gates.filter(decides).every((gate) => gate.passed),
+    flipFailed: flips.filter(decides).some((gate) => !gate.passed),
   };
 }
 
@@ -142,7 +166,7 @@ function gateLines(gate: PoolGate, name: string): string[] {
   const wait = gate.waitChange;
   const risk = gate.riskChange;
   return [
-    `${name}, ramp ${gate.ramp} (${gate.ramp === 0 ? "the peak from the grant" : "a straight line to the peak at the end"}): ${gate.passed ? "pass" : "fail"}`,
+    `${name}, ${gate.measured ? "the measured use" : `ramp ${gate.ramp} (${gate.ramp === 0 ? "the peak from the grant" : "a straight line to the peak at the end"})`}: ${gate.passed ? "pass" : "fail"}`,
     `  wait p90: holds ${gate.holds.waitP90Min.toFixed(2)} min, policy ${gate.policy.waitP90Min.toFixed(2)} min, change ${signed(wait.estimate, 2)} min (${Math.round(wait.level * 100)}%: ${signed(wait.low, 2)} to ${signed(wait.high, 2)})${gate.waitDown ? "" : ": not down"}`,
     `  risk: holds ${points(gate.holds.risk)}%, policy ${points(gate.policy.risk)}%, change ${signed(risk.estimate * 100, 2)} points (${signed(risk.low * 100, 2)} to ${signed(risk.high * 100, 2)}), noise floor ${points(gate.riskFloor)} points (A/A)${gate.riskHeld ? "" : ": over the floor"}`,
     `  no reserve left: holds ${points(gate.holds.riskNoReserve)}%, policy ${points(gate.policy.riskNoReserve)}%. Not started in the drain: holds ${points(gate.holds.notStarted)}%, policy ${points(gate.policy.notStarted)}%.`,
@@ -157,6 +181,7 @@ export function poolReportLines(report: PoolReport): string[] {
     `The replay of the grant policy (h296): ${report.leases} leases and ${report.samples} memory samples in ${days} days, ${scored} days with tables, reserve ${report.reserveMb} MB, pooled p${Math.round(report.level * 1000) / 10}.`,
     ...report.gates.flatMap((gate) => gateLines(gate, "Pooled")),
     ...report.flips.flatMap((gate) => gateLines(gate, `Flip (ratios x ${FLIP_SCALE})`)),
-    `Gate: ${report.passed ? "pass at each model" : "fail"}. Flip: ${report.flipFailed ? "the gate fails, as it must" : "the gate passes: it cannot see a margin that is too small"}.`,
+    `The measured use covers ${Math.round(report.measuredShare * 100)}% of the run time of the leases, so ${report.measured ? "its gate decides" : "the gates of the two models decide"}.`,
+    `Gate: ${report.passed ? (report.measured ? "pass" : "pass at each model") : "fail"}. Flip: ${report.flipFailed ? "the gate fails, as it must" : "the gate passes: it cannot see a margin that is too small"}.`,
   ];
 }

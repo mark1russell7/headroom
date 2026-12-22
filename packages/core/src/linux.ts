@@ -4,6 +4,7 @@
 
 import { existsSync, readdirSync, readFileSync, readlinkSync, statfsSync, statSync } from "node:fs";
 import { homedir, uptime } from "node:os";
+import { readCgroupMemory, withinCgroup } from "./container-memory.ts";
 import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
 import { MB, type Sampler } from "./sampler.ts";
@@ -293,7 +294,16 @@ function ioOf(path: string): { readonly readBytes?: number | undefined; readonly
  */
 export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
   function memory(): SystemMemory {
-    const memory = parseMeminfo(readFileSync(`${root}/meminfo`, "utf8"));
+    const read = (path: string): string | null => {
+      try {
+        return readFileSync(path, "utf8");
+      } catch {
+        return null;
+      }
+    };
+    // In a container, meminfo gives the memory of the host. The cgroups give the limit of the container.
+    const cgroup = readCgroupMemory(read(`${root}/self/cgroup`) ?? "", `${sys}/fs/cgroup`, read);
+    const memory = withinCgroup(parseMeminfo(readFileSync(`${root}/meminfo`, "utf8")), cgroup);
     let pressure: MemoryPressure | undefined;
     try {
       pressure = parsePressure(readFileSync(`${root}/pressure/memory`, "utf8"));
@@ -427,6 +437,16 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     }
   }
 
+  /** This function counts the links of `/proc/<pid>/fd`: the open files, sockets and pipes of a process. */
+  function openFiles(pid: number): number | undefined {
+    try {
+      return readdirSync(`${root}/${pid}/fd`).length;
+    } catch {
+      // The process ended, or it belongs to another user.
+      return undefined;
+    }
+  }
+
   /** This function reads the rows of one connection with their processes, for `resources.peer` (H272). */
   function tcpEndpoints(localPort: number, remotePort: number): TcpEndpoints[] {
     return linuxTcpEndpoints(localPort, remotePort, root);
@@ -437,7 +457,7 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     return linuxProgramPath(pid, root);
   }
 
-  return { memory, processes, processTree, commandLine, processStart, programPath, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
+  return { memory, processes, processTree, commandLine, processStart, programPath, stdoutKind, openFiles, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
 }
 
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */

@@ -13,6 +13,9 @@
  * - The rating reads the command words of each part of the line, not the text (H55). The text of a quoted string or of
  *   a comment does not count, unless the part is a shell that runs its argument (`bash -c`). A text reader (`grep`,
  *   `cat`, `echo`) is not heavy, whatever its arguments say.
+ * - The rating reads the program that a part starts, behind its wrappers and launchers (`timeout`, `npx`, `pnpm exec`).
+ *   An argument of a program that starts no other program is text: `gh api`, `rm` and `git log` are light, whatever
+ *   their arguments say.
  * - The body of a here-document is text when its program only writes text (`cat > a.md <<'EOF'`, `gh pr create
  *   --body-file -`) and the shell does not run a part of it. A body that a shell reads (`bash <<'EOF'`) stays in the rating.
  * - A `headroom run` waits for its grant in the foreground of a tool call (H208). While a lease waits for memory or for the
@@ -80,10 +83,10 @@ export function runnerOf(word: string): string | null {
   return RUNNERS.has(name) ? name : null;
 }
 
-/** This function tells if a text starts a test runner. A runner with `--version` as its next word is light. */
-function startsRunner(text: string): boolean {
+/** This function tells if one of the first `limit` words of a text is a test runner. A runner with `--version` as its next word is light. */
+function startsRunner(text: string, limit: number = Number.POSITIVE_INFINITY): boolean {
   const words = text.split(/\s+/);
-  return words.some((word, at) => runnerOf(word) !== null && words[at + 1] !== "--version");
+  return words.some((word, at) => at < limit && runnerOf(word) !== null && words[at + 1] !== "--version");
 }
 
 /** A command line with `headroom run` in its text. The rating of a heavy command leaves such a line to the guard of runs. */
@@ -433,20 +436,108 @@ function readsText(words: readonly string[]): boolean {
   return false;
 }
 
-/** This function tells if the words start a shell that runs its argument as a command. */
-function runsArgument(words: readonly string[]): boolean {
-  const option = SHELLS.get(programName(words[0] ?? ""));
-  return option !== undefined && words.slice(1).some((word) => option.test(word));
+/** The programs that the patterns of `HEAVY` name. A part that starts one of them is heavy when a pattern matches. */
+const BUILDERS: ReadonlySet<string> = new Set([
+  "pnpm", "npm", "yarn", "bun", "playwright", "tsc", "turbo", "nx", "docker", "podman", "nerdctl", "docker-compose", "podman-compose", "cargo", "go",
+]);
+
+/** The programs that start the program of one of their words. The rating then reads each word as a program. */
+const LAUNCHERS: ReadonlySet<string> = new Set([
+  "npx", "pnpx", "bunx", "pnpm", "npm", "yarn", "bun", "corepack", "uv", "uvx", "poetry", "pipenv", "hatch", "tox", "sudo", "doas", "cross-env",
+  "cross-env-shell", "dotenv", "c8", "nyc", "tsx", "ts-node", "deno", "xvfb-run", "winpty", "start", "start-process", "taskset", "ionice", "chrt",
+  "setsid", "parallel", "watch", "eval", "builtin", "strace", "perf", "measure-command",
+]);
+
+/** The interpreters that start a script: the first word that is not an option, or the module after `-m`. */
+const INTERPRETERS = /^(?:node|python(?:\d+(?:\.\d+)?)?|py)$/;
+
+/** The options of the interpreters that take a value as the next word. */
+const INTERPRETER_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "-C", "--conditions", "-X", "-W"]);
+
+/** The verbs of a package manager that take the names of packages. A package with the name of a runner starts nothing. */
+const PACKAGE_VERBS: ReadonlySet<string> = new Set([
+  "add", "install", "i", "remove", "rm", "uninstall", "un", "update", "up", "upgrade", "why", "explain", "view", "info", "show", "list", "ls", "ll", "outdated",
+  "link", "unlink", "publish", "pack", "config", "search", "store", "audit", "patch", "dedupe", "import", "fetch", "licenses", "docs", "repo", "deprecate", "dist-tag",
+]);
+
+/** The options of `xargs` that take a value as the next word. */
+const XARGS_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-n", "-P", "-I", "-L", "-d", "-s", "-a", "-E", "--max-args", "--max-procs", "--delimiter"]);
+
+/** One word of a part: `raw` has no quotes around it, and `text` is the same word without the text of a quoted string. */
+interface Word {
+  readonly raw: string;
+  readonly text: string;
+}
+
+/** This function gives the words of a part after its start, without the words of a comment. */
+function pairedWords(part: Part): Word[] {
+  const from = leadOf(part);
+  return [...part.raw.slice(from).matchAll(/"[^"]*"|'[^']*'|\S+/g)]
+    .map((match) => {
+      const at = from + (match.index ?? 0);
+      return { raw: match[0].replace(/^["']|["']$/g, ""), text: part.text.slice(at, at + match[0].length) };
+    })
+    .filter((word) => word.text.trim() !== "");
+}
+
+/** This function gives the index of the first word at or after `at` that is not an option, with the options that take a value. */
+function skipOptions(words: readonly Word[], at: number, valued: ReadonlySet<string>): number {
+  while (at < words.length && (words[at]?.raw ?? "").startsWith("-")) at += valued.has(words[at]?.raw ?? "") ? 2 : 1;
+  return at;
+}
+
+/** This function tells if the program that the words start is heavy. It goes through the wrappers and the launchers. */
+function startsHeavy(all: readonly Word[]): boolean {
+  const words = all.slice(skipWrappers(all.map((word) => word.raw)).at);
+  const first = words[0];
+  if (first === undefined) return false;
+  if (runnerOf(first.raw) !== null) return words[1]?.raw !== "--version";
+  const raw = words.map((word) => word.raw);
+  if (readsText(raw)) return false;
+  const program = programName(first.raw.replace(WORD_ENDS, ""));
+  const option = SHELLS.get(program);
+  if (option !== undefined) {
+    const at = raw.findIndex((word, index) => index > 0 && option.test(word));
+    return at > 0 && isHeavy(raw.slice(at + 1).join(" "));
+  }
+  if (program === "xargs") return startsHeavy(words.slice(skipOptions(words, 1, XARGS_VALUE_OPTIONS)));
+  if (program === "find") {
+    const at = raw.findIndex((word) => /^-(?:exec|execdir|ok|okdir)$/.test(word));
+    return at > 0 && startsHeavy(words.slice(at + 1));
+  }
+  if (program === "git") {
+    const at = raw.findIndex((word, index) => (word === "run" && raw[index - 1] === "bisect") || (word === "foreach" && raw[index - 1] === "submodule"));
+    return at > 0 && startsHeavy(words.slice(at + 1));
+  }
+  if (INTERPRETERS.test(program)) {
+    const module = raw.indexOf("-m");
+    const at = module > 0 ? module + 1 : skipOptions(words, 1, INTERPRETER_VALUE_OPTIONS);
+    return startsRunner(raw.slice(at, at + 2).join(" "), 1);
+  }
+  const text = words.map((word) => word.text).join(" ");
+  const launches = LAUNCHERS.has(program);
+  if ((launches || BUILDERS.has(program)) && HEAVY.some((pattern) => pattern.test(text))) return true;
+  if (program === "docker" || program === "podman" || program === "nerdctl") return raw.includes("exec") && startsRunner(text);
+  if (!launches) return false;
+  // `pnpm add vitest` and `npm view vitest` name a package. They start no test.
+  if (BUILDERS.has(program) && raw.slice(1).some((word, index, rest) => PACKAGE_VERBS.has(word) && rest.slice(0, index).every((before) => before.startsWith("-")))) return false;
+  return startsRunner(text);
 }
 
 /** This function rates one part of a line. */
 function isHeavyPart(part: Part): boolean {
   // A part with no command text (a comment, or the body of a here-document of text) runs nothing.
   if (part.text.trim() === "") return false;
-  const words = wordsOf(part);
-  if (readsText(words)) return false;
-  const text = runsArgument(words) ? part.raw : part.text;
-  return HEAVY.some((pattern) => pattern.test(text)) || startsRunner(text);
+  const words = pairedWords(part);
+  if (readsText(words.map((word) => word.raw))) return false;
+  // The body of a here-document that is code of another program has no program of its own, so its text counts.
+  if (part.owner !== null) return HEAVY.some((pattern) => pattern.test(part.text)) || startsRunner(part.text);
+  if (startsHeavy(words)) return true;
+  // A command substitution starts a program of its own, also as an argument: `rm $(pnpm test)`.
+  return [...part.text.matchAll(/[$<]\(|`/g)].some((match) => {
+    const at = (match.index ?? 0) + match[0].length;
+    return startsHeavy(pairedWords({ ...part, raw: part.raw.slice(at), text: part.text.slice(at) }));
+  });
 }
 
 /**

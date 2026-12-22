@@ -95,6 +95,27 @@ describe("WorktreeSchedule", () => {
     expect(calls.launched).toEqual(["plan:no-plan", "plan:daily"]);
   });
 
+  it("gives the starts that the helper of each run made, and nothing for a record of an older version", async () => {
+    const ran: { starts: number; trees: number }[] = [];
+    const helperRan = (run: { starts: number; trees: number }): void => void ran.push(run);
+    const dry = schedule({}, { helperRan, plan: () => (ran.length === 0 ? { ...planAt(NOW), counts: counts(80), starts: 12 } : planAt(NOW)) });
+    dry.state.key = "rules-b";
+    dry.schedule.tick();
+    await settle();
+    expect(ran).toEqual([{ starts: 12, trees: 80 }]);
+    const clean = { ...recordAt(NOW, 40), clean: { ...recordAt(NOW).clean, starts: 7 } };
+    let launched = false;
+    const launch = async (): Promise<number> => ((launched = true), 0);
+    const real = schedule({ auto: true, plan: planAt(NOW - HOUR) }, { helperRan, launch, record: () => (launched ? clean : recordAt(NOW - 25 * HOUR)) });
+    real.schedule.tick();
+    await settle();
+    expect(ran.at(-1)).toEqual({ starts: 7, trees: 40 });
+    const old = schedule({ auto: true, last: recordAt(NOW - 25 * HOUR), plan: planAt(NOW - HOUR) }, { helperRan });
+    old.schedule.tick();
+    await settle();
+    expect(ran).toHaveLength(2);
+  });
+
   it("starts no dry run at a restart when the plan in the file has the key, also when a different version wrote it (H198)", async () => {
     // The first daemon writes the plan. The second daemon is a restart of a new version with the same rules.
     const first = schedule({});

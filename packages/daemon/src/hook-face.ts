@@ -23,10 +23,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { hostNameOf, isLoopbackHost } from "@procedures/client";
 import type { HostFaceFactory } from "@procedures/peer";
+import { runInIncomingSpan } from "@mark1russell7/otel-ts/incoming-span";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { denied, hookOutput, noticed, type Status } from "./hook-rating.ts";
-import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync } from "./spans.ts";
-import { inRequestSpan } from "./telemetry.ts";
+import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync, SERVICE_NAME } from "./spans.ts";
 
 /** The path of the route of the hook. */
 export const HOOK_PATH = "/hooks/pre-tool-use";
@@ -52,10 +52,17 @@ export interface HookFaceOptions {
    */
   readonly links?: ((command: string, cwd: string | null, sessionId: string | null) => Promise<string | null>) | undefined;
   /**
-   * The notice of the start cap for a session (H294), or `null`. A call that goes on gets it as more context. A
-   * failure gives no notice. The function keeps the rate limit of the notices.
+   * The notice for a session, or `null`: the start cap (H294), or a job over its lease. A call that goes on gets it as
+   * more context. A failure gives no notice. The function keeps the rate limit of the notices.
    */
-  readonly notice?: ((sessionId: string) => string | null) | undefined;
+  readonly notice?: ((sessionId: string) => HookNotice | null) | undefined;
+}
+
+/** A notice of the daemon for the session of a hook event. */
+export interface HookNotice {
+  /** The kind, for the attribute `headroom.hook.notice` of the span. */
+  readonly kind: "start-cap" | "over-lease";
+  readonly text: string;
 }
 
 function answer(res: ServerResponse, code: number, body: string, type: string): void {
@@ -140,9 +147,9 @@ export async function hookVerdict(
 }
 
 /**
- * This function adds the notice of the start cap of a session to an answer that lets the call go on (H294). A refusal and
+ * This function adds the notice of a session to an answer that lets the call go on (H294). A refusal and
  * an answer for no session stay as they are. A notice that throws gives no notice. The active span gets the attribute
- * `headroom.hook.notice`.
+ * `headroom.hook.notice` with the kind of the notice.
  */
 function withNotice(
   rated: { readonly code: number; readonly json: string },
@@ -150,15 +157,15 @@ function withNotice(
   notice: HookFaceOptions["notice"],
 ): { readonly code: number; readonly json: string } {
   if (notice === undefined || sessionId === null || rated.code !== 200 || rated.json !== "{}") return rated;
-  let text: string | null = null;
+  let found: HookNotice | null = null;
   try {
-    text = notice(sessionId);
+    found = notice(sessionId);
   } catch (error) {
     trace.getActiveSpan()?.recordException(error instanceof Error ? error : String(error));
   }
-  if (text === null) return rated;
-  trace.getActiveSpan()?.setAttribute("headroom.hook.notice", "start-cap");
-  return { code: 200, json: JSON.stringify(noticed(text)) };
+  if (found === null) return rated;
+  trace.getActiveSpan()?.setAttribute("headroom.hook.notice", found.kind);
+  return { code: 200, json: JSON.stringify(noticed(found.text)) };
 }
 
 /** This function gives the face of the hook for the host of the daemon. */
@@ -187,7 +194,8 @@ export function hookFace(options: HookFaceOptions): HostFaceFactory {
             return;
           }
           // The verdict is a span in the trace of the caller, thus each line of the log of a refusal has its trace id.
-          const { code, json } = await inRequestSpan(`POST ${HOOK_PATH}`, req.headers, () => hookVerdict(body, options));
+          // The span continues the trace of the caller, and it takes no baggage from it.
+          const { code, json } = await runInIncomingSpan(`POST ${HOOK_PATH}`, req.headers, () => hookVerdict(body, options), { tracer: trace.getTracer(SERVICE_NAME) });
           answer(res, code, json, "application/json");
         },
         () => {

@@ -1,6 +1,6 @@
 import { Engine, NO_USAGE_FILE_WAIT, Store, type Sampler } from "@headroom/core";
 import { describe, expect, it } from "vitest";
-import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
+import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryLimitText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
 
 describe("the tree of the leases in `headroom status` (h321)", () => {
   it("gives the parts of the grant of an inner lease, and no text for a lease with no grant inside a tree", () => {
@@ -20,6 +20,8 @@ describe("the tree of the leases in `headroom status` (h321)", () => {
 describe("the memory stalls of Linux in `headroom status` (H268)", () => {
   it("gives no text with no reading, as on Windows", () => {
     expect(memoryStallsText(undefined)).toBe("");
+    expect(memoryLimitText(undefined)).toBe("");
+    expect(memoryLimitText("/")).toBe(" The limit is of the cgroup /, not of the computer.");
   });
 
   it("gives the stalls of some tasks and of all tasks, for 10 s and for a minute", () => {

@@ -837,16 +837,26 @@ describe("the holder of each start", () => {
       }
     };
     const v5 = read();
+    const missOf = (): unknown => {
+      const db = openStartLog(path);
+      try {
+        return startsOfPid(db, 7).map((each) => [each.image, each.miss]);
+      } finally {
+        db.close();
+      }
+    };
+    expect(missOf()).toEqual([[GIT, null]]);
     expect(v5).toEqual([
       { day: "2026-11-16", holder: null, holderKind: null, owner: "bash", image: GIT, starts: 5 },
       { day: "2026-11-16", holder: null, holderKind: null, owner: null, image: null, starts: 2 },
       { day: "2026-11-17", holder: null, holderKind: null, owner: null, image: GIT, starts: 1 },
     ]);
-    // The writer runs step 6: the counts stay, with the holder ''.
+    // The writer runs step 6: the counts stay, with the holder ''. Step 7 adds the reason of a start with no texts.
     const log = writer();
     log.close();
+    expect(missOf()).toEqual([[GIT, null]]);
     const db = new DatabaseSync(path);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     expect(db.prepare("SELECT day, holder, holder_kind, owner, image, starts FROM daily_starts ORDER BY owner").all()).toEqual([
       { day: "2026-11-16", holder: "", holder_kind: "", owner: "", image: "", starts: 2 },
       { day: "2026-11-16", holder: "", holder_kind: "", owner: "bash", image: GIT, starts: 5 },

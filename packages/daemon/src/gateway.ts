@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { McpServerSpec } from "@headroom/core";
+import { noteOwnStart, ownStartPath, type McpServerSpec } from "@headroom/core";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -146,10 +146,12 @@ export function descendantsOf(pid: number, table: string): number[] {
 /** This function stops a process and its descendants. A server often starts a chain of processes, for example `pnpm`, then `tsx`, then `node`. */
 export function killTree(pid: number): void {
   if (process.platform === "win32") {
+    noteOwnStart("taskkill", "tool server");
     spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
     return;
   }
   // The function finds the descendants first, because a child gets another parent when its parent stops.
+  noteOwnStart("ps", "tool server");
   const table = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
   for (const id of [pid, ...(table.status === 0 ? descendantsOf(pid, table.stdout) : [])]) {
     try {
@@ -359,7 +361,7 @@ class Upstream {
     const handle = client.setRequestHandler.bind(client) as unknown as SetHandler;
     handle(types.ElicitRequestSchema, (request) => this.#elicit(request, types.ElicitResultSchema));
     try {
-      await client.connect(transport, { timeout: START_TIMEOUT_MS });
+      await ownStartPath("tool server", () => client.connect(transport, { timeout: START_TIMEOUT_MS }));
     } catch (error) {
       if (transport.pid !== null) killTree(transport.pid);
       await client.close().catch(() => undefined);

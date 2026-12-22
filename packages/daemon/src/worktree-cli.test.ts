@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { nodeRunner } from "@headroom/core";
 import { worktreeLogPath } from "./paths.ts";
-import { cleanLines, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
+import { cleanLines, readWorktreePlan, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
 
 const hasGit = ((): boolean => {
   try {
@@ -147,6 +147,16 @@ describe.skipIf(!hasGit)("headroom worktree remove (H257)", () => {
     expect(lines).toHaveLength(2);
     expect(lines[0]).toMatch(new RegExp(`^\\S+ remove-refused failed ${escape(tree)} \\S`));
     expect(lines[1]).toMatch(new RegExp(`^\\S+ remove ok ${escape(tree)}`));
+    // The plan has the count of the real starts of the dry run. The limit is 4 for the main checkout and 2 for each idle tree.
+    for (let index = 0; index < 3; index++) git(app, "worktree", "add", "-q", "-b", `p${index}`, join(root, "app-wt", `p${index}`));
+    // The trees are new, so they are active: the run reads them from the files of git and starts nothing.
+    expect(await run(["clean", "--dry-run", "--root", root])).toBe(0);
+    expect(readWorktreePlan()?.starts).toBe(0);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(await run(["clean", "--dry-run", "--idle", "10ms", "--root", root])).toBe(0);
+    const plan = readWorktreePlan();
+    expect(plan?.starts).toBeGreaterThan(0);
+    expect(plan?.starts).toBeLessThanOrEqual(4 + 2 * 3);
   });
 });
 

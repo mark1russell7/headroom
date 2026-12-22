@@ -30,7 +30,7 @@ After a change to the data, write the output of `platformTable()` between the tw
 <!-- platform-table:start -->
 | Area | Part | Windows call | Windows file | Linux form | Linux state | Item |
 | --- | --- | --- | --- | --- | --- | --- |
-| sampler | `memory` | K32GetPerformanceInfo, NtQuerySystemInformation | `core/src/windows.ts` | /proc/meminfo, and the memory stalls of /proc/pressure/memory (PSI), which Windows does not give | done | - |
+| sampler | `memory` | K32GetPerformanceInfo, NtQuerySystemInformation | `core/src/windows.ts` | /proc/meminfo, the lowest memory.max above the process in a container, and the memory stalls of /proc/pressure/memory (PSI), which Windows does not give | done | - |
 | sampler | `processes` | NtQuerySystemInformation (SystemProcessInformation) | `core/src/windows.ts` | /proc/\<pid\>/stat and status | done | - |
 | sampler | `commandLine` | NtQueryInformationProcess | `core/src/windows.ts` | /proc/\<pid\>/cmdline | done | - |
 | sampler | `stdoutKind` | - | - | /proc/\<pid\>/fd/1 | done | - |
@@ -38,6 +38,7 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `startTrace` | CreateIoCompletionPort and a job object for each start | `core/src/trace-windows.ts` | the process connector of netlink, or cgroup.procs | gap | H285 |
 | sampler | `poolTags` | NtQuerySystemInformation (the pool tags) | `core/src/windows.ts` | /proc/slabinfo (it needs root) | not needed | - |
 | sampler | `gui` | GetGuiResources | `core/src/windows.ts` | no desktop objects | not needed | - |
+| sampler | `openFiles` | - | - | the count of /proc/\<pid\>/fd. On Windows, processes gives the handles | done | - |
 | sampler | `disks` | GetLogicalDrives, GetDriveTypeW, statfs | `core/src/windows.ts` | statfs of each mount | done | - |
 | sampler | `network` | GetIfTable2 | `core/src/windows.ts` | /proc/net/dev and /sys/class/net | done | - |
 | sampler | `tcp` | GetExtendedTcpTable | `core/src/windows.ts` | /proc/net/tcp and tcp6 | done | - |

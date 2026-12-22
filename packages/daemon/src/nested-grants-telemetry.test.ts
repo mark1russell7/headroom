@@ -98,6 +98,16 @@ describe("the telemetry of a grant in a lease tree (h243)", () => {
     expect(decisions.get(outer.id)?.[DRAW_CHAIN_ATTRIBUTE]).toBeUndefined();
   });
 
+  it("gives the span of a raise the priority before it, and who raised", async () => {
+    const capture = capturedContext();
+    const engine = new Engine({ sampler, store: new Store(":memory:"), sessionsDir: "/nowhere", reserveMb: 1000 });
+    stops.push(() => engine.close());
+    const lease = await call<Lease>(resourceProcedures(engine), "resources.lease", { holder: "site", job: "shots", amounts: { memory: 9000 }, ttlMs: 600_000 });
+    await call(resourceProcedures(engine), "resources.raise", { id: lease.id.slice(0, 8), by: "site" });
+    const span = (await capture.spans()).find((each) => "headroom.lease.raised" in each.attributes);
+    expect(span?.attributes).toMatchObject({ "headroom.lease.id": lease.id, "headroom.lease.priority": 100, "headroom.lease.priority_before": 0, "headroom.lease.raised": true, "headroom.lease.raised_by": "site" });
+  });
+
   it("observes the lent memory, the lends, the stuck inner leases and the cancel that ends a cycle of waits", async () => {
     let now = 1_000_000;
     let next = 0;

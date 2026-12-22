@@ -6,9 +6,11 @@
  *
  * - The folds are days. The tables of the peak ratios of fold k come only from the leases that ended before its start.
  *   A fold with no table is not scored, because the pooled policy then keeps the rule of the holds.
- * - The store keeps the peak of each lease, not its use at each minute. Thus the use of a job over its run is a model
- *   with one number, the ramp. Ramp 0 gives the peak from the grant. Ramp 1 gives a straight line from 0 at the grant
- *   to the peak at the end. The replay runs at the two ends, and the gate holds only when it passes at each of them.
+ * - The store keeps the use of each lease at each minute (`UsePoint`). With `measured`, the replay gives each lease its
+ *   measured use. A lease with no measure, for example a job of some seconds, keeps the model.
+ * - The model of the use of a job over its run has one number, the ramp. Ramp 0 gives the peak from the grant. Ramp 1
+ *   gives a straight line from 0 at the grant to the peak at the end. The replay of an old history runs at the two ends,
+ *   and the gate holds only when it passes at each of them.
  * - The other load at each memory sample is the measured use of the computer, less the model use of the real leases.
  *   The replay keeps it, and adds the model use of the leases that it granted.
  * - The risk is the share of the memory samples at which the use of the granted jobs passes the budget. The budget is
@@ -21,6 +23,13 @@ import { bootstrapClusters, noiseFloor, quantile, sorted, type Interval } from "
 import { Broker, type BrokerOptions, type Capacity, type Lease } from "./broker.ts";
 import { POOL_MIN_RUNS, ratioTable, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { MEMORY } from "./types.ts";
+
+/** The measured use of a lease at one time of its run. */
+export interface UsePoint {
+  /** The time from the grant of the lease, in ms. */
+  readonly afterMs: number;
+  readonly mb: number;
+}
 
 /** One lease of the history that the replay gives to the broker again. */
 export interface PoolLease {
@@ -46,6 +55,8 @@ export interface PoolLease {
    * that ended before the fold.
    */
   readonly runMs?: number | null | undefined;
+  /** The measured use of the job at each minute of its run, the oldest first. No value or an empty list gives the model. */
+  readonly curve?: readonly UsePoint[] | undefined;
 }
 
 /**
@@ -88,6 +99,8 @@ export interface PoolReplayOptions {
   readonly policy: GrantPolicy;
   /** The shape of the use of a job over its run, from 0 to 1. */
   readonly ramp: number;
+  /** True: a lease with a measured curve uses it, and only the other leases use the ramp. The default is false. */
+  readonly measured?: boolean | undefined;
   readonly reserveMb: number;
   /** The start of each fold, the oldest first, and the end of the last fold as the last entry. */
   readonly folds: readonly number[];
@@ -131,6 +144,8 @@ export interface ReplayMinute {
 export interface PoolReplayRun {
   readonly policy: GrantPolicy;
   readonly ramp: number;
+  /** True when the leases with a measured curve used it. */
+  readonly measured: boolean;
   readonly reserveMb: number;
   readonly ratioScale: number;
   readonly waits: readonly ReplayWait[];
@@ -158,6 +173,44 @@ const HOUR_MS = 3_600_000;
 export function useAt(peakMb: number, ramp: number, elapsedMs: number, runMs: number): number {
   if (runMs <= 0) return peakMb;
   return peakMb * (1 - ramp + ramp * Math.min(1, Math.max(0, elapsedMs) / runMs));
+}
+
+/**
+ * This function gives the measured use of a job, in MB, at a time after its grant. Between two points, it is a straight
+ * line. Before the first point it is the first use, and after the last point it is the last use. The curve is not empty.
+ */
+export function curveAt(curve: readonly UsePoint[], elapsedMs: number): number {
+  let low = 0;
+  let high = curve.length;
+  // The first point after the time.
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((curve[middle]?.afterMs ?? 0) <= elapsedMs) low = middle + 1;
+    else high = middle;
+  }
+  const before = curve[low - 1] ?? curve[0];
+  const after = curve[low] ?? before;
+  if (before === undefined || after === undefined) throw new RangeError("The curve of a use needs one point at least");
+  const span = after.afterMs - before.afterMs;
+  return span <= 0 ? before.mb : before.mb + ((after.mb - before.mb) * Math.max(0, elapsedMs - before.afterMs)) / span;
+}
+
+/** This function gives the use of a lease of a replay at a time after its grant: its measured curve, or the model. */
+function leaseUseAt(lease: PoolLease, options: Pick<PoolReplayOptions, "ramp" | "measured">, elapsedMs: number): number {
+  if (options.measured === true && lease.curve !== undefined && lease.curve.length > 0) return curveAt(lease.curve, elapsedMs);
+  return useAt(lease.peakMb ?? 0, options.ramp, elapsedMs, lease.endedAt - lease.grantedAt);
+}
+
+/** This function gives the part of the run time of the leases that has a measured curve, from 0 to 1. With no lease, it gives 0. */
+export function measuredShare(leases: readonly PoolLease[]): number {
+  let all = 0;
+  let measured = 0;
+  for (const lease of leases) {
+    const run = Math.max(0, lease.endedAt - lease.grantedAt);
+    all += run;
+    if (lease.curve !== undefined && lease.curve.length > 0) measured += run;
+  }
+  return all === 0 ? 0 : measured / all;
 }
 
 /** The tables of the peak ratios (h296): one for each kind with enough runs, and one for all the runs. */
@@ -233,9 +286,9 @@ function foldOf(folds: readonly number[], at: number): number {
 
 /**
  * This function gives the load of the other processes at each memory sample, in MB. It is the measured use of the
- * computer, less the model use of the leases that ran at that time. It is at least 0.
+ * computer, less the use of the leases that ran at that time, as the replay takes it. It is at least 0.
  */
-function otherLoads(leases: readonly PoolLease[], memory: readonly PoolMemorySample[], ramp: number): number[] {
+function otherLoads(leases: readonly PoolLease[], memory: readonly PoolMemorySample[], options: Pick<PoolReplayOptions, "ramp" | "measured">): number[] {
   const byGrant = [...leases].sort((a, b) => a.grantedAt - b.grantedAt);
   let next = 0;
   let running: PoolLease[] = [];
@@ -243,7 +296,7 @@ function otherLoads(leases: readonly PoolLease[], memory: readonly PoolMemorySam
     while (next < byGrant.length && (byGrant[next]?.grantedAt ?? 0) <= sample.at) running.push(byGrant[next++] as PoolLease);
     running = running.filter((lease) => lease.endedAt > sample.at);
     let used = 0;
-    for (const lease of running) used += useAt(lease.peakMb ?? 0, ramp, sample.at - lease.grantedAt, lease.endedAt - lease.grantedAt);
+    for (const lease of running) used += leaseUseAt(lease, options, sample.at - lease.grantedAt);
     return Math.max(0, sample.totalMb - sample.availableMb - used);
   });
 }
@@ -278,14 +331,14 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
   const tickMs = options.tickMs ?? REPLAY_TICK_MS;
   const drainEnd = stop + (options.drainMs ?? REPLAY_DRAIN_MS);
   const samples = memory.filter((sample) => sample.at >= start - HOUR_MS && sample.at < stop);
-  const loads = otherLoads(ran, samples, options.ramp);
+  const loads = otherLoads(ran, samples, options);
   const arrivals = ran.filter((lease) => lease.requestedAt >= start && lease.requestedAt < stop).sort((a, b) => a.requestedAt - b.requestedAt || a.id.localeCompare(b.id));
 
   let now = start;
   const entries = new Map<string, Entry>();
   const byPid = new Map<number, Entry>();
   const granted = new Set<Entry>();
-  const useOf = (entry: Entry): number => (entry.grantedAt === null ? 0 : useAt(entry.lease.peakMb ?? 0, options.ramp, now - entry.grantedAt, entry.endAt - entry.grantedAt));
+  const useOf = (entry: Entry): number => (entry.grantedAt === null ? 0 : leaseUseAt(entry.lease, options, now - entry.grantedAt));
   let requestId = "";
   // h308: the standing leases, by id and by pid. Their pids come after the pids of the requests.
   const standing = [...(options.standing ?? [])].sort((a, b) => a.grantedAt - b.grantedAt);
@@ -447,6 +500,7 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
   return {
     policy: options.policy,
     ramp: options.ramp,
+    measured: options.measured === true,
     reserveMb: options.reserveMb,
     ratioScale: scale,
     waits,
@@ -527,6 +581,8 @@ export interface PoolGateOptions {
 /** The result of the gate of a policy against the rule of the holds, in one replay model (h296). */
 export interface PoolGate {
   readonly ramp: number;
+  /** True when the two runs used the measured curves of the leases. */
+  readonly measured: boolean;
   readonly scoredFolds: readonly number[];
   readonly holds: PoolRunMeasures;
   readonly policy: PoolRunMeasures;
@@ -556,7 +612,7 @@ export interface PoolGate {
  * share their load.
  */
 export function poolGate(holds: PoolReplayRun, policy: PoolReplayRun, options: PoolGateOptions = {}): PoolGate {
-  if (holds.ramp !== policy.ramp || holds.reserveMb !== policy.reserveMb) throw new RangeError("The two runs of a gate must use the same model");
+  if (holds.ramp !== policy.ramp || holds.measured !== policy.measured || holds.reserveMb !== policy.reserveMb) throw new RangeError("The two runs of a gate must use the same model");
   const scored = new Set(policy.trained.flatMap((trained, fold) => (trained ? [fold] : [])));
   const base = poolRunMeasures(holds, scored);
   const test = poolRunMeasures(policy, scored);
@@ -605,5 +661,5 @@ export function poolGate(holds: PoolReplayRun, policy: PoolReplayRun, options: P
   const riskFloor = differences.length >= 2 ? noiseFloor(differences, { minimum: 2, margin }) : margin;
   const waitDown = waitChange.high < 0;
   const riskHeld = riskChange.high <= riskFloor;
-  return { ramp: policy.ramp, scoredFolds: sorted([...scored]), holds: base, policy: test, waitChange, riskChange, riskFloor, waitDown, riskHeld, passed: waitDown && riskHeld };
+  return { ramp: policy.ramp, measured: policy.measured, scoredFolds: sorted([...scored]), holds: base, policy: test, waitChange, riskChange, riskFloor, waitDown, riskHeld, passed: waitDown && riskHeld };
 }

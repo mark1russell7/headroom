@@ -30,7 +30,7 @@ export interface LeaseRequest {
   readonly job: string;
   /** The amounts: `memory` in MB, `cpu` in processors, or a slot of a named pool. */
   readonly amounts: Amounts;
-  /** A higher priority goes first. The default is 0. */
+  /** A higher priority goes first. The default is 0. A person waits on a lease with `PERSON_PRIORITY`. */
   readonly priority?: number | undefined;
   /** The process that holds the lease. The lease ends when this process exits. */
   readonly pid?: number | undefined;
@@ -141,6 +141,17 @@ export interface JobExit {
  * 10 minutes (`START_CAP_PROGRESS_MS`). A job with no known run keeps the wait of 10 minutes (`HEAD_WAIT_UNKNOWN_RUN_MS`).
  */
 export const HEAD_WAIT_DEFAULT_MS = 60_000;
+
+/**
+ * The priority of a lease that a person waits on: the highest priority of `headroom run --priority`. No wait of another lease
+ * gives that lease a place before it, and it keeps its place from its first tick.
+ */
+export const PERSON_PRIORITY = 100;
+
+/** This function tells if a person waits on a lease. */
+function forPerson(lease: Lease): boolean {
+  return lease.priority >= PERSON_PRIORITY;
+}
 
 /**
  * The head wait for a later request with no known run (h316). The backfill rule cannot tell when such a job ends, so it
@@ -301,6 +312,13 @@ export interface Capacity {
   readonly rooms?: Readonly<Record<ResourceId, Room>> | undefined;
 }
 
+/**
+ * This function tells why a lease cannot run beside the other leases together, or gives `null` (H47). `before` has the leases
+ * that wait before the lease in the queue. `next` has the part of `before` that waits only for this rule: the jobs that start
+ * when the rule lets them. A lease of `before` that waits for room, or for the end of one other lease, is not in `next`.
+ */
+export type GroupConflict = (lease: Lease, granted: readonly Lease[], before: readonly Lease[], next: readonly Lease[]) => string | null;
+
 /** The options of a broker. Each option has a default. */
 export interface BrokerOptions {
   readonly now?: (() => number) | undefined;
@@ -379,11 +397,8 @@ export interface BrokerOptions {
    * The default gives `null`.
    */
   readonly conflict?: ((lease: Lease, other: Lease) => string | null) | undefined;
-  /**
-   * This function tells why a lease cannot run beside the other leases together, or gives `null` (H47). It gets the granted
-   * leases and the leases that wait before the lease in the queue. The broker calls it when no pair conflicts. The default gives `null`.
-   */
-  readonly groupConflict?: ((lease: Lease, granted: readonly Lease[], before: readonly Lease[]) => string | null) | undefined;
+  /** The rule for a lease beside all the other leases together. The broker calls it when no pair conflicts. The default gives `null`. */
+  readonly groupConflict?: GroupConflict | undefined;
   /**
    * This function tells why a waiting lease waits for a condition (H31), or gives `null` when each condition holds. A lease
    * that waits for a condition keeps no place in the queue. Thus it does not hold the head, and no later lease waits for it.
@@ -647,7 +662,7 @@ export class Broker {
   readonly #headWaitUnknownRunMs: number;
   readonly #defaultTtlMs: number;
   readonly #conflict: (lease: Lease, other: Lease) => string | null;
-  readonly #groupConflict: (lease: Lease, granted: readonly Lease[], before: readonly Lease[]) => string | null;
+  readonly #groupConflict: GroupConflict;
   readonly #condition: (lease: Lease) => string | null;
   readonly #recordedEnd: (lease: Lease) => LeaseEnd | null;
   readonly #loanMaxMs: number;
@@ -1346,11 +1361,12 @@ export class Broker {
     changed.push(...this.#endInner(now));
 
     // h243: the inner leases go first. Each outer job waits for its inner job, so the room of an inner lease ends a wait of
-    // two jobs or more. Then the order of the priority, then the order of the requests.
+    // two jobs or more. Then the leases that a person waits on: the wait of another lease does not raise it above them. Then
+    // the order of the priority, then the order of the requests.
     const waiting = [...this.#leases.values()]
       .filter((lease) => lease.state === "waiting")
       .map((lease) => ({ lease, inner: this.#ancestors(lease).length > 0 ? 1 : 0 }))
-      .sort((a, b) => b.inner - a.inner || this.#rank(b.lease, now) - this.#rank(a.lease, now) || a.lease.requestedAt - b.lease.requestedAt)
+      .sort((a, b) => b.inner - a.inner || Number(forPerson(b.lease)) - Number(forPerson(a.lease)) || this.#rank(b.lease, now) - this.#rank(a.lease, now) || a.lease.requestedAt - b.lease.requestedAt)
       .map((each) => each.lease);
     this.#measure(capacity, now);
     const free = this.#free(capacity, waiting.flatMap((lease) => Object.keys(lease.amounts)), now);
@@ -1362,6 +1378,8 @@ export class Broker {
     // The granted leases, with the leases that this tick grants, and the leases that wait before the next lease (H47).
     const granted = [...this.#leases.values()].filter((lease) => lease.state === "granted");
     const before: Lease[] = [];
+    // The leases of `before` that wait only for the group rule. Each other lease of `before` cannot start at this time.
+    const next: Lease[] = [];
     // The place of a lease in the queue. A lease that waits for a condition has no place (H31).
     let place = 0;
     // H178: the reservation of the first request after its long wait. A later request goes first only when it cannot delay it.
@@ -1407,7 +1425,9 @@ export class Broker {
       const open: Record<string, number> = { ...free };
       for (const [id, part] of Object.entries(kept)) open[id] = (open[id] ?? 0) - part;
       const others = inner ? granted.filter((each) => !ancestors.includes(each)) : granted;
-      const conflict = (): string | null => this.#conflictOf(lease, others, inner ? [] : before);
+      const pair = (): string | null => this.#pairConflictOf(lease, others, inner ? [] : before);
+      const group = (): string | null => this.#groupConflict(lease, others, inner ? [] : before, inner ? [] : next);
+      const conflict = (): string | null => pair() ?? group();
       const delays = (): string | null => (hold === null || inner ? null : this.#delays(lease, hold, now, open, granted, capacity));
       // h296: under the pooled policy, a lease in the pool needs the growth of the margin, not its amount.
       const { needs, pool: grown } = this.#needsOf(lease, pool, capacity, now);
@@ -1423,7 +1443,9 @@ export class Broker {
       const tight = this.#shortOf(needs, room);
       // h243: a lease with no parent that fits in the free room, but not beside the inner leases that wait, waits for them.
       const keeps = tight !== null && keeper !== null && !inner && this.#shortOf(needs, free) === null ? `waits for the inner job (${keeper.job}) that keeps the free room` : null;
-      const short = keeps ?? tight ?? conflict() ?? delays();
+      const blocked = keeps ?? tight ?? pair();
+      const grouped = blocked === null ? group() : null;
+      const short = blocked ?? grouped ?? delays();
       // H219: a job that can borrow, and that does not fit in the free room, can start in the room that the long leases lend.
       const admits = (): boolean => conflict() === null && delays() === null;
       const loan = short === null ? null : this.#loanFor(lease, loanRoom, lendable, admits, now);
@@ -1453,6 +1475,7 @@ export class Broker {
         continue;
       }
       before.push(lease);
+      if (grouped !== null) next.push(lease);
       if (lease.reason !== short || lease !== waitingLease) changed.push(this.#set({ ...lease, reason: short }));
       if (inner && tight !== null) {
         innerShort.push({ lease, needs });
@@ -1467,7 +1490,8 @@ export class Broker {
         }
       }
       // The first request keeps its place after a long wait: from now on, a later request goes first only when it cannot delay it.
-      if (index === 0 && now - lease.requestedAt > this.#headWaitMs) hold = this.#holdFor(lease, capacity, open, granted, now);
+      // A lease that a person waits on keeps it from its first tick.
+      if (index === 0 && (forPerson(lease) || now - lease.requestedAt > this.#headWaitMs)) hold = this.#holdFor(lease, capacity, open, granted, now);
     }
     this.#headHeld = hold === null ? null : hold.head.id;
     changed.push(...this.#endCycles(innerShort, capacity, free, now));
@@ -1562,6 +1586,16 @@ export class Broker {
     return lease.priority + Math.floor((now - lease.requestedAt) / this.#agingMs);
   }
 
+  /**
+   * This function gives a waiting lease a higher priority. The lease keeps the time of its request, so it does not lose its
+   * wait. A priority that is not higher changes nothing. It gives the lease, or `undefined` for an unknown id.
+   */
+  raise(id: string, priority: number): Lease | undefined {
+    const lease = this.#leases.get(id);
+    if (!lease || lease.state !== "waiting" || priority <= lease.priority) return lease;
+    return this.#set({ ...lease, priority });
+  }
+
   /** This function tells why a lease cannot fit at any time, or gives `null` when it can fit. */
   #neverFits(lease: Lease, capacity: Capacity): string | null {
     // h305: a claim above the capacity cannot fit at any time.
@@ -1575,15 +1609,20 @@ export class Broker {
   }
 
   /**
-   * This function tells why a lease cannot run beside a granted lease, or beside a lease that waits before it (H47). It
-   * gives `null` when no lease conflicts. The granted leases come first. Then the group rule examines all of them together.
+   * This function tells why a lease cannot run beside one granted lease, or beside one lease that waits before it (H47). It
+   * gives `null` when no lease conflicts. The granted leases come first.
    */
-  #conflictOf(lease: Lease, granted: readonly Lease[], before: readonly Lease[]): string | null {
+  #pairConflictOf(lease: Lease, granted: readonly Lease[], before: readonly Lease[]): string | null {
     for (const other of [...granted, ...before]) {
       const reason = this.#conflict(lease, other);
       if (reason !== null) return reason;
     }
-    return this.#groupConflict(lease, granted, before);
+    return null;
+  }
+
+  /** This function tells why a lease cannot run beside the granted leases, one by one and then all together. */
+  #conflictOf(lease: Lease, granted: readonly Lease[]): string | null {
+    return this.#pairConflictOf(lease, granted, []) ?? this.#groupConflict(lease, granted, [], []);
   }
 
   /**
@@ -1602,7 +1641,7 @@ export class Broker {
       if (at === Number.POSITIVE_INFINITY) break;
       for (const id of Object.keys(heldAmounts(lease))) room[id] = (room[id] ?? 0) + this.#backOf(lease, id, capacity, now);
       left.splice(left.indexOf(lease), 1);
-      if (this.#shortOf(need, room) === null && this.#conflictOf(head, left, []) === null) {
+      if (this.#shortOf(need, room) === null && this.#conflictOf(head, left) === null) {
         const extra = Object.fromEntries(Object.entries(room).map(([id, value]) => [id, value - (need[id] ?? 0)]));
         return { head, startAt: at, extra };
       }
@@ -1785,12 +1824,13 @@ export class Broker {
    * When that start is not known, the lease can go when its expected run time is at most `backfillMs`. A lease with no
    * known run time has no end. A lease that fits in the extra room of the hold can also go, and it takes that room. When
    * the start is not known, a lease can also go in the cap of the room that the first request waits for (H187). A lease
-   * with no known run can go until the first request waited `headWaitUnknownRunMs` (h316).
+   * with no known run can go until the first request waited `headWaitUnknownRunMs` (h316). It
+   * cannot go before a first request that a person waits on.
    */
   #delays(lease: Lease, hold: Hold, now: number, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity): string | null {
     const run = this.#runOf(lease);
     // h316: the rule cannot tell the end of a job with no known run. So that job keeps the old head wait.
-    if (run === null && now - hold.head.requestedAt <= this.#headWaitUnknownRunMs) return null;
+    if (run === null && !forPerson(hold.head) && now - hold.head.requestedAt <= this.#headWaitUnknownRunMs) return null;
     const end = run === null ? Number.POSITIVE_INFINITY : now + run;
     if (end <= (hold.startAt ?? now + this.#backfillMs)) return null;
     const extra = hold.extra;

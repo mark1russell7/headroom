@@ -68,6 +68,11 @@ export interface SystemMemory {
    */
   readonly pressure?: MemoryPressure | undefined;
   /**
+   * The cgroup whose limit gives the memory, for example `/` in a container. Only Linux gives it. It is absent when
+   * `/proc/meminfo` gives the memory of the computer.
+   */
+  readonly limitedBy?: string | undefined;
+  /**
    * The page tables of the system address space (H49). Only Windows 11 22H2 and later give it:
    * `SystemPageTableCommittedPages` of `SystemPerformanceInformation`.
    */

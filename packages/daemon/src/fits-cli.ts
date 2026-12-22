@@ -15,8 +15,7 @@ import type { Connection } from "./client.ts";
 import { keyOfRun } from "./job-key.ts";
 import { loanOption } from "./loan.ts";
 import { AUTO_DEFAULT_MB } from "./lease-report.ts";
-import { parseMemory } from "./parse.ts";
-import { claimOption } from "./run-options.ts";
+import { claimOption, memOption } from "./run-options.ts";
 
 export const FITS_USAGE = "headroom fits --mem <amount|auto> [--cpu <n|auto>] [--priority <n>] [--job <name>] [--holder <h>] [--loan 60s] [--claim 3g] [--json] [-- <command>]";
 
@@ -116,7 +115,7 @@ function parse(argv: readonly string[]): Parsed {
   const amounts: Record<string, number> = {};
   const memAuto = values.mem === "auto";
   const cpuAuto = values.cpu === "auto";
-  if (values.mem !== undefined && !memAuto) amounts["memory"] = parseMemory(values.mem);
+  if (values.mem !== undefined && !memAuto) amounts["memory"] = memOption(values.mem);
   if (values.cpu !== undefined && !cpuAuto) {
     const cores = Number(values.cpu);
     if (!Number.isFinite(cores) || cores <= 0) throw new Error(`Not a count of cores: ${values.cpu}`);

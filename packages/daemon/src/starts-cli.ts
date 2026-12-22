@@ -29,6 +29,7 @@ import {
   dailyByProgram,
   dailyStarts,
   lastStartBefore,
+  type MissReason,
   openStartLog,
   parentsOf,
   rankStarters,
@@ -105,11 +106,19 @@ function cut(text: string | null, chars = TEXT_CHARS): string {
   return text.length <= chars ? text : `${text.slice(0, chars - 1)}…`;
 }
 
+/** The text of each reason of a start with no program or no command line. */
+const MISS_TEXT: Readonly<Record<MissReason, string>> = {
+  gone: "the process ended before the read",
+  refused: "Windows did not open the process",
+  failed: "a read of the process failed",
+};
+
 /** This function writes the lines of one start, with its parents. */
 function startLines(start: LoggedStart, parents: readonly LoggedStart[]): string[] {
   const created = start.createdAt === null ? "" : ` (created ${timeText(start.createdAt)})`;
   const end = start.exit === null ? "No exit is in the log." : `It ended ${timeText(start.exit.at)} with ${exitCodeText(start.exit.exitCode)}.`;
   const lines = [`Process ${start.pid}: in the log at ${timeText(start.at)}${created}. ${end}`, `  Program: ${start.image ?? "(not read)"}`, `  Command: ${start.command ?? "(not read)"}`];
+  if (start.miss !== null) lines.push(`  Not read, because ${MISS_TEXT[start.miss]}.`);
   if (start.adopted) lines.push("  It ran before the trace put it in a job: it is an adoption, not a start.");
   if (start.reuseMs !== null) lines.push(`  The pid was free for ${start.reuseMs.toLocaleString("en-US")} ms: a traced process with this pid ended before this creation.`);
   let indent = "  ";

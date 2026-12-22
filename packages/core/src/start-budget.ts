@@ -6,8 +6,9 @@
  * This module gives two measures. The next steps of H233 act on them.
  *
  * - The budget of a job: the most starts of its last runs, times `START_BUDGET_FACTOR`. The runs come from the first
- *   rung of a ladder with a run. The first rung is the runs of the job by the holder. Then come all runs of the job,
- *   then the runs of its key, its repo and its kind (H78). Most jobs have a new name, so the key decides most budgets.
+ *   rung of a ladder with `START_RUNS_MIN` runs. The first rung is the runs of the job by the holder. Then come all runs
+ *   of the job, then the runs of its key, its repo and its kind (H78). Most jobs have a new name, so the key decides most
+ *   budgets. A rung with fewer runs does not decide alone: the budget is the largest of it and the next rungs.
  * - The rate of the computer: the start rate that keeps the two kernel pools under the level of the automatic drain for
  *   the horizon (H278). It comes from the cost of a start in the last hour (H63).
  */
@@ -20,6 +21,9 @@ export const START_BUDGET_FACTOR = 1.25;
 
 /** The lowest budget. A job under it is light, and gets no warning. */
 export const START_BUDGET_MIN = 50;
+
+/** The runs that let a rung decide the budget alone. One run that tested nothing gave a budget of 50 to a job of 296 starts. */
+export const START_RUNS_MIN = 3;
 
 /** The horizon of the rate of the computer: the span of the forecasts of `headroom status`. */
 export const START_HORIZON_MINUTES: number = 24 * 60;
@@ -60,15 +64,20 @@ function percentile90(values: readonly number[]): number {
   return sorted[Math.min(sorted.length - 1, Math.ceil(0.9 * sorted.length) - 1)] ?? 0;
 }
 
-/** This function gives the start budget of a job from the first rung of the ladder with a run. */
+/**
+ * This function gives the start budget of a job from the ladder. The first rung with `START_RUNS_MIN` runs ends the
+ * ladder. Before it, a rung with 1 or 2 runs stays a candidate, and the rung with the most starts gives the budget.
+ */
 export function startBudget(reads: StartReads): StartBudget {
+  let best: StartBudget = NO_START_BUDGET;
   for (const rung of ["own", "job", "key", "repo", "kind"] as const) {
     const runs = reads[rung]().filter((each) => Number.isFinite(each) && each >= 0);
     if (runs.length === 0) continue;
     const most = rung === "kind" ? percentile90(runs) : Math.max(...runs);
-    return { budget: Math.max(START_BUDGET_MIN, Math.ceil(START_BUDGET_FACTOR * most)), rung, runs: runs.length, most };
+    if (best.most === null || most > best.most) best = { budget: Math.max(START_BUDGET_MIN, Math.ceil(START_BUDGET_FACTOR * most)), rung, runs: runs.length, most };
+    if (runs.length >= START_RUNS_MIN) break;
   }
-  return { budget: null, rung: "none", runs: 0, most: null };
+  return best;
 }
 
 /** A job that started more processes than its budget. */

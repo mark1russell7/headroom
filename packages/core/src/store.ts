@@ -15,6 +15,7 @@ import { isActive, type Lease, type LeaseState, type Loan, type LeasePeak, type 
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
 import type { MemoryPeak, PeakKind, PeakPoint, PeakSummary } from "./memory-peaks.ts";
+import { expiryRecordsOf, type ExpiryRecords } from "./expiry.ts";
 import { DEFAULT_HEALTH } from "./services.ts";
 import { BATTERY_FLOOR_DEFAULT, type LeaseConditions, type UnmetCondition } from "./conditions.ts";
 import { CPU_RESERVE_DEFAULT } from "./cpu.ts";
@@ -25,7 +26,8 @@ import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
-import type { PoolLease, PoolMemorySample } from "./pool-replay.ts";
+import type { OpenFilesRow } from "./open-files.ts";
+import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
 import type { GrantNumber } from "./grant-number.ts";
 import { redactCommand } from "./redact.ts";
@@ -215,7 +217,39 @@ const MIGRATIONS: readonly Migration[] = [
     addMissingColumns(db, "leases", { number_epoch: "INTEGER", number_seq: "INTEGER" });
     db.exec(GRANT_NUMBERS_SCHEMA);
   },
+  // The processes with the most open files at each 5 minutes.
+  (db) => {
+    db.exec(OPEN_FILES_SCHEMA);
+  },
+  // The measured use of each granted lease at each minute.
+  (db) => {
+    db.exec(LEASE_USE_SCHEMA);
+  },
 ];
+
+/**
+ * The table of the measured use of each granted lease at each memory sample, in whole MB. The key is the table, with no
+ * second index, so a row takes approximately 25 bytes. Ten leases for 7 days are approximately 100,000 rows.
+ */
+const LEASE_USE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS lease_use (
+  lease_id TEXT NOT NULL, at INTEGER NOT NULL, mb INTEGER NOT NULL, PRIMARY KEY (lease_id, at)
+) WITHOUT ROWID;
+`;
+
+/**
+ * The runs whose count of starts teaches a budget. A run that failed or got a signal before its first child process did no
+ * work. Thus its count of 0 or 1 is not the count of the job.
+ */
+const COUNTED_STARTS = "l.processes IS NOT NULL AND l.ended_at IS NOT NULL AND NOT (l.processes <= 1 AND (COALESCE(l.exit_code, 0) <> 0 OR l.signal IS NOT NULL))";
+
+/** The table of the processes with the most open files (`open-files.ts`). Each sample has at most 20 rows. */
+const OPEN_FILES_SCHEMA = `
+CREATE TABLE IF NOT EXISTS open_files (
+  at INTEGER NOT NULL, pid INTEGER NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, files INTEGER NOT NULL,
+  owner TEXT NOT NULL, holder TEXT, PRIMARY KEY (at, pid)
+);
+`;
 
 /**
  * The tables of the numbers of the decisions. `grant_epoch` has one row: the epoch of the last start of the broker.
@@ -487,7 +521,17 @@ export function poolHistory(db: DatabaseSync, since: number, until: number): Poo
     .prepare("SELECT at, total_mb, available_mb FROM memory WHERE at >= ? AND at < ? ORDER BY at")
     .all(since, until)
     .map((row) => ({ at: Number(row["at"]), totalMb: Number(row["total_mb"]), availableMb: Number(row["available_mb"]) }));
-  return { leases: poolLeases(db, since, until), memory };
+  return { leases: withCurves(db, poolLeases(db, since, until)), memory };
+}
+
+/** This function adds the measured use to the leases of a history. A database before the table `lease_use` has no measure. */
+function withCurves(db: DatabaseSync, leases: readonly PoolLease[]): PoolLease[] {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lease_use'").get() === undefined) return [...leases];
+  const read = db.prepare("SELECT at, mb FROM lease_use WHERE lease_id = ? AND at >= ? AND at <= ? ORDER BY at");
+  return leases.map((lease) => {
+    const curve: UsePoint[] = read.all(lease.id, lease.grantedAt, lease.endedAt).map((row) => ({ afterMs: Number(row["at"]) - lease.grantedAt, mb: Number(row["mb"]) }));
+    return curve.length === 0 ? lease : { ...lease, curve };
+  });
 }
 
 /**
@@ -566,6 +610,8 @@ export interface Config {
    * setting, the list is empty and the monitor checks no URL.
    */
   readonly health: Readonly<Record<string, string>>;
+  /** The things that expire, by name: an end date, or the `https` address of a server with a certificate. The default is none. */
+  readonly expiry: ExpiryRecords;
   /**
    * The limit of a spawn-heavy job (H47): its peak process starts in one minute. A job above it does not run beside a
    * browser test. The default is 600.
@@ -830,7 +876,7 @@ export class Store {
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
            loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
+         ON CONFLICT (id) DO UPDATE SET priority = excluded.priority, pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
            peak_starts_per_min = excluded.peak_starts_per_min, spawn = excluded.spawn, conditions_met_at = excluded.conditions_met_at,
@@ -979,6 +1025,7 @@ export class Store {
     return {
       jobTemp: values.get("jobTemp") ?? null,
       health: healthOf(values.get("health")),
+      expiry: expiryRecordsOf(values.get("expiry")),
       spawnHeavy: spawnLimitOf(values.get("spawnHeavy")),
       batteryFloor: batteryFloorOf(values.get("batteryFloor")),
       usageFile: values.get("usageFile") ?? null,
@@ -1003,8 +1050,8 @@ export class Store {
   }
 
   /**
-   * This function sets one setting. `null` removes it. The value of `health`, `alerts`, `startCap`, `safeStopImages` and
-   * `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * This function sets one setting. `null` removes it. The value of `health`, `expiry`, `alerts`, `startCap`,
+   * `safeStopImages` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {
@@ -1058,7 +1105,7 @@ export class Store {
    * only the runs of that holder. With a repo, it leaves out the runs with a key of another repo.
    */
   startTotalsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
-    return this.#ofJob("l.processes", "l.processes IS NOT NULL AND l.ended_at IS NOT NULL", job, holder, limit, repo);
+    return this.#ofJob("l.processes", COUNTED_STARTS, job, holder, limit, repo);
   }
 
   /** This function reads one column of the last runs of a job, the newest first, for `peaksOf` and `runTimesOf`. */
@@ -1131,7 +1178,7 @@ export class Store {
 
   /** This function reads the process starts of the last runs of a scope of a key that ended, the newest first (H233). */
   keyedStarts(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS): number[] {
-    return this.#keyed("l.processes", "l.processes IS NOT NULL AND l.ended_at IS NOT NULL", key, scope, limit);
+    return this.#keyed("l.processes", COUNTED_STARTS, key, scope, limit);
   }
 
   /** This function reads the run times in ms of the last runs of a scope of a key that ended with an exit code (H78). The newest run comes first. */
@@ -1599,6 +1646,40 @@ export class Store {
       .map(reapEntry);
   }
 
+  /** This function writes the measured use of each granted lease at one memory sample, in MB. */
+  saveLeaseUse(at: number, uses: ReadonlyMap<string, number>): void {
+    if (uses.size === 0) return;
+    const insert = this.#db.prepare("INSERT OR REPLACE INTO lease_use (lease_id, at, mb) VALUES (?, ?, ?)");
+    transaction(this.#db, () => {
+      for (const [id, mb] of uses) insert.run(id, at, Math.round(mb));
+    });
+  }
+
+  /** This function writes one sample of the processes with the most open files. */
+  saveOpenFiles(rows: readonly OpenFilesRow[]): void {
+    if (rows.length === 0) return;
+    const insert = this.#db.prepare("INSERT OR REPLACE INTO open_files (at, pid, name, created, files, owner, holder) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    transaction(this.#db, () => {
+      for (const row of rows) insert.run(row.at, row.pid, row.name, row.created, row.files, row.owner, row.holder);
+    });
+  }
+
+  /** This function reads the samples of the open files at or after a time, the newest first. In a sample, the most files come first. */
+  openFilesSince(since: number, limit: number): OpenFilesRow[] {
+    return this.#db
+      .prepare("SELECT * FROM open_files WHERE at >= ? ORDER BY at DESC, files DESC LIMIT ?")
+      .all(since, limit)
+      .map((row) => ({
+        at: Number(row["at"]),
+        pid: Number(row["pid"]),
+        name: String(row["name"]),
+        created: Number(row["created"]),
+        files: Number(row["files"]),
+        owner: String(row["owner"]),
+        holder: row["holder"] === null ? null : String(row["holder"]),
+      }));
+  }
+
   /** This function writes one record of the safe stop. */
   saveSafeStop(record: SafeStopRecord): void {
     this.#db
@@ -1756,6 +1837,8 @@ export class Store {
     this.#db.prepare("DELETE FROM owners WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM readers WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM pool_tags WHERE at < ?").run(before);
+    this.#db.prepare("DELETE FROM open_files WHERE at < ?").run(before);
+    this.#db.prepare("DELETE FROM lease_use WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM resource_samples WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM memory_peaks WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM peak_holders WHERE last_at < ?").run(before);

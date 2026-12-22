@@ -21,6 +21,7 @@ import { spawn } from "node:child_process";
 import {
   cleanDue,
   keepAlert,
+  ownStartPath,
   WORKTREE_CLEAN_EVERY_MS,
   WORKTREE_GIT_GAP_MS,
   WORKTREE_KEEP_ALERT_ID,
@@ -75,6 +76,8 @@ export interface WorktreeScheduleOptions {
   readonly record: () => WorktreeRecord | null;
   /** This function reads the plan of the last dry run. */
   readonly plan: () => WorktreePlan | null;
+  /** This function gets the starts that the helper process of a run made, from its plan or its record. */
+  readonly helperRan?: ((run: { readonly starts: number; readonly trees: number }) => void) | undefined;
   readonly note: (alert: Omit<Alert, "since">, forMs: number) => void;
   readonly endNote: (id: string) => void;
   readonly log: (line: string) => void;
@@ -190,6 +193,7 @@ export class WorktreeSchedule {
         this.#options.log(`The worktree plan ended with code ${code ?? "unknown"}, but it wrote no new plan. ${last}${next}`);
         return;
       }
+      this.#helperRan(plan, plan.starts);
       const key = this.#options.key();
       if (plan.key !== key) {
         this.#options.log(`The worktree plan ended with code ${code ?? "unknown"}, but its key ${plan.key ?? "(none)"} is not the key ${key} of the daemon. The next try is in 1 hour.`);
@@ -206,12 +210,20 @@ export class WorktreeSchedule {
     this.#more = record !== null && (timeOf(record.clean.at) ?? 0) >= (this.#lastAt ?? 0) - 60_000 && (record.clean.remaining ?? 0) > 0 && record.clean.stopped !== "held";
     if (record === null) return;
     const clean = record.clean;
+    if ((timeOf(clean.at) ?? 0) >= startedAt - 60_000) this.#helperRan(record, clean.starts);
     const left = (clean.remaining ?? 0) > 0 ? ` ${clean.remaining} trees are for the next batch (${clean.stopped === "memory" ? "too little memory" : clean.stopped === "held" ? "a memory hold did not end" : "the batch was full"}).` : "";
     this.#options.log(
       `The worktree cleanup ended with code ${code ?? "unknown"}: removed ${clean.removed} trees, deleted node_modules in ${clean.nodeModules}, pruned ${clean.pruned}, ${clean.failed} failed.${left} Keep: ${record.counts.keep}. Orphans: ${record.counts.orphan}.`,
     );
     this.#options.endNote(WORKTREE_PLAN_NOTE_ID);
     this.#alert(record);
+  }
+
+  /** A plan or a record from an older version has no count of the starts. */
+  #helperRan(summary: Pick<WorktreeSummary, "counts">, starts: number | undefined): void {
+    if (starts === undefined) return;
+    const trees = Object.values(summary.counts).reduce((sum, count) => sum + count, 0);
+    this.#options.helperRan?.({ starts, trees });
   }
 
   #alert(summary: Pick<WorktreeSummary, "counts" | "repos">): void {
@@ -229,7 +241,7 @@ export function launchClean(node: string, cli: string, gitGapMs: number = WORKTR
   return (run) =>
     new Promise((done, fail) => {
       const args = launchArgs(cli, run, gitGapMs);
-      const child = spawn(node, args, { stdio: "ignore", windowsHide: true });
+      const child = ownStartPath("worktree cleanup", () => spawn(node, args, { stdio: "ignore", windowsHide: true }));
       child.on("error", fail);
       child.on("exit", (code) => done(code));
     });

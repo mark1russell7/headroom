@@ -19,14 +19,15 @@
  * The reader names a process only while the process is there. So for each packet set of the port, it first opens all the
  * new processes, and then reads the facts of each (H213). A slow read of one command line does not lose the next process.
  *
- * It imports no module of the engine: only types, the process reads of Windows and the start log.
+ * It imports no module of the engine: only types, the process reads of Windows, the reasons of a miss and the start log.
  */
 
 import { parentPort, receiveMessageOnPort, workerData, type MessagePort } from "node:worker_threads";
 import koffi from "koffi";
 import { filetimeMs, START_LOG_CHECKPOINT_EVERY_MS, START_LOG_PRUNE_EVERY_MS, START_LOG_REUSE_MS, StartLogWriter, type ExitRow, type StartLogStats, type StartOwner, type StartRow } from "./start-log.ts";
+import { missReason } from "./start-misses.ts";
 import type { TraceBatch, TraceEvent } from "./trace.ts";
-import { closeProcess, commandLine, createTime, exitCode, imagePath, openQuery, parentPid } from "./windows-process-facts.ts";
+import { closeProcess, commandLine, createTime, exitCode, imagePath, openError, openQuery, parentPid } from "./windows-process-facts.ts";
 
 /** The data of the worker. */
 interface ReaderData {
@@ -76,8 +77,13 @@ const removed = [0];
 const times = { creation: [0n], exit: [0n], kernel: [0n], user: [0n] };
 /** The handle of each live process of the trace, for its exit code, with its creation time when the log reads it. */
 const held = new Map<number, { readonly handle: number; created: bigint | null }>();
-/** The handle of each new process of the current packet set, opened before the reads of the facts (H213). `0` is a process that was gone. */
-const earlyHandles = new Map<number, number>();
+/** An open of a new process: its handle, or 0 with the error of Windows. */
+interface Opened {
+  readonly handle: number;
+  readonly error: number;
+}
+/** The open of each new process of the current packet set, before the reads of the facts (H213). */
+const earlyHandles = new Map<number, Opened>();
 /** The command line of each recent parent, with its creation time: a new process with the pid of the parent is not the parent. */
 const parents = new Map<number, { readonly created: bigint; readonly command: string | null }>();
 /** The time of the last exit of each pid of the trace, for `reuseMs`. */
@@ -87,6 +93,12 @@ const exitedAt = new Map<number, number>();
 function cpuMs(): number {
   threadTimes(currentThread(), times.creation, times.exit, times.kernel, times.user);
   return Number((times.kernel[0] ?? 0n) + (times.user[0] ?? 0n)) / 10_000;
+}
+
+/** This function opens a new process, and keeps the error of a refusal. */
+function open(pid: number): Opened {
+  const handle = openQuery(pid);
+  return { handle, error: handle === 0 ? openError() : 0 };
 }
 
 /**
@@ -122,12 +134,12 @@ function started(key: number, pid: number, at: number, log: boolean): { readonly
   const exited = exitedAt.get(pid);
   exitedAt.delete(pid);
   const reuse = (createdAt: number): number | null => (exited !== undefined && createdAt - exited < START_LOG_REUSE_MS ? createdAt - exited : null);
-  const early = earlyHandles.get(pid);
+  const { handle, error } = earlyHandles.get(pid) ?? open(pid);
   earlyHandles.delete(pid);
-  const handle = early ?? openQuery(pid);
   if (handle === 0) {
-    const row = log ? { at, key, pid, ppid: null, created: null, image: null, command: null, parentCommand: null, reuseMs: reuse(at) } : null;
-    return { event: { type: "start", key, pid, ppid: null, name: null, at }, row };
+    const miss = missReason({ error });
+    const row = log ? { at, key, pid, ppid: null, created: null, image: null, command: null, parentCommand: null, reuseMs: reuse(at), miss } : null;
+    return { event: { type: "start", key, pid, ppid: null, name: null, at, miss }, row };
   }
   const holder = { handle, created: null as bigint | null };
   held.set(pid, holder);
@@ -136,6 +148,8 @@ function started(key: number, pid: number, at: number, log: boolean): { readonly
   // The starts of the process and of its parent let the book tell a parent from a new process with the same ID.
   const created = createTime(handle);
   holder.created = created;
+  const command = log ? commandLine(handle) : null;
+  const miss = missReason({ image: path, ...(log ? { command } : {}), exitCode: () => exitCode(handle) });
   const parent = parentFacts(ppid, created, log);
   const event: TraceEvent = {
     type: "start",
@@ -146,10 +160,11 @@ function started(key: number, pid: number, at: number, log: boolean): { readonly
     at,
     created: created === null ? null : filetimeMs(created),
     parentCreated: parent.created === null ? null : filetimeMs(parent.created),
+    miss,
   };
   if (!log) return { event, row: null };
   const reuseMs = reuse(created === null ? at : filetimeMs(created));
-  return { event, row: { at, key, pid, ppid, created, image: path, command: commandLine(handle), parentCommand: parent.command, reuseMs } };
+  return { event, row: { at, key, pid, ppid, created, image: path, command, parentCommand: parent.command, reuseMs, miss } };
 }
 
 /** This function reads the exit code of an ended process and closes its handle. It gives the event and the creation time. */
@@ -235,7 +250,7 @@ function run(): void {
     for (let index = 0; ok && index < (removed[0] ?? 0); index++) {
       const pid = Number(view.getBigUint64(index * ENTRY_SIZE + 8, true));
       const message = view.getUint32(index * ENTRY_SIZE + 24, true);
-      if (message === MESSAGE_NEW_PROCESS && Number(view.getBigUint64(index * ENTRY_SIZE, true)) !== data.stopKey && !earlyHandles.has(pid)) earlyHandles.set(pid, openQuery(pid));
+      if (message === MESSAGE_NEW_PROCESS && Number(view.getBigUint64(index * ENTRY_SIZE, true)) !== data.stopKey && !earlyHandles.has(pid)) earlyHandles.set(pid, open(pid));
     }
     for (let index = 0; ok && index < (removed[0] ?? 0); index++) {
       const key = Number(view.getBigUint64(index * ENTRY_SIZE, true));
@@ -293,7 +308,7 @@ function run(): void {
   }
   for (const holder of held.values()) closeProcess(holder.handle);
   held.clear();
-  for (const handle of earlyHandles.values()) if (handle !== 0) closeProcess(handle);
+  for (const { handle } of earlyHandles.values()) if (handle !== 0) closeProcess(handle);
   earlyHandles.clear();
   log.writer?.close();
   data.owners?.close();

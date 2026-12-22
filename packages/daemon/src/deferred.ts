@@ -10,7 +10,7 @@
 
 import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, openSync } from "node:fs";
-import { NO_REJOIN_REASON, type Lease } from "@headroom/core";
+import { NO_REJOIN_REASON, ownStartPath, type Lease } from "@headroom/core";
 import { context, type Context } from "@opentelemetry/api";
 import { jobStartTrace } from "./spans.ts";
 
@@ -182,13 +182,15 @@ export function launchClient(node: string, cli: string, title: string): Deferred
     };
     try {
       const out = openSync(start.log, "a");
-      const child = spawn(node, [`--title=${title}`, cli, "run", "--detach", "--adopt", id, ...start.args], {
-        cwd: start.cwd,
-        env: start.env,
-        detached: true,
-        windowsHide: true,
-        stdio: ["ignore", out, out],
-      });
+      const child = ownStartPath("detached job", () =>
+        spawn(node, [`--title=${title}`, cli, "run", "--detach", "--adopt", id, ...start.args], {
+          cwd: start.cwd,
+          env: start.env,
+          detached: true,
+          windowsHide: true,
+          stdio: ["ignore", out, out],
+        }),
+      );
       closeSync(out);
       child.on("error", (error) => failed(error.message));
       child.on("exit", (code) => {

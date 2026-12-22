@@ -87,6 +87,7 @@ import {
 import type { ProcessRecord } from "./orphans.ts";
 import type { AutoDrainBudget } from "./reboot.ts";
 import { isOrphan } from "./owners.ts";
+import type { Expiry } from "./expiry.ts";
 import type { ServiceHealth } from "./services.ts";
 import type { ProcessStarts } from "./starts.ts";
 import type { ThermalState } from "./thermal.ts";
@@ -107,7 +108,8 @@ export type AlertKind =
   | "safe-stop"
   | "over"
   | "start-budget"
-  | "start-cap";
+  | "start-cap"
+  | "expiry";
 
 /** The level of an alert. Only some kinds set it. */
 export type AlertSeverity = "warning" | "critical";
@@ -186,6 +188,10 @@ export interface AlertRules {
   readonly serviceDownChecks: number;
   /** A service that is slow for this count of checks in a row starts a warning. The default is 3. */
   readonly serviceSlowChecks: number;
+  /** Fewer days than this before the end of a certificate, a trust, a token or a key start a warning. The default is 14. */
+  readonly expiryWarnDays: number;
+  /** Fewer days than this before the end start a critical alert. It stays after the end. The default is 3. */
+  readonly expiryCriticalDays: number;
   /** More process starts than this in one minute, as an average over 10 minutes, start a churn warning (H29). The default is 600. */
   readonly churnPerMinute: number;
   /** On battery, fewer minutes left than this start a battery warning (H30). The default is 30. */
@@ -239,7 +245,7 @@ export interface AlertRules {
   readonly dockerBuildCacheMb: number;
   /** Docker images with no container above this size, in MB, start a Docker warning (H38). The default is 10240. */
   readonly dockerUnusedImagesMb: number;
-  /** A granted lease with a memory peak of this many times its stated memory or more is over (H62). The default is 2. */
+  /** A granted lease with a memory peak of this many times its stated memory or more is over (H62). The default is 1: only `overMinMb` decides. */
   readonly overFactor: number;
   /** The peak of an over lease is at least this many MB above its stated memory (H62). The default is 1024. */
   readonly overMinMb: number;
@@ -267,6 +273,8 @@ export const DEFAULT_ALERT_RULES: AlertRules = {
   portsCriticalRatio: 0.95,
   serviceDownChecks: 2,
   serviceSlowChecks: 3,
+  expiryWarnDays: 14,
+  expiryCriticalDays: 3,
   churnPerMinute: 600,
   batteryWarnMinutes: 30,
   batteryCriticalMinutes: 10,
@@ -292,7 +300,7 @@ export const DEFAULT_ALERT_RULES: AlertRules = {
   handlesClearMs: 120_000,
   dockerBuildCacheMb: 20_480,
   dockerUnusedImagesMb: 10_240,
-  overFactor: 2,
+  overFactor: 1,
   overMinMb: 1024,
 };
 
@@ -304,6 +312,7 @@ const ALERT_RULE_ORDER: readonly (readonly [warning: keyof AlertRules, critical:
   ["availableMb", "availableCriticalMb", "free"],
   ["diskWarnMb", "diskCriticalMb", "free"],
   ["batteryWarnMinutes", "batteryCriticalMinutes", "free"],
+  ["expiryWarnDays", "expiryCriticalDays", "free"],
   ["cpuWarnRatio", "cpuCriticalRatio", "used"],
   ["portsWarnRatio", "portsCriticalRatio", "used"],
   ["handlesWarn", "handlesCritical", "used"],
@@ -402,6 +411,8 @@ export interface AlertInput {
   readonly tcp?: TcpTable | undefined;
   /** The health of each service after the last round of checks (H27). */
   readonly services?: readonly ServiceHealth[] | undefined;
+  /** The things that expire, with the time that is left. */
+  readonly expiries?: readonly Expiry[] | undefined;
   /** The process starts of the computer, of each owner and of each leased job (H29). */
   readonly starts?: ProcessStarts | undefined;
   /**
@@ -457,7 +468,7 @@ const HOUR_MS = 3_600_000;
 function readingsOf(
   input: Pick<
     AlertInput,
-    | "memory" | "processes" | "load" | "disks" | "writes" | "reads" | "readers" | "tcp" | "services" | "starts" | "autoDrain" | "battery" | "meters" | "gpu" | "cores" | "at" | "processors"
+    | "memory" | "processes" | "load" | "disks" | "writes" | "reads" | "readers" | "tcp" | "services" | "expiries" | "starts" | "autoDrain" | "battery" | "meters" | "gpu" | "cores" | "at" | "processors"
     | "trails" | "trees" | "leaseCores" | "forecasts" | "thermal" | "handles" | "leasePeaks" | "leaseContainers" | "leaseStartBudgets" | "startCap"
   > & {
     readonly leases?: readonly Lease[] | undefined;
@@ -465,7 +476,7 @@ function readingsOf(
 ): Readings {
   return {
     at: input.at ?? 0, memory: input.memory, processes: input.processes, previous: [], disks: input.disks ?? [], load: input.load ?? NO_LOAD,
-    processors: input.processors ?? 0, pools: {}, granted: {}, writes: input.writes, reads: input.reads, readers: input.readers, tcp: input.tcp, services: input.services, starts: input.starts,
+    processors: input.processors ?? 0, pools: {}, granted: {}, writes: input.writes, reads: input.reads, readers: input.readers, tcp: input.tcp, services: input.services, expiries: input.expiries, starts: input.starts,
     autoDrain: input.autoDrain,
     battery: input.battery, meters: input.meters, gpu: input.gpu, cores: input.cores, leases: input.leases?.filter((lease) => lease.state === "granted"),
     trails: input.trails, trees: input.trees, leaseCores: input.leaseCores, forecasts: input.forecasts, thermal: input.thermal, handles: input.handles,

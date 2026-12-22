@@ -44,6 +44,8 @@ headroom run --slot docker --mem 1g -- docker compose up -d mongo
 
 **The queue (H178).** The leases wait in the order of their priority. A waiting lease gains 1 of priority each minute. A smaller lease that fits can go before a larger first lease, until the first lease waited 1 minute. After that wait, a later lease goes first only when it cannot delay the start of the first lease:
 
+- A person waits on a lease with `--priority 100`. That lease goes before each other lease, also before a lease that waited for hours. It keeps its place from its first tick, not after 1 minute.
+- `headroom raise <id>` gives a waiting lease the priority 100. The lease keeps its wait.
 - The wait was 10 minutes until h316. A replay of one hour of real leases (85 leases, 8 pushes) measured the two values. With 1 minute, the 8 pushes waited 51.4 minutes in sum, against 140.3. The longest wait of a lease went from 40.0 to 25.9 minutes. The largest lease (3000 MB) waited 13.0 minutes, against 12.7.
 - A lease can run past its expected run. Then the start of the first lease moves later. The broker does not stop a lease that went first.
 - A job with no known run keeps the old head wait of 10 minutes. The rule cannot tell when that job ends.
@@ -83,10 +85,13 @@ Writes (last hour): session:shop 31.2 GB, mcp:vex 2.1 GB.
 Reads (last hour): session:shop 12.4 GB, other 2.7 GB.
 CPU: 11.2 of 16 cores in use (2 kept for Mark). Most: session:shop 6.1, mcp:vex 2.0. Capped: shop-e2e 4 cores.
 Process starts: 1,450 a minute. Most (at least): session:client 410 (jobs 12, own commands 398, job e2e: 9,800 so far), session:organizer 120.
+Starts of the daemon itself: 0.1 a minute, budget 5. Last hour: detached job 4, worktree cleanup 1. The last worktree helper made 12 starts for 80 trees.
 Network: 1.2 MB/s in, 0.3 MB/s out.
 TCP: 812 connections (120 waiting to close), 2% of the dynamic ports.
 Services: docker ok (12 ms), local-site ok (3 ms), mcp:vex ok, mcp:loom idle.
 ```
+
+The line `Starts of the daemon itself` names the path of the daemon for each start. The budget is 5 starts a minute, as the mean of 10 minutes. The starts that a session asked for (a detached job, a server of the MCP gateway) are not in the budget. Over the budget, headroom shows an alert and writes a line to its log.
 
 - The writes come from the write counter of each process: `WriteTransferCount` on Windows, and `write_bytes` of `/proc/<pid>/io` on Linux. The line names the 5 owners above 10 MB.
 - The Windows counter counts each write of a process, also to a pipe or a device. The counters do not name the drive, so the amount of an owner is for all the drives together.
@@ -249,8 +254,8 @@ A spawn-heavy job and a browser test do not run at the same time:
 - **The queue.** A spawn-heavy lease waits while a browser test runs, and a browser test waits while a spawn-heavy lease runs. A later lease does not go before an earlier waiting lease that it conflicts with.
 - Two spawn-heavy jobs can run together. Two browser tests follow the capacity of the slot `browser`.
 - **The options.** `--spawn-heavy` marks a new job that starts many processes. `--no-spawn-heavy` marks a job as normal, also when its past runs are above the limit.
-- **The sum.** Several moderate jobs together also make a burst. Beside a browser test, the other leases together start at most the limit. Each lease counts its own rate of the last 30 seconds, else its learned peak. A browser test waits while the sum is above the limit. Another lease waits while its rate pushes the sum above the limit.
-- **The start budget.** `--starts N` gives the budget of a job. Past N starts, `headroom run` pauses the job between starts (H245, Windows). It counts the starts of the job object 4 times a second. Over the budget, it suspends each process of the job, but not itself. When the allowance of 60 starts a minute catches up, it resumes them. At the end, the job gets one line with the count of the pauses and their time. A job with no `--starts` gets the same pauses past 2 times its budget from its past runs. The daemon gives this rule in the first heartbeat answer, 3 seconds after the start. On 2026-11-30, a test run with no `--starts` made 5,082 starts in 82 seconds with a budget of 50, and got only a warning.
+- **The sum.** Several moderate jobs together also make a burst. Beside a browser test, the other leases together start at most the limit. Each lease counts its own rate of the last 30 seconds, else its learned peak. A browser test waits while the sum is above the limit. Another lease waits while its rate pushes the sum above the limit. The sum counts the jobs that run, and the queued jobs that wait only for the sum. A job that waits for memory starts no process, so it does not count. Thus a job with few starts goes before a browser test that waits for memory.
+- **The start budget.** `--starts N` gives the budget of a job. Past N starts, `headroom run` pauses the job between starts (H245, Windows). It counts the starts of the job object 4 times a second. Over the budget, it suspends each process of the job, but not itself. When the allowance of 60 starts a minute catches up, it resumes them. At the end, the job gets one line with the count of the pauses and their time. A job with no `--starts` gets the same pauses past 2 times its budget from its past runs. A run that failed before its first child process does not count. A source with 1 or 2 runs does not decide the budget alone. Then the larger budget of that source and of the next sources applies. The daemon gives this rule in the first heartbeat answer, 3 seconds after the start. On 2026-11-30, a test run with no `--starts` made 5,082 starts in 82 seconds with a budget of 50, and got only a warning.
 
 
 `headroom status` gives the line `Spawn-heavy now: test-churn (server-stack), 1,870 a minute.` `headroom job` and its JSON give the peak, the average and the class of a job. The dashboard gives them in the timeline of the jobs. A wait gives a reason that names the other job:
@@ -412,7 +417,10 @@ The line `Docker` of `headroom status` gives the state, for example `Docker: 1 c
 A job states its memory with `--mem`. headroom compares the use of each granted lease with that amount:
 
 - **The use** of a lease is the private memory of its job tree, plus the memory of its containers. **The peak** is the largest use since the grant.
-- **The alert** (kind `over`): a warning when the peak of a lease is 2 times its amount or more, and at least 1 GB above it. The message names the 3 largest excesses and the containers of each lease.
+- **The alert** (kind `over`): a warning when the peak of a lease is at least 1 GB above its amount. The message names the 3 largest excesses, with the holder, the process and the containers of each lease.
+- **The notice**: the holder gets one line with its next command. Each lease gives at most one in 30 minutes. headroom does not stop the job.
+- **The memory alert** names the jobs over their leases first, because their holders can give the memory back.
+- **A wrong unit**: `headroom run` refuses a `--mem` above 0 and below 16 MB. For example, `--mem 2` is 2 MB, not 2 GB.
 - `headroom status` gives the use on the row of each lease, for example `memory 500 MB  uses 3.3 GB with 1 container, peak 3.3 GB, over: 6.6 times its amount`. `--json` gives `Status.leaseUse`.
 
 **The containers of a lease.** Docker keeps the memory of a container in its VM, not in the tree of the job that started it. Thus headroom gives each running container to one lease at most:
@@ -829,6 +837,19 @@ mcp:loom                 idle           -  16:02 (2.7 h)    -        -
 - `headroom config health --clear` makes the list empty. `headroom config health` shows the list.
 - headroom does not restart a service for its health. A person or the session that owns the service decides.
 
+### The things that expire
+
+A certificate, the trust of a package registry, a token and a key have an end date. When one ends, a job fails at a time that nobody expects. The setting `expiry` keeps a record of each one, by name:
+
+- `headroom config expiry <name> 2027-03-31` keeps an end date. A date with a time and a zone is also good. A date with no time ends at the start of the day in UTC.
+- `headroom config expiry <name> https://host:port` reads the end from the certificate of that server, each 6 hours. A new certificate then needs no change of the record. headroom verifies the certificate. For a server with a private authority, give the daemon the file of that authority in `NODE_EXTRA_CA_CERTS`. A certificate that ended before the first read gets the time of that read as its end.
+- `headroom config expiry <name> --clear` removes one record. The limit is 50 records.
+- A record holds no secret. Do not write a token or a key in it. An error of the command does not repeat a value that it refused.
+
+`headroom expiry` shows each record with its end and the time that is left, the nearest end first. `headroom status` shows the nearest end.
+
+The alert `expiry` starts 14 days before an end. It is critical from 3 days before the end, and it stays after the end until the record or the certificate has a later end. The limits are `expiryWarnDays` and `expiryCriticalDays`. The metric `headroom.expiry.time_left` gives the seconds that are left.
+
 On Windows, `headroom run` puts the job into a job object:
 
 - When the run ends, Windows stops each process that the job started and that still runs. Thus a test server or a search does not stay as an orphan. `--keep` turns this off, for a command that starts a service on purpose.
@@ -972,6 +993,7 @@ The alerts tell about a problem before the memory runs out. `headroom status` sh
 | `disk` | A fixed drive has less than 20 GB free (a warning), or less than 5 GB free (critical). The alert gives the free space that the drive lost in the last hour. It names the 3 owners that wrote most in the last hour, each above 100 MB, for example `Most writes in the last hour: session:shop 31.2 GB, mcp:vex 2.1 GB.` It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. A drive smaller than 100 GB uses 20% and 5% of its size. |
 | `ports` | More than 80% of the dynamic TCP ports are in use (a warning), or more than 95% (critical). When no dynamic port is free, new connections fail. The alert names the 3 owners with the most connections, and the count in `TIME_WAIT`. |
 | `service` | A shared service does not answer for 2 checks in a row (one minute): critical for Docker and the MCP servers, a warning for a URL of the setting `health`. An answer after more than 1 second for 3 checks in a row is a warning. The id is `service:<name>`, for example `The Docker engine does not answer since 18:42 UTC (3 min). Containers such as Mongo and the test databases need it. headroom does not restart it.` An idle MCP server and an absent Docker engine give no alert. |
+| `expiry` | A certificate, a trust, a token or a key ends in less than 14 days (a warning), or in less than 3 days (critical). The alert stays after the end. It tells how to renew the record. The id is `expiry:<name>`. |
 | `stop` | Another process stopped the daemon, or 2 clients of `headroom run` in 2 minutes. This alert is an event: it stays for 15 minutes. |
 
 On Windows, the daemon reads the kernel pool by pool tag every 5 minutes. A driver marks its allocations with a tag, so the tag that grows names the driver that leaks. The store keeps one snapshot for each hour for 7 days. It also keeps the first snapshot after the start of Windows.
@@ -1105,7 +1127,9 @@ The pooled policy counts each granted lease at its measured use and its peak so 
 
 `headroom report pool [--days 7] [--level 0.99] [--json]` is the gate. It opens the store read-only and replays the leases of each day on the real broker, under the holds and under the pooled policy. Each day learns its tables only from the leases that ended before it.
 
-The store keeps the peak of each lease, not its use at each minute. Thus the replay has two models of the use. Ramp 0 is the peak from the grant. Ramp 1 is a straight line to the peak at the end. The gate passes when the p90 of the waits goes down and the risk does not go up beyond its noise floor. The risk is the share of the minutes with a use above the memory less the reserve. The floor is the noise of an A/A run (the holds again, on a second grid of ticks), and at least 0.1 points. The flip replays the pooled policy with each peak ratio at half its value. The risk goes up, so the gate fails.
+The store keeps the measured use of each granted lease at each minute, for 7 days (the table `lease_use`). The replay gives each lease its measured use. When the measures cover 90 % of the run time of the leases, the gate of the measured use decides.
+
+An older history has only the peak of each lease. For it, the replay has two models of the use. Ramp 0 is the peak from the grant. Ramp 1 is a straight line to the peak at the end. The gate passes when the p90 of the waits goes down and the risk does not go up beyond its noise floor. The risk is the share of the minutes with a use above the memory less the reserve. The floor is the noise of an A/A run (the holds again, on a second grid of ticks), and at least 0.1 points. The flip replays the pooled policy with each peak ratio at half its value. The risk goes up, so the gate fails.
 
 ### The number of each decision
 
@@ -1154,6 +1178,7 @@ The plugin `headroom` has a hook for the Bash and PowerShell tools. When a sessi
 - The memory is tight when less than 4 GB is free for a lease, or when jobs wait.
 - The hook does not approve a command. The session sends the new form, and the permission rules of the user apply to it.
 - The hook reads the command words of each part of the line, not the text (H55). The text of a quoted string or of a comment does not count, so `git commit -m "fix vitest"` is light. A test runner (`vitest`, `jest`, `pytest`) counts as a word, not as text (H221). A word names a runner when its last segment is the runner, so `node_modules/.bin/vitest run` is heavy, and `git show rev:packages/x/vitest.config.ts` is light. A shell that runs its argument is different: `bash -c "pnpm test"` is heavy. `sh -c`, `powershell -Command`, `pwsh -Command` and `cmd /c` are the same.
+- The hook rates the program that a part starts, behind its wrappers and launchers (`timeout`, `sudo`, `npx`, `pnpm exec`, `xargs`). An argument of a program that starts no other program is text. Thus `gh api repos/o/r/contents/packages/vitest`, `rm vitest.local.config.ts` and `pnpm add vitest` are light, and `git bisect run pnpm test` is heavy.
 - A text reader is light, whatever its arguments say. The text readers are `grep`, `rg`, `git grep`, `sed`, `cat`, `echo`, `head`, `tail`, `ls`, `Select-String` and `Get-Content`.
 - The body of a here-document is text when its program only takes text (`cat > a.md <<'EOF'`, `gh pr create --body-file - <<'EOF'`, `git commit -F -`) and the shell runs no part of it (H181). A body that a shell reads stays in the rating: `bash <<'EOF'` and `cat <<'EOF' | bash` are heavy when the body is heavy.
 - A `headroom run` waits for its grant in the foreground of the tool call (H208). At the timeout of the call, Claude Code moves the call to the background. There, the stop of idle background shells ends the job with no exit code. Thus the hook can refuse runs with no `--detach` while a job waits for memory or for the start cap. It refuses them when their waits add up to the timeout or more. The guard reads a run behind a wrapper, for example `timeout 600 headroom run ...`, and it refuses a run whose `timeout` wrapper ends before its wait (H253).

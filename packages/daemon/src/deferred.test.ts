@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, NO_REJOIN_REASON, Store, type Lease, type Sampler } from "@headroom/core";
+import { Engine, NO_REJOIN_REASON, Store, type Lease, type Sampler, type Status } from "@headroom/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { connectTo } from "./client.ts";
 import { DeferredStarts, launchClient, noRejoinLine, type DeferredLeases, type DeferredStart } from "./deferred.ts";
@@ -227,6 +227,11 @@ describe("the queue of detached jobs (H64)", () => {
       const limit = Date.now() + 30_000;
       while (Date.now() < limit && leases().length > 0) await pause(500);
       expect(readFileSync(log, "utf8")).toContain("ran secret-value");
+      step = "the status gives the starts of the daemon";
+      // The daemon starts one process for each detached job, and the wait of the second job starts none.
+      const { ownStarts } = JSON.parse(headroom("status", "--json")) as Pick<Status, "ownStarts">;
+      expect(ownStarts?.paths.find((each) => each.path === "detached job")).toEqual({ path: "detached job", asked: true, total: 2, lastHour: 2 });
+      expect(ownStarts?.perMinute).toBeLessThanOrEqual(5);
     } catch (error) {
       const said = existsSync(daemonLog) ? readFileSync(daemonLog, "utf8").slice(-2000) : "no output";
       throw new Error(`Step: ${step}. Daemon exit code: ${String(daemon?.child.exitCode ?? null)}. Daemon output: ${said}`, { cause: error });

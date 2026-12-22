@@ -198,21 +198,23 @@ function sumText(parts: readonly RatePart[], sum: number): string {
 
 /**
  * This function tells why a lease waits for the sum of the start rates (H47), or gives `null`. The sum counts the granted
- * leases and the leases that wait before the lease, but no browser test. `rate` gives the rate of a lease.
+ * leases and the leases of `next`, but no browser test. `rate` gives the rate of a lease.
  *
  * - A browser test waits while the sum is above the limit.
  * - Another lease waits while a browser test runs or waits before it, and the sum with its own rate is above the limit.
  *
- * The leases that wait before the lease count, so a later lease does not take the part of an earlier lease.
+ * `next` has the leases of `before` that can start when the sum lets them. They count, so a later lease does not take the
+ * part of an earlier lease. A lease that waits for memory, or for the end of a browser test, starts no process. So it
+ * does not count. Thus a job with few starts goes before a browser test that waits for memory.
  */
-export function startsSumConflict(lease: Lease, granted: readonly Lease[], before: readonly Lease[], rate: (lease: Lease) => number, limit: number): string | null {
+export function startsSumConflict(lease: Lease, granted: readonly Lease[], before: readonly Lease[], rate: (lease: Lease) => number, limit: number, next: readonly Lease[] = before): string | null {
   const browserLease = isBrowserLease(lease);
   // Without a browser test, a lease that is not a browser test needs no sum.
   const browser = browserLease ? undefined : (granted.find(isBrowserLease) ?? before.find(isBrowserLease));
   if (!browserLease && browser === undefined) return null;
   const parts: RatePart[] = [];
   let sum = 0;
-  for (const other of [...granted, ...before]) {
+  for (const other of [...granted, ...next]) {
     if (other.id === lease.id || isBrowserLease(other)) continue;
     const perMinute = rate(other);
     sum += perMinute;

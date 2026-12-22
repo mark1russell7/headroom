@@ -715,7 +715,7 @@ describe("Engine disk leases and temp folders", () => {
       const engine = new Engine({ sampler, store: new Store(":memory:"), sessionsDir: "/nowhere" });
       expect(() => engine.setConfig({ jobTemp: "relative\\tmp" })).toThrow(/absolute path/);
       expect(engine.sweepJobTemp()).toEqual([]);
-      expect(engine.setConfig({ jobTemp: root })).toEqual({ jobTemp: root, health: DEFAULT_HEALTH, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
+      expect(engine.setConfig({ jobTemp: root })).toEqual({ jobTemp: root, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
       const ended = engine.request({ holder: "a", job: "test", amounts: {}, ttlMs: 60_000 });
       const active = engine.request({ holder: "b", job: "test", amounts: {}, ttlMs: 60_000 });
       engine.release(ended.id, "the job ended", null, { tempMb: 0 });
@@ -789,6 +789,40 @@ describe("Engine writes and processor use of the owners", () => {
     } finally {
       rmSync(sessions, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Engine use of the leases at each minute", () => {
+  it("stores the measured use of a granted lease one time each minute, and no row for a lease that waits", () => {
+    let now = 1_000_000;
+    let use = 100;
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 20_000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+      processes: () => [{ pid: process.pid, ppid: 1, name: "node", privateMb: use, workingMb: use }],
+      close: () => undefined,
+    };
+    const store = new Store(":memory:");
+    const uses: [number, [string, number][]][] = [];
+    const save = store.saveLeaseUse.bind(store);
+    store.saveLeaseUse = (at, rows) => {
+      uses.push([at, [...rows]]);
+      save(at, rows);
+    };
+    const engine = new Engine({ sampler, store, now: () => now, sessionsDir: "/nowhere" });
+    engine.tick();
+    const lease = engine.request({ holder: "shop", job: "build", amounts: { memory: 1000 }, pid: process.pid });
+    const waits = engine.request({ holder: "shop", job: "large", amounts: { memory: 19_000 }, pid: process.pid });
+    expect([lease.state, waits.state]).toEqual(["granted", "waiting"]);
+    uses.length = 0;
+    for (use of [300, 700, 200]) {
+      // Two ticks in each minute give one row.
+      now += 30_000;
+      engine.tick();
+      now += 30_000;
+      engine.tick();
+    }
+    expect(uses.map(([, rows]) => rows)).toEqual([[[lease.id, 300]], [[lease.id, 700]], [[lease.id, 200]]]);
+    engine.close();
   });
 });
 

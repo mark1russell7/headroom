@@ -15,6 +15,7 @@ const processTimes = kernel32.func(
   "int __stdcall GetProcessTimes(intptr_t process, _Out_ uint64_t *creation, _Out_ uint64_t *exit, _Out_ uint64_t *kernel, _Out_ uint64_t *user)",
 );
 const exitCodeOf = kernel32.func("int __stdcall GetExitCodeProcess(intptr_t process, _Out_ uint32_t *code)");
+const lastError = kernel32.func("uint32_t __stdcall GetLastError()");
 const closeHandle = kernel32.func("int __stdcall CloseHandle(intptr_t handle)");
 
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -42,6 +43,11 @@ const times = { creation: [0n as bigint | number], exit: [0n as bigint | number]
 /** This function opens a process to read its facts. It gives the handle, or 0 when Windows refuses or the process is gone. */
 export function openQuery(pid: number): number {
   return Number(openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
+}
+
+/** This function gives the error of the last `openQuery` that gave 0. Call it directly after that call, before another call of Windows. */
+export function openError(): number {
+  return lastError();
 }
 
 /** This function gives the full path of the program of a process, or `null`. */

@@ -29,10 +29,10 @@ The kinds are in one registry. A part that a kind does not have is `null`.
 export type ResourceId = string;
 
 /** The kinds. An id with no known kind is a slot, as today. */
-export type ResourceKind = "memory" | "commit" | "pool" | "desktop" | "disk" | "cpu" | "slot" | "net" | "ports" | "service" | "procs" | "battery" | "power" | "thermal" | "gpu";
+export type ResourceKind = "memory" | "commit" | "pool" | "desktop" | "disk" | "cpu" | "slot" | "net" | "ports" | "service" | "procs" | "battery" | "power" | "thermal" | "gpu" | "handles" | "expiry";
 
-/** The unit of the amounts of a kind. Disk writes use MB/h, and the network uses MB/s. A service has a state (H27). The process starts use "per minute" (H29). The battery uses Wh, and the power uses W (H30). The speed of the CPU uses % (H35). */
-export type Unit = "MB" | "cores" | "count" | "MB/h" | "MB/s" | "state" | "per minute" | "Wh" | "W" | "%";
+/** The unit of the amounts of a kind. Disk writes use MB/h, and the network uses MB/s. A service has a state (H27). The process starts use "per minute" (H29). The battery uses Wh, and the power uses W (H30). The speed of the CPU uses % (H35). A thing that expires uses days. */
+export type Unit = "MB" | "cores" | "count" | "MB/h" | "MB/s" | "state" | "per minute" | "Wh" | "W" | "%" | "days";
 
 /** One resource kind with its five parts. */
 export interface Resource {
@@ -328,6 +328,8 @@ The broker then has one rule for each id, with no name of a kind in it:
 **Cancel and dead clients.** A waiting lease leaves the queue with no job start in these ways:
 
 - `Broker.cancel(id, by)` sets the state `cancelled`, the reason `cancelled by <by> (headroom cancel)` and the field `cancelledBy`. The store keeps it in the column `cancelled_by`. A lease that does not wait does not change.
+- `Engine.raise()` gives a waiting lease a higher priority. The time of the request does not change, so the lease keeps its wait. The procedure is `resources.raise`.
+- The priority 100 (`PERSON_PRIORITY`) is for a lease that a person waits on. It goes before each other lease with no parent, and it holds its place from its first tick.
 - `Engine.cancel()` finds the active leases by an id, a prefix of 8 or more characters, or a job, with an optional holder. More than one waiting match cancels none, unless `all` is true. The procedure is `resources.cancel`.
 - The wait of the client ends at the change. The client of `headroom run` then exits with code 75 and names who cancelled.
 - A lease with a process ends at the next tick after its process exits. The client of `headroom run` gives its process ID, so its lease ends within 2 seconds of its stop.
@@ -409,6 +411,7 @@ The enforce part works in the process of `headroom run`, not in the daemon. The 
 | `battery` (Wh) | H30. Capacity: the full charge. Free: the remaining charge, from `CallNtPowerInformation(SystemBatteryState)`. The measurement also has the power source, the charge state, the percent, the rate in W and the minutes left. No battery: no instance. Linux and macOS: no instance. | None. | Check: a warning below 30 minutes left, critical below 10 minutes or 10%. A warning when leased jobs run on battery. On AC power, no alert. | No amount. The conditions of H31 read the power source and the charge: `ac`, `battery>=N` and the battery floor. | EcoQoS for the processes of `headroom run` on battery, from the answer of the heartbeat. `--no-eco` turns it off. |
 | `power` (W) | H30. Used: the power of the whole computer, from the counter `\Energy Meter(*)\Power` (PDH). Capacity: `null`. No counter set: no instance. Linux and macOS: no instance. | An estimate: the CPU power, shared by the processor time of each owner. | None. The battery alert names the 3 owners with the most power. | None. | A power request keeps the computer awake on AC power while a lease is granted. |
 | `service:<name>` (state) | H27. One instance for each shared service: `service:docker`, `service:mcp:<server>` and each URL of the setting `health`. The measurement has the health: `ok`, `slow`, `down`, `idle` or `absent`. Used: the latency of the last check in ms. | None. | Health: down for 2 checks in a row, critical for Docker and the MCP servers, else a warning. Slow for 3 checks: a warning. | None. | None. headroom does not restart a service. |
+| `expiry:<name>` (days) | One instance for each record of the setting `expiry`. Free: the days to the end, below 0 after it. No known end: `null`. Capacity and used: `null`. The end is the date of the record, or the end of the certificate of the server. | None. | Level: free below 14 days is a warning, and below 3 days is critical. | None. | None. |
 | `handles` (count) | H48. Used: the sum of the handles of all the processes. Capacity: `null`. No count of handles: no instance. | The handles of each owner. An orphan keeps the owner of its record, with the label `(orphan)`. | Trail: a process above 100,000 handles or with a gain of 20,000 in 5 minutes (warning), above 500,000 (critical). | None. | None. headroom does not stop the process. |
 | `Status.docker` (MB, cores) | H38. Not a kind, because the id `docker` is a slot. The containers of the Docker engine: the memory of each one less its inactive file cache, and its cores between two reads. The VM process and the disk use: images, unused images, build cache, volumes. No engine: `null`. | The session of the compose project of each container. The containers get their part of the owner `docker` in the memory and the CPU. The rest is `docker (VM)`. | A warning when the build cache is above 20 GB, or the images with no container are above 10 GB. | None. The slot `docker` stays a slot. | None. headroom does not prune, stop or start a container. |
 | `gpu:<n>` (MB) | H36. One instance for each adapter. Used: the dedicated and the shared GPU memory, from `\GPU Adapter Memory(*)`. Capacity: the dedicated limit and the shared limit from DXGI. The measurement also has the use of the busiest engine. No GPU counters: no instance. | The dedicated and the shared GPU memory of each owner and of each leased job, from `\GPU Process Memory(*)`. Each adapter has its own owners. `Status.gpu` also gives the engine use of each owner. | Level on used: a warning above 90% for 2 minutes, clear after one minute below. | None. A job object has no GPU limit. The shared part is already in the available memory. | None. Report: the peak GPU memory of a lease. |
@@ -786,6 +789,14 @@ H29 counts all the starts exactly, from the sequence numbers of Windows. An owne
 - The alert `churn` names the sources and their part of all the starts.
 - The kind `procs` gets the instances `procs:traced` and `procs:failed`, in starts in one minute. The dashboard shows them in the panel `Process starts`.
 - `withTrace()` gives each owner the higher of its rate from the reads and its traced rate. An owner that only the trace has gets a row.
+
+**The missed starts.** Windows does not promise a message for each new process of a job. `Status.starts.traced.misses` counts these starts since the start of the daemon.
+
+- `dropped` counts the starts with no message. The trace compares its messages with the count of Windows for the job (`TotalProcesses`) when the job ends. Before that, an exit message with no start message counts.
+- `gone`, `refused` and `failed` count the starts with no program or no command line. The process ended, Windows did not open it, or a read failed.
+- `headroom status` gives the line `Missed starts` when a count is not 0. `headroom starts <pid>` gives the reason of one start.
+- The counter `headroom.daemon.starts` gives the processes that the daemon started itself. Its attributes are `headroom.daemon.path` and `headroom.daemon.asked`.
+- The counter `headroom.trace.missed_starts` has the attribute `headroom.trace.miss.reason`.
 
 **The setting.** `headroom config start-trace <kinds>` sets the kinds, with commas.
 
@@ -1519,6 +1530,16 @@ H36 shipped in one change. These parts are as built:
 | The working set of the process | +258 MB | Only the shared part that the process maps. `dwm.exe` had 297 MB of shared GPU memory and a working set of 53 MB. Each Windows AI host on the NPU had approximately 160 MB and 22 MB. |
 
 Thus "GPU memory counts against memory" was already true. The free part of `memory` is the available memory, which already holds the shared GPU memory. The daemon only gives the GPU memory to its owners. A subtraction in `memory` counts the shared memory two times, so the memory resource stays as it is.
+
+### The bytes and the open files of a holder
+
+- The owner `other` held most of the bytes in the lists `Status.writes` and `Status.reads`. Two facts give a better owner:
+  - A process of a job tree under a granted lease goes to the holder of the lease, for example a detached job.
+  - A child of `services.exe` goes to `service:<program>`, with the kind `system`. The alert of the readers still examines it.
+- The owners of the memory do not change. The owners of the processor time use the same two facts.
+- `Status.unownedIo` gives the part of the bytes of the last hour that stays with `other`. The target is less than 10 %. The metric `headroom.io.unowned_ratio` has the same value.
+- Each 5 minutes, the table `open_files` gets the 20 processes with the most open files, with their owner and the holder of their lease. The count is the handles on Windows and the file descriptors on Linux. The procedure `resources.openFiles` gives the samples.
+- An ETW trace of the distinct paths is not in this version. It waits for the proof that the pools do not give the memory of closed files back.
 
 ### H48: handles and orphans
 

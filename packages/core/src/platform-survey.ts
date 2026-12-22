@@ -36,7 +36,7 @@ const W = "core/src/windows.ts";
 
 /** The survey: one row for each part. */
 export const PLATFORM_PARTS: readonly PlatformPart[] = [
-  { area: "sampler", part: "memory", windows: "K32GetPerformanceInfo, NtQuerySystemInformation", file: W, linux: "/proc/meminfo, and the memory stalls of /proc/pressure/memory (PSI), which Windows does not give", state: "done" },
+  { area: "sampler", part: "memory", windows: "K32GetPerformanceInfo, NtQuerySystemInformation", file: W, linux: "/proc/meminfo, the lowest memory.max above the process in a container, and the memory stalls of /proc/pressure/memory (PSI), which Windows does not give", state: "done" },
   { area: "sampler", part: "processes", windows: "NtQuerySystemInformation (SystemProcessInformation)", file: W, linux: "/proc/<pid>/stat and status", state: "done" },
   { area: "sampler", part: "commandLine", windows: "NtQueryInformationProcess", file: W, linux: "/proc/<pid>/cmdline", state: "done" },
   { area: "sampler", part: "stdoutKind", windows: null, file: null, linux: "/proc/<pid>/fd/1", state: "done" },
@@ -44,6 +44,7 @@ export const PLATFORM_PARTS: readonly PlatformPart[] = [
   { area: "sampler", part: "startTrace", windows: "CreateIoCompletionPort and a job object for each start", file: "core/src/trace-windows.ts", linux: "the process connector of netlink, or cgroup.procs", state: "gap", item: "H285" },
   { area: "sampler", part: "poolTags", windows: "NtQuerySystemInformation (the pool tags)", file: W, linux: "/proc/slabinfo (it needs root)", state: "not needed" },
   { area: "sampler", part: "gui", windows: "GetGuiResources", file: W, linux: "no desktop objects", state: "not needed" },
+  { area: "sampler", part: "openFiles", windows: null, file: null, linux: "the count of /proc/<pid>/fd. On Windows, processes gives the handles", state: "done" },
   { area: "sampler", part: "disks", windows: "GetLogicalDrives, GetDriveTypeW, statfs", file: W, linux: "statfs of each mount", state: "done" },
   { area: "sampler", part: "network", windows: "GetIfTable2", file: W, linux: "/proc/net/dev and /sys/class/net", state: "done" },
   { area: "sampler", part: "tcp", windows: "GetExtendedTcpTable", file: W, linux: "/proc/net/tcp and tcp6", state: "done" },
