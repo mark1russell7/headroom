@@ -71,6 +71,19 @@ describe("startBudget (H233)", () => {
     expect(read).toEqual(["own", "job"]);
   });
 
+  it("lets no rung with 1 or 2 runs decide alone", () => {
+    const key = Array.from({ length: 20 }, () => 296);
+    // The run of the holder is also a run of the job, so the ladder goes on to the key.
+    expect(startBudget(reads({ own: [1], job: [1], key }))).toEqual({ budget: 370, rung: "key", runs: 20, most: 296 });
+    expect(startBudget(reads({ own: [40, 40, 40], job: [40, 40, 40], key }))).toEqual({ budget: START_BUDGET_MIN, rung: "own", runs: 3, most: 40 });
+    // The larger one stays: a holder with 1 large run keeps it over the smaller runs of the key.
+    expect(startBudget(reads({ own: [800], key }))).toEqual({ budget: 1000, rung: "own", runs: 1, most: 800 });
+    // The rungs after the first one with 3 runs do not count.
+    const read: string[] = [];
+    expect(startBudget(reads({ own: [5], job: [60, 60, 60], key }, read))).toEqual({ budget: 75, rung: "job", runs: 3, most: 60 });
+    expect(read).toEqual(["own", "job"]);
+  });
+
   it("goes down to the key when the job has a new name", () => {
     expect(startBudget(reads({ key: [300, 400] }))).toEqual({ budget: 500, rung: "key", runs: 2, most: 400 });
   });
@@ -190,6 +203,24 @@ describe("Store start totals (H233)", () => {
     expect(store.startTotalsOf("push-2")).toEqual([420]);
     expect(store.startTotalsOf("push-2", "someone-else")).toEqual([]);
     expect(store.keyedStarts(key, "key")).toEqual([420, 300]);
+    store.close();
+  });
+
+  it("gives a run that failed or stopped before its first child no count, and keeps a small run that passed", () => {
+    const store = new Store(":memory:");
+    const ends: [string, Partial<Lease>][] = [
+      ["wrong-path", { processes: 1, exitCode: 1 }],
+      ["no-count", { processes: 0, exitCode: 127 }],
+      ["stopped", { processes: 1, signal: "SIGTERM" }],
+      ["light", { processes: 1, exitCode: 0 }],
+      ["red-test", { processes: 240, exitCode: 1 }],
+    ];
+    ends.forEach(([id, end], index) => {
+      store.saveLease(lease({ id, job: "tests", state: "released", grantedAt: 1, endedAt: 1000 + index, ...end }));
+      store.saveLeaseKey(id, key, memory, run);
+    });
+    expect(store.startTotalsOf("tests")).toEqual([240, 1]);
+    expect(store.keyedStarts(key, "key")).toEqual([240, 1]);
     store.close();
   });
 });

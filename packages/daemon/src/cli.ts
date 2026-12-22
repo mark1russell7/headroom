@@ -216,6 +216,7 @@ const HELP = `headroom: the memory and job broker of this computer
                --cpu auto: the peak cores of the last runs of the job, as --mem auto does for memory.
                --starts 200: the start budget of the job. Without it, the budget is 1.25 times the most starts of the
                past runs of the job, its key, its repository or its kind. A job over its budget gets a warning.
+               A source with 1 or 2 runs does not decide alone, and a run that failed at its start does not count.
                Past the budget of --starts, headroom pauses the job between starts: at most 60 starts a minute.
                The leases do not take the last ${CPU_RESERVE_DEFAULT} cores: headroom config cpu-reserve changes them.
                On battery, the job runs in efficiency mode (EcoQoS). --no-eco: not.

@@ -237,6 +237,12 @@ CREATE TABLE IF NOT EXISTS lease_use (
 ) WITHOUT ROWID;
 `;
 
+/**
+ * The runs whose count of starts teaches a budget: the runs that ended with a count. A run that failed or got a signal
+ * before its first child process did no work, so its count of 0 or 1 is not the count of the job.
+ */
+const COUNTED_STARTS = "l.processes IS NOT NULL AND l.ended_at IS NOT NULL AND NOT (l.processes <= 1 AND (COALESCE(l.exit_code, 0) <> 0 OR l.signal IS NOT NULL))";
+
 /** The table of the processes with the most open files (`open-files.ts`). Each sample has at most 20 rows. */
 const OPEN_FILES_SCHEMA = `
 CREATE TABLE IF NOT EXISTS open_files (
@@ -1099,7 +1105,7 @@ export class Store {
    * only the runs of that holder. With a repo, it leaves out the runs with a key of another repo.
    */
   startTotalsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
-    return this.#ofJob("l.processes", "l.processes IS NOT NULL AND l.ended_at IS NOT NULL", job, holder, limit, repo);
+    return this.#ofJob("l.processes", COUNTED_STARTS, job, holder, limit, repo);
   }
 
   /** This function reads one column of the last runs of a job, the newest first, for `peaksOf` and `runTimesOf`. */
@@ -1172,7 +1178,7 @@ export class Store {
 
   /** This function reads the process starts of the last runs of a scope of a key that ended, the newest first (H233). */
   keyedStarts(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS): number[] {
-    return this.#keyed("l.processes", "l.processes IS NOT NULL AND l.ended_at IS NOT NULL", key, scope, limit);
+    return this.#keyed("l.processes", COUNTED_STARTS, key, scope, limit);
   }
 
   /** This function reads the run times in ms of the last runs of a scope of a key that ended with an exit code (H78). The newest run comes first. */
