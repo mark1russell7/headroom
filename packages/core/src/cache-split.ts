@@ -65,7 +65,7 @@ function fieldsOf(line: string): string[] {
   return [...line.matchAll(/"([^"]*)"/g)].map((match) => match[1] ?? "");
 }
 
-/** This function gives the time of a row, `MM/DD/YYYY HH:MM:SS.mmm` in local time. The bias is the minutes from it to UTC. */
+/** This function reads the local time of a row, for example `12/04/2026 09:15:30.250`. The bias goes from it to UTC. */
 function timeOf(text: string, biasMinutes: number): number | null {
   const parts = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?$/.exec(text);
   if (parts === null) return null;
