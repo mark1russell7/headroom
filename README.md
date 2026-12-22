@@ -1002,7 +1002,9 @@ The daemon goes down a ladder, and takes the first rung with runs:
 3. `repo`: the same, with another lockfile.
 4. `fit`: the runs of the same kind and warm state in each repository. A least-squares line of the log of the peak on the log of the count of packages gives the amount. The amount adds the 90th percentile of the residuals. The fit needs 10 runs or more.
 5. `kind`: the last 50 runs of the same kind.
-6. `none`: no run. The client asks for 1 GB.
+6. `none`: no run. The client asks for 1 GB, or for 256 MB for a light kind.
+
+The light kinds are `git` and `read` (H222). `git` is a command of git or gh, and `read` is a text reader, for example `grep` or `cat`. The kind is a part of the rungs `key` and `repo`. Thus the test runs of a repository do not size its `git commit`. A light kind does not use the rung `fit`. A line is light only when each of its programs is light. `git push`, `git clone` and `git gc` are not light, because a hook or a large pack can use much memory.
 
 At each rung but `fit`, the amount is the 90th percentile of the peaks, 10% more and 128 MB more. The amount rounds up to 64 MB, and is at least 256 MB. The rungs `job`, `key` and `repo` read the last 20 runs. The line of the run names the rung and the count of runs:
 

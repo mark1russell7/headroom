@@ -10,7 +10,7 @@
  */
 
 import { quantile, wilson } from "@mark1russell7/rigor-statistics";
-import { FIT_RUNS, KIND_RUNS, PEAK_RULE, PEAK_RUNS, predictMemory, type AmountRule, type JobKey, type JobKind, type Rung, type SizedPeak } from "./predict.ts";
+import { autoDefaultMb, FIT_RUNS, KIND_RUNS, PEAK_RULE, PEAK_RUNS, predictMemory, type AmountRule, type JobKey, type JobKind, type Rung, type SizedPeak } from "./predict.ts";
 import { PEAK_FLOOR_FACTOR, peakFloor, signatureText, type MeasuredRun } from "./peak-floor.ts";
 import { hasHead, nearAmount, type NearAmount, type NearSource } from "./near-amount.ts";
 import type { KeyedLease } from "./store.ts";
@@ -127,7 +127,7 @@ export function replayLeases(leases: readonly KeyedLease[], options: ReplayOptio
       kind: keyOf(lease)?.kind ?? null,
       rung: prediction.rung,
       runs: prediction.runs,
-      requestMb: prediction.mb ?? options.defaultMb,
+      requestMb: prediction.mb ?? autoDefaultMb(keyOf(lease)?.kind, options.defaultMb),
       peakMb: lease.peakMb,
     });
   }

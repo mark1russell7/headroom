@@ -12,7 +12,10 @@
  * - `repo`: the same kind, repo, filter and warm state (the lockfile changed)
  * - `fit`: the same kind and warm state over each repo, a fit of the log of the peak on the log of the packages
  * - `kind`: the last runs of the same kind
- * - `none`: no run, so the client uses its default
+ * - `none`: no run, so the client uses its default (`autoDefaultMb`)
+ *
+ * The kind is a field of the rungs `key` and `repo`. A git command has the kind `git`, and a text reader has the kind
+ * `read` (H222). Thus the test runs of a repository do not size its git commands.
  *
  * Each function of this file is pure. The reads come from the store in the daemon, and from a replay of the store in
  * `headroom report leases`. Thus the backtest and the daemon use the same rule.
@@ -21,7 +24,7 @@
 import { leastSquares, quantile, sd } from "@mark1russell7/rigor-statistics";
 
 /** The kinds of a job. The client finds the kind from the command. The core only compares it. */
-export const JOB_KINDS = ["install", "test", "typecheck", "build", "lint", "browser", "other"] as const;
+export const JOB_KINDS = ["install", "test", "typecheck", "build", "lint", "browser", "git", "read", "other"] as const;
 
 /** The kind of a job, for example `test`. */
 export type JobKind = (typeof JOB_KINDS)[number];
@@ -45,6 +48,19 @@ export interface JobKey {
   readonly packages: number | null;
   /** The command text without absolute paths, temp names and hex ids. */
   readonly command: string;
+}
+
+/**
+ * The light kinds (H222): the commands of git and gh that move no large pack, and the programs that read text. Their
+ * peak does not come from the packages of the repository. Thus they do not use the fit, and with no run they get a small default.
+ */
+export const LIGHT_KINDS: ReadonlySet<JobKind> = new Set<JobKind>(["git", "read"]);
+/** The default amount of a light kind with no run in MB. It is the lowest amount of `PEAK_RULE`. */
+export const LIGHT_DEFAULT_MB = 256;
+
+/** This function gives the default amount of `--mem auto` for a job with no run: the smaller one for a light kind (H222). */
+export function autoDefaultMb(kind: JobKind | null | undefined, defaultMb: number): number {
+  return kind !== null && kind !== undefined && LIGHT_KINDS.has(kind) ? Math.min(defaultMb, LIGHT_DEFAULT_MB) : defaultMb;
 }
 
 /** The rungs of the ladder, in their order. */
@@ -194,7 +210,7 @@ export function predictMemory(reads: PeakReads, key: JobKey | null | undefined, 
   if (key !== null && key !== undefined) {
     const keyed = key.repo === null ? null : (of("key", reads.key()) ?? of("repo", reads.repo()));
     if (keyed !== null) return keyed;
-    if (key.packages !== null && key.packages > 0) {
+    if (key.packages !== null && key.packages > 0 && !LIGHT_KINDS.has(key.kind)) {
       const sized = reads.sized();
       const fit = fitPackages(sized, key.packages, rule);
       if (fit !== null) return { mb: fit.mb, rung: "fit", runs: fit.runs, peakMb: Math.round(Math.max(...sized.map((run) => run.peakMb))) };

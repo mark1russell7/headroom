@@ -10,8 +10,8 @@
  */
 
 import { parseArgs } from "node:util";
-import { CPU_AUTO_DEFAULT, FITS_DEFAULT, type Fits, type Suggestion } from "@headroom/core";
-import type { Connection } from "./client.ts";
+import { autoDefaultMb, CPU_AUTO_DEFAULT, FITS_DEFAULT, type Fits, type Suggestion } from "@headroom/core";
+import { callWithKey, type Connection } from "./client.ts";
 import { keyOfRun } from "./job-key.ts";
 import { loanOption } from "./loan.ts";
 import { AUTO_DEFAULT_MB } from "./lease-report.ts";
@@ -74,8 +74,8 @@ export async function fitsCommand(argv: readonly string[], connection: Connectio
   try {
     if (parsed.memAuto || parsed.cpuAuto) {
       const key = command.length === 0 ? null : keyOfRun(command, io.cwd ?? process.cwd());
-      const suggestion = await connection.call<Suggestion>(["resources", "suggest"], { job: job ?? FITS_DEFAULT, holder: holder ?? FITS_DEFAULT, ...(key === null ? {} : { key }) });
-      if (parsed.memAuto) amounts["memory"] = suggestion.memoryMb ?? AUTO_DEFAULT_MB;
+      const suggestion = await callWithKey<Suggestion>(connection, ["resources", "suggest"], { job: job ?? FITS_DEFAULT, holder: holder ?? FITS_DEFAULT, ...(key === null ? {} : { key }) });
+      if (parsed.memAuto) amounts["memory"] = suggestion.memoryMb ?? autoDefaultMb(key?.kind, AUTO_DEFAULT_MB);
       if (parsed.cpuAuto) amounts["cpu"] = typeof suggestion.cores === "number" ? suggestion.cores : CPU_AUTO_DEFAULT;
     }
     const answer = await connection.call<Fits>(["resources", "fits"], { amounts, priority, ...(job === undefined ? {} : { job }), ...(holder === undefined ? {} : { holder }), ...(loanMs === null ? {} : { loanMs }), ...(claim === null ? {} : { claim }), ...(io.parent === undefined ? {} : { parent: io.parent }) });

@@ -2,7 +2,7 @@
  * The client of the daemon: it finds the daemon through its discovery file and calls its procedures.
  */
 
-import { PEAK_FLOOR_CODE, processIsAlive, type Lease, type NearAmount } from "@headroom/core";
+import { PEAK_FLOOR_CODE, processIsAlive, type JobKey, type Lease, type NearAmount } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
@@ -116,6 +116,23 @@ export function isNetworkError(error: unknown): boolean {
 /** This function tells if an error is a refusal of the floor of a command (H215). The floor is the peak of its last run times 1.1. */
 export function isPeakFloorRefusal(error: unknown): error is Error {
   return error instanceof Error && (error as { code?: unknown }).code === PEAK_FLOOR_CODE;
+}
+
+/** The kinds of a key that a daemon of an older version does not know (H222). */
+const NEW_KINDS: ReadonlySet<string> = new Set(["git", "read"]);
+
+/**
+ * This function calls a procedure with the key of a job. A daemon of an older version does not know the light kinds, and
+ * refuses the key with `VALIDATION_ERROR`. Then the function sends the kind `other`, the kind of these jobs before H222.
+ * Thus a git command does not fail between an update of the client and the restart of the daemon.
+ */
+export async function callWithKey<T>(connection: Connection, path: readonly string[], input: Readonly<Record<string, unknown>> & { readonly key?: JobKey }): Promise<T> {
+  try {
+    return await connection.call<T>(path, input);
+  } catch (error) {
+    if (input.key === undefined || !NEW_KINDS.has(input.key.kind) || (error as { code?: unknown } | null)?.code !== "VALIDATION_ERROR") throw error;
+    return connection.call<T>(path, { ...input, key: { ...input.key, kind: "other" } });
+  }
 }
 
 const RESTART_CODES = new Set(["NETWORK_ERROR", "UNAUTHORIZED", "UNAVAILABLE", "SERVICE_UNAVAILABLE"]);

@@ -15,6 +15,7 @@ import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
 import { GRANT_ADMISSION_SPAN, inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
+import { trace } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
 
@@ -26,7 +27,7 @@ const Amounts = z.record(z.string().min(1).max(64), z.number().min(0)).describe(
  */
 const JobKeyInput = z
   .object({
-    kind: z.enum(JOB_KINDS).describe("The kind of the job: install, test, typecheck, build, lint, browser or other"),
+    kind: z.enum(JOB_KINDS).describe("The kind of the job: install, test, typecheck, build, lint, browser, git, read or other"),
     repo: z.string().min(1).max(200).nullable().describe("The name of the git repository of the job, or null outside a repository"),
     lock: z.string().regex(/^[0-9a-f]{16}$/).nullable().describe("The first 16 hex characters of the SHA-256 of the lockfile, or null with no lockfile"),
     filter: z.string().min(1).max(1000).nullable().describe("The sorted --filter values, else the package folder from the repository root, or null"),
@@ -882,7 +883,12 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
     })
-    .handler(async (input: SuggestInput): Promise<Suggestion> => engine.suggest(input.job, input.holder, input.key ?? null))
+    .handler(async (input: SuggestInput): Promise<Suggestion> => {
+      const suggestion = engine.suggest(input.job, input.holder, input.key ?? null);
+      // H222: the kind and the rung on the span of the call tell which runs gave the amount.
+      trace.getActiveSpan()?.setAttributes({ "headroom.job.kind": input.key?.kind ?? "none", "headroom.memory.rung": suggestion.rung ?? "none" });
+      return suggestion;
+    })
     .build() as AnyProcedure;
 
   const configGet = createProcedure()

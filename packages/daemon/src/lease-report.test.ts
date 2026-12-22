@@ -55,7 +55,7 @@ describe("leaseReport (H78)", () => {
     expect(report.ran.all).toMatchObject({ leases: 31, measured: 30, keyedShare: 0, keyedMeasuredShare: null });
     expect(report.ran.all.defaultShare).toBeCloseTo(11 / 30, 6);
     expect(report.ran.all.waitP90Min).toBe(0.5);
-    expect(Object.keys(report.ran.byKind)).toEqual(["test", "lint", "other"]);
+    expect(Object.keys(report.ran.byKind)).toEqual(["test", "lint", "git"]);
     // The base: the first run of each name asks the default.
     expect(report.base.measures).toMatchObject({ leases: 30, defaultShare: 11 / 30, kindShare: 0 });
     // The ladder: only the first run of each kind asks the default.
