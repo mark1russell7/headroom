@@ -1,9 +1,10 @@
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
+import { runInIncomingSpan } from "@mark1russell7/otel-ts/incoming-span";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { afterEach, describe, expect, it } from "vitest";
 import { HOOK_PATH, hookVerdict, type HookNotice } from "./hook-face.ts";
 import type { Status } from "./hook-rating.ts";
-import { inRequestSpan, startTelemetry } from "./telemetry.ts";
+import { startTelemetry } from "./telemetry.ts";
 
 const stops: (() => Promise<void>)[] = [];
 
@@ -38,7 +39,7 @@ describe("the notice of the start cap in the hook (H294)", () => {
     const capture = capturedContext();
     const asked: string[] = [];
     const notice = (sessionId: string): HookNotice | null => (asked.push(sessionId), sessionId === "s-shop" ? { kind: "start-cap", text: NOTICE } : null);
-    const verdict = await inRequestSpan(REQUEST, {}, () => hookVerdict(event("git status", "s-shop"), { status: free, notice }));
+    const verdict = await runInIncomingSpan(REQUEST, {}, () => hookVerdict(event("git status", "s-shop"), { status: free, notice }));
     expect(verdict).toEqual({ code: 200, json: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: NOTICE } }) });
     // A session with no notice gets the usual answer.
     expect(await hookVerdict(event("git status", "s-quiet"), { status: free, notice })).toEqual({ code: 200, json: "{}" });
@@ -68,7 +69,7 @@ describe("the notice of the start cap in the hook (H294)", () => {
     const notice = (): HookNotice | null => {
       throw new Error("no engine");
     };
-    const verdict = await inRequestSpan(REQUEST, {}, () => hookVerdict(event("git status", "s-shop"), { status: free, notice }));
+    const verdict = await runInIncomingSpan(REQUEST, {}, () => hookVerdict(event("git status", "s-shop"), { status: free, notice }));
     expect(verdict).toEqual({ code: 200, json: "{}" });
     const request = (await capture.spans()).find((span) => span.name === REQUEST);
     expect(request?.events.map((each) => each.name)).toEqual(["exception"]);

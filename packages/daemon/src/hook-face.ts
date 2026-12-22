@@ -23,10 +23,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { hostNameOf, isLoopbackHost } from "@procedures/client";
 import type { HostFaceFactory } from "@procedures/peer";
+import { runInIncomingSpan } from "@mark1russell7/otel-ts/incoming-span";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { denied, hookOutput, noticed, type Status } from "./hook-rating.ts";
-import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync } from "./spans.ts";
-import { inRequestSpan } from "./telemetry.ts";
+import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync, SERVICE_NAME } from "./spans.ts";
 
 /** The path of the route of the hook. */
 export const HOOK_PATH = "/hooks/pre-tool-use";
@@ -194,7 +194,8 @@ export function hookFace(options: HookFaceOptions): HostFaceFactory {
             return;
           }
           // The verdict is a span in the trace of the caller, thus each line of the log of a refusal has its trace id.
-          const { code, json } = await inRequestSpan(`POST ${HOOK_PATH}`, req.headers, () => hookVerdict(body, options));
+          // The span continues the trace of the caller, and it takes no baggage from it.
+          const { code, json } = await runInIncomingSpan(`POST ${HOOK_PATH}`, req.headers, () => hookVerdict(body, options), { tracer: trace.getTracer(SERVICE_NAME) });
           answer(res, code, json, "application/json");
         },
         () => {
