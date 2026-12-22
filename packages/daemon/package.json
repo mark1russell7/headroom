@@ -8,7 +8,7 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:windows": "vitest run src/restart-job.test.ts src/detach.test.ts src/inner-stop-run.test.ts src/job-end.test.ts src/winshell.test.ts src/shell-gone.test.ts src/fixtures/test-cleanup.test.ts",
+    "test:windows": "vitest run --testTimeout=30000 --hookTimeout=30000",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"
   },
   "devDependencies": {

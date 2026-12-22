@@ -1,0 +1,24 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 4f8b6b0..003cc83 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -28,8 +28,8 @@ jobs:
+   ci:
+     uses: mark1russell7/template/.github/workflows/reusable-ci.yml@7f9cc26fd0c61c13c0ab4d70aedb963a176d8d41 # main
+ 
+-  # The tests of the Windows code: job objects, the relay of a detached client, and a restart of the daemon with jobs that
+-  # run (H202). The job ci runs on Linux only, and there these tests skip. The script test:windows names the files.
++  # The full test set on Windows (H271): the job ci runs it on Linux. Here the tests of the Windows code run too: job
++  # objects, the relay of a detached client, and a restart of the daemon with jobs that run (H202).
+   windows:
+     uses: mark1russell7/template/.github/workflows/reusable-ci.yml@7f9cc26fd0c61c13c0ab4d70aedb963a176d8d41 # main
+     with:
+@@ -40,7 +40,7 @@ jobs:
+       release-check: false
+       release-window: false
+       coverage-on-main: false
+-      timeout-minutes: 20
++      timeout-minutes: 40
+ 
+   # The links test of a worktree removal (H260) with an older git for Windows: 2.52.0, the version of the host that lost
+   # the files of a junction target on 12-05. git 2.56.1 of the runner did not lose them with the old code, so the job

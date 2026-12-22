@@ -2,7 +2,7 @@
  * The watch of the worktree removals, with real git and real links: a junction on Windows, a symbolic link to a folder on
  * Linux. Each fixture has the ignore rule `node_modules/` (with the slash) and a guard folder outside the tree as the target
  * of the link. The start trace exists only on Windows, so most tests give the start to the engine from a trace of the test.
- * The last test uses the real trace. The script test:windows runs this file on Windows.
+ * The last test uses the real trace. The script test:windows runs this file alone.
  */
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

@@ -16,6 +16,19 @@ headroom does three jobs:
 
 Version 0 works: the sampler, the leases, the daemon, the CLI and the service. Its leases are advisory. `docs/ROADMAP.md` gives the plan and the status of each item.
 
+### Linux and Windows
+
+headroom supports Linux and Windows (H271). The two platforms have the same leases, queue, dashboard and command line.
+
+| Part | Windows | Linux |
+| --- | --- | --- |
+| The memory limit of a job | a job object | a cgroup v2 scope of the systemd user manager |
+| The service of the daemon | a scheduled task | a systemd user unit, with linger |
+| The trace of the process starts | an event trace session | the process events of the kernel, from Linux 6.6 |
+| The peer of a connection | the TCP table of Windows | `/proc/net/tcp` |
+
+The GPU and the battery have readings on Windows only. CI runs the full test set on Ubuntu and on Windows. A test that needs one platform names it in its condition, and the gate `platform-tests.test.ts` refuses a skip with no platform.
+
 ## Use
 
 Register the daemon as a service of your user. It starts at login, and it starts again when it stops. It listens on `127.0.0.1:4730` and writes its address and token to `~/.headroom/daemon.json`.
