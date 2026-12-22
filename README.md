@@ -532,7 +532,7 @@ headroom worktree remove <path>            # remove one tree after its merge
 
 A walk of all the worktrees reads many files, and Windows keeps them in its file cache. On 2026-11-08 and two times on 2026-12-01, a walk took the available memory under 1 GB. A run in `headroom run --slot files` did not prevent it, because the walk is in the command itself. Thus `list`, `clean` and `clean --orphans`, also with `--dry-run`, take a guard themselves (H245):
 
-1. While less memory than the hold line is available, the command waits before it reads a folder. The hold line is 2 GB. `--min-free-mem` sets a different line.
+1. While less memory than the hold line is available, the command waits before it reads a folder. The hold line is 2 GB. `--min-free-mem` sets a different line. It also waits while the non-paged kernel pool is above its alert level (H264). The level is `poolMb` of the alert limits, 3 GB by default. The text of the wait gives the pool, its size and its level. `--min-free-mem 0` turns the two waits off.
 2. Then it asks the daemon for a lease of 600 MB with the slot `files`, so one walk of many files runs at a time. In a job of `headroom run` whose lease has the slot, it uses that lease.
 3. During the walk, it waits again before each main checkout, each tree and each orphan while a hold is on.
 4. When a wait is longer than `--wait` (30 minutes by default), the command stops with exit code 75. A cleanup that stops records the trees that it changed, and the next run examines the rest.

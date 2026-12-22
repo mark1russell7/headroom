@@ -9,13 +9,16 @@
  *   2 GB by default).
  * - Then it asks the daemon for a lease with the slot `files`, so one walk of many files runs at a time. A walk in a job
  *   of `headroom run` whose lease has the slot uses that lease.
+ * - A hold is also on while the non-paged pool is above its warning level (H264, `poolMb` of the alert limits). Each git
+ *   command of a walk can add to that pool, and only a reboot gives a leak back.
  * - During the walk, the gate waits again before each main checkout, each tree and each orphan while a hold is on.
  * - When a wait is longer than `--wait` (30 minutes by default), the walk stops before it changes a file.
  *
  * With no daemon, the walk takes no lease, but it still waits for the end of a hold.
  */
 
-import { WAIT_ENDED_REASON, type Lease } from "@headroom/core";
+import { trace } from "@opentelemetry/api";
+import { WAIT_ENDED_REASON, type Lease, type PoolLevel } from "@headroom/core";
 import { waitForGrant, type Connection } from "./client.ts";
 
 /** The slot of the jobs that read many files. A slot is a lock of 1 unless `headroom pool files <capacity>` sets more. */
@@ -47,7 +50,12 @@ export interface WalkGuardOptions {
   readonly holder: () => Promise<string>;
   /** This function gives the available memory in MB, or `null` when it cannot read it. `null` is no hold. */
   readonly memory: () => number | null;
-  /** The hold line: while less memory than this is available, a hold is on. 0 turns the wait off. */
+  /**
+   * This function gives the non-paged pool and its warning level (H264), or `null` when it cannot read them. `null` is no
+   * hold. A warning level of 0 is no hold too.
+   */
+  readonly pool?: (() => PoolLevel | null) | undefined;
+  /** The hold line: while less memory than this is available, a hold is on. 0 turns the wait off, also the wait for the pool. */
   readonly minFreeMb: number;
   /** The longest wait for the end of a hold or for the lease, in ms. */
   readonly waitMs: number;
@@ -82,26 +90,50 @@ function memoryText(mb: number): string {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 }
 
+/** The cause of a hold: too little available memory, or a non-paged pool above its warning level (H264). */
+export type HoldCause = "memory" | "pool";
+
+/** This function gives the hold that is on, with the text of its reading and its limit, or `null` for no hold. */
+function holdOf(options: WalkGuardOptions): { cause: HoldCause; reading: string; limit: string } | null {
+  const available = options.memory();
+  if (available !== null && available < options.minFreeMb) {
+    return { cause: "memory", reading: `${memoryText(available)} available`, limit: `the hold line of ${memoryText(options.minFreeMb)}` };
+  }
+  const pool = options.pool?.() ?? null;
+  if (pool === null || pool.alertMb <= 0 || pool.usedMb <= pool.alertMb) return null;
+  return { cause: "pool", reading: memoryText(pool.usedMb), limit: `its alert level of ${memoryText(pool.alertMb)}` };
+}
+
 /**
- * This function waits while a hold is on: while less memory than the hold line is available. It throws `WalkHeldError`
- * when the hold does not end in `waitMs`. A read that fails is no hold.
+ * This function waits while a hold is on. A hold is on while less memory than the hold line is available. It is also on
+ * while the non-paged pool is above its warning level (H264). It throws `WalkHeldError` when the hold does not end in `waitMs`. A read that fails is no
+ * hold. It writes one line for each cause.
  */
 export async function waitForHoldEnd(options: WalkGuardOptions): Promise<void> {
   if (options.minFreeMb <= 0) return;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const deadline = now() + options.waitMs;
-  let said = false;
-  for (let available = options.memory(); available !== null && available < options.minFreeMb; available = options.memory()) {
+  const said = new Set<HoldCause>();
+  for (let hold = holdOf(options); hold !== null; hold = holdOf(options)) {
     const left = deadline - now();
     if (left <= 0) {
+      const minutes = Math.round(options.waitMs / 60_000);
       throw new WalkHeldError(
-        `${options.command}: the memory hold did not end in ${Math.round(options.waitMs / 60_000)} minutes (${memoryText(available)} available, the hold line is ${memoryText(options.minFreeMb)}). The walk stopped before the next folder.`,
+        hold.cause === "memory"
+          ? `${options.command}: the memory hold did not end in ${minutes} minutes (${hold.reading}, the hold line is ${memoryText(options.minFreeMb)}). The walk stopped before the next folder.`
+          : `${options.command}: the non-paged pool did not go under its alert level in ${minutes} minutes (${hold.reading}, over ${hold.limit}). The walk stopped before the next folder. A reboot empties the pool. --min-free-mem 0 turns the waits off.`,
       );
     }
-    if (!said) {
-      options.say(`${options.command}: a memory hold is on: ${memoryText(available)} available, under the hold line of ${memoryText(options.minFreeMb)}. The walk waits.`);
-      said = true;
+    if (!said.has(hold.cause)) {
+      options.say(
+        hold.cause === "memory"
+          ? `${options.command}: a memory hold is on: ${hold.reading}, under ${hold.limit}. The walk waits.`
+          : `${options.command}: the non-paged pool is ${hold.reading}, over ${hold.limit}. The walk waits.`,
+      );
+      // The span of the command records each pause with its cause.
+      trace.getActiveSpan()?.addEvent("headroom.walk.held", { "headroom.walk.hold": hold.cause });
+      said.add(hold.cause);
     }
     await sleep(Math.min(HOLD_CHECK_MS, left));
   }

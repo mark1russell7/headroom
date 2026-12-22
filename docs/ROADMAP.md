@@ -202,6 +202,7 @@ A client that cannot reach the daemon runs the job and prints a warning. It does
 | Size of a light command | `--mem auto` sizes a git, gh or text-reader command from the runs of its own kind. On 2026-11-21, a `git commit` got 1,600 MB from the heavy runs of its repository, and waited one hour. The kinds `git` and `read` keep these runs apart. A light kind with no run gets 256 MB. A line with one program that is not light keeps its kind of before. | done |
 | Clear refusal of the floor | A refusal of the floor starts with `headroom: refused:`, and it names the previous run by its job and its id. Before, the text had the form `lease <id>` for the previous run. On 2026-12-05, a caller read that id as the lease of its new job, and the refused job read as done. | done |
 | Limit of the worktree scan | `headroom worktree clean --max N` stops its scan at N trees that the cleanup can change. On 2026-12-05, a dry run with `--max 20` read each tree, and made 1,239 process starts in 27 minutes on battery. The text then says "more trees not read" in place of an exact count. A run with no `--max` reads each tree, as before. | done |
+| Pool wait of the worktree walks | The guard of `headroom worktree list` and `clean` also waits while the non-paged kernel pool is above its alert level. Each process start can add to that pool, and only a reboot gives a leak back. The walk reads the pool again before each tree. A pool that stays above its level for `--wait` stops the command with 75. | done |
 
 ## The MCP gateway (H11)
 

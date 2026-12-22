@@ -206,7 +206,7 @@ export class WorktreeSchedule {
     this.#more = record !== null && (timeOf(record.clean.at) ?? 0) >= (this.#lastAt ?? 0) - 60_000 && (record.clean.remaining ?? 0) > 0 && record.clean.stopped !== "held";
     if (record === null) return;
     const clean = record.clean;
-    const left = (clean.remaining ?? 0) > 0 ? ` ${clean.remaining} trees are for the next batch (${clean.stopped === "memory" ? "too little memory" : clean.stopped === "held" ? "a memory hold did not end" : "the batch was full"}).` : "";
+    const left = (clean.remaining ?? 0) > 0 ? ` ${clean.remaining} trees are for the next batch (${clean.stopped === "memory" ? "too little memory" : clean.stopped === "held" ? "a hold did not end" : "the batch was full"}).` : "";
     this.#options.log(
       `The worktree cleanup ended with code ${code ?? "unknown"}: removed ${clean.removed} trees, deleted node_modules in ${clean.nodeModules}, pruned ${clean.pruned}, ${clean.failed} failed.${left} Keep: ${record.counts.keep}. Orphans: ${record.counts.orphan}.`,
     );

@@ -30,6 +30,7 @@ import {
   cleanOrphans,
   cleanWorktrees,
   createSampler,
+  DEFAULT_ALERT_RULES,
   diskSize,
   findMains,
   freedLine,
@@ -38,6 +39,7 @@ import {
   nodeRunner,
   ORPHAN_IDLE_MS,
   pathKey,
+  poolLevels,
   readHooks,
   readSessions,
   recordedMain,
@@ -58,6 +60,7 @@ import {
   type HookFile,
   type Orphan,
   type OrphanCleanResult,
+  type PoolLevel,
   type TreeProcess,
   type WorktreeRunner,
   type WorktreeScan,
@@ -269,7 +272,7 @@ export function cleanLines(result: CleanResult, scan: WorktreeScan): string[] {
   if (result.stopped === "memory") {
     lines.push(`The run stopped: ${result.availableMb === null ? "too little" : diskSize(result.availableMb)} memory is available. ${left}`);
   }
-  if (result.stopped === "held") lines.push(`The run stopped: the memory hold did not end in the wait. ${left}`);
+  if (result.stopped === "held") lines.push(`The run stopped: the hold did not end in the wait. ${left}`);
   lines.push(`Free space: ${freedLine(result)}`);
   return lines;
 }
@@ -288,7 +291,7 @@ export function orphanLines(result: OrphanCleanResult, scan: WorktreeScan): stri
     else lines.push(`  ${action.ok ? "skipped" : "failed"}: ${action.path}: ${action.detail}`);
   }
   if (result.stopped === "max") lines.push(`The run stopped at its limit of orphans. ${result.remaining} orphans are for the next run.`);
-  if (result.stopped === "held") lines.push(`The run stopped: the memory hold did not end in the wait. ${result.remaining} orphans are for the next run.`);
+  if (result.stopped === "held") lines.push(`The run stopped: the hold did not end in the wait. ${result.remaining} orphans are for the next run.`);
   lines.push(`Free space: ${freedLine(result)}`);
   return lines;
 }
@@ -440,13 +443,16 @@ async function guarded(command: string, job: string, values: GuardValues, deps: 
   }
   const given = values.holder;
   const memory = await deps.memory();
+  const connection = deps.connect();
+  const pool = await deps.pool?.(connection);
   try {
     const guard = await takeWalkGuard({
       command,
       job,
-      connection: deps.connect(),
+      connection,
       holder: given === undefined ? deps.holder : async () => given,
       memory,
+      pool,
       minFreeMb,
       waitMs,
       outerLease: deps.outerLease,
@@ -487,6 +493,27 @@ export async function systemMemory(): Promise<() => number | null> {
     return () => {
       try {
         return sampler.memory().availableMb;
+      } catch {
+        return null;
+      }
+    };
+  } catch {
+    return () => null;
+  }
+}
+
+/**
+ * This function gives the reader of the non-paged pool against its warning level (H264). The level is `poolMb` of the alert
+ * limits of the daemon. With no daemon, it is the default. A failed read gives `null`.
+ */
+export async function systemPool(connection: Connection | null): Promise<() => PoolLevel | null> {
+  const config = await connection?.call<{ alerts?: { poolMb?: number | undefined; pagedMb?: number | undefined } | null }>(["config", "get"], {}).catch(() => null);
+  const limits = { poolMb: config?.alerts?.poolMb ?? DEFAULT_ALERT_RULES.poolMb, pagedMb: config?.alerts?.pagedMb ?? DEFAULT_ALERT_RULES.pagedMb };
+  try {
+    const sampler = await createSampler();
+    return () => {
+      try {
+        return poolLevels(sampler.memory(), limits).find((level) => level.id === "pool:nonpaged") ?? null;
       } catch {
         return null;
       }
@@ -661,6 +688,8 @@ export interface WorktreeDeps {
   readonly cwd: string;
   /** This function gives the reader of the available memory. A read of `null` is no hold. */
   readonly memory: () => Promise<() => number | null>;
+  /** This function gives the reader of the non-paged pool and its warning level (H264). With no reader, the pool is no hold. */
+  readonly pool?: ((connection: Connection | null) => Promise<() => PoolLevel | null>) | undefined;
   readonly commandLines: () => Promise<readonly string[] | null>;
   /** This function gives the connection to the daemon for the slot of a walk (h245), or `null` when no daemon runs. */
   readonly connect: () => Connection | null;
@@ -681,6 +710,7 @@ function systemDeps(): WorktreeDeps {
     runner: systemRunner(),
     cwd: process.cwd(),
     memory: systemMemory,
+    pool: systemPool,
     commandLines: systemCommandLines,
     connect,
     holder: async () => process.env["HEADROOM_HOLDER"] ?? userInfo().username,
@@ -690,7 +720,8 @@ function systemDeps(): WorktreeDeps {
 
 /** This function gives the output of `headroom worktree list|clean|remove`, and its exit code. */
 export async function worktreeCommand(argv: readonly string[], given: Partial<WorktreeDeps> = {}): Promise<number> {
-  const deps: WorktreeDeps = { ...systemDeps(), ...given };
+  // The memory and the pool are one reading of the computer. A caller with its own memory reader has no pool of this computer.
+  const deps: WorktreeDeps = { ...systemDeps(), ...(given.memory === undefined ? {} : { pool: undefined }), ...given };
   const { output } = deps;
   const [action, ...rest] = argv;
   if (action === "list") return listCommand(rest, deps);
