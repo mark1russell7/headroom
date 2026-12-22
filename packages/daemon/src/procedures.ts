@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
@@ -12,6 +12,7 @@ import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, typ
 import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
+import { recordReap } from "./reap-telemetry.ts";
 import { GRANT_ADMISSION_SPAN, inChildSpan, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
@@ -957,18 +958,36 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (input: ReapListInput): Promise<ReapCandidate[]> => engine.reapList(input.all))
     .build() as AnyProcedure;
 
+  const reapKept = createProcedure()
+    .path(["resources", "reapKept"])
+    .input(zodAdapter<ReapListInput>(ReapListInput))
+    .output(anything<ReapRefusal[]>())
+    .meta({
+      description:
+        "List the processes with an ended parent that headroom reap keeps, with the reason of each: a registered service, a program in the Windows folder, a known user app, or an image that headroom cannot read. By default only the processes of a session.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom", "process"], writes: [], destructive: false },
+    })
+    .handler(async (input: ReapListInput): Promise<ReapRefusal[]> => [...engine.reapView(input.all).refusals])
+    .build() as AnyProcedure;
+
   const reap = createProcedure()
     .path(["resources", "reap"])
     .input(zodAdapter<ReapInput>(ReapInput))
     .output(anything<ReapResult>())
     .meta({
       description:
-        "Reap one process whose parent is proven gone (H183). A process of the session of the caller gets a stop. For a process of another session, headroom records a request and shows it as an alert. It does not stop it. A process of no running session needs the owner of the machine.",
+        "Reap one process whose parent is proven gone (H183). A process of the session of the caller gets a stop. For a process of another session, headroom records a request and shows it as an alert. It does not stop it. A process of no running session needs the owner of the machine. A service, a program of the system or a known user app gets a refusal with its reason.",
       args: ["pid"],
       output: "json",
       effects: { reads: ["headroom", "process"], writes: ["headroom", "process"], destructive: true },
     })
-    .handler(async (input: ReapInput): Promise<ReapResult> => engine.reap(input.pid, input.caller))
+    .handler(async (input: ReapInput): Promise<ReapResult> => {
+      const result = engine.reap(input.pid, input.caller);
+      recordReap(result);
+      return result;
+    })
     .build() as AnyProcedure;
 
   const reapShadow = createProcedure()
@@ -1012,7 +1031,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
+  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapLog, safeStops];
 }
 
 const RestartWhenIdleInput = z.object({

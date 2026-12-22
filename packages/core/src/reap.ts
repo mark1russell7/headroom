@@ -15,6 +15,7 @@
 import { spanText } from "./forecast.ts";
 import { commandText, type ProcessRecord } from "./orphans.ts";
 import { isOrphan, processKey, programName, sameStart, type SessionRef } from "./owners.ts";
+import type { KeptProgram } from "./reap-kept.ts";
 import type { ProcessInfo, SessionInfo } from "./types.ts";
 import { diskSize } from "./units.ts";
 
@@ -53,6 +54,17 @@ export interface ReapCandidate {
   readonly sessionId: string | null;
   /** The command line from the record, or `null` for a protected process. */
   readonly command: string | null;
+}
+
+/** One process with an ended parent that `headroom reap` keeps, because no session can own its program (`reap-kept.ts`). */
+export interface ReapRefusal extends ReapCandidate {
+  readonly kept: KeptProgram;
+}
+
+/** The processes whose parent is proven gone: the cases of `headroom reap`, and the processes that it keeps. */
+export interface ReapView {
+  readonly cases: readonly ReapCandidate[];
+  readonly refusals: readonly ReapRefusal[];
 }
 
 /** One process that the automatic rule stops in a later version: a match of one sample (H183). */
@@ -111,8 +123,9 @@ export type ReapAction = "stopped" | "asked" | "needs-owner";
  *   cannot compare the starts of the process. Then it stops nothing.
  * - `failed`: the stop of an own process failed.
  * - `headroom`: the process is the headroom daemon, or the client of an active lease of `headroom run`.
+ * - `kept`: the process is a service, a program of the system or a known user app (`reap-kept.ts`).
  */
-export type ReapOutcome = ReapAction | "not-found" | "not-orphan" | "session" | "headroom" | "ended" | "failed";
+export type ReapOutcome = ReapAction | "not-found" | "not-orphan" | "session" | "headroom" | "kept" | "ended" | "failed";
 
 /** One row of the reap log (H183): a stop, a request to a session, or a process that needs the owner of the machine. */
 export interface ReapEntry {
@@ -142,6 +155,8 @@ export interface ReapResult {
   readonly message: string;
   /** The text of the request to the owner, for `asked` and `needs-owner`. */
   readonly notice: string | null;
+  /** The class and the reason of the refusal, for `kept`. */
+  readonly kept?: KeptProgram;
 }
 
 /**
@@ -210,26 +225,39 @@ export function reapCandidate(info: ProcessInfo, record: ProcessRecord, now: num
  * record is not in the list, because no record proves its owner. By default the list has only the processes of a session.
  * `all` also lists the orphans that no session started. The processes of `sessionPids` and a `claude` program are not in
  * the list. The engine gives the processes of the sessions, the daemon and the clients of the active leases.
+ *
+ * `keptOf` gives the refusal of a service, a program of the system or a known user app. Such a process is no case: it is in
+ * the refusals, with its reason.
  */
-export function reapCandidates(
+export function reapView(
   processes: readonly ProcessInfo[],
   recordOf: (info: ProcessInfo) => ProcessRecord | undefined,
   now: number,
   all = false,
   sessionPids: ReadonlySet<number> = new Set(),
-): ReapCandidate[] {
+  keptOf: (info: ProcessInfo) => KeptProgram | null = () => null,
+): ReapView {
   const byPid = new Map(processes.map((info) => [info.pid, info]));
   const children = childIndex(processes);
-  const list: ReapCandidate[] = [];
+  const cases: ReapCandidate[] = [];
+  const refusals: ReapRefusal[] = [];
   for (const info of processes) {
     if (info.pid === 0 || sessionPids.has(info.pid) || isSessionProgram(info.name)) continue;
     const record = recordOf(info);
     if (record === undefined || !isOrphan(info, byPid, record)) continue;
     if (!all && record.session === null) continue;
     if (hostsKeptIn(children, info, sessionPids)) continue;
-    list.push(reapCandidate(info, record, now));
+    const kept = keptOf(info);
+    if (kept === null) cases.push(reapCandidate(info, record, now));
+    else refusals.push({ ...reapCandidate(info, record, now), kept });
   }
-  return list.sort((a, b) => b.privateMb - a.privateMb);
+  const largest = (a: ReapCandidate, b: ReapCandidate): number => b.privateMb - a.privateMb;
+  return { cases: cases.sort(largest), refusals: refusals.sort(largest) };
+}
+
+/** This function gives the cases of `reapView()`: the processes that `headroom reap` can take. */
+export function reapCandidates(...args: Parameters<typeof reapView>): ReapCandidate[] {
+  return [...reapView(...args).cases];
 }
 
 /** This function gives the children of each process ID of a read. */
@@ -358,6 +386,7 @@ export function reapNotice(process: ReapCandidate, step: Exclude<ReapStep, "stop
  * - Its command line names a transcript or a scratchpad folder of a session.
  * - It held more than `SHADOW_MIN_MB` of private memory for more than `SHADOW_MIN_MS`.
  * - It is not a writer: its standard output is not a file, and no argument names an output file.
+ * - Its program is not a service, a program of the system or a known user app (`reap-kept.ts`).
  */
 export class ShadowTracker {
   /** The first read above the line of each reader, by `processKey()`. */
@@ -369,6 +398,7 @@ export class ShadowTracker {
     processes: readonly ProcessInfo[],
     recordOf: (info: ProcessInfo) => ProcessRecord | undefined,
     stdoutOf: (pid: number) => StdoutKind,
+    keptOf: (info: ProcessInfo) => KeptProgram | null = () => null,
   ): ShadowMatch[] {
     const byPid = new Map(processes.map((info) => [info.pid, info]));
     const live = new Set<string>();
@@ -383,6 +413,7 @@ export class ShadowTracker {
       const record = recordOf(info);
       if (record === undefined || record.command === null || !isOrphan(info, byPid, record)) continue;
       if (!namesSessionFiles(record.command) || writesFile(record.command)) continue;
+      if (keptOf(info) !== null) continue;
       // The sampler reads the kind of the standard output only for a process that matches the other parts of the rule.
       const stdout = stdoutOf(info.pid);
       if (stdout === "file") continue;

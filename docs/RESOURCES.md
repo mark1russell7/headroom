@@ -1613,6 +1613,16 @@ H183 gives the sessions a tool and a record. It stops no process by a rule.
 - The process of a session is not in the list. `headroom reap` does not stop a session. A read of the session files can skip a file that Claude Code writes at that time. Thus the list and the stop also keep out each process named `claude` or `claude.exe`. They also keep out each live process that a session file named at an earlier read of the daemon.
 - A process with a session, a `claude` program, the daemon or a lease client below it is not in the list. `headroom reap` does not stop it. A stop of the process can end the processes below it. The result is `session` or `headroom`. A child that started before its parent has a parent ID that is in use again, so the walk skips that child.
 - The daemon and the client of each active lease are not in the list, and `headroom reap` does not stop them. The result is `headroom`. The parent of a client of `headroom run --detach` can end while its job runs, so the client can look like an orphan. `headroom release <id>` ends a lease.
+- A program that no session can own is not in the list, and `headroom reap` does not stop it. The result is `kept`, with the reason. The next part gives the rule.
+
+**The programs that headroom keeps.** The parent link alone does not prove that a session owns a process. On 2026-11-19, the list had `OneDrive.Sync.Service` as an orphan of a session: its recorded parent started 1.6 s before it. Windows starts that program for the user. Thus the class of a process is a query over facts (`reap-kept.ts`). Each of these facts keeps the process:
+
+- **`service`**: its image is the image of a registered service, running or not. The Service Control Manager gives the list, and the daemon reads it again after 10 minutes. An interpreter, for example `node.exe`, runs the code of others, so its image does not name a service.
+- **`system`**: its image is in the Windows folder. This rule also keeps `findstr.exe`, `sort.exe` and `cmd.exe` of Windows.
+- **`user-app`**: its program is in the catalog `USER_APPS`: OneDrive, the AMD software, the editor or the browser. A browser in the folder of a test tool, for example `ms-playwright`, is a program of a session.
+- **`unreadable`**: the system refuses to show the image, for example of a process of another user.
+
+The same rule applies to the shadow log. A session stays the owner of such a process in the memory view. `headroom reap` lists the kept processes after the cases, and `headroom reap --kept --json` gives them as data (`resources.reapKept`). The metric `headroom.reap.requests` counts each `headroom reap <pid>` by its outcome and its class.
 
 **`headroom reap <pid>`.** A process ID has only the digits 0 to 9. The CLI refuses `0x10` and `1e3`. The CLI finds the session of the caller. `HEADROOM_HOLDER` is a free label, so `headroom reap` does not use it.
 
@@ -1637,6 +1647,7 @@ The daemon finds the running session of the record. When the record and the sess
 - Its command line names a transcript or a scratchpad folder of a session: a path under `.claude/projects`, or a `scratchpad` folder under a `claude` folder.
 - It held more than 500 MB of private memory for more than 30 minutes. A read below the line starts the time again. A restart of the daemon and a sleep of the computer also start it again. The row of a process keeps the start of its last period above the line.
 - It is not a writer. A process whose standard output is a file is a writer. `sort -o <file>` is also a writer.
+- Its program is not a program that headroom keeps.
 
 **The writer test on Windows.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file. On Windows, the kind of the standard output of another process needs its table of handles. The daemon has no such read yet, so the kind is `unknown`, and only `sort -o` shows a writer. On Linux, a failed read of the link also gives `unknown`, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. An automatic mode must not stop a process with the kind `unknown` until this read exists.
 

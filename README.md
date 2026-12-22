@@ -318,6 +318,7 @@ On 2026-11-15, a `grep.exe` over the transcript of a session stayed after its sh
 ```sh
 headroom reap            # each process of a session whose parent is proven gone
 headroom reap --all      # also the orphans that no session started
+headroom reap --kept     # the services, the system programs and the user apps that headroom keeps
 headroom reap 27308      # stop a process of your session
 headroom reap --shadow   # the processes that a later automatic rule stops
 headroom reap --log      # the stops and the requests
@@ -325,6 +326,7 @@ headroom reap --log      # the stops and the requests
 
 - A row has the process ID, the private memory, the age, the session and the command line. `(yours)` marks a process of your session.
 - For a process of another session, headroom does not stop it. It records a request and shows it in `headroom alerts`. headroom has no path that sends a notice to one session.
+- headroom does not stop a registered service, a program in the Windows folder or a known user app, for example OneDrive. The list gives the reason of each.
 - A process of a session that ended needs the owner of the machine. headroom records it in the same way.
 - The shadow log records each reader with no parent that reads the files of a session: grep, rg, sort, findstr or cat. It records the reader when it holds more than 500 MB for more than 30 minutes. No rule stops a process in this version.
 - `headroom config reap-auto on|off` is the setting of the later automatic mode. Off is the default, and in this version on stops no process.

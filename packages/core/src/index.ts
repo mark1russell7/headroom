@@ -377,13 +377,16 @@ export {
   reapCandidates,
   reapNotice,
   reapStep,
+  reapView,
   SHADOW_MIN_MB,
   SHADOW_MIN_MS,
   ShadowTracker,
   stdoutKindOf,
   writesFile,
 } from "./reap.ts";
-export type { ReapAction, ReapCandidate, ReapEntry, ReapOutcome, ReapResult, ReapStep, ShadowMatch, ShadowRow, ShadowView, StdoutKind } from "./reap.ts";
+export { keptProgram, USER_APPS } from "./reap-kept.ts";
+export type { KeptClass, KeptProgram, ProgramFacts, UserApp } from "./reap-kept.ts";
+export type { ReapAction, ReapCandidate, ReapEntry, ReapOutcome, ReapRefusal, ReapResult, ReapStep, ReapView, ShadowMatch, ShadowRow, ShadowView, StdoutKind } from "./reap.ts";
 export type { Peer, PeerErrorCode, PeerInput, PeerSources, Role, RolesState } from "./peer.ts";
 export {
   DEFAULT_DYNAMIC_PORTS,

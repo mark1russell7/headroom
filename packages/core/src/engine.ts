@@ -64,9 +64,9 @@ import {
   REAP_KEEP_MS,
   REAP_NOTICE_MS,
   reapCandidate,
-  reapCandidates,
   reapNotice,
   reapStep,
+  reapView,
   READER_PROGRAMS,
   SHADOW_MIN_MB,
   SHADOW_MIN_MS,
@@ -74,8 +74,10 @@ import {
   type ReapCandidate,
   type ReapEntry,
   type ReapResult,
+  type ReapView,
   type ShadowView,
 } from "./reap.ts";
+import { keptProgram, type KeptProgram } from "./reap-kept.ts";
 import { HandleTracker, handleStatus, type HandleStatus } from "./handles.ts";
 import {
   checkSafeStopImages,
@@ -580,6 +582,8 @@ export interface PoolTagSeries {
 const EVENT_MS = 15 * 60_000;
 /** The window in which two cut clients of `headroom run` start a stop alert. */
 const STOP_WINDOW_MS = 2 * 60_000;
+/** The time for which the engine keeps the images of the registered services. A read opens each service. */
+const SERVICE_PROGRAMS_MS = 10 * 60_000;
 const POOL_TAGS_EVERY_MS = 5 * 60_000;
 const POOL_TAGS_KEEP_MS = 60 * 60_000;
 /** The window of the readings of the free space of the drives. */
@@ -843,6 +847,11 @@ export class Engine {
   readonly #handles = new HandleTracker();
   /** The tracker of the shadow log of the automatic reap rule (H183). */
   readonly #shadow = new ShadowTracker();
+  /** The images of the registered services, and the time of their read. */
+  #serviceImages: readonly string[] = [];
+  #servicesAt: number | null = null;
+  /** The Windows folder. A path of Linux is not under it. */
+  readonly #systemFolder: string = process.env["SystemRoot"] ?? "C:\\Windows";
   /** The ids of the active alerts of reap requests, with the key of their process (H183). The alert ends when its process ends. */
   readonly #reapNotes = new Map<string, string>();
   /** True after the first read of the processes read the requests of the reap log back (H183). */
@@ -1153,7 +1162,7 @@ export class Engine {
       this.#store.saveProcessOwners(this.#records.observe(now, this.#processes, ownerOf, (pid) => this.#commandLine(pid), sessionOf, refused));
       this.#handles.read(now, this.#processes);
       // H183: the shadow log of the automatic reap rule. No rule stops a process in this version.
-      const shadow = this.#shadow.sample(now, this.#processes, (info) => this.#records.get(info), (pid) => this.#sampler.stdoutKind?.(pid) ?? "unknown");
+      const shadow = this.#shadow.sample(now, this.#processes, (info) => this.#records.get(info), (pid) => this.#sampler.stdoutKind?.(pid) ?? "unknown", (info) => this.#keptProgram(info));
       this.#store.saveShadow(now, shadow);
       if (!this.#reapNotesRead) this.#readReapNotes(now);
       this.#endReapNotes();
@@ -1685,7 +1694,37 @@ export class Engine {
    * the sessions, the daemon and the clients of the active leases are not in the list.
    */
   reapList(all = false): ReapCandidate[] {
-    return reapCandidates(this.#processes, (info) => this.#records.get(info), this.#now(), all, new Set([...this.#sessionPids(), ...this.#headroomPids()]));
+    return [...this.reapView(all).cases];
+  }
+
+  /**
+   * This function gives the cases of `reapList()`, and the processes that headroom keeps with the reason of each. Such a
+   * process is a service, a program of the system or a known user app. Its owner in the memory view stays the session.
+   */
+  reapView(all = false): ReapView {
+    return reapView(this.#processes, (info) => this.#records.get(info), this.#now(), all, new Set([...this.#sessionPids(), ...this.#headroomPids()]), (info) => this.#keptProgram(info));
+  }
+
+  /** This function gives the reason to keep a process by its program (`reap-kept.ts`), or `null`. */
+  #keptProgram(info: ProcessInfo): KeptProgram | null {
+    const image = this.#sampler.programPath === undefined ? undefined : (this.#sampler.programPath(info.pid) ?? null);
+    return keptProgram({ name: info.name, image, services: this.#servicePrograms(), systemFolder: this.#systemFolder });
+  }
+
+  /**
+   * This function gives the images of the registered services. A read opens each service, so the engine keeps it for
+   * `SERVICE_PROGRAMS_MS`. A failed read keeps the last list, and the next call reads again.
+   */
+  #servicePrograms(): readonly string[] {
+    const now = this.#now();
+    if (this.#sampler.servicePrograms === undefined || (this.#servicesAt !== null && now - this.#servicesAt < SERVICE_PROGRAMS_MS)) return this.#serviceImages;
+    try {
+      this.#serviceImages = this.#sampler.servicePrograms();
+      this.#servicesAt = now;
+    } catch {
+      // The Windows folder, the catalog and an unreadable image still decide.
+    }
+    return this.#serviceImages;
   }
 
   /**
@@ -1754,6 +1793,11 @@ export class Engine {
     }
     if (hostsKept(info, this.#processes, this.#headroomPids())) {
       return { pid, outcome: "headroom", process: null, message: `The headroom daemon or the client of an active lease runs below ${info.name} (pid ${pid}). A stop of ${info.name} can end it, so headroom reap does not stop it.`, notice: null };
+    }
+    // The parent link alone does not prove that a session owns a program of the system or of the user.
+    const kept = this.#keptProgram(info);
+    if (kept !== null) {
+      return { pid, outcome: "kept", process: null, message: `headroom reap does not stop ${info.name} (pid ${pid}): ${kept.reason}.`, notice: null, kept };
     }
     const byPid = new Map(this.#processes.map((each) => [each.pid, each]));
     const record = this.#records.get(info);

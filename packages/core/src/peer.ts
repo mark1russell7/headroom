@@ -275,7 +275,7 @@ export interface PeerSources {
   readonly freshProcesses: () => readonly ProcessLink[];
   /** The start of a live process, or `undefined` when it ended or is protected. Without it, the snapshot decides. */
   readonly processStart?: ((pid: number) => number | undefined) | undefined;
-  /** The path of the program of a live process, or `undefined` (H274). Linux gives it. Without it, only the name shows Claude Code. */
+  /** The path of the program of a live process, or `undefined` (H274). Without it, only the name shows Claude Code. */
   readonly programPath?: ((pid: number) => string | undefined) | undefined;
   /** The Windows services of a process (H266). Without it, a peer has no services. */
   readonly servicesOfProcess?: ((pid: number) => readonly WindowsService[]) | undefined;

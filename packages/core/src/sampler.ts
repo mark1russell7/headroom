@@ -79,6 +79,8 @@ export interface Sampler {
   programPath?(pid: number): string | undefined;
   /** This function gives the Windows services that run in a process (H266). Only Windows has it. */
   servicesOfProcess?(pid: number): WindowsService[];
+  /** The images of the registered services of the system, running or not. `headroom reap` keeps a process with such an image. */
+  servicePrograms?(): string[];
   /**
    * This function gives the start of the computer, in milliseconds since the epoch. The engine compares no pool tags
    * and no kernel pools across a start, because a start empties the pools.

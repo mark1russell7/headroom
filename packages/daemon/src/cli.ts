@@ -354,7 +354,8 @@ const HELP = `headroom: the memory and job broker of this computer
                A running job does not change: headroom release <id> ends its lease. No match: exit 3.
   ${REAP_USAGE}
                With no pid: each process whose parent is proven gone, with its memory, age, session and command.
-               --all also lists the orphans that no session started.
+               --all also lists the orphans that no session started. --kept: the services, the programs of
+               the system and the known user apps that headroom keeps, with the reason of each.
                <pid>: a process of your session gets a stop. For a process of another session, headroom records
                a request and shows it in headroom alerts. It does not stop it. No process: exit 3.
                --shadow: the processes that a later automatic rule stops. No rule stops a process now.

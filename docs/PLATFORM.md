@@ -44,8 +44,9 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `tcpEndpoints` | GetExtendedTcpTable (the owner of each row) | `core/src/windows.ts` | the socket inodes of /proc/\<pid\>/fd (H272) | done | - |
 | sampler | `processTree` | CreateToolhelp32Snapshot, Process32FirstW and Process32NextW | `core/src/windows.ts` | the parent, the name and the start time in /proc/\<pid\>/stat | done | - |
 | sampler | `processStart` | GetProcessTimes | `core/src/windows.ts` | field 22 of /proc/\<pid\>/stat | done | - |
-| sampler | `programPath` | - | - | /proc/\<pid\>/exe (H274) | done | - |
+| sampler | `programPath` | QueryFullProcessImageNameW | `core/src/windows-process-facts.ts` | /proc/\<pid\>/exe (H274) | done | - |
 | sampler | `servicesOfProcess` | OpenSCManagerW, EnumServicesStatusExW and QueryServiceConfigW | `core/src/windows-services.ts` | the systemd unit in /proc/\<pid\>/cgroup | gap | H284 |
+| sampler | `servicePrograms` | EnumServicesStatusExW and QueryServiceConfigW | `core/src/windows-services.ts` | the parent of a service is systemd, which lives, so a service is no orphan | not needed | - |
 | sampler | `bootedAt` | GetTickCount64 | `core/src/windows.ts` | os.uptime() | done | - |
 | sampler | `battery` | CallNtPowerInformation | `core/src/windows-power.ts` | /sys/class/power_supply | not needed | - |
 | sampler | `power` | PDH energy meters | `core/src/windows-power.ts` | /sys/class/powercap (RAPL) | not needed | - |

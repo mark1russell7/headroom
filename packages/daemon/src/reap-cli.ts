@@ -1,7 +1,9 @@
 /**
  * The `headroom reap` command (H183): the processes whose parent is proven gone (H182).
  *
- * - `headroom reap [--all] [--json]` lists them, with the private memory, the age, the session and the command line.
+ * - `headroom reap [--all] [--json]` lists them, with the private memory, the age, the session and the command line. The
+ *   text also gives the processes that headroom keeps, with the reason of each. `--json` gives only the cases.
+ * - `headroom reap --kept [--all] [--json]` gives only the processes that headroom keeps.
  * - `headroom reap <pid> [--json]` stops a process of the session of the caller. For a process of another session, it
  *   records a request and shows it as an alert. It does not stop it.
  * - `headroom reap --shadow [--json]` shows the shadow log: the processes that an automatic rule stops in a later version.
@@ -11,10 +13,10 @@
  */
 
 import { parseArgs } from "node:util";
-import { commandText, diskSize, ownSession, spanText, type ReapCandidate, type ReapEntry, type ReapResult, type SessionRef, type ShadowView } from "@headroom/core";
+import { commandText, diskSize, ownSession, spanText, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type SessionRef, type ShadowView } from "@headroom/core";
 import type { Connection } from "./client.ts";
 
-export const REAP_USAGE = "headroom reap [--all] [--json] | headroom reap <pid> [--json] | headroom reap --shadow [--json] | headroom reap --log [--json]";
+export const REAP_USAGE = "headroom reap [--kept] [--all] [--json] | headroom reap <pid> [--json] | headroom reap --shadow [--json] | headroom reap --log [--json]";
 
 /** The exit code of `headroom reap <pid>` when no process has the ID. */
 export const NO_PROCESS = 3;
@@ -58,6 +60,18 @@ export function reapListLines(list: readonly ReapCandidate[], caller: SessionRef
   return lines;
 }
 
+/**
+ * This function gives the lines of the processes that `headroom reap` keeps, with the reason of each. An empty list gives no
+ * line.
+ */
+export function reapKeptLines(list: readonly ReapRefusal[]): string[] {
+  if (list.length === 0) return [];
+  return [
+    `headroom keeps ${list.length} ${list.length === 1 ? "process" : "processes"} whose parent is proven gone. No session can stop such a process:`,
+    ...list.map((each) => `  ${String(each.pid).padEnd(8)} ${diskSize(each.privateMb).padStart(8)}  ${each.name}: ${each.kept.reason}`),
+  ];
+}
+
 /** This function gives the lines of `headroom reap --shadow` (H183). */
 export function shadowLines(view: ShadowView): string[] {
   const lines = [
@@ -97,9 +111,9 @@ export function reapExit(result: ReapResult): number {
 
 /**
  * This function runs `headroom reap`. `caller` is the session of the caller, or `null`. It gives 0 for a list, a stop, a
- * request or a record. It gives 3 when no process has the ID. It gives 1 for a process whose parent is not proven gone,
- * and for a process of a session or of headroom. It also gives 1 for a failed stop, or when the daemon does not run. It
- * gives 2 for a wrong use. A process ID has only the digits 0 to 9, so `0x10` and `1e3` are a wrong use.
+ * request or a record. It gives 3 when no process has the ID. It gives 1 for a process whose parent is not proven gone.
+ * It also gives 1 for a process of a session or of headroom, and for a program that headroom keeps. A failed stop and a daemon that does
+ * not run also give 1. It gives 2 for a wrong use. A process ID has only the digits 0 to 9, so `0x10` and `1e3` are a wrong use.
  */
 export async function reapCommand(argv: readonly string[], connection: Connection | null, caller: SessionRef | null, io: ReapOutput = CONSOLE): Promise<number> {
   let parsed: ReturnType<typeof parse>;
@@ -111,9 +125,9 @@ export async function reapCommand(argv: readonly string[], connection: Connectio
   }
   const { values, positionals } = parsed;
   const [target] = positionals;
-  const modes = [target !== undefined, values.shadow === true, values.log === true].filter(Boolean).length;
+  const modes = [target !== undefined, values.shadow === true, values.log === true, values.kept === true].filter(Boolean).length;
   const pid = target === undefined ? 0 : /^\d+$/.test(target) ? Number(target) : Number.NaN;
-  if (positionals.length > 1 || modes > 1 || (target !== undefined && (!Number.isSafeInteger(pid) || pid <= 0)) || (values.all === true && modes > 0)) {
+  if (positionals.length > 1 || modes > 1 || (target !== undefined && (!Number.isSafeInteger(pid) || pid <= 0)) || (values.all === true && modes > 0 && values.kept !== true)) {
     io.err(`Usage: ${REAP_USAGE}`);
     return 2;
   }
@@ -134,8 +148,18 @@ export async function reapCommand(argv: readonly string[], connection: Connectio
   }
   if (target === undefined) {
     const all = values.all === true;
+    if (json && values.kept !== true) {
+      io.out(JSON.stringify(await connection.call<ReapCandidate[]>(["resources", "reapList"], { all }), null, 2));
+      return 0;
+    }
+    const refusals = await connection.call<ReapRefusal[]>(["resources", "reapKept"], { all });
+    if (values.kept === true) {
+      const lines = refusals.length === 0 ? ["headroom keeps no process whose parent is proven gone."] : reapKeptLines(refusals);
+      for (const line of json ? [JSON.stringify(refusals, null, 2)] : lines) io.out(line);
+      return 0;
+    }
     const list = await connection.call<ReapCandidate[]>(["resources", "reapList"], { all });
-    for (const line of json ? [JSON.stringify(list, null, 2)] : reapListLines(list, caller, all)) io.out(line);
+    for (const line of [...reapListLines(list, caller, all), ...reapKeptLines(refusals)]) io.out(line);
     return 0;
   }
   const result = await connection.call<ReapResult>(["resources", "reap"], { pid, caller });
@@ -156,6 +180,6 @@ function parse(argv: readonly string[]) {
   return parseArgs({
     args: [...argv],
     allowPositionals: true,
-    options: { all: { type: "boolean" }, shadow: { type: "boolean" }, log: { type: "boolean" }, json: { type: "boolean" } },
+    options: { all: { type: "boolean" }, shadow: { type: "boolean" }, log: { type: "boolean" }, kept: { type: "boolean" }, json: { type: "boolean" } },
   });
 }

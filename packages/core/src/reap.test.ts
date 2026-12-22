@@ -283,6 +283,9 @@ describe("Engine reap (H183)", () => {
     ...extra,
   ];
 
+  /** The images of the processes, by process ID, for a sampler that reads them. */
+  const withImages = (images: Record<number, string>, services: string[] = []): Sampler => ({ ...makeSampler(), programPath: (pid) => images[pid], servicePrograms: () => services });
+
   const makeSampler = (withStart = true): Sampler => ({
     memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
     processes: list,
@@ -665,5 +668,64 @@ describe("Engine reap (H183)", () => {
     ]);
     expect(engine.reap(1832, OTTER)).toMatchObject({ outcome: "needs-owner" });
     expect(stops).toEqual([]);
+  });
+
+  it("gives no case for a service, a program of Windows or a known user app, and tells the reason of each", () => {
+    // The case of 2026-11-19: the recorded parent of OneDrive.Sync.Service started 1.6 s before it.
+    const start = T0 - 3.5 * HOUR;
+    const drive = node(40692, 200, "OneDrive.Sync.Service.exe", start, 63);
+    extra = [drive, node(500, 200, "Agent.exe", start, 40), node(501, 200, "RuntimeBroker.exe", start, 30), node(502, 200, "tool.exe", start, 20), node(503, 200, "hidden.exe", start, 10)];
+    const images = {
+      27308: "C:\\Program Files\\Git\\usr\\bin\\grep.exe",
+      40692: "C:\\Program Files\\Microsoft OneDrive\\25.1\\OneDrive.Sync.Service.exe",
+      500: "C:\\Program Files\\Vendor\\Agent.exe",
+      501: "C:\\WINDOWS\\System32\\RuntimeBroker.exe",
+      502: "D:\\work\\kestrel\\tool.exe",
+    };
+    restart(withImages(images, ["c:\\program files\\vendor\\agent.exe"]));
+    expect(engine.reapList(true).map((each) => each.pid)).toEqual([27308, 502]);
+    expect(engine.reapView().refusals.map((each) => [each.pid, each.kept.class, each.session])).toEqual([
+      [40692, "user-app", "kestrel"],
+      [500, "service", "kestrel"],
+      [501, "system", "kestrel"],
+      [503, "unreadable", "kestrel"],
+    ]);
+    // The session keeps the owner for the memory view.
+    expect(engine.status().owners.find((each) => each.owner === "session:kestrel (orphan)")?.processes).toBe(6);
+    const result = engine.reap(40692, KESTREL);
+    expect(result).toMatchObject({ outcome: "kept", kept: { class: "user-app" }, notice: null });
+    expect(result.message).toBe("headroom reap does not stop OneDrive.Sync.Service.exe (pid 40692): it is a program of OneDrive, a known user app.");
+    for (const pid of [500, 501, 503]) expect(engine.reap(pid, KESTREL).outcome).toBe("kept");
+    expect(stops).toEqual([]);
+    expect(engine.reapLog()).toEqual([]);
+    // A program of the session still gets its stop.
+    expect(engine.reap(502, KESTREL).outcome).toBe("stopped");
+    expect(stops).toEqual([502]);
+  });
+
+  it("keeps a program of Windows out of the shadow log", () => {
+    restart(withImages({ 27308: "C:\\Windows\\System32\\findstr.exe" }));
+    now = T0 + SHADOW_MIN_MS + MIN;
+    engine.tick();
+    expect(engine.reapShadow().rows).toEqual([]);
+  });
+
+  it("reads the services one time in 10 minutes, and keeps the last list after a failed read", () => {
+    let reads = 0;
+    let fails = false;
+    const image = "C:\\Program Files\\Vendor\\grep.exe";
+    const servicePrograms = (): string[] => {
+      reads += 1;
+      if (fails) throw new Error("the Service Control Manager refused");
+      return [image];
+    };
+    restart({ ...withImages({ 27308: image }), servicePrograms });
+    expect(engine.reapList()).toEqual([]);
+    engine.reapList();
+    expect(reads).toBe(1);
+    fails = true;
+    now += 11 * MIN;
+    expect(engine.reap(27308, KESTREL)).toMatchObject({ outcome: "kept", kept: { class: "service" } });
+    expect(reads).toBe(2);
   });
 });

@@ -40,7 +40,8 @@ import type { DiskSpace, NetAdapter, PoolTag, PortRange, ProcessInfo, ProcessLin
 import { readGpu } from "./windows-gpu.ts";
 import { closePower, keepAwake, readBattery, readMeters, readThermal, watchPower } from "./windows-power.ts";
 import { readCalls, readPresence } from "./windows-presence.ts";
-import { servicesOfProcess } from "./windows-services.ts";
+import { closeProcess, imagePath, openQuery } from "./windows-process-facts.ts";
+import { servicePrograms, servicesOfProcess } from "./windows-services.ts";
 
 const TH32CS_SNAPPROCESS = 0x2;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -491,6 +492,17 @@ function processStart(pid: number): number | undefined {
   }
 }
 
+/** This function gives the full path of the program of a live process, or `undefined` when Windows refuses or it ended. */
+function programPath(pid: number): string | undefined {
+  const handle = openQuery(pid);
+  if (handle === 0) return undefined;
+  try {
+    return imagePath(handle) ?? undefined;
+  } finally {
+    closeProcess(handle);
+  }
+}
+
 const advapi32 = koffi.load("advapi32.dll");
 const regOpenKey = advapi32.func("int32 __stdcall RegOpenKeyExW(intptr_t key, const char16_t *subKey, uint32_t options, uint32_t access, _Out_ intptr_t *result)");
 const regCloseKey = advapi32.func("int32 __stdcall RegCloseKey(intptr_t key)");
@@ -532,7 +544,9 @@ export function windowsSampler(): Sampler {
     tcpEndpoints,
     processTree,
     processStart,
+    programPath,
     servicesOfProcess,
+    servicePrograms,
     bootedAt,
     battery: readBattery,
     power: readMeters,
