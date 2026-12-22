@@ -40,6 +40,7 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `gui` | GetGuiResources | `core/src/windows.ts` | no desktop objects | not needed | - |
 | sampler | `openFiles` | - | - | the count of /proc/\<pid\>/fd. On Windows, processes gives the handles | done | - |
 | sampler | `disks` | GetLogicalDrives, GetDriveTypeW, statfs | `core/src/windows.ts` | statfs of each mount | done | - |
+| sampler | `driveCounters` | GetLogicalDrives, GetDriveTypeW, CreateFileW, DeviceIoControl (IOCTL_DISK_PERFORMANCE) | `core/src/windows.ts` | /sys/dev/block/<device>/stat | done | - |
 | sampler | `network` | GetIfTable2 | `core/src/windows.ts` | /proc/net/dev and /sys/class/net | done | - |
 | sampler | `tcp` | GetExtendedTcpTable | `core/src/windows.ts` | /proc/net/tcp and tcp6 | done | - |
 | sampler | `tcpEndpoints` | GetExtendedTcpTable (the owner of each row) | `core/src/windows.ts` | the socket inodes of /proc/\<pid\>/fd (H272) | done | - |

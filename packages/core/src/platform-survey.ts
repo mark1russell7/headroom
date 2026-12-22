@@ -46,6 +46,7 @@ export const PLATFORM_PARTS: readonly PlatformPart[] = [
   { area: "sampler", part: "gui", windows: "GetGuiResources", file: W, linux: "no desktop objects", state: "not needed" },
   { area: "sampler", part: "openFiles", windows: null, file: null, linux: "the count of /proc/<pid>/fd. On Windows, processes gives the handles", state: "done" },
   { area: "sampler", part: "disks", windows: "GetLogicalDrives, GetDriveTypeW, statfs", file: W, linux: "statfs of each mount", state: "done" },
+  { area: "sampler", part: "driveCounters", windows: "GetLogicalDrives, GetDriveTypeW, CreateFileW, DeviceIoControl (IOCTL_DISK_PERFORMANCE)", file: W, linux: "/sys/dev/block/<device>/stat", state: "done" },
   { area: "sampler", part: "network", windows: "GetIfTable2", file: W, linux: "/proc/net/dev and /sys/class/net", state: "done" },
   { area: "sampler", part: "tcp", windows: "GetExtendedTcpTable", file: W, linux: "/proc/net/tcp and tcp6", state: "done" },
   { area: "sampler", part: "tcpEndpoints", windows: "GetExtendedTcpTable (the owner of each row)", file: W, linux: "the socket inodes of /proc/<pid>/fd (H272)", state: "done" },
