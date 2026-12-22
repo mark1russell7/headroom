@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*`, `disk.*` and `starts.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import { countedRequest } from "./floor-count.ts";
 import { countLimitStop } from "./limit-count.ts";
@@ -164,8 +164,15 @@ type LeaseInput = z.infer<typeof LeaseInput>;
 const FitsInput = LeaseInput.pick({ amounts: true, priority: true, spawnHeavy: true, when: true, timing: true, batteryOk: true, duringDrain: true, ignorePresence: true, force: true, loanMs: true, parent: true, claim: true, waitedMs: true, item: true }).extend({
   holder: LeaseInput.shape.holder.optional().describe(`The holder of the lease to test (default: ${FITS_DEFAULT})`),
   job: LeaseInput.shape.job.optional().describe(`The job of the lease to test. Its past runs give its expected run time (default: ${FITS_DEFAULT}, with no runs).`),
+  startIn: z.boolean().optional().describe("Also give startInMs: the time until the request can start, from the expected ends of the granted leases. It is null when no run tells it"),
 });
 type FitsInput = z.infer<typeof FitsInput>;
+
+/** The answer of `resources.fits`. A daemon of an older version gives no `startInMs`. */
+export interface FitsAnswer extends Fits {
+  /** The time until the request can start, in ms, for a call with `startIn`. */
+  readonly startInMs?: number | null | undefined;
+}
 
 const DeferInput = LeaseInput.omit({ pid: true, ttlMs: true }).extend({
   log: z.string().min(1).max(1000).describe("The absolute path of the log file of the job"),
@@ -689,7 +696,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
   const fits = createProcedure()
     .path(["resources", "fits"])
     .input(zodAdapter<FitsInput>(FitsInput))
-    .output(anything<Fits>())
+    .output(anything<FitsAnswer>())
     .meta({
       description:
         "Tell if a lease of these amounts and this priority starts at the next tick, else why it waits (H220). It is a dry tick: no lease is made. It counts the queue and the hold of a long first request (H178).",
@@ -697,8 +704,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
     })
-    .handler(async (input: FitsInput): Promise<Fits> =>
-      engine.fits({
+    .handler(async (input: FitsInput): Promise<FitsAnswer> => {
+      const request: LeaseRequest = {
         holder: input.holder ?? FITS_DEFAULT,
         job: input.job ?? FITS_DEFAULT,
         amounts: input.amounts,
@@ -715,8 +722,10 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
         claim: input.claim,
         waitedMs: input.waitedMs,
         item: input.item,
-      }),
-    )
+      };
+      const answer = engine.fits(request);
+      return input.startIn === true ? { ...answer, startInMs: engine.startIn(request) } : answer;
+    })
     .build() as AnyProcedure;
 
   const defer = createProcedure()

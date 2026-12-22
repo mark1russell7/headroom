@@ -1781,6 +1781,13 @@ export class Engine {
     return this.#broker.fits(this.#withPlace(request), this.capacity(), this.spawnClass(request.job, request.holder, request.spawnHeavy));
   }
 
+  /** This function gives the time in ms until a request can start, or `null` when no run tells it. As `fits()`, it changes nothing. */
+  startIn(input: LeaseRequest): number | null {
+    const request = this.#classed(redactRequest(input));
+    this.#readPresence(this.#clock());
+    return this.#broker.startIn(this.#withPlace(request), this.capacity(), this.spawnClass(request.job, request.holder, request.spawnHeavy));
+  }
+
   /** This function gives the holders that are persons: the setting `personHolders`, or the user of the daemon without it. */
   personHolders(): readonly string[] {
     return this.#store.config().personHolders ?? (this.#userName === null ? [] : [this.#userName]);
