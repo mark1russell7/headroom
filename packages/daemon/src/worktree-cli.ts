@@ -189,9 +189,9 @@ function realOrAbsolute(path: string): string {
 /** This function gives the runner of this computer. It sizes a folder with the walk of the disk report. */
 export function systemRunner(): WorktreeRunner {
   return nodeRunner({
-    measure: async (path) => {
-      const result = await walk(path, { deadline: Date.now() + MEASURE_MS });
-      return { bytes: result.bytes, newestMs: result.newestMs };
+    measure: async (path, limit) => {
+      const result = await walk(path, { deadline: Date.now() + Math.min(MEASURE_MS, limit?.ms ?? MEASURE_MS), maxFiles: limit?.files });
+      return { bytes: result.bytes, newestMs: result.newestMs, partial: result.partial };
     },
   });
 }
@@ -238,8 +238,9 @@ export function listLines(scan: WorktreeScan, summary: WorktreeSummary = summari
   if (scan.orphans.length > 0) {
     lines.push("Orphans: folders that git does not know. headroom does not delete them. Their owners decide.");
     for (const orphan of scan.orphans) {
-      const size = orphan.bytes === null ? "" : ` ${diskSize(orphan.bytes / (1024 * 1024))},`;
-      lines.push(`  ${orphan.path}:${size} last change ${timeText(orphan.newestMs)}. ${orphan.reason}.`);
+      const size = orphan.bytes === null ? "" : ` ${orphan.partial ? "at least " : ""}${diskSize(orphan.bytes / (1024 * 1024))},`;
+      const limit = orphan.partial ? " The walk of its files stopped at its limit, so the size and the time are lower limits." : "";
+      lines.push(`  ${orphan.path}:${size} last change ${timeText(orphan.newestMs)}. ${orphan.reason}.${limit}`);
     }
   }
   for (const error of scan.errors) lines.push(`git worktree list failed: ${error}`);

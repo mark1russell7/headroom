@@ -1814,7 +1814,7 @@ export class Engine {
     this.#flaggedReaders = flagged;
   }
 
-  /** This function gives the count of the search programs with a notice, now and since the start of the daemon. */
+  /** This function gives the count of the search programs with a notice: the current count, and the count since the start of the daemon. */
   flaggedReaders(): FlaggedReaderCount {
     const count: Record<ReaderRule, number> = { orphan: 0, rate: 0 };
     for (const reader of this.#flaggedReaders.values()) count[reader.rule] += 1;

@@ -1,5 +1,5 @@
 /**
- * The jump of the kernel memory in RAM within one minute. The kernel can take gigabytes of RAM back in one minute: a part
+ * The jump of the kernel memory in RAM within one minute. The kernel can take gigabytes of RAM back in one minute. A part
  * of the paged pool that was in the page file comes back into RAM. The size of the pools then changes a little, and the
  * available memory falls by the whole amount. No process shows this memory, so the owners do not explain the fall.
  *

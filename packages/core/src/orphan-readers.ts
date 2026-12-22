@@ -56,7 +56,7 @@ export interface FlaggedReader {
 
 /** The count of the readers with a notice, for the metrics. */
 export interface FlaggedReaderCount {
-  /** The readers with a notice now, by rule. */
+  /** The current readers with a notice, by rule. */
   readonly now: Readonly<Record<ReaderRule, number>>;
   /** The readers that got a notice since the start of the daemon, by rule. */
   readonly total: Readonly<Record<ReaderRule, number>>;

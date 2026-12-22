@@ -976,7 +976,7 @@ interface HolderRow {
 
 /**
  * This function gives the name of the session that started a process, from the log, or `null`. The process is its pid and
- * its creation time, in ms since the Unix epoch, so a row of another process with the pid does not count.
+ * its creation time, in ms since the Unix epoch. Thus a row of another process with the pid does not count.
  *
  * The owner of the row of the process comes first. When it names no session, the search goes up the parents. A parent is
  * the newest start of the parent pid before its child, with no exit before its child.

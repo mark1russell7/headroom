@@ -581,7 +581,7 @@ The rules of safety, with a test for each:
 - No step acts on a path outside the roots.
 - No step uses `--force` with `git worktree remove`, except for a tree whose changes are in a verified backup, after a new snapshot that is the same.
 - No push uses a force, and no push changes a ref that exists.
-- No step deletes an orphan or a source file of an orphan. `list` and `clean` show the time of its last change. With `--sizes`, they also show its size (H245: the size is a walk of each file of the orphan).
+- No step deletes an orphan or a source file of an orphan. `list` and `clean` show the time of its last change. With `--sizes`, they also show its size (H245: the size is a walk of each file of the orphan). The walk of the source files stops at 20,000 files or 2 seconds. The walk of the size stops at 200,000 files or 20 seconds. Then the line says "at least", so one large orphan does not fill the file cache.
 
 `headroom worktree clean --orphans` deletes only the build output and the dependencies of each orphan: `node_modules`, `dist`, `build`, `coverage`, `.turbo`, `.cache`, `.vite` and `out`. A tool makes them again.
 

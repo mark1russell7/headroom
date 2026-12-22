@@ -6,7 +6,7 @@ import type { FlaggedReaderCount, ReaderRule } from "@headroom/core";
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";
 import { SERVICE_NAME } from "./spans.ts";
 
-/** The search programs with a notice now, by rule. */
+/** The current search programs with a notice, by rule. */
 export const FLAGGED_READERS_METRIC = "headroom.readers.flagged";
 /** The search programs that got a notice since the start of the daemon, by rule. */
 export const READER_NOTICES_METRIC = "headroom.readers.notices";
