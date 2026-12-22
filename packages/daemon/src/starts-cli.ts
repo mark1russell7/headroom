@@ -16,6 +16,8 @@
  *   the program. `--by holder` groups them by the owner of `headroom status` and its kind, for example `session:<name>`.
  *   The counts of a day stay after the 24 hours of the log, for 400 days. The text gives the top 15 rows of each day.
  *   `--json` gives all of them.
+ * - `headroom starts --match <text> [--hours <n>] [--json]`: the count of the starts whose command line holds the text,
+ *   and of the node starts among them. The span is the last 24 hours or the last `n` hours (`starts-match.ts`).
  *
  * The daemon also calls `writeStartsBeforeStop` after an unclean stop, for example a bugcheck. It keeps the starts of the
  * last 2 minutes before the stop in a JSON file, so they stay after the 24 hours of the log. The daemon calls it in a worker
@@ -57,9 +59,10 @@ import {
   type StartLogSpreads,
   type WasteFinding,
 } from "@headroom/core";
+import { MATCH_HOURS_DEFAULT, MATCH_HOURS_MAX, MATCH_TEXT_MAX, readStartsMatch, tracedStartsMatch } from "./starts-match.ts";
 
 export const STARTS_USAGE =
-  "headroom starts <pid> [--at <time>] [--json] | headroom starts --top|--slow [--hours <n>] [--json] | headroom starts --slow --gate [--hours <n>] [--json] | headroom starts --daily [--days <n>] [--by program|holder] [--json]";
+  "headroom starts <pid> [--at <time>] [--json] | headroom starts --top|--slow [--hours <n>] [--json] | headroom starts --slow --gate [--hours <n>] [--json] | headroom starts --match <text> [--hours <n>] [--json] | headroom starts --daily [--days <n>] [--by program|holder] [--json]";
 
 /** The outputs of the command. The tests replace them. */
 export interface StartsOutput {
@@ -178,8 +181,11 @@ export function wasteLines(waste: readonly WasteFinding[]): string[] {
   return lines;
 }
 
-/** This function runs `headroom starts`. `path` is the file of the start log. */
-export function startsCommand(args: readonly string[], path: string, output: StartsOutput = CONSOLE, sources: StartsSources = {}): number {
+/**
+ * This function runs `headroom starts`. `path` is the file of the start log. It gives a promise only for `--match`, whose
+ * read has a span.
+ */
+export function startsCommand(args: readonly string[], path: string, output: StartsOutput = CONSOLE, sources: StartsSources = {}): number | Promise<number> {
   let parsed;
   try {
     parsed = parseArgs({
@@ -190,6 +196,7 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
         slow: { type: "boolean" },
         gate: { type: "boolean" },
         daily: { type: "boolean" },
+        match: { type: "string" },
         hours: { type: "string" },
         days: { type: "string" },
         by: { type: "string" },
@@ -202,6 +209,7 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
     return 2;
   }
   const { values, positionals } = parsed;
+  if (values.match !== undefined) return matchCommand(values, positionals, path, output, sources);
   if (values.daily === true || values.days !== undefined || values.by !== undefined) return dailyCommand(values, positionals, path, output, sources);
   const top = values.top === true;
   const slow = values.slow === true;
@@ -277,6 +285,52 @@ export function startsCommand(args: readonly string[], path: string, output: Sta
 
 type StartLogDb = ReturnType<typeof openStartLog>;
 
+/** The options of `headroom starts`, as `parseArgs` gives them. */
+interface StartsValues {
+  readonly top?: boolean | undefined;
+  readonly slow?: boolean | undefined;
+  readonly daily?: boolean | undefined;
+  readonly match?: string | undefined;
+  readonly hours?: string | undefined;
+  readonly days?: string | undefined;
+  readonly by?: string | undefined;
+  readonly at?: string | undefined;
+  readonly json?: boolean | undefined;
+}
+
+/**
+ * This function runs `headroom starts --match <text> [--hours <n>]`: the count of the starts whose command line holds the
+ * text, and of the node starts among them. The match is case-sensitive. An adoption is no start.
+ */
+async function matchCommand(values: StartsValues, positionals: readonly string[], path: string, output: StartsOutput, sources: StartsSources): Promise<number> {
+  const text = values.match ?? "";
+  const hours = values.hours === undefined ? MATCH_HOURS_DEFAULT : Number(values.hours);
+  const usable =
+    values.top !== true && values.slow !== true && values.daily !== true && values.days === undefined && values.by === undefined && values.at === undefined && positionals.length === 0;
+  if (!usable || text === "" || text.length > MATCH_TEXT_MAX || !(hours > 0 && hours <= MATCH_HOURS_MAX)) {
+    output.err(`Usage: ${STARTS_USAGE}\n--match is a text of 1 to ${MATCH_TEXT_MAX} characters. --hours is a number above 0, at most ${MATCH_HOURS_MAX}.`);
+    return 2;
+  }
+  const answer = await tracedStartsMatch({ path, text, hours, now: (sources.now ?? Date.now)() }, readStartsMatch);
+  if (answer === null) {
+    output.err(`The start log is not there: ${path}. The daemon writes it while the start trace runs (headroom config start-trace).`);
+    return 1;
+  }
+  if (values.json === true) {
+    output.out(JSON.stringify(answer, null, 2));
+    return 0;
+  }
+  const span = `${timeText(Date.parse(answer.span.from)).slice(0, 16)} to ${timeText(Date.parse(answer.span.to)).slice(0, 16)} UTC`;
+  const starts = answer.all === 1 ? "1 start" : `${answer.all.toLocaleString("en-US")} starts`;
+  output.out(
+    [
+      `The starts whose command line holds ${JSON.stringify(text)}, over the last ${hours} h (${span}): ${starts}, ${answer.node.toLocaleString("en-US")} of them node starts.`,
+      "The log has only the processes of the start trace. An adoption is no start. The match is case-sensitive.",
+    ].join("\n"),
+  );
+  return 0;
+}
+
 /** The days of `--daily` with no `--days`. */
 export const DAILY_DAYS_DEFAULT = 7;
 /** The most rows of each day in the text of `--daily`. `--json` gives all of them. */
@@ -288,7 +342,7 @@ const DAILY_SHOWN = 15;
  * no start in the log.
  */
 function dailyCommand(
-  values: { readonly daily?: boolean | undefined; readonly days?: string | undefined; readonly by?: string | undefined; readonly top?: boolean | undefined; readonly slow?: boolean | undefined; readonly hours?: string | undefined; readonly at?: string | undefined; readonly json?: boolean | undefined },
+  values: StartsValues,
   positionals: readonly string[],
   path: string,
   output: StartsOutput,

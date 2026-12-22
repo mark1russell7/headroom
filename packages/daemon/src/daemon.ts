@@ -52,7 +52,7 @@ import { startCapMetrics } from "./start-cap-metrics.ts";
 import { selfMemoryMetrics } from "./self-memory.ts";
 import { stoppedMetrics, StoppedNotices } from "./stopped-notices.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
-import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures, type RefusalLog } from "./procedures.ts";
+import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures, startsProcedures, type RefusalLog } from "./procedures.ts";
 import { READ_SOURCE_ATTRIBUTE, type ReadFailureReport } from "./read-failures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
@@ -279,6 +279,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ...diskProcedures(() => readSummary(diskReportPath())),
     // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
     readingsProcedure(() => readingsOf(engine.status(), computer)),
+    // The count of the starts of a command line reads the start log in a worker thread.
+    ...startsProcedures(startLogPath()),
   ]);
 
   const token = randomBytes(32).toString("hex");
