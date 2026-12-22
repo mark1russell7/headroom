@@ -52,10 +52,17 @@ export interface HookFaceOptions {
    */
   readonly links?: ((command: string, cwd: string | null, sessionId: string | null) => Promise<string | null>) | undefined;
   /**
-   * The notice of the start cap for a session (H294), or `null`. A call that goes on gets it as more context. A
-   * failure gives no notice. The function keeps the rate limit of the notices.
+   * The notice for a session, or `null`: the start cap (H294), or a job over its lease. A call that goes on gets it as
+   * more context. A failure gives no notice. The function keeps the rate limit of the notices.
    */
-  readonly notice?: ((sessionId: string) => string | null) | undefined;
+  readonly notice?: ((sessionId: string) => HookNotice | null) | undefined;
+}
+
+/** A notice of the daemon for the session of a hook event. */
+export interface HookNotice {
+  /** The kind, for the attribute `headroom.hook.notice` of the span. */
+  readonly kind: "start-cap" | "over-lease";
+  readonly text: string;
 }
 
 function answer(res: ServerResponse, code: number, body: string, type: string): void {
@@ -140,9 +147,9 @@ export async function hookVerdict(
 }
 
 /**
- * This function adds the notice of the start cap of a session to an answer that lets the call go on (H294). A refusal and
+ * This function adds the notice of a session to an answer that lets the call go on (H294). A refusal and
  * an answer for no session stay as they are. A notice that throws gives no notice. The active span gets the attribute
- * `headroom.hook.notice`.
+ * `headroom.hook.notice` with the kind of the notice.
  */
 function withNotice(
   rated: { readonly code: number; readonly json: string },
@@ -150,15 +157,15 @@ function withNotice(
   notice: HookFaceOptions["notice"],
 ): { readonly code: number; readonly json: string } {
   if (notice === undefined || sessionId === null || rated.code !== 200 || rated.json !== "{}") return rated;
-  let text: string | null = null;
+  let found: HookNotice | null = null;
   try {
-    text = notice(sessionId);
+    found = notice(sessionId);
   } catch (error) {
     trace.getActiveSpan()?.recordException(error instanceof Error ? error : String(error));
   }
-  if (text === null) return rated;
-  trace.getActiveSpan()?.setAttribute("headroom.hook.notice", "start-cap");
-  return { code: 200, json: JSON.stringify(noticed(text)) };
+  if (found === null) return rated;
+  trace.getActiveSpan()?.setAttribute("headroom.hook.notice", found.kind);
+  return { code: 200, json: JSON.stringify(noticed(found.text)) };
 }
 
 /** This function gives the face of the hook for the host of the daemon. */

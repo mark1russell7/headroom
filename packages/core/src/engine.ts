@@ -171,7 +171,7 @@ import { heatOwners, ThermalTracker, type ThermalRead, type ThermalStatus } from
 import { TraceBook, traceCovers, traceKindsText, withTrace, type StartTrace } from "./trace.ts";
 import { LeaseRoots, type LeaseRoot } from "./lease-roots.ts";
 import { diskSize } from "./units.ts";
-import type { LeaseUse } from "./lease-use.ts";
+import { OVER_NOTICE_EVERY_MS, overNoticeText, type LeaseUse } from "./lease-use.ts";
 import {
   MEMORY,
   type BatteryRead,
@@ -806,6 +806,8 @@ export class Engine {
   #capPassAt: number | null = null;
   #capPasses = 0;
   #capNotices = 0;
+  /** The time of the last notice about each lease that uses more memory than it states, by lease id. */
+  readonly #overNoticeAt = new Map<string, number>();
   /** H294: the time of the last notice of the start cap to each session, by session id. */
   readonly #capNoticeAt = new Map<string, number>();
   /** The available memory of the samples of the last hours, and the minute of the read. A waiting job reads them often. */
@@ -2221,17 +2223,8 @@ export class Engine {
       // h321: the tree of the active leases, with the parts of the grant of each inner lease.
       leaseTree: leaseTreeOrder(active).map(({ lease, depth }) => ({ id: lease.id, parent: lease.parent ?? null, depth, draw: this.#broker.drawOf(lease.id) })),
       // H62: the use of each granted lease against its stated memory, with the same rule as the over alert.
-      leaseUse: leaseUses(
-        {
-          leases: this.#broker.leases().filter((lease) => lease.state === "granted"),
-          processes: this.#processes,
-          leasePeaks: this.#leasePeaks(),
-          leaseContainers: this.#readings?.leaseContainers,
-        },
-        this.#alertRules,
-        // h308: the hold of each lease in the grant check, beside its stated memory.
-        this.#leaseHolds(),
-      ),
+      // h308: with the hold of each lease in the grant check, beside its stated memory.
+      leaseUse: this.#leaseUses(this.#leaseHolds()),
       owners: this.#owners,
       unattributedMb: this.#unattributedMb,
       sessions: this.#sessions,
@@ -2333,6 +2326,31 @@ export class Engine {
     this.#capNoticeAt.set(sessionId, now);
     this.#capNotices += 1;
     return startCapNoticeText(source, reading.waiting, reading.cap);
+  }
+
+  /** This function gives the use of each granted lease against its stated memory. */
+  #leaseUses(holds?: ReadonlyMap<string, number>): LeaseUse[] {
+    const leases = this.#broker.leases().filter((lease) => lease.state === "granted");
+    return leaseUses({ leases, processes: this.#processes, leasePeaks: this.#leasePeaks(), leaseContainers: this.#readings?.leaseContainers }, this.#alertRules, holds);
+  }
+
+  /**
+   * This function gives the notice for a session with a lease that uses more memory than it states, or `null`. The rule is
+   * the rule of the alert `over`. The holder of the lease is the name of the session. Each lease gives at most one notice
+   * in 30 minutes. The hook gives the notice to the session with its next command.
+   */
+  overNotice(sessionId: string): string | null {
+    const session = this.#sessions.find((each) => each.sessionId === sessionId);
+    if (session === undefined) return null;
+    // The hook asks at each tool call, so the cheap test of the holder comes before the measure of the job trees.
+    if (!this.#broker.leases().some((lease) => lease.state === "granted" && lease.holder === session.name)) return null;
+    const now = this.#now();
+    for (const [id, at] of this.#overNoticeAt) if (now < at || now - at >= OVER_NOTICE_EVERY_MS) this.#overNoticeAt.delete(id);
+    const over = this.#leaseUses().filter((use) => use.over && use.holder === session.name && !this.#overNoticeAt.has(use.id));
+    const first = over.sort((a, b) => (b.peakMb ?? 0) - b.statedMb - ((a.peakMb ?? 0) - a.statedMb))[0];
+    if (first === undefined) return null;
+    this.#overNoticeAt.set(first.id, now);
+    return overNoticeText(first);
   }
 
   /**

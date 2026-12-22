@@ -766,7 +766,7 @@ export {
   statedStartBudget,
 } from "./start-budget.ts";
 export type { JobOverBudget, MachineStartRate, PaceStep, StartBudget, StartLimit, StartReads, StartPaceRule, StartRung, StartSlow, StartState } from "./start-budget.ts";
-export { isOver, leaseUse, overText } from "./lease-use.ts";
+export { isOver, leaseUse, overNoticeText, overNowText, OVER_NOTICE_EVERY_MS, overText } from "./lease-use.ts";
 export type { LeaseUse, OverRules } from "./lease-use.ts";
 export { leaseContainers, leaseMemoryMb } from "./lease-containers.ts";
 export type { LeaseContainerFrom, LeaseContainers, LeaseContainerUse, LeasedContainer } from "./lease-containers.ts";

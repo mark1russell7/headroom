@@ -412,7 +412,10 @@ The line `Docker` of `headroom status` gives the state, for example `Docker: 1 c
 A job states its memory with `--mem`. headroom compares the use of each granted lease with that amount:
 
 - **The use** of a lease is the private memory of its job tree, plus the memory of its containers. **The peak** is the largest use since the grant.
-- **The alert** (kind `over`): a warning when the peak of a lease is 2 times its amount or more, and at least 1 GB above it. The message names the 3 largest excesses and the containers of each lease.
+- **The alert** (kind `over`): a warning when the peak of a lease is at least 1 GB above its amount. The message names the 3 largest excesses, with the holder, the process and the containers of each lease.
+- **The notice**: the holder gets one line with its next command. Each lease gives at most one in 30 minutes. headroom does not stop the job.
+- **The memory alert** names the jobs over their leases first, because their holders can give the memory back.
+- **A wrong unit**: `headroom run` refuses a `--mem` above 0 and below 16 MB. For example, `--mem 2` is 2 MB, not 2 GB.
 - `headroom status` gives the use on the row of each lease, for example `memory 500 MB  uses 3.3 GB with 1 container, peak 3.3 GB, over: 6.6 times its amount`. `--json` gives `Status.leaseUse`.
 
 **The containers of a lease.** Docker keeps the memory of a container in its VM, not in the tree of the job that started it. Thus headroom gives each running container to one lease at most:

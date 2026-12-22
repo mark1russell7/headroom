@@ -30,7 +30,7 @@ import { percentText, sourceText, type TracedStarts } from "./trace.ts";
 import { gainAt, handlesText } from "./handles.ts";
 import type { ProcessRecord } from "./orphans.ts";
 import { effectSentences, poolEffects, poolLevels, type AutoDrainBudget, type PoolEffects, type PoolId } from "./reboot.ts";
-import { leaseUse, overText, type LeaseUse, type OverRules } from "./lease-use.ts";
+import { leaseUse, overNowText, overText, type LeaseUse, type OverRules } from "./lease-use.ts";
 
 /** One instance of a resource: `memory`, `cpu`, `disk:D:` or `browser`. A lease amount names it. */
 export type ResourceId = string;
@@ -815,9 +815,10 @@ const MEMORY_RESOURCE: Resource = {
         // H179: a critical limit of 0 is no level and gives no forecast target. With no critical level, the alert keeps
         // its fields of before: no severity.
         ...(limits.availableCriticalMb > 0 ? { critical: { amount: limits.availableCriticalMb }, severity: true } : {}),
-        text: ({ measurement }) => {
+        // The jobs over their leases come first, because their holders can give the memory back.
+        text: ({ measurement, readings }) => {
           const free = Math.round(measurement.free ?? 0);
-          return { subject: "memory", mb: free, message: `Only ${free} MB of memory is available` };
+          return { subject: "memory", mb: free, message: `Only ${free} MB of memory is available${overNowText(leaseUses(readings, limits))}` };
         },
       },
       {
@@ -839,7 +840,7 @@ const MEMORY_RESOURCE: Resource = {
         text: (facts) => readerText(facts, limits),
       },
       {
-        // H62: a granted lease that uses far more memory than it states. The text names the leases, the largest excess first.
+        // H62: a granted lease that uses more memory than it states, by `overMinMb` or more. The text names the leases, the largest excess first.
         type: "check",
         alert: "over",
         alertId: () => "over",

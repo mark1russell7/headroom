@@ -154,7 +154,7 @@ import { printSafeStop, printSafeStopConfig, safeStopChange, safeStopUsage } fro
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
-import { claimOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
+import { claimOption, memOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
 import { leftText, LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
@@ -955,7 +955,14 @@ async function run(argv: string[]): Promise<number> {
     return NOT_STARTED;
   };
   const amounts: Record<string, number> = {};
-  if (values.mem && values.mem !== "auto") amounts["memory"] = parseMemory(values.mem);
+  if (values.mem && values.mem !== "auto") {
+    try {
+      amounts["memory"] = memOption(values.mem);
+    } catch (error) {
+      console.error(`headroom: ${error instanceof Error ? error.message : String(error)}`);
+      return 2;
+    }
+  }
   if (values.cpu && values.cpu !== "auto") {
     const cores = Number(values.cpu);
     if (!(Number.isFinite(cores) && cores > 0)) {

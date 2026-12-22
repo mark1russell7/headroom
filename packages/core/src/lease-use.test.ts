@@ -1,7 +1,10 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_ALERT_RULES } from "./alerts.ts";
+import { DEFAULT_ALERT_RULES, detect } from "./alerts.ts";
 import type { Lease } from "./broker.ts";
-import { isOver, leaseUse, overText, type LeaseUse } from "./lease-use.ts";
+import { isOver, leaseUse, overNowText, overText, type LeaseUse } from "./lease-use.ts";
 import { leaseUses } from "./resources.ts";
 import { Engine } from "./engine.ts";
 import type { Sampler } from "./sampler.ts";
@@ -32,8 +35,10 @@ describe("isOver (H62)", () => {
     expect(isOver(0, 1023, rules)).toBe(false);
   });
 
-  it("uses the defaults of the alert rules", () => {
-    expect(DEFAULT_ALERT_RULES.overFactor).toBe(2);
+  it("finds a large job that is 1 GB over its lease with the default rules", () => {
+    expect(DEFAULT_ALERT_RULES.overFactor).toBe(1);
+    expect(isOver(4096, 5200, DEFAULT_ALERT_RULES)).toBe(true);
+    expect(isOver(4096, 5000, DEFAULT_ALERT_RULES)).toBe(false);
     expect(DEFAULT_ALERT_RULES.overMinMb).toBe(1024);
   });
 });
@@ -41,7 +46,7 @@ describe("isOver (H62)", () => {
 describe("leaseUse (H62)", () => {
   it("gives the peak, the times and the over flag of a granted lease", () => {
     expect(leaseUse(lease("share-stack"), 2900.4, 3050.6, rules)).toEqual({
-      id: "share-stack", holder: "shop", job: "share-stack", statedMb: 500, usedMb: 2900, peakMb: 3051, times: 6.1, over: true,
+      id: "share-stack", holder: "shop", job: "share-stack", pid: null, statedMb: 500, usedMb: 2900, peakMb: 3051, times: 6.1, over: true,
     });
   });
 
@@ -72,7 +77,8 @@ describe("overText (H62)", () => {
       subject: "share-stack",
       mb: 2572,
       message:
-        "A lease uses far more memory than it states. The lease share-stack of shop states 500 MB and used up to 3 GB, 6.1 times its amount. The free memory for new leases counts this use. Give the job a larger --mem, or --mem auto.",
+        "A lease uses more memory than it states. The lease share-stack of shop (lease share-st) states 500 MB and used up to 3 GB, 6.1 times its amount. The free memory for new leases counts this use. Give the job a larger --mem, or --mem auto.",
+      sessions: ["shop"],
     });
   });
 
@@ -80,11 +86,67 @@ describe("overText (H62)", () => {
     const text = overText([use("a", 500, 2000), use("b", 500, 5000), use("c", 1000, 3000), use("d", 500, 4000), use("e", 100, 1500)]);
     expect(text.subject).toBe("leases");
     expect(text.mb).toBe(1500 + 4500 + 2000 + 3500 + 1400);
-    expect(text.message.startsWith("5 leases use far more memory than they state. The lease b of shop")).toBe(true);
+    expect(text.message.startsWith("5 leases use more memory than they state. The lease b of shop")).toBe(true);
     expect(text.message.indexOf("The lease b ")).toBeLessThan(text.message.indexOf("The lease d "));
     expect(text.message.indexOf("The lease d ")).toBeLessThan(text.message.indexOf("The lease c "));
     expect(text.message).not.toContain("The lease a ");
     expect(text.message).toContain(" 2 more leases are over.");
+  });
+});
+
+describe("the memory alert with the jobs over their leases", () => {
+  const holder = lease("build", { pid: 10, amounts: { memory: 1024 } });
+  const processes = [p(10, 1, "node.exe", 3000), p(20, 1, "node.exe", 100)];
+  const low = { totalMb: 28_000, availableMb: 700, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 };
+  const message = (leases: readonly Lease[], list: readonly ProcessInfo[]): string | undefined =>
+    detect({ memory: low, processes: list, ownerOf: new Map(), kindOf: new Map(), leases }).find((alert) => alert.kind === "memory")?.message;
+
+  it("names the job that holds more than its lease, and no job when each one fits", () => {
+    expect(message([holder, lease("small", { pid: 20 })], processes)).toBe("Only 700 MB of memory is available. Over their leases: build of shop (lease build, pid 10) uses 2.9 GB and states 1 GB");
+    expect(message([{ ...holder, amounts: { memory: 4096 } }], processes)).toBe("Only 700 MB of memory is available");
+  });
+
+  it("names the 3 largest, and reads the use now, not the peak", () => {
+    const uses = [1000, 2000, 3000, 4000].map((usedMb) => leaseUse(lease(`j${usedMb}`), usedMb, 9000, rules)).filter((use) => use !== null);
+    const text = overNowText([...uses, ...[leaseUse(lease("fell"), 300, 9000, rules)].filter((use) => use !== null)]);
+    expect(text).toMatch(/^\. Over their leases: j4000 .*; j3000 .*; j2000 .*, and 1 more$/);
+    expect(text).not.toContain("fell");
+  });
+});
+
+describe("the notice to the holder of a job over its lease", () => {
+  it("comes one time in 30 minutes, only to the holder, and only over the amount", () => {
+    const sessions = mkdtempSync(join(tmpdir(), "headroom-over-"));
+    writeFileSync(join(sessions, "100.json"), JSON.stringify({ pid: 100, name: "shop", sessionId: "s-shop" }));
+    writeFileSync(join(sessions, "101.json"), JSON.stringify({ pid: 101, name: "kestrel", sessionId: "s-kestrel" }));
+    let now = 1_000_000;
+    const job = process.pid;
+    const base: ProcessInfo[] = [p(4, 0, "System", 1), p(100, 4, "claude.exe", 300), p(101, 4, "claude.exe", 300)];
+    let list: ProcessInfo[] = [...base, p(job, 4, "node.exe", 300)];
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 12_000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+      processes: () => list,
+      close: () => undefined,
+    };
+    const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: sessions });
+    try {
+      engine.request({ holder: "shop", job: "build", amounts: { memory: 1024 }, ttlMs: 7_200_000, pid: job });
+      engine.tick();
+      expect(engine.overNotice("s-shop")).toBeNull();
+      list = [...base, p(job, 4, "node.exe", 2600)];
+      now += 10_000;
+      engine.tick();
+      expect(engine.overNotice("s-kestrel")).toBeNull();
+      expect(engine.overNotice("s-unknown")).toBeNull();
+      expect(engine.overNotice("s-shop")).toMatch(/^headroom: your job build \(lease [0-9a-f-]{8}, pid \d+\) states 1 GB and used up to 2\.5 GB\./);
+      now += 29 * 60_000;
+      expect(engine.overNotice("s-shop")).toBeNull();
+      now += 60_000;
+      expect(engine.overNotice("s-shop")).not.toBeNull();
+    } finally {
+      engine.close();
+      rmSync(sessions, { recursive: true, force: true });
+    }
   });
 });
 
@@ -122,7 +184,7 @@ describe("Engine over finding (H62)", () => {
       const stack = engine.request({ holder: "shop", job: "share-stack", amounts: { memory: 500 }, ttlMs: 600_000, pid: job });
       expect(stack.state).toBe("granted");
       engine.tick();
-      expect(engine.status().leaseUse).toEqual([{ id: stack.id, holder: "shop", job: "share-stack", statedMb: 500, usedMb: 300, peakMb: 300, times: 0.6, over: false, heldMb: 500 }]);
+      expect(engine.status().leaseUse).toEqual([{ id: stack.id, holder: "shop", job: "share-stack", pid: job, statedMb: 500, usedMb: 300, peakMb: 300, times: 0.6, over: false, heldMb: 500 }]);
       expect(engine.status().alerts.map((alert) => alert.kind)).not.toContain("over");
       // The job grows to 3.3 GB, then falls to 1.2 GB: the peak stays.
       now += 10_000;
@@ -133,7 +195,9 @@ describe("Engine over finding (H62)", () => {
       engine.tick();
       const status = engine.status();
       expect(status.leaseUse?.[0]).toMatchObject({ usedMb: 1200, peakMb: 3300, times: 6.6, over: true });
-      expect(status.alerts.find((alert) => alert.kind === "over")).toMatchObject({ id: "over", subject: "share-stack", mb: 2800 });
+      const alert = status.alerts.find((each) => each.kind === "over");
+      expect(alert).toMatchObject({ id: "over", subject: "share-stack", mb: 2800, sessions: ["shop"] });
+      expect(alert?.message).toContain(`The lease share-stack of shop (lease ${stack.id.slice(0, 8)}, pid ${job}) states 500 MB and used up to 3.2 GB`);
       // The end of the lease ends the alert.
       engine.release(stack.id, "the job ended with code 0");
       now += 10_000;

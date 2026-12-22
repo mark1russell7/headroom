@@ -30,6 +30,7 @@ import { grantNumberMetrics } from "./grant-numbers.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
+import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
@@ -281,12 +282,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
           if (refusal !== null) log(`The hook refused a command for a link between checkouts (H223): ${refusal.slice(0, 400)}`);
           return refusal;
         },
-        // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap.
-        notice: (sessionId) => {
-          const text = engine.startCapNotice(sessionId);
-          if (text !== null) log(`The hook gave the notice of the start cap to the session ${sessionId} (H294).`);
-          return text;
-        },
+        // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap. A session
+        // with a job over its lease gets a notice too.
+        notice: (sessionId) => sessionNotice(engine, sessionId, log),
       }),
     }),
     log,

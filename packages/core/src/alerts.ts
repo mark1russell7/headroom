@@ -239,7 +239,7 @@ export interface AlertRules {
   readonly dockerBuildCacheMb: number;
   /** Docker images with no container above this size, in MB, start a Docker warning (H38). The default is 10240. */
   readonly dockerUnusedImagesMb: number;
-  /** A granted lease with a memory peak of this many times its stated memory or more is over (H62). The default is 2. */
+  /** A granted lease with a memory peak of this many times its stated memory or more is over (H62). The default is 1: only `overMinMb` decides. */
   readonly overFactor: number;
   /** The peak of an over lease is at least this many MB above its stated memory (H62). The default is 1024. */
   readonly overMinMb: number;
@@ -292,7 +292,7 @@ export const DEFAULT_ALERT_RULES: AlertRules = {
   handlesClearMs: 120_000,
   dockerBuildCacheMb: 20_480,
   dockerUnusedImagesMb: 10_240,
-  overFactor: 2,
+  overFactor: 1,
   overMinMb: 1024,
 };
 

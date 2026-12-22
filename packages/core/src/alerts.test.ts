@@ -54,9 +54,9 @@ describe("detect", () => {
     const alerts = detect(input(processes, owners, { leases: [stack], leasePeaks: new Map([["l2", 3300]]) }));
     expect(alerts.map((alert) => alert.id)).toEqual(["over"]);
     expect(alerts[0]).toMatchObject({ kind: "over", subject: "share-stack", mb: 2800, pid: null });
-    expect(alerts[0]?.message).toContain("The lease share-stack of shop states 500 MB and used up to 3.2 GB, 6.6 times its amount.");
-    // A use under 2 times the amount gives no alert, and a higher factor in the rules turns the alert off for this lease.
-    expect(detect(input(processes, owners, { leases: [{ ...stack, amounts: { memory: 2048 } }] })).map((alert) => alert.id)).toEqual([]);
+    expect(alerts[0]?.message).toContain("The lease share-stack of shop (lease l2, pid 3) states 500 MB and used up to 3.2 GB, 6.6 times its amount.");
+    // A use less than 1 GB above the amount gives no alert, and a higher factor in the rules turns the alert off for this lease.
+    expect(detect(input(processes, owners, { leases: [{ ...stack, amounts: { memory: 2300 } }] })).map((alert) => alert.id)).toEqual([]);
     expect(detect(input(processes, owners, { leases: [stack], leasePeaks: new Map([["l2", 3300]]) }), { ...DEFAULT_ALERT_RULES, overFactor: 8 })).toEqual([]);
   });
 

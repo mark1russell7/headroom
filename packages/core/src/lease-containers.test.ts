@@ -159,7 +159,7 @@ describe("leaseMemoryMb (H62)", () => {
 
   it("names the containers in the use of a lease and in the over alert", () => {
     const uses = leaseUses({ leases: [SHOP], processes: PROCESSES, leaseContainers: found }, DEFAULT_ALERT_RULES);
-    expect(uses).toEqual([{ id: "shop", holder: "shop", job: "shop", statedMb: 500, usedMb: 3450, peakMb: 3450, times: 6.9, over: true, containers: ["mongo"] }]);
+    expect(uses).toEqual([{ id: "shop", holder: "shop", job: "shop", pid: 10, statedMb: 500, usedMb: 3450, peakMb: 3450, times: 6.9, over: true, containers: ["mongo"] }]);
     expect(overText(uses).message).toContain("used up to 3.4 GB, 6.9 times its amount. Its use holds the container mongo.");
   });
 });

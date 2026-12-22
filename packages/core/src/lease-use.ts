@@ -4,8 +4,9 @@
  * - The stated memory of a lease is its amount of the id `memory`, for example `--mem 500`.
  * - The measured use is the memory of its job at the last read. The peak is the largest measured use since the grant. A
  *   restart of the daemon keeps each peak (h289).
- * - A lease is over when its peak is `overFactor` times its stated memory or more, and at least `overMinMb` above it. The
- *   second limit keeps a small job off the list, for example a job that states 32 MB and uses 200 MB.
+ * - A lease is over when its peak is at least `overMinMb` above its stated memory, and `overFactor` times it or more. The
+ *   default factor of 1 leaves the decision to `overMinMb`. A large job and a small job that are 1 GB above their amounts
+ *   take the same room from the others.
  * - The free memory for new leases counts the use of each lease, also above its amount (H187). Thus an over lease does not
  *   make the broker grant memory that is not there. The finding tells the holder that its amount is wrong.
  * - The hold of a lease is the part of the memory that the grant check counts for it (h308). After 30 minutes of measures,
@@ -20,7 +21,7 @@ const MEMORY = "memory";
 
 /** The limits of the over finding: two fields of the alert rules. */
 export interface OverRules {
-  /** A lease with a peak of this many times its stated memory or more is over. The default is 2. */
+  /** A lease with a peak of this many times its stated memory or more is over. The default is 1. */
   readonly overFactor: number;
   /** The peak of an over lease is at least this many MB above its stated memory. The default is 1024. */
   readonly overMinMb: number;
@@ -31,6 +32,8 @@ export interface LeaseUse {
   readonly id: string;
   readonly holder: string;
   readonly job: string;
+  /** The process of the lease, or `null` for a lease with no process. A daemon of an older version gives none. */
+  readonly pid?: number | null;
   /** The memory amount of the lease, in MB. */
   readonly statedMb: number;
   /** The memory of the job at the last read, in MB, or `null` when the read does not measure the job. */
@@ -77,6 +80,7 @@ export function leaseUse(
     id: lease.id,
     holder: lease.holder,
     job: lease.job,
+    pid: lease.pid,
     statedMb,
     usedMb: usedMb === null ? null : Math.round(usedMb),
     peakMb: peak === null ? null : Math.round(peak),
@@ -92,23 +96,59 @@ const NAMED = 3;
 
 /**
  * This function gives the text of the over alert: the leases above their stated memory, the largest excess first. The
- * size of the alert is the sum of the excess.
+ * size of the alert is the sum of the excess. `sessions` are the holders of the leases, so a reader can route the alert.
  */
-export function overText(uses: readonly LeaseUse[]): { readonly subject: string; readonly mb: number; readonly message: string } {
+export function overText(uses: readonly LeaseUse[]): { readonly subject: string; readonly mb: number; readonly message: string; readonly sessions: readonly string[] } {
   const over = uses.filter((use) => use.over).sort((a, b) => excess(b) - excess(a));
   const named = over.slice(0, NAMED).map((use) => {
     const times = use.times === null ? "" : `, ${use.times} times its amount`;
     const count = use.containers?.length ?? 0;
     const containers = count === 0 ? "" : ` Its use holds ${count === 1 ? "the container" : "the containers"} ${use.containers?.join(", ") ?? ""}.`;
-    return ` The lease ${use.job} of ${use.holder} states ${diskSize(use.statedMb)} and used up to ${diskSize(use.peakMb ?? 0)}${times}.${containers}`;
+    return ` The lease ${use.job} of ${use.holder}${placeText(use)} states ${diskSize(use.statedMb)} and used up to ${diskSize(use.peakMb ?? 0)}${times}.${containers}`;
   });
   const more = over.length > NAMED ? ` ${over.length - NAMED} more leases are over.` : "";
-  const first = over.length === 1 ? "A lease uses far more memory than it states." : `${over.length} leases use far more memory than they state.`;
+  const first = over.length === 1 ? "A lease uses more memory than it states." : `${over.length} leases use more memory than they state.`;
   return {
     subject: over.length === 1 ? (over[0]?.job ?? "lease") : "leases",
     mb: Math.round(over.reduce((sum, use) => sum + excess(use), 0)),
     message: `${first}${named.join("")}${more} The free memory for new leases counts this use. Give the job a larger --mem, or --mem auto.`,
+    sessions: [...new Set(over.map((use) => use.holder))],
   };
+}
+
+/** This function gives the lease and the process of a use for a text: ` (lease 1a2b3c4d, pid 4321)`. */
+function placeText(use: LeaseUse): string {
+  const pid = use.pid === undefined || use.pid === null ? "" : `, pid ${use.pid}`;
+  return ` (lease ${use.id.slice(0, 8)}${pid})`;
+}
+
+/** A use at this time that is less than this many MB above its stated memory gets no name in the memory alert. */
+const NAMED_EXCESS_MB = 256;
+
+/**
+ * This function gives the sentence of the memory alert with the leases that use more than they state at this time, the
+ * largest excess first. It gives an empty text when no lease does. It reads the use at this time, not the peak, because
+ * the alert tells who holds the missing memory.
+ */
+export function overNowText(uses: readonly LeaseUse[]): string {
+  const now = uses
+    .map((use) => ({ use, mb: (use.usedMb ?? 0) - use.statedMb }))
+    .filter((each) => each.mb >= NAMED_EXCESS_MB)
+    .sort((a, b) => b.mb - a.mb);
+  if (now.length === 0) return "";
+  const named = now
+    .slice(0, NAMED)
+    .map(({ use }) => `${use.job} of ${use.holder}${placeText(use)} uses ${diskSize(use.usedMb ?? 0)} and states ${diskSize(use.statedMb)}`);
+  const more = now.length > NAMED ? `, and ${now.length - NAMED} more` : "";
+  return `. Over their leases: ${named.join("; ")}${more}`;
+}
+
+/** One holder gets at most one notice about the same lease in this time. */
+export const OVER_NOTICE_EVERY_MS: number = 30 * 60_000;
+
+/** This function gives the notice to the holder of a lease that is over. */
+export function overNoticeText(use: LeaseUse): string {
+  return `headroom: your job ${use.job}${placeText(use)} states ${diskSize(use.statedMb)} and used up to ${diskSize(use.peakMb ?? 0)}. The other sessions have less room than the leases show. Give the job a larger --mem at its next start, or --mem auto. headroom does not stop it.`;
 }
 
 /** This function gives the MB of a lease above its stated memory. */

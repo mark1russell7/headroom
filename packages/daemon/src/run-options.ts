@@ -41,6 +41,23 @@ export const RUN_OPTIONS = {
   claim: { type: "string" },
 } as const;
 
+/** A `--mem` below this many MB is probably a wrong unit, for example `--mem 2` for 2 GB. */
+export const MEM_MIN_MB = 16;
+
+/**
+ * This function reads the MB of `--mem 2g`. It throws an `Error` for a text that is not an amount, and for an amount
+ * above 0 and below 16 MB. No job of a session runs in so little, so the unit is probably wrong. Such a lease then uses
+ * far more than it states. The amount 0 stays correct for a job that takes only a slot.
+ */
+export function memOption(value: string): number {
+  const mb = parseMemory(value);
+  if (mb === 0 ? /[1-9]/.test(value) : mb < MEM_MIN_MB) {
+    const number = /^[\d.]+/.exec(value.trim())?.[0] ?? value;
+    throw new Error(`--mem ${value} is ${mb} MB, and that is too small for a job. A number with no unit is in MB. For GB, write --mem ${number}g.`);
+  }
+  return mb;
+}
+
 /**
  * This function reads `--claim 3g` (h305): a memory amount above 0, in MB. It gives `null` without the option, and an
  * error text for a wrong value.
