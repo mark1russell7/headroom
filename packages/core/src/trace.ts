@@ -25,6 +25,7 @@ import type { Lease } from "./broker.ts";
 import type { LeaseRoot } from "./lease-roots.ts";
 import { sameStart } from "./owners.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
+import type { StartMisses } from "./start-misses.ts";
 import type { StartLogStats, StartOwner } from "./start-log.ts";
 import type { Owners } from "./resources.ts";
 import { holderOwner, type OwnerStarts, type ProcessStarts } from "./starts.ts";
@@ -114,6 +115,13 @@ export interface StartTrace {
    * trace with no such function keeps no owner either.
    */
   own?(owners: readonly StartOwner[]): void;
+  /** This function gives the counts of the starts that the trace missed. A trace with no such function does not count them. */
+  misses?(): StartMisses;
+  /**
+   * This function gives the processes of the open job `key` that Windows counted and that have no start message yet. It
+   * gives `null` when the job is not open.
+   */
+  unread?(key: number): number | null;
 }
 
 /** The options of the start of a trace. */
@@ -165,6 +173,8 @@ export interface TracedStarts {
   readonly failure: string | null;
   /** The facts of the start log (H193), or `null` when the trace writes no log. */
   readonly log?: StartLogStats | null | undefined;
+  /** The starts that the trace missed since its start, or `null` when the trace does not count them. */
+  readonly misses?: StartMisses | null | undefined;
 }
 
 /** The owner kinds that the trace follows by default. The programs of Mark (browsers, editors) stay out of it. */
@@ -468,10 +478,10 @@ export class TraceBook {
    * This function gives the traced starts over the window. `allPerMinute` is the rate of all the starts of the computer
    * over the same span, or `null` when it is not exact. It gives `null` before the first root, unless the trace failed.
    */
-  summary(now: number, trace: { readonly jobs: number; readonly failure: string | null; readonly log?: StartLogStats | null | undefined }, allPerMinute: (spanMs: number) => number | null): TracedStarts | null {
+  summary(now: number, trace: { readonly jobs: number; readonly failure: string | null; readonly log?: StartLogStats | null | undefined; readonly misses?: StartMisses | null | undefined }, allPerMinute: (spanMs: number) => number | null): TracedStarts | null {
     if (this.#since === null) {
       if (trace.failure === null) return null;
-      return { perMinute: 0, coverage: null, failedPerMinute: 0, sources: [], named: 1, spanMs: 0, processes: 0, jobs: trace.jobs, refused: this.#refused.size, cpuMsPerMinute: 0, failure: trace.failure, log: trace.log ?? null };
+      return { perMinute: 0, coverage: null, failedPerMinute: 0, sources: [], named: 1, spanMs: 0, processes: 0, jobs: trace.jobs, refused: this.#refused.size, cpuMsPerMinute: 0, failure: trace.failure, log: trace.log ?? null, misses: trace.misses ?? null };
     }
     const spanMs = Math.min(this.#windowMs, now - this.#since);
     const rate = (count: number): number => (spanMs > 0 ? (count * MINUTE_MS) / spanMs : 0);
@@ -523,6 +533,7 @@ export class TraceBook {
       cpuMsPerMinute: round(cpuMsPerMinute),
       failure: trace.failure,
       log: trace.log ?? null,
+      misses: trace.misses ?? null,
     };
   }
 
@@ -587,9 +598,17 @@ export function traceLines(traced: TracedStarts | null | undefined, limit = 5): 
   const lines = [`Traced starts: ${Math.round(traced.perMinute).toLocaleString("en-US")} a minute${coverage}.${failed} ${cost}${stopped}`];
   const shown = traced.sources.slice(0, limit);
   if (shown.length > 0) lines.push(`  Most: ${shown.map(sourceText).join(", ")}.`);
+  const missed = missesText(traced.misses);
+  if (missed !== null) lines.push(`  ${missed}`);
   const log = startLogText(traced.log);
   if (log !== null) lines.push(`  ${log}`);
   return lines;
+}
+
+/** This function writes the line of the starts that the trace missed, or `null` for none. */
+export function missesText(misses: StartMisses | null | undefined): string | null {
+  if (misses === null || misses === undefined || misses.dropped === 0) return null;
+  return `Missed since the start of the daemon: ${misses.dropped.toLocaleString("en-US")} ${misses.dropped === 1 ? "start" : "starts"} with no message from Windows.`;
 }
 
 /** This function writes the sentence of the slow steps of the start log (H199), or an empty text for none. */

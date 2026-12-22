@@ -30,6 +30,7 @@ import {
 } from "./docker.ts";
 import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
+import type { StartMisses } from "./start-misses.ts";
 import { NO_STARTS, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
 import { forecastCap, jobsOverBudget, machineStartRate, NO_START_BUDGET, startBudget, startPaceOf, startSlowOf, statedStartBudget, type StartBudget, type StartPaceRule, type StartSlow } from "./start-budget.ts";
 import {
@@ -3516,12 +3517,17 @@ export class Engine {
     }
   }
 
+  /** This function gives the counts of the starts that the trace missed, or `null` when no trace counts them. */
+  startMisses(): StartMisses | null {
+    return this.#trace?.misses?.() ?? null;
+  }
+
   /** This function gives the starts of the tracker with the starts of the trace (H188). */
   #startsWithTrace(now: number): ProcessStarts {
     const starts = this.#startTracker.summary(now);
     const failure = this.#traceError ?? this.#trace?.failure() ?? null;
     const log = this.#trace?.log?.() ?? null;
-    const traced = this.#book.summary(now, { jobs: this.#trace?.jobs() ?? 0, failure, log }, (spanMs) => (starts.exact ? this.#startTracker.recent(now, spanMs) : null));
+    const traced = this.#book.summary(now, { jobs: this.#trace?.jobs() ?? 0, failure, log, misses: this.startMisses() }, (spanMs) => (starts.exact ? this.#startTracker.recent(now, spanMs) : null));
     return withTrace(starts, traced);
   }
 

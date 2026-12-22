@@ -12,6 +12,7 @@
 import { MessageChannel, Worker } from "node:worker_threads";
 import koffi from "koffi";
 import { START_LOG_WRITE_EVERY_MS, type StartLogStats } from "./start-log.ts";
+import { MissCounter } from "./start-misses.ts";
 import { TRACE_STOP_KEY, type StartTrace, type StartTraceOptions, type TraceBatch, type TraceCoverOptions, type TraceEvent } from "./trace.ts";
 
 const kernel32 = koffi.load("kernel32.dll");
@@ -19,6 +20,7 @@ const createPort = kernel32.func("intptr_t __stdcall CreateIoCompletionPort(intp
 const postPacket = kernel32.func("int __stdcall PostQueuedCompletionStatus(intptr_t port, uint32_t bytes, uintptr_t key, void *overlapped)");
 const createJob = kernel32.func("intptr_t __stdcall CreateJobObjectW(void *attributes, const char16_t *name)");
 const setInformation = kernel32.func("int __stdcall SetInformationJobObject(intptr_t job, int cls, _In_ uint8_t *info, uint32_t length)");
+const queryInformation = kernel32.func("int __stdcall QueryInformationJobObject(intptr_t job, int cls, _Out_ uint8_t *info, uint32_t length, void *returned)");
 const openProcess = kernel32.func("intptr_t __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)");
 const assignProcess = kernel32.func("int __stdcall AssignProcessToJobObject(intptr_t job, intptr_t process)");
 const closeHandle = kernel32.func("int __stdcall CloseHandle(intptr_t handle)");
@@ -32,6 +34,10 @@ const JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x800;
 // JobObjectAssociateCompletionPortInformation (class 7): CompletionKey at 0 and CompletionPort at 8.
 const ASSOCIATE_COMPLETION_PORT = 7;
 const ASSOCIATE_SIZE = 16;
+// JobObjectBasicAccountingInformation (class 1): JOBOBJECT_BASIC_ACCOUNTING_INFORMATION of 48 bytes, with TotalProcesses at 36.
+const BASIC_ACCOUNTING_INFORMATION = 1;
+const BASIC_ACCOUNTING_SIZE = 48;
+const TOTAL_PROCESSES_OFFSET = 36;
 // AssignProcessToJobObject needs PROCESS_SET_QUOTA and PROCESS_TERMINATE.
 const PROCESS_SET_QUOTA = 0x0100;
 const PROCESS_TERMINATE = 0x0001;
@@ -49,11 +55,23 @@ function setLimits(job: number, hold: boolean): boolean {
   return setInformation(job, EXTENDED_LIMIT_INFORMATION, hold ? HOLD_LIMITS : ALLOW_LIMITS, EXTENDED_LIMIT_SIZE) !== 0;
 }
 
+/** This function gives the count of all the processes that were in a job, or `null` when Windows gives no answer. */
+function totalProcesses(job: number): number | null {
+  const info = new Uint8Array(BASIC_ACCOUNTING_SIZE);
+  if (queryInformation(job, BASIC_ACCOUNTING_INFORMATION, info, BASIC_ACCOUNTING_SIZE, null) === 0) return null;
+  return new DataView(info.buffer).getUint32(TOTAL_PROCESSES_OFFSET, true);
+}
+
 /** This function starts the trace: it makes the completion port and starts the reader thread. With `logPath`, the reader writes the start log (H193). */
 export function windowsStartTrace(options: StartTraceOptions = {}): StartTrace {
   const port = Number(createPort(INVALID_HANDLE_VALUE, 0, 0, 1));
   if (port === 0) throw new Error("Windows did not make the completion port of the start trace");
   const jobs = new Map<number, number>();
+  const missed = new MissCounter();
+  const totalOf = (key: number): number | null => {
+    const job = jobs.get(key);
+    return job === undefined ? null : totalProcesses(job);
+  };
   let events: TraceEvent[] = [];
   let cpu = 0;
   let nextKey = TRACE_STOP_KEY + 1;
@@ -74,6 +92,8 @@ export function windowsStartTrace(options: StartTraceOptions = {}): StartTrace {
     cpu = batch.cpuMs;
     if (batch.log !== undefined) log = batch.log;
     for (const event of batch.events) {
+      // The count of an ended job reads its handle, so it comes before the close of the handle.
+      missed.add(event, totalOf);
       if (event.type !== "empty") continue;
       const job = jobs.get(event.key);
       jobs.delete(event.key);
@@ -132,6 +152,8 @@ export function windowsStartTrace(options: StartTraceOptions = {}): StartTrace {
     failure: () => failure,
     log: () => log,
     ready: () => ready,
+    misses: () => missed.misses(),
+    unread: (key: number) => (jobs.has(key) ? missed.unread(key, totalOf(key)) : null),
     close(): void {
       if (closed) return;
       closed = true;

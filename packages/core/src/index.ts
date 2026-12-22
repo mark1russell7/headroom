@@ -783,6 +783,7 @@ export {
   COVER_AFTER_MS,
   COVERS_PER_READ,
   DLL_INIT_FAILED,
+  missesText,
   NAMED_PART,
   percentText,
   SOURCES_KEPT,
@@ -800,6 +801,8 @@ export {
   traceLines,
   withTrace,
 } from "./trace.ts";
+export { MissCounter } from "./start-misses.ts";
+export type { JobMessage, StartMisses } from "./start-misses.ts";
 export type { CoverInput, StartSource, StartTrace, StartTraceOptions, TraceBatch, TraceContext, TraceCover, TraceCoverOptions, TracedStarts, TraceEvent, TraceRoot } from "./trace.ts";
 export {
   dailyByHolder,
