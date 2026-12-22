@@ -126,6 +126,7 @@ import {
   type PoolView,
   type ProcessInfo,
   type Sampler,
+  type ScopeStep,
   type SessionRef,
   type Status,
   type Suggestion,
@@ -167,6 +168,7 @@ import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
 import { autoSlots, BROWSER_SLOT } from "./slots.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
 import { runRefusal } from "./native-paths.ts";
+import { ScopeSteps } from "./scope-steps.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
 import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
@@ -680,6 +682,8 @@ function systemName(): string {
  * mode (H30), and why. On battery, or for a heavy job while Mark is at the laptop (H33), the processes of the job go into
  * EcoQoS, unless --no-eco. The first report comes after 3 seconds.
  *
+ * On Linux, `onScope` gets each step of the cgroup of the job (H287).
+ *
  * When `stop` aborts, the function stops each process of the job, but not this process (H219). The end of a loan does so.
  *
  * After the command exits and its output drains, the function stops each process of the job that is still alive, but not
@@ -697,13 +701,14 @@ async function runEnforced(
   log: string | null = null,
   report?: (processes: number) => Promise<EcoAnswer | undefined>,
   stop?: AbortSignal,
+  onScope?: (step: ScopeStep) => void,
 ): Promise<EnforcedEnd> {
   let held: Job | null = null;
   const processors = availableParallelism();
   if (!enforcement.keep) {
     const limits = jobLimits(enforcement, process.memoryUsage().rss / MB, processors);
     try {
-      held = await createJob(limits);
+      held = await createJob(limits, process.platform, onScope);
     } catch (error) {
       console.error(`headroom: no job object (${error instanceof Error ? error.message : String(error)}). The job runs without one.`);
     }
@@ -1220,8 +1225,10 @@ async function run(argv: string[]): Promise<number> {
   // H29: the heartbeat gives the daemon the count of processes of the job. A daemon that does not answer misses one count.
   // H30: its answer tells if the job runs in efficiency mode. A daemon of an older version gives no answer for it.
   // H33: the answer also tells why, for example "Mark works at the laptop".
+  // H287: this process exports no telemetry, so the daemon records the steps of the cgroup of the job.
+  const scope = new ScopeSteps();
   const report = (processes: number): Promise<EcoAnswer | undefined> =>
-    (connect() ?? latest).call<RenewAnswer>(["resources", "renew"], { id: lease.id, processes }).then(
+    scope.send((steps) => (connect() ?? latest).call<RenewAnswer>(["resources", "renew"], { id: lease.id, processes, ...steps })).then(
       (answer) =>
         typeof answer.eco === "boolean"
           ? { on: answer.eco, reason: typeof answer.ecoReason === "string" ? answer.ecoReason : null, slow: answer.slow ?? null, pace: answer.pace ?? null }
@@ -1243,7 +1250,7 @@ async function run(argv: string[]): Promise<number> {
   try {
     // H62: a compose file can give its containers the label `headroom.lease` from this variable.
     // The job gets the span of its job start as TRACEPARENT, so its work joins the trace of its lease.
-    result = await runEnforced(positionals, enforcement, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, ...jobTraceEnv(lease) }, sink, report, loanStop.signal);
+    result = await runEnforced(positionals, enforcement, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, ...jobTraceEnv(lease) }, sink, report, loanStop.signal, (step) => scope.add(step));
   } finally {
     unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);
@@ -1265,7 +1272,7 @@ async function run(argv: string[]): Promise<number> {
   // H202: the end record keeps the exit when no daemon answers the release, for example during a restart of the daemon.
   const recorded = writeLeaseEnd(leaseEndsDir(), { ...release, at: Date.now() });
   try {
-    await (connect() ?? latest).call(["resources", "release"], release);
+    await scope.send((steps) => (connect() ?? latest).call(["resources", "release"], { ...release, ...steps }));
     if (recorded) removeLeaseEnd(leaseEndsDir(), lease.id);
   } catch {
     // The daemon ends the lease anyway when this process exits. It reads the end record first.

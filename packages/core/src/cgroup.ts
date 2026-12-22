@@ -57,10 +57,50 @@ const DEFAULT_WEIGHT = 100;
 
 /** The result of a program that the host ran. */
 export interface CgroupExec {
+  /** The process ID of the program. A program that did not start has none. */
+  readonly pid?: number | undefined;
   readonly code: number;
   readonly out: string;
   readonly err: string;
 }
+
+/**
+ * Why a lease got no limits (H287).
+ *
+ * - `no-cgroup-v2`: the computer has no cgroup v2.
+ * - `no-user-manager`: `busctl` has no connection to the user manager of systemd.
+ * - `scope-refused`: the user manager refused the scope.
+ * - `not-moved`: the process did not move into its scope.
+ * - `no-delegate`: the outer lease has no `Delegate`, so it has no place for an inner lease.
+ * - `no-controllers`: the outer lease gives no controller to an inner lease.
+ * - `inner-refused`: the system refused the cgroup of an inner lease.
+ */
+export const SCOPE_REFUSALS = ["no-cgroup-v2", "no-user-manager", "scope-refused", "not-moved", "no-delegate", "no-controllers", "inner-refused"] as const;
+export type ScopeRefusal = (typeof SCOPE_REFUSALS)[number];
+
+/** The operations of systemd that a lease uses, each by a program (H287). */
+export const SCOPE_OPERATIONS = ["StartTransientUnit", "show", "set-property"] as const;
+export type ScopeOperation = (typeof SCOPE_OPERATIONS)[number];
+
+/** A step of the limits of a lease, for the telemetry (H287). The core records nothing: the holder gives the steps to the daemon. */
+export type ScopeStep =
+  /** The start of the scope of a lease, or of the cgroup of an inner lease. It has a refusal when the lease got no limits. */
+  | { readonly step: "start"; readonly kind: "scope" | "inner"; readonly unit: string; readonly at: number; readonly ms: number; readonly refusal?: ScopeRefusal | undefined; readonly error?: string | undefined }
+  /** One run of `busctl` or `systemctl`. */
+  | { readonly step: "command"; readonly program: string; readonly operation: ScopeOperation; readonly at: number; readonly ms: number; readonly exitCode: number; readonly pid?: number | undefined; readonly error?: string | undefined };
+
+/** A refusal of the limits of a lease, with its reason. */
+export class ScopeError extends Error {
+  readonly refusal: ScopeRefusal;
+  constructor(refusal: ScopeRefusal, message: string) {
+    super(message);
+    this.name = "ScopeError";
+    this.refusal = refusal;
+  }
+}
+
+/** The most characters of the error text of a step. */
+const STEP_ERROR_CHARS = 300;
 
 /** The signals that a job sends to its processes. */
 export type JobSignal = "SIGSTOP" | "SIGCONT" | "SIGKILL";
@@ -227,14 +267,51 @@ function firstLine(text: string): string {
  *
  * When the process runs in the scope of a lease already, the job is a child cgroup of that scope (H286).
  *
- * The function throws when the computer has no cgroup v2, or when the user manager of systemd refuses the scope.
+ * The function throws when the computer has no cgroup v2, or when the user manager of systemd refuses the scope. `onStep`
+ * gets each run of a program and the result of the start, also after the start while the job changes its limits (H287).
  */
-export async function createLinuxJob(limits: JobLimits, host: CgroupHost): Promise<Job> {
+export async function createLinuxJob(limits: JobLimits, host: CgroupHost, onStep: (step: ScopeStep) => void = () => undefined): Promise<Job> {
+  const at = host.now();
+  const name = `${SCOPE_PREFIX}${host.pid}-${at.toString(36)}`;
+  const inner = outerScopeOf(cgroupPathOf(host.read(`/proc/${host.pid}/cgroup`) ?? "") ?? "") !== undefined;
+  const start = { step: "start", kind: inner ? "inner" : "scope", unit: inner ? name : `${name}.scope`, at } as const;
+  try {
+    const job = await startLease(limits, withSteps(host, onStep), name);
+    onStep({ ...start, ms: host.now() - at });
+    return job;
+  } catch (error) {
+    const refusal = error instanceof ScopeError ? error.refusal : inner ? "inner-refused" : "scope-refused";
+    onStep({ ...start, ms: host.now() - at, refusal, error: (error instanceof Error ? error.message : String(error)).slice(0, STEP_ERROR_CHARS) });
+    throw error;
+  }
+}
+
+/** This function gives the scope of the outer lease in a cgroup path, or `undefined` when the process runs in no lease. */
+function outerScopeOf(path: string): string | undefined {
+  return path.split("/").find((part) => part.startsWith(SCOPE_PREFIX) && part.endsWith(".scope"));
+}
+
+/** This function gives the host with a step for each program that it runs. */
+function withSteps(host: CgroupHost, onStep: (step: ScopeStep) => void): CgroupHost {
+  return {
+    ...host,
+    exec(program, args) {
+      const at = host.now();
+      const run = host.exec(program, args);
+      const operation = SCOPE_OPERATIONS.find((each) => args.includes(each)) ?? "show";
+      const error = run.code === 0 ? "" : firstLine(run.err).slice(0, STEP_ERROR_CHARS);
+      onStep({ step: "command", program, operation, at, ms: host.now() - at, exitCode: run.code, ...(run.pid === undefined ? {} : { pid: run.pid }), ...(error === "" ? {} : { error }) });
+      return run;
+    },
+  };
+}
+
+/** This function starts the scope of a lease, or the cgroup of an inner lease, and gives its job. `name` is the name of the unit with no suffix. */
+async function startLease(limits: JobLimits, host: CgroupHost, name: string): Promise<Job> {
   const ownPath = `/proc/${host.pid}/cgroup`;
   const from = cgroupPathOf(host.read(ownPath) ?? "");
-  if (from === null) throw new Error(`${ownPath} has no cgroup v2 path`);
-  const name = `${SCOPE_PREFIX}${host.pid}-${host.now().toString(36)}`;
-  const outer = from.split("/").find((part) => part.startsWith(SCOPE_PREFIX) && part.endsWith(".scope"));
+  if (from === null) throw new ScopeError("no-cgroup-v2", `${ownPath} has no cgroup v2 path`);
+  const outer = outerScopeOf(from);
   if (outer !== undefined) return innerJob(limits, host, outer, from, name);
   const unit = `${name}.scope`;
   const properties = scopeProperties(limits, host.processors);
@@ -244,14 +321,15 @@ export async function createLinuxJob(limits: JobLimits, host: CgroupHost): Promi
     started = host.exec("busctl", startScopeArgs(unit, host.pid, properties.filter(([name]) => name !== "OOMPolicy")));
   }
   if (started.code !== 0) {
-    throw new Error(`the user manager of systemd refused the scope (${firstLine(started.err) || `busctl exit code ${started.code}`})`);
+    const refusal = /failed to connect/i.test(started.err) ? "no-user-manager" : "scope-refused";
+    throw new ScopeError(refusal, `the user manager of systemd refused the scope (${firstLine(started.err) || `busctl exit code ${started.code}`})`);
   }
   for (let read = 0; read < MOVE_READS; read += 1) {
     const path = cgroupPathOf(host.read(ownPath) ?? "");
     if (path?.endsWith(`/${unit}`)) return linuxJob(limits, host, `${CGROUP_ROOT}${path}`, scopeControl(host, unit));
     await host.sleep(MOVE_STEP_MS);
   }
-  throw new Error(`the process did not move into the scope ${unit}`);
+  throw new ScopeError("not-moved", `the process did not move into the scope ${unit}`);
 }
 
 /** The changes of the CPU limits of a job while it runs. Each function gives false when the system refuses the change. */
@@ -297,7 +375,7 @@ async function shareControllers(host: CgroupHost, dir: string): Promise<void> {
     if (error === null) return;
     await host.sleep(MOVE_STEP_MS);
   }
-  throw new Error(`the outer lease gives no controller to an inner lease (${error})`);
+  throw new ScopeError("no-controllers", `the outer lease gives no controller to an inner lease (${error})`);
 }
 
 /**
@@ -328,7 +406,7 @@ function removeTree(host: CgroupHost, dir: string): void {
  */
 async function innerJob(limits: JobLimits, host: CgroupHost, scope: string, from: string, name: string): Promise<Job> {
   const delegate = host.exec("systemctl", ["--user", "show", "--property=Delegate", "--value", scope]);
-  if (delegate.out.trim() !== "yes") throw new Error(`the outer lease ${scope} has no Delegate, so the process keeps only the limits of the outer lease`);
+  if (delegate.out.trim() !== "yes") throw new ScopeError("no-delegate", `the outer lease ${scope} has no Delegate, so the process keeps only the limits of the outer lease`);
   // A process of a lease that has an inner lease is in the child for its own processes. The new cgroup goes next to it.
   const parent = `${CGROUP_ROOT}${from.endsWith(`/${OWN_GROUP}`) ? from.slice(0, -OWN_GROUP.length - 1) : from}`;
   removeEnded(host, parent);
@@ -346,7 +424,7 @@ async function innerJob(limits: JobLimits, host: CgroupHost, scope: string, from
   error ??= tryWrite(host, `${dir}/cgroup.procs`, String(host.pid));
   if (error !== null) {
     host.rmdir(dir);
-    throw new Error(`the system refused the inner lease in ${scope} (${error})`);
+    throw new ScopeError("inner-refused", `the system refused the inner lease in ${scope} (${error})`);
   }
   return linuxJob(limits, host, dir, {
     weight: (weight) => tryWrite(host, `${dir}/cpu.weight`, String(weight)) === null,
@@ -441,7 +519,7 @@ export function linuxCgroupHost(): CgroupHost {
     processors: availableParallelism(),
     exec(file, args) {
       const run = spawnSync(file, args, { encoding: "utf8", env, timeout: 10_000 });
-      return { code: run.status ?? -1, out: run.stdout ?? "", err: run.error?.message ?? run.stderr ?? "" };
+      return { ...(run.pid > 0 ? { pid: run.pid } : {}), code: run.status ?? -1, out: run.stdout ?? "", err: run.error?.message ?? run.stderr ?? "" };
     },
     read(path) {
       try {

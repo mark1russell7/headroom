@@ -14,84 +14,9 @@ import {
   startScopeArgs,
   usageMsOf,
   type CgroupHost,
-  type JobSignal,
+  type ScopeStep,
 } from "./cgroup.ts";
-
-const PID = 4242;
-const SESSION = "/user.slice/user-1000.slice/session-3.scope";
-const APP = "/user.slice/user-1000.slice/user@1000.service/app.slice";
-
-interface FakeOptions {
-  readonly from?: string | null;
-  readonly busctl?: { code: number; err: string };
-  /** False: the fake is a systemd before 253, which refuses the property OOMPolicy of a scope. */
-  readonly oomPolicy?: boolean;
-  readonly moves?: boolean;
-  readonly controllers?: string;
-  readonly killFile?: boolean;
-  readonly systemctl?: number;
-  /** The answer of systemd about `Delegate` of the outer scope. */
-  readonly delegate?: string;
-}
-
-/** A fake computer: the files are a map, and the scope appears when busctl operates. Each step goes into `steps`. */
-function fakeHost(options: FakeOptions = {}) {
-  const files = new Map<string, string>();
-  const steps: string[] = [];
-  const alive = new Set<number>([PID, 501, 502]);
-  let count: (() => void) | null = null;
-  let stoppedCount = false;
-  if (options.from !== null) files.set(`/proc/${PID}/cgroup`, `0::${options.from ?? SESSION}\n`);
-  const host: CgroupHost = {
-    pid: PID,
-    processors: 16,
-    exec(file, args) {
-      steps.push(`${file} ${args.join(" ")}`);
-      if (file === "busctl") {
-        const old = options.oomPolicy === false && args.includes("OOMPolicy");
-        const answer = old ? { code: 1, err: "Call failed: Cannot set property OOMPolicy, or unknown property." } : (options.busctl ?? { code: 0, err: "" });
-        if (answer.code === 0 && options.moves !== false) {
-          const unit = args[7];
-          const dir = `/sys/fs/cgroup${APP}/${unit}`;
-          files.set(`/proc/${PID}/cgroup`, `0::${APP}/${unit}\n`);
-          files.set(`${dir}/cgroup.controllers`, options.controllers ?? "cpu io memory pids");
-          files.set(`${dir}/cgroup.procs`, `${PID}\n501\n`);
-          files.set(`${dir}/cpu.stat`, "usage_usec 2500000\nuser_usec 2000000\nsystem_usec 500000\n");
-          files.set(`${dir}/memory.peak`, String(300 * 1024 * 1024));
-          files.set(`${dir}/memory.current`, String(200 * 1024 * 1024));
-        }
-        return { code: answer.code, out: "", err: answer.err };
-      }
-      if (args.includes("show")) return { code: 0, out: `${options.delegate ?? "yes"}\n`, err: "" };
-      return { code: options.systemctl ?? 0, out: "", err: "" };
-    },
-    read: (path) => files.get(path) ?? null,
-    write(path, text) {
-      if (path.endsWith("cgroup.kill") && options.killFile === false) throw new Error("ENOENT");
-      steps.push(`write ${path.split("/").pop()} ${text}`);
-    },
-    mkdir: () => {},
-    rmdir: () => true,
-    folders: () => [],
-    signal(pid, signal: JobSignal) {
-      steps.push(`${signal} ${pid}`);
-      return alive.has(pid);
-    },
-    sleep: async () => {},
-    now: () => 1_000_000,
-    every(_ms, step) {
-      count = step;
-      return () => {
-        stoppedCount = true;
-      };
-    },
-  };
-  const dir = (): string => {
-    const path = cgroupPathOf(files.get(`/proc/${PID}/cgroup`) ?? "") ?? "";
-    return `/sys/fs/cgroup${path}`;
-  };
-  return { host, files, steps, dir, tick: () => count?.(), countStopped: () => stoppedCount };
-}
+import { APP, fakeHost, PID } from "./fixtures/cgroup-host.ts";
 
 describe("the properties of the scope of a lease (H7)", () => {
   it("gives the memory limit, 90 % of it as the high mark, and no swap", () => {
@@ -278,6 +203,33 @@ describe("createLinuxJob", () => {
     expect(refused.steps.filter((step) => step.startsWith("busctl"))).toHaveLength(1);
   });
 
+  it("gives each run of a program and the result of the start as steps (H287)", async () => {
+    const steps: ScopeStep[] = [];
+    const job = await createLinuxJob({}, fakeHost().host, (step) => steps.push(step));
+    job.capCpu(1250);
+    expect(steps).toEqual([
+      { step: "command", program: "busctl", operation: "StartTransientUnit", at: 1_000_000, ms: 0, exitCode: 0, pid: 77 },
+      { step: "start", kind: "scope", unit: "headroom-job-4242-lfls.scope", at: 1_000_000, ms: 0 },
+      { step: "command", program: "systemctl", operation: "set-property", at: 1_000_000, ms: 0, exitCode: 0, pid: 77 },
+    ]);
+  });
+
+  it("gives the reason of each refusal in the step of the start (H287)", async () => {
+    const refusal = async (host: CgroupHost, limits = {}): Promise<unknown> => {
+      const steps: ScopeStep[] = [];
+      await createLinuxJob(limits, host, (step) => steps.push(step)).catch(() => undefined);
+      return steps.flatMap((step) => (step.step === "start" ? [[step.kind, step.refusal]] : []));
+    };
+    expect(await refusal(fakeHost({ from: null }).host)).toEqual([["scope", "no-cgroup-v2"]]);
+    expect(await refusal(fakeHost({ busctl: { code: 1, err: "Failed to connect to bus: No medium found" } }).host)).toEqual([["scope", "no-user-manager"]]);
+    expect(await refusal(fakeHost({ busctl: { code: 1, err: "Call failed: Access denied" } }).host)).toEqual([["scope", "scope-refused"]]);
+    expect(await refusal(fakeHost({ moves: false }).host)).toEqual([["scope", "not-moved"]]);
+    expect(await refusal(cgroupTree({ "": [PID] }).host)).toEqual([["inner", undefined]]);
+    expect(await refusal(cgroupTree({ "": [PID] }, { delegate: "no" }).host)).toEqual([["inner", "no-delegate"]]);
+    expect(await refusal(cgroupTree({ "": [PID] }, { refuse: "cgroup.subtree_control" }).host)).toEqual([["inner", "no-controllers"]]);
+    expect(await refusal(cgroupTree({ "": [PID] }, { refuse: "memory.max" }).host, { memoryMb: 5 })).toEqual([["inner", "inner-refused"]]);
+  });
+
   it("starts the scope again with no OOMPolicy on a systemd before 253", async () => {
     const old = fakeHost({ oomPolicy: false });
     const job = await createLinuxJob({ memoryMb: 100 }, old.host);
@@ -412,9 +364,10 @@ describe("a lease in a lease (H286)", () => {
 
   it("counts the processes of the inner leases in the outer lease", async () => {
     const fake = fakeHost();
-    const job = await createLinuxJob({}, fake.host);
-    const scope = fake.dir();
+    let scope: string | null = null;
     fake.host.folders = (path) => (path === scope ? [OWN_GROUP, "headroom-job-501-a"] : []);
+    const job = await createLinuxJob({}, fake.host);
+    scope = fake.dir();
     fake.files.set(`${scope}/cgroup.procs`, "");
     fake.files.set(`${scope}/${OWN_GROUP}/cgroup.procs`, `${PID}\n`);
     fake.files.set(`${scope}/headroom-job-501-a/cgroup.procs`, "501\n502\n");

@@ -9,6 +9,20 @@ headroom operates on Windows and on Linux. The parts that differ by operating sy
 
 Each record loads the code of its platform only at the first use. Thus a Linux computer does not load a Windows library.
 
+## The telemetry of a scope on Linux (H287)
+
+`headroom run` exports no telemetry. It gives the steps of its scope to the daemon, in the field `scope` of `resources.renew` and `resources.release`. The daemon records each step in the trace of that call.
+
+| Signal | Name | Attributes |
+| --- | --- | --- |
+| Span | `lease scope start` | `headroom.lease.id`, `headroom.scope.kind` (`scope` or `inner`), `headroom.scope.unit`, `headroom.scope.refusal`, `error.type` |
+| Span | `busctl` or `systemctl` | `process.executable.name`, `process.pid`, `process.exit.code`, `headroom.scope.operation`, `error.type` |
+| Counter | `headroom.scope.starts` | `headroom.scope.kind`, `headroom.scope.refusal`, `error.type` |
+| Histogram, in seconds | `headroom.scope.command.duration` | `process.executable.name`, `headroom.scope.operation`, `error.type` |
+| Log record | `headroom.scope.failed` | the attributes of the span of the step |
+
+The reasons of a refusal are `no-cgroup-v2`, `no-user-manager`, `scope-refused`, `not-moved`, `no-delegate`, `no-controllers` and `inner-refused`. A run with no daemon records nothing.
+
 ## The survey
 
 The table gives each part that differs by operating system: the Windows call and its file, the Linux form, and the state on Linux. The states:
