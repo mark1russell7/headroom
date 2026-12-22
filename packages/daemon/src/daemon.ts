@@ -37,6 +37,7 @@ import { grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics } from "./gr
 import { conditionMetrics } from "./condition-metrics.ts";
 import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
+import { githubMetrics, githubProcedures, githubReader, ghStartsOf } from "./github-quota.ts";
 import { roomMetrics } from "./rooms.ts";
 import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
 import { headMetrics } from "./head-metrics.ts";
@@ -192,6 +193,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const docker = new DockerReader({ get: dockerGet(), log });
   // The end of the certificate of each address of the setting expiry. The tick starts each read that is due.
   const certificates = new CertificateReader({ records: () => store.config().expiry });
+  // H40: the quota of the GitHub API that the sessions share. Only a lease with `github>=N` or a call starts a read.
+  const github = githubReader(({ name, message, id }) => log(`headroom cannot read the GitHub quota: ${name}: ${message} (error record ${id})`));
   const sampler = await createSampler();
   const engine = new Engine({
     ownStarts: () => ownStarts.read(),
@@ -202,6 +205,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     services: () => monitor.list(),
     certificates: () => certificates.last(),
     docker: () => docker.last(),
+    githubQuota: () => github.read(),
     sleepGapMs: SLEEP_GAP_MS,
     // H34: at the start of a planned drain, the daemon writes the resume plan (H13) again, for the reboot.
     onDrainStart: () => {
@@ -288,6 +292,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       return deferred.size;
     }),
     ...diskProcedures(() => readSummary(diskReportPath())),
+    ...githubProcedures(github, (from) => ghStartsOf(startLogPath(), from)),
     // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
     readingsProcedure(() => readingsOf(engine.status(), computer)),
     // The count of the starts of a command line reads the start log in a worker thread.
@@ -428,6 +433,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const roomGauges = roomMetrics(engine, undefined, undefined, gaugeReadFailed);
   // H72: the largest places of the last disk report, and what each drive lost since the report before it.
   const diskGauges = diskReportMetrics(() => readSummary(diskReportPath()), undefined, gaugeReadFailed);
+  // H40: the calls that each budget of GitHub has left, from the last read.
+  const githubGauge = githubMetrics(() => github.last);
   // H39: the waiting leases of each condition, and the state of the network.
   const conditionsMetrics = conditionMetrics(engine);
   const trendsMetrics = trendMetrics(engine);
@@ -615,6 +622,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     numberMetrics.stop();
     roomGauges.stop();
     diskGauges.stop();
+    githubGauge.stop();
     conditionsMetrics.stop();
     trendsMetrics.stop();
     offSelfMemoryMetrics();

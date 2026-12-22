@@ -12,6 +12,7 @@ import {
   lastStartBefore,
   msFiletime,
   openStartLog,
+  programStarts,
   parentsOf,
   rankStarters,
   slowStepCause,
@@ -768,6 +769,31 @@ describe("the holder of each start", () => {
       { pid: 40, holder: "session:new", kind: "session" },
     ]);
     expect(stats.owned).toBe(1);
+  });
+
+  it("gives the starts of one program from a time by its holder, with no adoption", () => {
+    const gh = "C:\\Program Files\\GitHub CLI\\gh.exe";
+    const log = writer();
+    const early = row(T0, 1, 9, gh, "gh pr view");
+    const a = row(T0 + MIN, 2, 9, gh, "gh pr view");
+    const b = row(T0 + MIN, 3, 9, "/usr/bin/gh", "gh api x");
+    const c = row(T0 + 2 * MIN, 4, 9, gh, "gh api y");
+    const git = row(T0 + 2 * MIN, 5, 9, GIT, "git status");
+    const adopted = row(T0 + 2 * MIN, 6, 1, gh, "gh run view", { created: msFiletime(T0 - 3 * HOUR) });
+    clock = T0 + 2 * MIN;
+    const client = [early, a, b].map((each) => owner(each, "session:client", "session"));
+    log.write([early, a, b, c, git, adopted], [], [...client, owner(git, "nightly", "other"), owner(adopted, "nightly", "other")]);
+    log.close();
+    const db = openStartLog(path);
+    try {
+      expect(programStarts(db, "gh", T0 + MIN)).toEqual([
+        { holder: "session:client", holderKind: "session", starts: 2 },
+        { holder: null, holderKind: null, starts: 1 },
+      ]);
+      expect(programStarts(db, "gh", T0 + 3 * MIN)).toEqual([]);
+    } finally {
+      db.close();
+    }
   });
 
   it("keeps the holder in the counts of each day after a prune, and each start counts one time", () => {

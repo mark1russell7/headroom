@@ -18,6 +18,7 @@ import { RoomShares, type BoxChange, type ReportAnswer, type RoomSharesView, typ
 import { kindPeak, runKind } from "./young-hold.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
+import { GITHUB_NONE, type GithubFacts } from "./github-quota.ts";
 import { conditionWait, conditionWaits, FactsReader, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
 import { utcClock } from "./clock-text.ts";
 import { isAbsolute } from "node:path";
@@ -305,6 +306,12 @@ export interface EngineOptions {
   readonly rolesFile?: string | undefined;
   /** This function reads the usage file for `usage<N` (H31). The default reads the file. The engine keeps each read for 30 seconds. */
   readonly readUsage?: ((path: string) => UsageFacts) | undefined;
+  /**
+   * This function gives the last read of the GitHub quota for `github>=N` (H40), and can start the next read. The engine
+   * calls it only for a lease with the condition. With no such function, the lease waits, and its
+   * reason tells that the quota is not known.
+   */
+  readonly githubQuota?: (() => GithubFacts) | undefined;
   /** This function runs when a planned drain starts (H34). The daemon writes the resume plan (H13) in it. */
   readonly onDrainStart?: (() => void) | undefined;
   /**
@@ -1032,6 +1039,7 @@ export class Engine {
   #awake: string | null = null;
   /** The reader of the usage file for `usage<N` (H31), with its cache of 30 seconds. */
   readonly #usage: UsageReader;
+  readonly #githubQuota: () => GithubFacts;
   readonly #grid = new FactsReader<GridFacts>(readGrid, GRID_CACHE_MS);
   #gridFile: string | null;
   /** The facts of the conditions at one time, so one tick reads the settings one time (H31). It also keeps the limit of H47. */
@@ -1198,6 +1206,7 @@ export class Engine {
     this.#safeStop = this.#safeStopConfig();
     this.#readSafeStops();
     this.#usage = new UsageReader(options.readUsage);
+    this.#githubQuota = options.githubQuota ?? (() => GITHUB_NONE);
     this.#broker = new Broker({
       now: this.#now,
       reserveMb: this.#reserveMb,
@@ -4255,6 +4264,8 @@ export class Engine {
     if (this.#facts !== null && this.#facts.at === now) return this.#facts;
     const config = this.#store.config();
     const reader = this.#usage;
+    const readGithub = this.#githubQuota;
+    let github: GithubFacts | undefined;
     const tracker = this.#startTracker;
     let usage: UsageFacts | undefined;
     let starts: number | null | undefined;
@@ -4272,6 +4283,10 @@ export class Engine {
       get grid(): GridFacts {
         grid ??= readGridFacts();
         return grid;
+      },
+      get github(): GithubFacts {
+        github ??= readGithub();
+        return github;
       },
       get network(): NetworkCost | null {
         if (network === undefined) network = read();

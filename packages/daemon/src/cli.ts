@@ -25,6 +25,7 @@
  * - `headroom disk clean [--apply] [--json]`: a dry run of the safe cleanup. With `--apply`, it deletes only disposable data (H21).
  * - `headroom worktree list | clean [--dry-run] [--orphans] | remove <path>`: the git worktrees of the sessions, and a safe removal (H175).
  * - `headroom expiry [--json]`: the certificates, the trusts, the tokens and the keys with their end and the time that is left.
+ * - `headroom github [--json]`: the quota of the GitHub API that the sessions share, and the starts of `gh` by owner (H40).
  * - `headroom services [--json]`: the health of Docker, the MCP servers of the gateway and the configured URLs (H27).
  * - `headroom peer <localPort> <remotePort> [--json]`: the process, the session and the role at the other end of a loopback connection (H46).
  * - `headroom reboot-plan [--json]`: the reboot budget: the kernel pools, a waiting Windows update, the uptime and a recommendation (H34).
@@ -213,6 +214,7 @@ import { printer } from "./print.ts";
 import { PACE_REPORT_USAGE, paceReportLines } from "./pace-report.ts";
 import { callPaceReport, callPoolReport } from "./reports.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
+import { GITHUB_USAGE, githubCommand } from "./github-quota.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
 import { SELF_MEMORY_USAGE, selfMemoryCommand } from "./self-memory.ts";
@@ -297,6 +299,7 @@ const HELP = `headroom: the memory and job broker of this computer
                --when: the job waits until each condition holds. ac: plugged in. battery>=50: 50% or
                more, or plugged in. usage<80: the five-hour usage window of Claude is under 80%.
                starts<700: the computer starts fewer than 700 processes a minute (last 2 minutes).
+               github>=500: the GitHub quota that the sessions share has 500 calls or more left.
                --timing: a timing-sensitive job waits for AC power. Timing tests belong in CI.
                On battery below the floor (${BATTERY_FLOOR_DEFAULT}%), a heavy job waits: 2 GB or more, the slot
                browser, or spawn-heavy. --battery-ok: start it anyway.
@@ -373,6 +376,7 @@ const HELP = `headroom: the memory and job broker of this computer
                The cap on the process starts of the computer at the grant of a lease. A step is
                <perMinute>@<time after the boot>, for example 1822@0,3500@60m (the default). off: no cap.
   headroom presence [--json]                (Mark at the laptop: present, busy or away, and the history)
+  ${GITHUB_USAGE}   (the GitHub quota that the sessions share)
   ${EXPIRY_USAGE}                   (the certificates, trusts, tokens and keys with their end)
   ${SERVICES_USAGE}                 (Docker, the MCP servers and the URLs: ok, slow, down, idle)
   headroom dashboard                         (open the dashboard in the browser)
@@ -2528,6 +2532,8 @@ Usage: ${HISTORY_USAGE}`), 2);
       return configCommand(rest);
     case "expiry":
       return expiryCommand(rest, connect());
+    case "github":
+      return githubCommand(rest, connect());
     case "services":
       return servicesCommand(rest, connect());
     case "mcp":

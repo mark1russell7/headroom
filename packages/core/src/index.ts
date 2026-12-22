@@ -352,6 +352,8 @@ export type {
 } from "./conditions.ts";
 export { GRID_CACHE_MS, GRID_LAST_MS, GRID_POINTS_MIN, GRID_UNSET, GRID_WINDOW_MS, gridAt, gridProblem, nextClean, NO_GRID_WAIT, parseGrid, readGrid } from "./grid.ts";
 export type { GridFacts, GridNow, GridPoint } from "./grid.ts";
+export { budgetLeft, GITHUB_BUDGETS, GITHUB_FRESH_MS, GITHUB_NONE, GITHUB_READ_EVERY_MS, githubBudgetText, githubProblem, GithubQuotaReader, githubRoom, githubRoomText, parseRateLimit } from "./github-quota.ts";
+export type { GithubBudget, GithubBudgetName, GithubBudgets, GithubFacts, GithubRoom } from "./github-quota.ts";
 export { checkNight, NO_NIGHT, NO_NIGHT_WAIT, nightLine, nightReserve, nightState, parseNight } from "./night.ts";
 export type { NightState, NightStatus } from "./night.ts";
 export { CONNECTIVITY_HINT_SIZE, downloadOf, networkLine, parseConnectivityHint, parseRoutes } from "./network-cost.ts";
@@ -936,6 +938,7 @@ export {
   msFiletime,
   openStartLog,
   parentsOf,
+  programStarts,
   rankStarters,
   slowStepCause,
   slowStepsBetween,
@@ -965,6 +968,7 @@ export type {
   DailyHolderStarts,
   DailyProgramStarts,
   DailyStarts,
+  ProgramOwnerStarts,
   ExitRow,
   LoggedStart,
   RankedStarter,

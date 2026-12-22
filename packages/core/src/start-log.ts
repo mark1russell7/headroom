@@ -1434,6 +1434,32 @@ export function dailyStarts(db: DatabaseSync, days: number, now: number = Date.n
   );
 }
 
+/** The starts of one program by one owner of `headroom status` in a window (`programStarts`). */
+export type ProgramOwnerStarts = Pick<DailyStarts, "holder" | "holderKind" | "starts">;
+
+/**
+ * This function gives the starts of one program from the time `from`, by the owner of `headroom status`. An adoption is no
+ * start. The name has no folder and no `.exe`: `gh` counts `C:\\Program Files\\GitHub CLI\\gh.exe`. The most starts come first.
+ */
+export function programStarts(db: DatabaseSync, program: string, from: number): ProgramOwnerStarts[] {
+  const holder = hasColumn(db, "starts", "holder") ? "holder, holder_kind" : "NULL AS holder, NULL AS holder_kind";
+  const groups = db
+    .prepare(
+      `SELECT h.text AS holder, g.holder_kind AS kind, i.text AS image, g.n AS n FROM (
+         SELECT ${holder}, image, count(*) AS n FROM starts
+         WHERE rowid >= ? AND at >= ? AND NOT ${adoptedSql("")} GROUP BY holder, holder_kind, image
+       ) g LEFT JOIN texts h ON h.id = g.holder LEFT JOIN texts i ON i.id = g.image`,
+    )
+    .all(firstRowFrom(db, "starts", from), from) as { holder: string | null; kind: string | null; image: string | null; n: number }[];
+  const sums = new Map<string | null, ProgramOwnerStarts>();
+  for (const group of groups) {
+    if (group.image === null || imageName(group.image)?.replace(/\.exe$/, "") !== program) continue;
+    const before = sums.get(group.holder);
+    sums.set(group.holder, { holder: group.holder, holderKind: before?.holderKind ?? group.kind, starts: (before?.starts ?? 0) + group.n });
+  }
+  return [...sums.values()].sort((a, b) => b.starts - a.starts || orderText(a.holder).localeCompare(orderText(b.holder)));
+}
+
 /**
  * This function adds the starts of the rows with the same key. It gives each sum once, with the first row of its key.
  * The key holds no NUL, so the parts of the key join with NUL.

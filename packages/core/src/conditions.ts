@@ -12,6 +12,7 @@
 import { readFileSync, statSync } from "node:fs";
 import type { Lease } from "./broker.ts";
 import { utcClock } from "./clock-text.ts";
+import { githubProblem, githubRoom, githubRoomText, type GithubFacts } from "./github-quota.ts";
 import { gridAt, gridProblem, nextClean, type GridFacts } from "./grid.ts";
 import type { NetworkCost } from "./network-cost.ts";
 import { NO_NIGHT_WAIT, type NightState } from "./night.ts";
@@ -68,6 +69,8 @@ export interface ConditionFacts {
   readonly night?: NightState | undefined;
   /** The carbon intensity of the electric grid (H43). The engine reads the file only when a test reads this field. */
   readonly grid?: GridFacts | undefined;
+  /** The quota of the GitHub API (H40). A test that reads this field can start a read of the quota in the background. */
+  readonly github?: GithubFacts | undefined;
 }
 
 /** The operator of a condition with a value. */
@@ -315,6 +318,26 @@ export const CONDITIONS: readonly Condition[] = [
     state: (facts) => {
       const now = facts.grid?.state === "ok" ? gridAt(facts.grid.points, facts.now) : null;
       return now === null ? "no data of the electric grid" : `the electric grid at ${Math.round(now.gramsPerKwh)} g/kWh`;
+    },
+  },
+  {
+    name: "github",
+    about: "the GitHub quota that all the sessions share has N calls or more left",
+    value: { op: ">=", min: 1, max: 15_000, example: 1000 },
+    test: (facts, value) => {
+      const github = facts.github;
+      return githubProblem(github, facts.now) === null && github?.state === "ok" && githubRoom(github.budgets, facts.now).left >= (value ?? 0);
+    },
+    reason: (facts, value) => {
+      const github = facts.github;
+      const problem = githubProblem(github, facts.now);
+      if (problem !== null || github?.state !== "ok") return problem ?? "waits until the GitHub quota is known";
+      return `waits until the GitHub quota has ${value ?? 0} calls or more (now ${githubRoomText(github.budgets, facts.now)})`;
+    },
+    state: (facts) => {
+      const github = facts.github;
+      if (githubProblem(github, facts.now) !== null || github?.state !== "ok") return "no fresh read of the GitHub quota";
+      return `the GitHub quota at ${githubRoomText(github.budgets, facts.now)}`;
     },
   },
 ];
