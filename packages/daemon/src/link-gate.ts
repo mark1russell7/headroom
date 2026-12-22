@@ -3,7 +3,7 @@
  * `node_modules` of its main checkout shares that folder. An install in the worktree then writes the links of the main
  * checkout, and they point into the worktree. A delete of the worktree breaks them, and the main checkout stops working.
  *
- * The gate has two lines, in the hook (`hook-face.ts`):
+ * The gate has three lines, in the hook (`hook-face.ts`):
  *
  * 1. The first line refuses the install. An install of pnpm, npm, yarn or bun gets a refusal while a `node_modules`
  *    that it writes is a link into another checkout. The same check applies to its `.pnpm` store. The check reads only
@@ -12,6 +12,10 @@
  *    link in another checkout of the repository points inside the folder. The recursive deletes are `rm -r`,
  *    `Remove-Item -Recurse` and its aliases, `rmdir /s` and `rimraf`. The refusal names the link. A recursive delete of a link into another
  *    checkout gets a refusal too, because `Remove-Item` of Windows PowerShell 5.1 follows a junction.
+ * 3. The third line, only on Windows, refuses the same deletes while the folder holds a link, at any depth, to a folder
+ *    outside it. git for Windows and `Remove-Item` of Windows PowerShell 5.1 can follow a nested junction and delete the
+ *    files of its target. The refusal names the links, and it gives a delete that unlinks each link first. On Linux, no
+ *    such delete follows a link.
  *
  * `headroom worktree remove` and the cleanup of worktrees apply the second line too, with no time limit (`worktrees.ts`).
  *
@@ -19,7 +23,8 @@
  *
  * - The read of the links of all the checkouts of a large repository takes more than a second when the file cache is
  *   cold. The hook waits at most {@link LINK_GATE_BUDGET_MS} for it. After that time, the gate refuses, and the read
- *   goes on in the daemon. A second try a few seconds later gets the links from a cache ({@link LinkCache}).
+ *   goes on in the daemon. A second try a few seconds later gets the links from a cache ({@link LinkCache}). The walk of
+ *   the third line has the same limit, and its answer stays for {@link OUTSIDE_CACHE_MS}.
  * - The read finds `node_modules` at most two folders under each checkout and in each package of the workspace. It does
  *   not read the links in the `.pnpm` store.
  * - The gate reads only the command line. A script that starts an install or deletes a folder, and a path with a glob,
@@ -28,13 +33,19 @@
  */
 
 import { homedir } from "node:os";
-import { dirname } from "node:path";
-import { installLinkRefusal, LinkCache, linkRefusal, linksInto, moduleFolders, nodeRunner, repoCheckouts, samePath, type ModuleLink, type WorktreeRunner } from "@headroom/core";
+import { dirname, join } from "node:path";
+import { installLinkRefusal, LinkCache, linkRefusal, linksInto, linksOutOf, moduleFolders, nodeRunner, repoCheckouts, pathKey, samePath, type ModuleLink, type OutsideLink, type WorktreeRunner } from "@headroom/core";
 import { commandParts, placeFrom, type CommandPart } from "./native-paths.ts";
 import { programName } from "./slots.ts";
 
 /** The longest wait of the hook for the read of the links of the other checkouts of a repository. */
 export const LINK_GATE_BUDGET_MS = 200;
+
+/** The time that the gate keeps the answer of a walk for links out of a folder: 30 seconds. A second try after a refusal uses it. */
+export const OUTSIDE_CACHE_MS = 30_000;
+
+/** The most links out of a folder that a refusal names. The walk stops there, because one link is enough for a refusal. */
+export const OUTSIDE_LINKS_MAX = 10;
 
 /** The commands of each package manager that write `node_modules`. An empty name is the program with no command. */
 const INSTALL_VERBS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
@@ -206,6 +217,19 @@ export function holdsLinkTargets(target: string, top: string, runner: WorktreeRu
   return moduleFolders(target, runner).length > 0;
 }
 
+/**
+ * This function gives the text of a refusal for the links in `target` to folders outside it. A linked worktree gets
+ * `headroom worktree remove`. Another folder gets the delete of Node, which unlinks a junction and does not follow it.
+ */
+export function outsideLinkRefusal(target: string, links: readonly OutsideLink[], worktree: boolean): string {
+  const names = links.map(({ link, target: to }) => `${link} -> ${to ?? "(headroom cannot read its target)"}`);
+  const many = links.length >= OUTSIDE_LINKS_MAX ? `at least ${links.length} links` : links.length === 1 ? "a link" : `${links.length} links`;
+  const fix = worktree
+    ? `Use headroom worktree remove ${target}. It unlinks each link first.`
+    : `Delete it with Node, which unlinks each link first: node -e "fs.rmSync(process.argv[1],{recursive:true,force:true})" "${target}"`;
+  return `${target} holds ${many} to a folder outside it: ${names.join(", ")}. The delete can follow such a link and delete the files of its target. ${fix}`;
+}
+
 /** The options of the gate. Each has a default for the daemon. */
 export interface LinkGateOptions {
   readonly runner?: WorktreeRunner | undefined;
@@ -228,6 +252,8 @@ export class LinkGate {
   readonly #now: () => number;
   readonly #pause: () => Promise<void>;
   readonly #reading = new Set<string>();
+  /** The walks for links out of a folder: the links, or `null` while the walk goes on. */
+  readonly #outside = new Map<string, { at: number; links: readonly OutsideLink[] | null }>();
 
   constructor(options: LinkGateOptions = {}) {
     this.#runner = options.runner ?? nodeRunner();
@@ -275,6 +301,57 @@ export class LinkGate {
       if (other === null || (own !== null && samePath(other, own, platform))) return null;
       return `${target} is a link to ${to}, in the checkout ${other}. A recursive delete can follow the link (Remove-Item of Windows PowerShell 5.1 does) and delete the files of ${other}.${fix}`;
     }
+    return (await this.#inboundRefusal(target, started)) ?? (platform === "win32" ? this.#outsideRefusal(target, kind, started) : null);
+  }
+
+  /** This function gives the refusal of the delete of a folder that holds a link out of it, or `null`. */
+  async #outsideRefusal(target: string, kind: DeleteKind, started: number): Promise<string | null> {
+    const worktree = kind === "worktree" || this.#runner.stat(join(target, ".git"))?.kind === "file";
+    const answer = (links: readonly OutsideLink[]): string | null => (links.length === 0 ? null : outsideLinkRefusal(target, links, worktree));
+    const key = pathKey(target, this.#platform);
+    for (const [each, entry] of this.#outside) if (entry.links !== null && this.#now() - entry.at > OUTSIDE_CACHE_MS) this.#outside.delete(each);
+    const known = this.#outside.get(key);
+    if (known !== undefined && known.links !== null) return answer(known.links);
+    const late =
+      `headroom did not read all of ${target} in time, so it cannot tell if it holds a link to a folder outside it. The read goes on in the daemon: ` +
+      `run the command again in a few seconds${worktree ? `, or use headroom worktree remove ${target}` : ""}.`;
+    if (known !== undefined) return late;
+    const links: OutsideLink[] = [];
+    const walk = linksOutOf(target, this.#runner, this.#platform);
+    /** This function reads one more folder. It gives true at the end of the walk. */
+    const step = (): boolean => {
+      for (;;) {
+        const next = walk.next();
+        if (next.done === true) return true;
+        if (next.value === null) return false;
+        links.push(next.value);
+        if (links.length >= OUTSIDE_LINKS_MAX) return true;
+      }
+    };
+    while (!step()) {
+      if (this.#now() - started <= this.#budgetMs) continue;
+      // One link is enough for a refusal. With none, the walk goes on in the daemon, one folder at each turn.
+      if (links.length > 0) return answer(links);
+      this.#outside.set(key, { at: this.#now(), links: null });
+      void (async () => {
+        try {
+          do await this.#pause();
+          while (!step());
+          this.#outside.set(key, { at: this.#now(), links });
+        } catch {
+          // A walk that fails gives no answer. The next hook call starts a new walk.
+          this.#outside.delete(key);
+        }
+      })();
+      return late;
+    }
+    return answer(links);
+  }
+
+  /** This function gives the refusal of the delete of a folder that links of other checkouts point into, or `null`. */
+  async #inboundRefusal(target: string, started: number): Promise<string | null> {
+    const runner = this.#runner;
+    const platform = this.#platform;
     const repo = repoCheckouts(target, runner);
     if (repo === null || !holdsLinkTargets(target, repo.top, runner, platform)) return null;
     const others = repo.checkouts.filter((checkout) => !samePath(checkout, repo.top, platform));
@@ -318,8 +395,8 @@ export class LinkGate {
     })();
   }
 
-  /** This function tells if a read of the links of a checkout goes on in the daemon. */
-  reading(checkout: string): boolean {
-    return this.#reading.has(checkout);
+  /** This function tells if a read of the links of a checkout, or a walk of a folder, goes on in the daemon. */
+  reading(folder: string): boolean {
+    return this.#reading.has(folder) || this.#outside.get(pathKey(folder, this.#platform))?.links === null;
   }
 }

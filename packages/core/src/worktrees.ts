@@ -2438,6 +2438,38 @@ export function treeLinks(tree: string, runner: Pick<WorktreeRunner, "entries">)
   return links;
 }
 
+/** One link in a folder whose target is a folder outside it. */
+export interface OutsideLink {
+  readonly link: string;
+  /** The absolute path of the target, or `null` when the runner cannot read the link. */
+  readonly target: string | null;
+}
+
+/**
+ * This function walks a folder and gives each link, at any depth, to a folder outside it. A recursive delete that follows
+ * such a link deletes files outside the folder. The walk does not go into a link. It gives `null` after each folder that
+ * it read, so the caller can stop it or let other work go on. A link to a file, or with a target that does not exist, is
+ * not in the answer: a delete can lose no file through it.
+ */
+export function* linksOutOf(folder: string, runner: WorktreeRunner, platform: NodeJS.Platform = process.platform): Generator<OutsideLink | null, void, void> {
+  const real = (path: string): string => runner.realPath?.(path) ?? path;
+  const forms = [folder, real(folder)];
+  const inFolder = (path: string): boolean => forms.some((form) => samePath(path, form, platform) || isInside(form, path, platform));
+  const stack = [folder];
+  while (stack.length > 0) {
+    const at = stack.pop() as string;
+    for (const entry of runner.entries(at) ?? []) {
+      const child = join(at, entry.name);
+      if (entry.kind === "dir") stack.push(child);
+      if (entry.kind !== "link") continue;
+      const target = runner.readLink(child);
+      if (target === null) yield { link: child, target };
+      else if (!inFolder(target) && !inFolder(real(target)) && (runner.stat(target)?.kind ?? "file") !== "file") yield { link: child, target };
+    }
+    yield null;
+  }
+}
+
 /**
  * This function unlinks each symbolic link and junction in a tree, and not its target (H260). Then a second walk gives the
  * links that are still there. A removal calls it before `git worktree remove`, because git for Windows can delete the files
