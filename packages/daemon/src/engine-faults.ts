@@ -1,0 +1,34 @@
+/**
+ * The telemetry of the faults of the engine. A fault is an error that the engine catches, for example a read of the store
+ * that fails. The engine tries the operation again, so no caller sees the error. Each fault adds 1 to a count with its
+ * operation. The first fault of an operation in a row also gives a log record with the error.
+ */
+import { logs, metrics, SeverityNumber, type Logger, type Meter } from "@opentelemetry/api";
+import type { EngineFault } from "@headroom/core";
+import { SERVICE_NAME } from "./spans.ts";
+
+/** The faults of the engine, with the attribute `headroom.engine.operation`. */
+export const ENGINE_FAULTS_METRIC = "headroom.engine.faults";
+/** The attribute of the operation that failed, for example `reap.replay`. */
+export const ENGINE_OPERATION_ATTRIBUTE = "headroom.engine.operation";
+/** The event name of the log record of a fault. */
+export const ENGINE_FAULT_EVENT = "headroom.engine.fault";
+
+/** This function makes the telemetry of the faults, and gives the function that records one fault. Call it after the start of the telemetry. */
+export function engineFaults(meter: Meter = metrics.getMeter(SERVICE_NAME), logger: Logger = logs.getLogger(SERVICE_NAME)): (fault: EngineFault) => void {
+  const faults = meter.createCounter(ENGINE_FAULTS_METRIC, { description: "The errors that the engine caught and tries again, by operation", unit: "{fault}" });
+  return ({ operation, error, repeat }) => {
+    const attributes = { [ENGINE_OPERATION_ATTRIBUTE]: operation };
+    faults.add(1, attributes);
+    if (repeat) return;
+    const type = error instanceof Error ? error.name : typeof error;
+    const message = error instanceof Error ? error.message : String(error);
+    logger.emit({
+      eventName: ENGINE_FAULT_EVENT,
+      severityNumber: SeverityNumber.ERROR,
+      severityText: "ERROR",
+      body: `The operation ${operation} of the engine failed, and the engine tries it again: ${message}`,
+      attributes: { ...attributes, "exception.type": type, "exception.message": message },
+    });
+  };
+}

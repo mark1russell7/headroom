@@ -27,6 +27,7 @@ import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
+import { engineFaults } from "./engine-faults.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
@@ -323,6 +324,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
+  const offFault = engine.onFault(engineFaults());
   const recordSafeStop = safeStopTelemetry();
   const offSafeStop = engine.onSafeStop((event) => {
     recordSafeStop(event);
@@ -423,6 +425,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     poolMetrics.stop();
     longHoldMetrics.stop();
     queueHeadMetrics.stop();
+    offFault();
     numberMetrics.stop();
     offInnerChange();
     leaseInnerMetrics.stop();

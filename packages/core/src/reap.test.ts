@@ -631,6 +631,33 @@ describe("Engine reap (H183)", () => {
     expect(engine.alerts().active.some((each) => each.kind === "reap")).toBe(false);
   });
 
+  it("reads the reap requests again after a failed read of the store, and reports the failures", () => {
+    const file = join(dir, "headroom.db");
+    restart(undefined, undefined, new Store(file));
+    expect(engine.reap(27308, OTTER).outcome).toBe("asked");
+    engine.close();
+    const store = new Store(file);
+    const read = store.reapRequests.bind(store);
+    let failures = 2;
+    store.reapRequests = (since) => {
+      if (failures-- > 0) throw new Error("the database is locked");
+      return read(since);
+    };
+    now += 10_000;
+    engine = new Engine({ sampler: makeSampler(), store, now: () => now, sessionsDir: sessions, stopProcess: () => undefined });
+    const faults: [string, boolean][] = [];
+    engine.onFault((fault) => faults.push([fault.operation, fault.repeat]));
+    const shown = (): boolean => engine.alerts().active.some((each) => each.kind === "reap");
+    for (const active of [false, false, true]) {
+      // A failed read does not stop the tick: the owners of this read are there.
+      engine.tick();
+      expect(engine.status().owners.length).toBeGreaterThan(0);
+      expect(shown()).toBe(active);
+      now += 10_000;
+    }
+    expect(faults).toEqual([["reap.replay", false], ["reap.replay", true]]);
+  });
+
   it("gives no session to the tree of wininit.exe below a new process with no start, and stops none of it (H212)", () => {
     // The case of 2026-11-19: the parent of wininit.exe ended at the boot. A new process of the session otter got its ID
     // between the read of the starts and the read of the list, so the read has no start of it.

@@ -322,6 +322,7 @@ export type {
   DiskStatus,
   EcoState,
   EndedAlert,
+  EngineFault,
   EngineOptions,
   History,
   HistoryPart,

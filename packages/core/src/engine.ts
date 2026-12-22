@@ -189,6 +189,15 @@ import {
   type TcpTable,
 } from "./types.ts";
 
+/** One error that the engine caught. The engine tries the operation again, so no caller sees the error. */
+export interface EngineFault {
+  /** The operation that failed. `reap.replay` is the read of the reap requests after a start of the daemon. */
+  readonly operation: "reap.replay";
+  readonly error: unknown;
+  /** True when the last try of the operation failed too. */
+  readonly repeat: boolean;
+}
+
 /** The options of an engine. */
 export interface EngineOptions {
   readonly sampler: Sampler;
@@ -856,6 +865,9 @@ export class Engine {
   readonly #reapNotes = new Map<string, string>();
   /** True after the first read of the processes read the requests of the reap log back (H183). */
   #reapNotesRead = false;
+  /** True after a failed read of the requests, so only the first failure in a row gives a log record. */
+  #reapNotesFailed = false;
+  readonly #faultListeners = new Set<(fault: EngineFault) => void>();
   /**
    * The keys (`processKey()`) of the live processes that a session file named at a read of this daemon (H183). A read can
    * skip a session file that Claude Code writes at that time. The key keeps the process of the session out of `headroom reap`.
@@ -1859,9 +1871,19 @@ export class Engine {
    * time of its request.
    */
   #readReapNotes(now: number): void {
+    let requests: readonly ReapEntry[];
+    try {
+      requests = this.#store.reapRequests(now - REAP_NOTICE_MS);
+    } catch (error) {
+      // The mark stays off, so the next read of the processes tries again. The rest of the tick goes on.
+      const repeat = this.#reapNotesFailed;
+      this.#reapNotesFailed = true;
+      for (const listener of this.#faultListeners) listener({ operation: "reap.replay", error, repeat });
+      return;
+    }
     this.#reapNotesRead = true;
     const live = new Set(this.#processes.map((info) => processKey(info)));
-    for (const entry of this.#store.reapRequests(now - REAP_NOTICE_MS)) {
+    for (const entry of requests) {
       const key = `${entry.pid}:${entry.created}`;
       const id = `reap:${key}`;
       if (!live.has(key) || this.#reapNotes.has(id)) continue;
@@ -2015,6 +2037,12 @@ export class Engine {
   onSafeStop(listener: (event: SafeStopEvent) => void): () => void {
     this.#safeStopListeners.add(listener);
     return () => this.#safeStopListeners.delete(listener);
+  }
+
+  /** This function calls a listener for each error that the engine catches and tries again. It gives the function that stops the calls. */
+  onFault(listener: (fault: EngineFault) => void): () => void {
+    this.#faultListeners.add(listener);
+    return () => this.#faultListeners.delete(listener);
   }
 
   /** This function gives the records of the safe stop, the newest first, also a record that the store could not write yet. */
