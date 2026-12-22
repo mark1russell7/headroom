@@ -789,6 +789,13 @@ H29 counts all the starts exactly, from the sequence numbers of Windows. An owne
 - The kind `procs` gets the instances `procs:traced` and `procs:failed`, in starts in one minute. The dashboard shows them in the panel `Process starts`.
 - `withTrace()` gives each owner the higher of its rate from the reads and its traced rate. An owner that only the trace has gets a row.
 
+**The missed starts.** Windows does not promise a message for each new process of a job. `Status.starts.traced.misses` counts these starts since the start of the daemon.
+
+- `dropped` counts the starts with no message. The trace compares its messages with the count of Windows for the job (`TotalProcesses`) when the job ends. Before that, an exit message with no start message counts.
+- `gone`, `refused` and `failed` count the starts with no program or no command line. The process ended, Windows did not open it, or a read failed.
+- `headroom status` gives the line `Missed starts` when a count is not 0. `headroom starts <pid>` gives the reason of one start.
+- The counter `headroom.trace.missed_starts` has the attribute `headroom.trace.miss.reason`.
+
 **The setting.** `headroom config start-trace <kinds>` sets the kinds, with commas.
 
 - `off` stops the trace and closes all the jobs. `--clear` sets the default again.

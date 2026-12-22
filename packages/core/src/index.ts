@@ -801,8 +801,8 @@ export {
   traceLines,
   withTrace,
 } from "./trace.ts";
-export { MissCounter } from "./start-misses.ts";
-export type { JobMessage, StartMisses } from "./start-misses.ts";
+export { MissCounter, missReason } from "./start-misses.ts";
+export type { JobMessage, MissReason, StartMisses, StartRead } from "./start-misses.ts";
 export type { CoverInput, StartSource, StartTrace, StartTraceOptions, TraceBatch, TraceContext, TraceCover, TraceCoverOptions, TracedStarts, TraceEvent, TraceRoot } from "./trace.ts";
 export {
   dailyByHolder,

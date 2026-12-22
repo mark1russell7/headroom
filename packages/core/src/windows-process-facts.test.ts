@@ -42,5 +42,7 @@ describe.runIf(windows)("the facts of a Windows process (H193)", () => {
     const facts = await import("./windows-process-facts.ts");
     // A pid of Windows is a multiple of 4, so 3 is never a process.
     expect(facts.openQuery(3)).toBe(0);
+    // ERROR_INVALID_PARAMETER: no process has the pid.
+    expect(facts.openError()).toBe(87);
   });
 });

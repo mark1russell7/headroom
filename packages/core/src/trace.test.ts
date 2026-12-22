@@ -272,9 +272,12 @@ describe("the traced starts in the starts, the status and the alert (H188)", () 
   });
 
   it("writes the starts that the trace missed, and no line for none", () => {
-    expect(traceLines({ ...traced, misses: { dropped: 1 } }).at(-1)).toBe("  Missed since the start of the daemon: 1 start with no message from Windows.");
-    expect(traceLines({ ...traced, misses: { dropped: 1200 } }).at(-1)).toContain("1,200 starts with no message");
-    expect(traceLines({ ...traced, misses: { dropped: 0 } })).toEqual(traceLines(traced));
+    const none = { dropped: 0, gone: 0, refused: 0, failed: 0 };
+    expect(traceLines({ ...traced, misses: { ...none, dropped: 1 } }).at(-1)).toBe("  Missed starts since the start of the daemon: 1 with no message from Windows.");
+    expect(traceLines({ ...traced, misses: { dropped: 1200, gone: 30, refused: 2, failed: 1 } }).at(-1)).toBe(
+      "  Missed starts since the start of the daemon: 1,200 with no message from Windows, 30 ended before the read, 2 that Windows did not open, 1 with a failed read.",
+    );
+    expect(traceLines({ ...traced, misses: none })).toEqual(traceLines(traced));
   });
 
   it("adds the line of the start log (H193)", () => {
@@ -338,7 +341,7 @@ describe("Engine start trace (H188)", () => {
       jobs: () => covered.length,
       failure: () => null,
       ready: () => ready,
-      misses: () => ({ dropped: 2 }),
+      misses: () => ({ dropped: 2, gone: 1, refused: 0, failed: 0 }),
       close: () => undefined,
     };
     const sampler: Sampler = {
@@ -357,10 +360,10 @@ describe("Engine start trace (H188)", () => {
     engine.tick();
     expect(covered).toEqual([77]);
     // The status has the starts that the trace missed.
-    expect(engine.startMisses()).toEqual({ dropped: 2 });
+    expect(engine.startMisses()).toEqual({ dropped: 2, gone: 1, refused: 0, failed: 0 });
     now += 10 * S;
     engine.tick();
-    expect(engine.status().starts.traced?.misses).toEqual({ dropped: 2 });
+    expect(engine.status().starts.traced?.misses).toEqual({ dropped: 2, gone: 1, refused: 0, failed: 0 });
     engine.close();
   });
 
@@ -579,7 +582,8 @@ describe.skipIf(process.platform !== "win32")("the start trace of Windows (H188)
       }
       // Windows does not promise each start message. A start is there, or the count of Windows shows that its message is lost.
       const lost = trace.unread?.(key ?? 0) ?? 0;
-      expect(cmdStarts().length + lost, `${cmdStarts().length} starts of cmd.exe, and ${lost} starts with no message`).toBeGreaterThanOrEqual(5);
+      const unnamed = events.filter((each) => each.type === "start" && each.name === null);
+      expect(cmdStarts().length + lost + unnamed.length, `${cmdStarts().length} starts of cmd.exe, ${lost} starts with no message, no name: ${JSON.stringify(unnamed)}`).toBeGreaterThanOrEqual(5);
       const named = cmdStarts().length;
       expect(named).toBeGreaterThan(0);
       child.stdin?.write("release\n");
@@ -641,6 +645,39 @@ describe.skipIf(process.platform !== "win32")("the start trace of Windows (H188)
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
       }
+    }
+  }, 30_000);
+
+  it("gives the reason of each start with no name, also for processes that end at once", async () => {
+    const trace = await readyTrace();
+    const script = `process.stdin.once("data", () => {
+      const { spawnSync } = require("node:child_process");
+      for (let i = 0; i < 10; i++) spawnSync("cmd.exe", ["/c", "exit 0"], { stdio: "ignore" });
+      process.stdout.write("done");
+      process.stdin.once("data", () => process.exit(0));
+    });`;
+    const child = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "inherit"] });
+    try {
+      await new Promise((resolve) => child.once("spawn", resolve));
+      const key = trace.cover(child.pid ?? 0) ?? 0;
+      child.stdin?.write("go\n");
+      await new Promise((resolve) => child.stdout?.once("data", resolve));
+      const events: TraceEvent[] = [];
+      const starts = (): Extract<TraceEvent, { type: "start" }>[] => events.filter((each): each is Extract<TraceEvent, { type: "start" }> => each.type === "start");
+      for (let tries = 0; tries < 50 && starts().length < 11; tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        events.push(...trace.drain());
+      }
+      // The 10 short processes and the root. A start with no message is in the count of Windows.
+      expect(starts().length + (trace.unread?.(key) ?? 0)).toBeGreaterThanOrEqual(11);
+      for (const each of starts()) expect(each.miss, JSON.stringify(each)).toEqual(each.name === null ? expect.stringMatching(/^(gone|refused|failed)$/) : null);
+      const nameless = starts().filter((each) => each.name === null).length;
+      const { gone = 0, refused = 0, failed = 0 } = trace.misses?.() ?? {};
+      expect(gone + refused + failed).toBeGreaterThanOrEqual(nameless);
+      child.stdin?.write("end\n");
+    } finally {
+      if (child.exitCode === null) child.kill();
+      trace.close();
     }
   }, 30_000);
 

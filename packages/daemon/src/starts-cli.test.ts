@@ -59,6 +59,21 @@ describe("headroom starts (H193)", () => {
     expect(text).toContain("It ended 2026-11-16 07:10:15.413 UTC with exit code 0.");
   });
 
+  it("gives the reason of a start with no program and no command line", () => {
+    const writer = new StartLogWriter(path, { now: () => T0 });
+    const none = { created: null, image: null, command: null };
+    writer.write([row(T0, 501, 1, "", "", { ...none, miss: "gone" }), row(T0, 502, 1, "", "", { ...none, miss: "refused" }), row(T0, 503, 1, "", "", { ...none })], []);
+    writer.close();
+    const textOf = (pid: string): string => {
+      const output = capture();
+      expect(startsCommand([pid], path, output)).toBe(0);
+      return output.lines.join("\n");
+    };
+    expect(textOf("501")).toContain("Command: (not read)\n  Not read, because the process ended before the read.");
+    expect(textOf("502")).toContain("Not read, because Windows did not open the process.");
+    expect(textOf("503")).not.toContain("because");
+  });
+
   it("gives the starts as JSON, with the parents", () => {
     const output = capture();
     expect(startsCommand(["31368", "--json"], path, output)).toBe(0);

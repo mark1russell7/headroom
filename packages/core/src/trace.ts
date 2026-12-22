@@ -25,7 +25,7 @@ import type { Lease } from "./broker.ts";
 import type { LeaseRoot } from "./lease-roots.ts";
 import { sameStart } from "./owners.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
-import type { StartMisses } from "./start-misses.ts";
+import type { MissReason, StartMisses } from "./start-misses.ts";
 import type { StartLogStats, StartOwner } from "./start-log.ts";
 import type { Owners } from "./resources.ts";
 import { holderOwner, type OwnerStarts, type ProcessStarts } from "./starts.ts";
@@ -50,6 +50,8 @@ export type TraceEvent =
       readonly at: number;
       readonly created?: number | null | undefined;
       readonly parentCreated?: number | null | undefined;
+      /** The reason when the reader has no program or no command line of the process. */
+      readonly miss?: MissReason | null | undefined;
     }
   /** A process of the job `key` ended. The exit code is `null` when the reader did not hold a handle to the process. */
   | { readonly type: "exit"; readonly key: number; readonly pid: number; readonly exitCode: number | null; readonly at: number }
@@ -607,8 +609,16 @@ export function traceLines(traced: TracedStarts | null | undefined, limit = 5): 
 
 /** This function writes the line of the starts that the trace missed, or `null` for none. */
 export function missesText(misses: StartMisses | null | undefined): string | null {
-  if (misses === null || misses === undefined || misses.dropped === 0) return null;
-  return `Missed since the start of the daemon: ${misses.dropped.toLocaleString("en-US")} ${misses.dropped === 1 ? "start" : "starts"} with no message from Windows.`;
+  if (misses === null || misses === undefined) return null;
+  const parts: string[] = [];
+  const add = (count: number, text: string): void => {
+    if (count > 0) parts.push(`${count.toLocaleString("en-US")} ${text}`);
+  };
+  add(misses.dropped, "with no message from Windows");
+  add(misses.gone, "ended before the read");
+  add(misses.refused, "that Windows did not open");
+  add(misses.failed, "with a failed read");
+  return parts.length === 0 ? null : `Missed starts since the start of the daemon: ${parts.join(", ")}.`;
 }
 
 /** This function writes the sentence of the slow steps of the start log (H199), or an empty text for none. */

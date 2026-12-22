@@ -7,15 +7,17 @@ describe("the metric of the missed starts", () => {
   it("gives one point for each reason, and none with no trace, after the stop or from a read that throws", async () => {
     const capture = captureTelemetry();
     const start = (name: string, read: () => StartMisses | null) => traceMetrics(read, capture.meterProvider.getMeter(name));
-    start("stopped", () => ({ dropped: 1 })).stop();
+    start("stopped", () => ({ dropped: 1, gone: 0, refused: 0, failed: 0 })).stop();
     const others = [
       start("no trace", () => null),
       start("failing", () => {
         throw new Error("no engine");
       }),
-      start("test", () => ({ dropped: 3 })),
+      start("test", () => ({ dropped: 3, gone: 2, refused: 0, failed: 1 })),
     ];
-    expect(await capture.metricPoints()).toEqual([{ name: MISSED_STARTS_METRIC, attributes: { "headroom.trace.miss.reason": "dropped" } }]);
+    expect(await capture.metricPoints()).toEqual(
+      ["dropped", "gone", "refused", "failed"].map((reason) => ({ name: MISSED_STARTS_METRIC, attributes: { "headroom.trace.miss.reason": reason } })),
+    );
     for (const each of others) each.stop();
     await capture.shutdown();
   });
