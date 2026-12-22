@@ -55,10 +55,12 @@ describe("headroom job", () => {
     const state = JSON.parse(lines.join("\n")) as Record<string, unknown>;
     expect(Object.keys(state)).toEqual([
       "id", "job", "holder", "state", "exitCode", "signal", "reason", "queuedAt", "startedAt", "endedAt", "waitedMs", "ranMs", "peakMb", "processes",
-      "peakStartsPerMin", "averageStartsPerMin", "spawn", "log", "conditions", "unmet", "peakCores", "peakGpuMb", "cpuCap",
+      "peakStartsPerMin", "averageStartsPerMin", "programs", "spawn", "log", "conditions", "unmet", "peakCores", "peakGpuMb", "cpuCap",
     ]);
     // H29: a lease of a job with no count of processes gives null. H47: so do its rates and a class of an older version.
     expect(state["processes"]).toBeNull();
+    // h227: a job with no count by program gives null.
+    expect(state["programs"]).toBeNull();
     expect(state).toMatchObject({ peakStartsPerMin: null, averageStartsPerMin: null, spawn: null });
     // H31: a job with no conditions gives null.
     expect(state).toMatchObject({ conditions: null, unmet: null });
@@ -101,7 +103,7 @@ describe("headroom job", () => {
 describe("jobLine", () => {
   const state = {
     id: "3f2a9c1e-0000", job: "e2e", holder: "shop", exitCode: null, signal: null, log: null, peakMb: null, processes: null,
-    queuedAt: new Date(NOW - 20 * MINUTE).toISOString(), startedAt: null, endedAt: null, peakStartsPerMin: null, averageStartsPerMin: null, spawn: null,
+    queuedAt: new Date(NOW - 20 * MINUTE).toISOString(), startedAt: null, endedAt: null, peakStartsPerMin: null, averageStartsPerMin: null, programs: null, spawn: null,
     conditions: null, unmet: null, peakCores: null, peakGpuMb: null, cpuCap: null,
   } as const;
 
@@ -129,6 +131,21 @@ describe("jobLine", () => {
     expect(jobLine({ ...running, spawn: { heavy: true, source: "live", perMinute: 900, runs: 0 } }, NOW)).toContain("spawn-heavy (about 900 a minute in this run).");
     expect(jobLine({ ...running, spawn: { heavy: true, source: "declared", perMinute: null, runs: 0 } }, NOW)).toContain("spawn-heavy (--spawn-heavy).");
     expect(jobLine({ ...running, spawn: { heavy: false, source: "opted-out", perMinute: 2000, runs: 3 } }, NOW)).toContain("normal (--no-spawn-heavy).");
+  });
+
+  it("names the starts of a job by program, five at most (h227)", () => {
+    const ended = { ...state, state: "exited", reason: null, waitedMs: 0, ranMs: 5 * MINUTE, processes: 312 } as const;
+    const programs = [
+      { program: "git.exe", starts: 212 },
+      { program: "conhost.exe", starts: 90 },
+      { program: "node.exe", starts: 6 },
+      { program: "bash.exe", starts: 2 },
+      { program: "rg.exe", starts: 1 },
+      { program: "sh.exe", starts: 1 },
+    ];
+    expect(jobLine({ ...ended, programs }, NOW)).toContain("Starts: git.exe 212, conhost.exe 90, node.exe 6, bash.exe 2, rg.exe 1, and 1 more.");
+    expect(jobLine({ ...ended, programs: programs.slice(0, 2) }, NOW)).toContain("312 processes started. Starts: git.exe 212, conhost.exe 90.");
+    expect(jobLine({ ...ended, programs: null }, NOW)).not.toContain("Starts:");
   });
 
   it("names the peak cores and the CPU cap of a job (H23)", () => {

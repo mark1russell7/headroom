@@ -13,6 +13,8 @@ import { Store } from "./store.ts";
 import {
   COVERS_PER_READ,
   DLL_INIT_FAILED,
+  OTHER_PROGRAMS,
+  PROGRAMS_KEPT,
   TRACE_HOLD_KINDS,
   TraceBook,
   traceCovers,
@@ -720,5 +722,103 @@ describe.skipIf(process.platform !== "win32")("the start trace of Windows (H188)
     } finally {
       trace.close();
     }
+  });
+});
+
+describe("the starts of a job by program (h227)", () => {
+  /** A book with the lease of `headroom run` (process 30), and the starts of the programs `names` in it. */
+  function countedBook(names: readonly string[]): { book: TraceBook; lease: Lease } {
+    const book = new TraceBook();
+    const lease = grantedLease(30, "client");
+    book.root(1, { pid: 30, name: "node.exe", owner: "session:client", kind: "session", lease: lease.id }, 0);
+    const events = names.map((name, index) => start(1, 100 + index, 30, name, S + index));
+    book.add(events, { leases: [lease], kindOf: kinds, processes: [] });
+    return { book, lease };
+  }
+
+  it("counts each program of a job, the most starts first, with conhost.exe in its own row", () => {
+    const { book, lease } = countedBook(["git.exe", "conhost.exe", "git.exe", "node.exe", "git.exe", "conhost.exe", "bash.exe"]);
+    expect(book.takePrograms(lease.id)).toEqual([
+      { program: "git.exe", starts: 3 },
+      { program: "conhost.exe", starts: 2 },
+      { program: "bash.exe", starts: 1 },
+      { program: "node.exe", starts: 1 },
+    ]);
+    // The counts go with the call: a second call gives nothing.
+    expect(book.takePrograms(lease.id)).toEqual([]);
+  });
+
+  it("counts a start with no name as `?`, and counts no start outside a lease", () => {
+    const book = new TraceBook();
+    book.root(1, { pid: 40, name: "bash.exe", owner: "session:shop", kind: "session", lease: null }, 0);
+    book.add([start(1, 41, 40, "git.exe", S)], { leases: [], kindOf: kinds, processes: [] });
+    expect(book.takePrograms("none")).toEqual([]);
+    const { book: leased, lease } = countedBook([]);
+    leased.add([start(1, 200, 30, null, S)], { leases: [lease], kindOf: kinds, processes: [] });
+    expect(leased.takePrograms(lease.id)).toEqual([{ program: "?", starts: 1 }]);
+  });
+
+  it("puts the programs past the cap in one row, and forgets the leases that the test does not keep", () => {
+    const names = Array.from({ length: PROGRAMS_KEPT + 3 }, (_, index) => `tool-${index}.exe`);
+    const { book, lease } = countedBook([...names, "tool-0.exe"]);
+    const programs = book.takePrograms(lease.id);
+    expect(programs).toHaveLength(PROGRAMS_KEPT + 1);
+    // The row `(other)` has the 3 names past the cap, so it has the most starts.
+    expect(programs.slice(0, 2)).toEqual([
+      { program: OTHER_PROGRAMS, starts: 3 },
+      { program: "tool-0.exe", starts: 2 },
+    ]);
+    const { book: second, lease: other } = countedBook(["git.exe"]);
+    second.keepPrograms(() => false);
+    expect(second.takePrograms(other.id)).toEqual([]);
+  });
+
+  it("keeps the programs on the lease when it ends, gives them in the job record and keeps them in the store", () => {
+    let now = 1_000_000;
+    let pending: TraceEvent[] = [];
+    const fake: StartTrace = {
+      cover: () => 1,
+      drain: () => {
+        const out = pending;
+        pending = [];
+        return out;
+      },
+      cpuMs: () => 0,
+      jobs: () => 1,
+      failure: () => null,
+      close: () => undefined,
+    };
+    const list: ProcessInfo[] = [p(4, 0, "System", 0), p(30, 1, "node.exe", now - MIN)];
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+      processes: () => list,
+      startTrace: () => fake,
+      close: () => undefined,
+    };
+    const store = new Store(":memory:");
+    const engine = new Engine({ sampler, store, now: () => now, sessionsDir: "/nowhere" });
+    const lease = engine.request({ holder: "client", job: "report-github", amounts: {}, pid: 30, ttlMs: 600_000 });
+    engine.tick();
+    expect(engine.get(lease.id)?.state).toBe("granted");
+    // The job starts git.exe twice and conhost.exe once. The start of the job object has no count by program.
+    now += 10 * S;
+    pending.push(start(1, 500, 30, "git.exe", now - 3 * S), start(1, 501, 30, "conhost.exe", now - 3 * S), start(1, 502, 30, "git.exe", now - 2 * S));
+    engine.tick();
+    // A start that comes between the last tick and the release counts too.
+    now += S;
+    pending.push(start(1, 503, 30, "git.exe", now));
+    const ended = engine.release(lease.id, "the job ended", 100, undefined, { code: 0, signal: null }, 5);
+    expect(ended?.programs).toEqual([
+      { program: "git.exe", starts: 3 },
+      { program: "conhost.exe", starts: 1 },
+    ]);
+    const state = engine.jobs({ query: "report-github" })[0];
+    expect(state?.programs).toEqual([
+      { program: "git.exe", starts: 3 },
+      { program: "conhost.exe", starts: 1 },
+    ]);
+    // The store keeps them: a new engine on the same store reads them back.
+    expect(store.lease(lease.id)?.programs).toEqual(ended?.programs);
+    engine.close();
   });
 });

@@ -234,6 +234,11 @@ export interface Lease {
    * it from the counts of the heartbeats and of the release.
    */
   readonly peakStartsPerMin?: number | undefined;
+  /**
+   * The starts of the job by program, from the start trace, when the job ends (h227). The program with the most starts
+   * comes first. Each name has its own row, also `conhost.exe`. A job that the trace did not follow has none.
+   */
+  readonly programs?: readonly ProgramStarts[] | undefined;
   /** The spawn class of the job (H47): a spawn-heavy job and a browser test do not run at the same time. */
   readonly spawn?: SpawnClass | undefined;
   /** The conditions of the lease (H31): `--when`, `--timing` and `--battery-ok`. A lease with none has no field. */
@@ -277,8 +282,15 @@ export interface Lease {
   readonly number?: GrantNumber | undefined;
 }
 
+/** The process starts of one program in a job. `program` is the name of the image, for example `git.exe`. */
+export interface ProgramStarts {
+  readonly program: string;
+  readonly starts: number;
+}
+
 /** The fields of a lease that the engine measures while its job runs (H47, H23, H36), and the record of a condition that stops (H31). */
 export interface LeaseMeasures {
+  readonly programs?: readonly ProgramStarts[] | undefined;
   readonly peakCores?: number | undefined;
   readonly peakGpuMb?: number | undefined;
   readonly peakStartsPerMin?: number | undefined;

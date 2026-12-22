@@ -11,7 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
-import { isActive, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord } from "./broker.ts";
+import { isActive, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord, type ProgramStarts } from "./broker.ts";
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
 import type { MemoryPeak, PeakKind, PeakPoint, PeakSummary } from "./memory-peaks.ts";
@@ -224,6 +224,10 @@ const MIGRATIONS: readonly Migration[] = [
   // The measured use of each granted lease at each minute.
   (db) => {
     db.exec(LEASE_USE_SCHEMA);
+  },
+  // h227: the starts of a job by program, from the start trace, when its lease ends.
+  (db) => {
+    addMissingColumns(db, "leases", { programs: "TEXT" });
   },
 ];
 
@@ -874,14 +878,14 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq, programs)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET priority = excluded.priority, pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
            peak_starts_per_min = excluded.peak_starts_per_min, spawn = excluded.spawn, conditions_met_at = excluded.conditions_met_at,
            unmet = excluded.unmet, peak_cores = excluded.peak_cores, peak_gpu_mb = excluded.peak_gpu_mb, cancelled_by = excluded.cancelled_by,
-           loan = excluded.loan, number_epoch = excluded.number_epoch, number_seq = excluded.number_seq`,
+           loan = excluded.loan, number_epoch = excluded.number_epoch, number_seq = excluded.number_seq, programs = excluded.programs`,
       )
       .run(
         lease.id, lease.holder, lease.job, JSON.stringify(lease.amounts), lease.priority, lease.pid, lease.ttlMs,
@@ -895,6 +899,7 @@ export class Store {
         lease.loanMs ?? null, lease.loan === undefined ? null : JSON.stringify(lease.loan), lease.startBudget ?? null,
         lease.parent ?? null, lease.claim ?? null, lease.detached === true ? 1 : null,
         lease.number?.epoch ?? null, lease.number?.seq ?? null,
+        lease.programs === undefined ? null : JSON.stringify(lease.programs),
       );
   }
 
@@ -1941,6 +1946,7 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["cpu_cap"] === null || row["cpu_cap"] === undefined ? {} : { cpuCap: Number(row["cpu_cap"]) }),
     ...(row["peak_cores"] === null || row["peak_cores"] === undefined ? {} : { peakCores: Number(row["peak_cores"]) }),
     ...(row["peak_gpu_mb"] === null || row["peak_gpu_mb"] === undefined ? {} : { peakGpuMb: Number(row["peak_gpu_mb"]) }),
+    ...(row["programs"] === null || row["programs"] === undefined ? {} : { programs: JSON.parse(String(row["programs"])) as ProgramStarts[] }),
     ...(row["cancelled_by"] === null || row["cancelled_by"] === undefined ? {} : { cancelledBy: String(row["cancelled_by"]) }),
     ...(row["folder"] === null || row["folder"] === undefined ? {} : { folder: String(row["folder"]) }),
     ...(row["loan_ms"] === null || row["loan_ms"] === undefined ? {} : { loanMs: Number(row["loan_ms"]) }),

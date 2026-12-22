@@ -21,7 +21,7 @@
  * 1,500 starts, and the pool tag "Icp " of the packets did not grow.
  */
 
-import type { Lease } from "./broker.ts";
+import type { Lease, ProgramStarts } from "./broker.ts";
 import type { LeaseRoot } from "./lease-roots.ts";
 import { sameStart } from "./owners.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
@@ -229,6 +229,11 @@ const BUCKET_MS = 10_000;
 /** The separator of the parts of the key of a source. No name of a program or an owner has it. */
 const SEPARATOR = "\u0000";
 
+/** The most programs that the book counts for one lease (h227). A new program past this count goes into the row `(other)`. */
+export const PROGRAMS_KEPT = 200;
+/** The row of the programs that come after `PROGRAMS_KEPT` names. */
+export const OTHER_PROGRAMS = "(other)";
+
 /** This function rounds to one decimal. */
 const round = (value: number): number => Math.round(value * 10) / 10;
 
@@ -348,6 +353,8 @@ export class TraceBook {
   #refused = new Map<number, number | undefined>();
   readonly #buckets = new Map<number, Map<string, Counts>>();
   readonly #kinds = new Map<string, OwnerKind>();
+  /** The starts of each leased job by program, until the lease ends (h227). */
+  readonly #programs = new Map<string, Map<string, number>>();
   #since: number | null = null;
   #cpu: (readonly [at: number, ms: number])[] = [];
 
@@ -442,9 +449,37 @@ export class TraceBook {
       this.#kinds.set(owner, kind);
       this.#live.set(event.pid, { owner, kind, lease, name, source, at: event.at, created });
       this.#count(source, event.at, "starts");
+      if (lease !== null) this.#countProgram(lease, name);
       owners.push({ key: event.key, pid: event.pid, at: event.at, owner, kind });
     }
     return owners;
+  }
+
+  /** This function counts one start of a program in a leased job (h227). Each name has its own row. */
+  #countProgram(lease: string, name: string): void {
+    let counts = this.#programs.get(lease);
+    if (counts === undefined) {
+      counts = new Map();
+      this.#programs.set(lease, counts);
+    }
+    const key = counts.has(name) || counts.size < PROGRAMS_KEPT ? name : OTHER_PROGRAMS;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  /**
+   * This function gives the starts of a leased job by program and forgets them (h227). The program with the most starts
+   * comes first, and equal counts come in the order of the names. A lease with no traced start gives an empty list.
+   */
+  takePrograms(lease: string): ProgramStarts[] {
+    const counts = this.#programs.get(lease);
+    this.#programs.delete(lease);
+    if (counts === undefined) return [];
+    return [...counts].map(([program, starts]) => ({ program, starts })).sort((a, b) => b.starts - a.starts || (a.program < b.program ? -1 : 1));
+  }
+
+  /** This function forgets the program counts of the leases that this test does not keep. It bounds the memory of the book. */
+  keepPrograms(keep: (lease: string) => boolean): void {
+    for (const lease of this.#programs.keys()) if (!keep(lease)) this.#programs.delete(lease);
   }
 
   /** This function adds a read of the processor time of the reader, in ms since its start. */

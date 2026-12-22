@@ -39,6 +39,20 @@ function clockOf(at: string, now: number): string {
   return day(date) === day(new Date(now)) ? time : `${day(date)} ${time}`;
 }
 
+/** The most programs that the line of a job names. `--json` has all of them. */
+const PROGRAMS_SHOWN = 5;
+
+/**
+ * This function gives the sentence of the starts by program, for example " Starts: git.exe 212, conhost.exe 90." (h227).
+ * It gives an empty text for a job with no count by program. A daemon of an older version gives none.
+ */
+function programsText(programs: JobState["programs"] | undefined): string {
+  if (programs === null || programs === undefined || programs.length === 0) return "";
+  const shown = programs.slice(0, PROGRAMS_SHOWN).map((each) => `${each.program} ${countText(each.starts)}`);
+  const more = programs.length - PROGRAMS_SHOWN;
+  return ` Starts: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
+}
+
 /**
  * This function gives the line of one job, for example "e2e (3f2a9c1e) of shop: exited with code 1 at 17:42, waited 12
  * min, ran 6 min, normal (no past runs)." It ends with the spawn class of the job (H47) and its conditions (H31).
@@ -76,7 +90,7 @@ export function jobLine(state: JobState, now: number): string {
   const unmet = unmetText(state.unmet, (at) => clockOf(new Date(at).toISOString(), now));
   if (unmet !== null) parts.push(unmet);
   const log = state.log === null || state.log === undefined ? "" : ` Log: ${state.log}`;
-  return `${state.job} (${state.id.slice(0, 8)}) of ${state.holder}: ${parts.join(", ")}.${log}`;
+  return `${state.job} (${state.id.slice(0, 8)}) of ${state.holder}: ${parts.join(", ")}.${programsText(state.programs)}${log}`;
 }
 
 /**
