@@ -366,7 +366,7 @@ const GRANT_STORE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS grant_store (id INTEGER PRIMARY KEY CHECK (id = 1), store TEXT NOT NULL, file TEXT NOT NULL);
 `;
 
-/** The id of a store, and what its start found: `kept` for the same file, `new` for a file with no id, `restored` for a copy. */
+/** The id of a store. `start` tells the state of its file: `kept` for the same file, `new` with no id, `restored` for a copy. */
 export interface StoreIdentity {
   readonly id: string;
   readonly start: "kept" | "new" | "restored";

@@ -1,6 +1,7 @@
 /**
- * The face of the tailnet: the procedure `readings.status` for the other hosts of the tailnet. The dashboard and all the other
- * procedures stay on the listener of `127.0.0.1`.
+ * The face of the tailnet: the procedure `readings.status` for the other hosts of the tailnet. On a host that grants rooms,
+ * the face also has `resources.boxReport` for the boxes of that host. The dashboard and all the other procedures stay on the
+ * listener of `127.0.0.1`.
  *
  * - The settings file `tailnet.json` in the folder of headroom turns the face on. With no file, the daemon opens no listener
  *   on the network.
@@ -12,6 +13,8 @@
  * - After the check, the face gives the request the token of the daemon, and the host makes a span for the call
  *   (`tracingInterceptor`). The span continues the trace of the caller.
  * - The face serves only `readings.status`. Another path gets `NOT_FOUND`.
+ * - Each box has a token of its own (H334). With it, the face serves only `resources.boxReport`, and the procedure takes only
+ *   a report of that box. Thus one box cannot give away or take the room of another box.
  * - The listener of the tailnet has only this face. It answers no probe of the host: another path gets 404.
  * - The listener has limits of its own (`TAILNET_LIMITS`), because other computers reach it. They limit the connections, the
  *   time for the headers, the time for a request and the size of a body.
@@ -32,7 +35,9 @@ import { errorMessage } from "@mark1russell7/text";
 import { context, logs, metrics, SeverityNumber, SpanKind, SpanStatusCode, trace, type Counter, type Meter } from "@opentelemetry/api";
 import { bearerOf, tokenMatches } from "@procedures/client";
 import { httpFace, LOCAL_LISTENER_KNOBS, type HostFaceFactory, type ProcedureHost, type ProcedureHostOptions } from "@procedures/peer";
+import { BOX_HEADER } from "./caller.ts";
 import { READINGS_PATH } from "./readings.ts";
+import { BOX_REPORT_PATH } from "./rooms.ts";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The name of the face and of the listener of the tailnet. */
@@ -220,6 +225,12 @@ export function recordTailnetRefusal(): void {
   counterOf(TAILNET_REFUSALS_METRIC, "The requests that the auth check of the face of the tailnet refused", "{request}").add(1);
 }
 
+/** The token of one box of this host. */
+export interface BoxToken {
+  readonly box: string;
+  readonly token: string;
+}
+
 /** The options of `tailnetFace`. */
 export interface TailnetFaceOptions {
   /** The token of the tailnet: each caller sends it. */
@@ -228,6 +239,8 @@ export interface TailnetFaceOptions {
   readonly localToken: string;
   /** The largest body of a request, in bytes. The default is the size of `TAILNET_LIMITS`. */
   readonly bodyBytes?: number | undefined;
+  /** The boxes of this host that report over the tailnet. The default is no box. */
+  readonly boxes?: readonly BoxToken[] | undefined;
 }
 
 /** This function tells if a request is for the face of the tailnet. */
@@ -236,16 +249,37 @@ function underBase(request: IncomingMessage): boolean {
   return path === TAILNET_BASE_PATH || path.startsWith(`${TAILNET_BASE_PATH}/`);
 }
 
-/** This function gives the face of the tailnet: the auth check, then the HTTP face of `readings.status`. */
+/** This function gives the box whose token a request has, or `null`. It compares each token, so the time does not name the box. */
+function boxOfToken(boxes: readonly BoxToken[], bearer: string | undefined): string | null {
+  let found: string | null = null;
+  for (const each of boxes) if (tokenMatches(each.token, bearer)) found = each.box;
+  return found;
+}
+
+/** This function gives the face of the tailnet: the auth check, then the HTTP face of `readings.status` or of the reports of the boxes. */
 export function tailnetFace(options: TailnetFaceOptions): HostFaceFactory {
   if (options.token.length === 0 || options.token === options.localToken) throw new Error("the token of the tailnet is empty or the same as the token of the daemon");
+  const boxes = options.boxes ?? [];
+  const tokens = [options.token, options.localToken, ...boxes.map((each) => each.token)];
+  if (tokens.includes("") || new Set(tokens).size !== tokens.length) throw new Error("the token of a box is empty or the same as another token");
   return (faceContext) => {
-    const inner = httpFace({ basePath: TAILNET_BASE_PATH, expose: [READINGS_PATH.join(".")], bodyLimit: options.bodyBytes ?? TAILNET_LIMITS.bodyBytes })(faceContext);
+    const faceOf = (path: readonly string[]): ReturnType<HostFaceFactory> => httpFace({ basePath: TAILNET_BASE_PATH, expose: [path.join(".")], bodyLimit: options.bodyBytes ?? TAILNET_LIMITS.bodyBytes })(faceContext);
+    const inner = faceOf(READINGS_PATH);
     const handle = inner.handler;
-    if (handle === undefined) throw new Error("the HTTP face gave no request handler");
+    const handleBox = boxes.length === 0 ? undefined : faceOf(BOX_REPORT_PATH).handler;
+    if (handle === undefined || (boxes.length > 0 && handleBox === undefined)) throw new Error("the HTTP face gave no request handler");
     const handler = (request: IncomingMessage, response: Parameters<typeof handle>[1]): boolean => {
       if (!underBase(request)) return false;
-      if (!tokenMatches(options.token, bearerOf(request.headers["authorization"]))) {
+      // Only this face writes the header, so a caller cannot take the name of a box.
+      delete request.headers[BOX_HEADER];
+      const bearer = bearerOf(request.headers["authorization"]);
+      const box = boxOfToken(boxes, bearer);
+      if (box !== null && handleBox !== undefined) {
+        request.headers[BOX_HEADER] = encodeURIComponent(box);
+        request.headers["authorization"] = `Bearer ${options.localToken}`;
+        return handleBox(request, response);
+      }
+      if (!tokenMatches(options.token, bearer)) {
         const span = trace.getTracer(SERVICE_NAME).startSpan(TAILNET_REFUSED_SPAN, {
           kind: SpanKind.SERVER,
           attributes: { "http.request.method": request.method ?? "", "url.path": TAILNET_BASE_PATH, "http.response.status_code": 401 },
@@ -270,10 +304,10 @@ export function tailnetFace(options: TailnetFaceOptions): HostFaceFactory {
  * This function adds the face of the tailnet to the options of the host. The face mounts on no listener of the host: each
  * listener keeps the faces that it had. The listener of `tailnetListener` serves it.
  */
-export function withTailnet(base: ProcedureHostOptions, settings: TailnetSettings, localToken: string): ProcedureHostOptions {
+export function withTailnet(base: ProcedureHostOptions, settings: TailnetSettings, localToken: string, boxes: readonly BoxToken[] = []): ProcedureHostOptions {
   return {
     ...base,
-    faces: { ...(base.faces ?? { http: true }), [TAILNET_FACE]: tailnetFace({ token: settings.token, localToken }) },
+    faces: { ...(base.faces ?? { http: true }), [TAILNET_FACE]: tailnetFace({ token: settings.token, localToken, boxes }) },
     listen: (base.listen ?? []).map((listener) => ({ ...listener, faces: listener.faces ?? Object.keys(base.faces ?? { http: true }) })),
   };
 }

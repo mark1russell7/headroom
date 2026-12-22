@@ -351,6 +351,11 @@ export interface EngineOptions {
    * - It takes no lease from the store, sends no request to stay awake and starts no trace.
    */
   readonly readOnly?: boolean | undefined;
+  /**
+   * With `true`, an engine with `readOnly` also keeps the shares of the boxes of its computer (H334). The four methods of the
+   * shares work, and each other change stays refused. The default is `false`.
+   */
+  readonly grantsRooms?: boolean | undefined;
 }
 
 /** The error of a call that changes something, on an engine that only reads. */
@@ -1153,6 +1158,7 @@ export class Engine {
   #safeStop: SafeStopConfig;
   /** True for an engine that only reads. */
   readonly #readOnly: boolean;
+  readonly #grantsRooms: boolean;
   /** The last decision of the safe stop for each live listed process, by `processKey()`. */
   readonly #safeStopBasis = new Map<string, SafeStopBasis>();
   /** The last outcome of the safe stop for each live process, by `processKey()`. One process gets one record of each outcome. */
@@ -1222,6 +1228,7 @@ export class Engine {
     this.#peers = this.#peerResolver(this.#roles);
     this.#dockerSource = options.docker ?? (() => undefined);
     this.#readOnly = options.readOnly ?? false;
+    this.#grantsRooms = options.grantsRooms ?? false;
     // The second guard of the read-only mode: no path in the engine can reach the stop, also not a new one.
     this.#stopProcess = this.#readOnly ? () => this.#changes("stopProcess") : options.stopProcess;
     this.#safeStop = this.#safeStopConfig();
@@ -1673,6 +1680,11 @@ export class Engine {
     if (this.#readOnly) throw new ReadOnlyError(operation);
   }
 
+  /** This function throws for a change of the shares, unless the engine keeps the shares of its boxes (H334). */
+  #changesShares(operation: string): void {
+    if (!this.#grantsRooms) this.#changes(operation);
+  }
+
   /**
    * This function adds a request and grants it at once when it fits. The past runs of its job give its spawn class (H47).
    * A request with a key writes the key and the predictions of its lease to the store (H78). First, the name of the job
@@ -2096,13 +2108,13 @@ export class Engine {
 
   /** This function applies a report of a box, and gives the order that the box must apply (H333). */
   reportRoom(report: RoomReport): ReportAnswer {
-    this.#changes("reportRoom");
+    this.#changesShares("reportRoom");
     return this.#changeShares((shares) => shares.report(report, this.#clock()));
   }
 
   /** This function changes the share of a box (H333): a new box, a limit, a stop by the host or the next start. */
   setBox(change: BoxChange): ShareChange {
-    this.#changes("setBox");
+    this.#changesShares("setBox");
     return this.#changeShares((shares) => {
       if (change.do === "expect") return shares.expect(change.box, change.mb);
       if (change.do === "limit") return shares.limit(change.box, change.mb);
@@ -2112,13 +2124,13 @@ export class Engine {
 
   /** This function starts a move of room from one box to another one (H335): the first box shrinks, then the second one grows. */
   moveRoom(from: string, to: string, mb: number): ShareChange {
-    this.#changes("moveRoom");
+    this.#changesShares("moveRoom");
     return this.#changeShares((shares) => shares.move(from, to, mb, this.#clock()));
   }
 
   /** This function cancels a move that waits for the shrink of its first box (H335). */
   cancelRoomMove(from: string): ShareChange {
-    this.#changes("cancelRoomMove");
+    this.#changesShares("cancelRoomMove");
     return this.#changeShares((shares) => shares.cancelMove(from));
   }
 

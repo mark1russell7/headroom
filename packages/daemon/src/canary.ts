@@ -28,6 +28,7 @@ import { errorMessage } from "@mark1russell7/text";
 import { logs, metrics, SeverityNumber, SpanStatusCode, trace, type Attributes, type BatchObservableResult, type Histogram, type Counter, type Meter } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
+import { callWithin } from "./call-limit.ts";
 import { isNetworkError, type Connection } from "./client.ts";
 import { SERVICE_NAME } from "./spans.ts";
 
@@ -112,11 +113,6 @@ interface HopState {
   ended: ReadonlySet<string>;
   unheld: Map<string, FoundLease>;
   reading: CanaryReading | null;
-}
-
-/** A call that got no answer in its limit. */
-class NoAnswer extends Error {
-  override readonly name = "NoAnswer";
 }
 
 /** The canary over the hops of this daemon. */
@@ -259,16 +255,7 @@ export class Canary {
 
   /** This function calls a procedure of `resources` with a time limit. */
   async #call<T>(connection: Pick<Connection, "call">, name: string, input: unknown, moreMs = 0): Promise<T> {
-    const limitMs = (this.#options.callMs ?? CANARY_CALL_MS) + moreMs;
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new NoAnswer(`no answer to resources.${name} in ${limitMs} ms`)), limitMs);
-    });
-    try {
-      return await Promise.race([connection.call<T>(["resources", name], input), late]);
-    } finally {
-      clearTimeout(timer);
-    }
+    return callWithin<T>(connection, ["resources", name], input, (this.#options.callMs ?? CANARY_CALL_MS) + moreMs);
   }
 
   #stateOf(hop: CanaryHop): HopState {

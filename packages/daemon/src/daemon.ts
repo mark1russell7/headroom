@@ -28,7 +28,7 @@ import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { diskReportMetrics } from "./disk-change.ts";
 import { readSummary } from "./disk-report.ts";
-import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
+import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, parentPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
 import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
 import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from "./native-paths.ts";
@@ -39,6 +39,7 @@ import { conditionMetrics } from "./condition-metrics.ts";
 import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics, recordStoreStart } from "./grant-numbers.ts";
 import { githubMetrics, githubProcedures, githubReader, ghStartsOf } from "./github-quota.ts";
+import { loadParent, parentConnection, RoomLink, roomLinkProcedure } from "./room-link.ts";
 import { roomMetrics } from "./rooms.ts";
 import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
 import { headMetrics } from "./head-metrics.ts";
@@ -286,6 +287,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     checks: (from, to) => engine.nativeCheckCounts(from, to),
   };
   let canary: Canary | null = null;
+  let link: RoomLink | null = null;
   const registry = daemonRegistry([
     ...resourceProcedures(engine, () => idle.pending(), deferred),
     ...nativeProcedures(nativeImages, refusalLog),
@@ -303,6 +305,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     readingsProcedure(() => readingsOf(engine.status(), computer)),
     // H336: the last round of the canary lease. The canary starts after the start of the telemetry.
     canaryProcedure(() => canary?.readings() ?? []),
+    // H333: the last round of the link to the parent of this broker.
+    roomLinkProcedure(() => link?.reading() ?? null),
     // The count of the starts of a command line reads the start log in a worker thread.
     ...startsProcedures(startLogPath()),
     ...reportProcedures({ path: databasePath }),
@@ -520,6 +524,14 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     capMetrics.hold(hold);
     if (hold.outcome === "passed") log(`The start cap gave a pass to the lease ${hold.leaseId} (${hold.job.slice(0, 120)} of ${hold.holder}) after ${Math.round(((hold.until ?? hold.since) - hold.since) / 1000)} s of wait (H294).`);
   });
+  // H333: the parent of this broker, from `parent.json`. The broker gets its room before a client finds this daemon. With a bad
+  // file, the broker keeps the room of its store.
+  const parent = loadParent(parentPath());
+  if (parent instanceof Error) log(`headroom sends no report to a parent: ${parent.message}.`);
+  else if (parent !== null) {
+    link = new RoomLink({ engine, settings: parent, connection: parentConnection(parent), log });
+    if (link.start()) log(`headroom reports to its parent ${parent.parent} at ${parent.endpoint} as the box ${parent.box}`);
+  }
   announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);
   const seconds = (value: number): string => `${value.toFixed(1)} s`;
@@ -618,6 +630,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     if (stopped) return;
     stopped = true;
     canary?.stop();
+    link?.stop();
     offCapHold();
     offCapChange();
     offPoolForecast();

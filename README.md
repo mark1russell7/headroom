@@ -1456,7 +1456,21 @@ A broker with no parent uses the memory of its computer. A broker with a parent 
 - **silence:** a box that hears nothing keeps its last grant, also across a restart. A box that the host does not hear keeps its count, so its memory goes to no other box.
 - **stop:** a box that the host stopped holds no memory. Before the host starts it again, `resources.boxSet` with `started` takes its memory back, or refuses the start.
 
-A lost message is not a fault, because each report gets the last order again. `resources.boxes` gives the limit and the counted memory of each box. The procedures are the messages. The loop that carries them between a host and its boxes is not part of the broker.
+A lost message is not a fault, because each report gets the last order again. `resources.boxes` gives the limit and the counted memory of each box. The procedures are the messages.
+
+#### The link of a box to its host
+
+The file `parent.json` in the settings folder of a box gives the daemon its parent:
+
+```json
+{ "parent": "node-1", "box": "build-1", "endpoint": "http://100.64.0.7:4732/tailnet", "tokenFile": "/etc/headroom/box.token" }
+```
+
+- **The calls.** Only the box calls. Every 10 seconds, it sends its report and applies the order in the answer, until its state is the last order. Thus the host needs no address of a box.
+- **The endpoint.** The daemon sends the token only to an address of the tailnet. A file that it cannot read gives a line in the log and no link. The broker then keeps the room that its store has.
+- **No answer.** A call has a limit of 5 seconds. The box keeps its room. After 2 minutes with no answer, the dashboard shows an alert. The next answer ends it.
+- **A refusal.** The box shows an alert at once. Examples are a wrong token, a box that the host does not have, and a broker that a person detached.
+- **The readings.** `resources.roomLink` gives the last round. Each round is a span `room link`, and the host continues its trace. The metrics are `headroom.room.link.rounds`, `headroom.room.link.call.duration` and `headroom.room.link.silence`. The start and the end of a silence give the log records `headroom.room.link.lost` and `headroom.room.link.back`.
 
 Each order, report and change is a span. The counts `headroom.room.messages` and `headroom.room.changes` have the verdict of each one. The gauges `headroom.room.limit`, `headroom.room.box.memory`, `headroom.room.free` and `headroom.room.move.age` give the state. A refusal gives a log record `headroom.room.refused`, and an ended move gives `headroom.room.moved`.
 
@@ -1476,7 +1490,7 @@ Each minute, the daemon sends a small lease through the broker, as a job does. T
 
 - It grants no lease. The engine refuses each method that changes a lease, a setting, a process or a file.
 - It stops no process. The safe stop does not run, and the daemon starts no child process.
-- It has the procedures `readings.status` and `procedure.manifest` only. It has no hook, no dashboard and no MCP gateway.
+- It has the procedures `readings.status` and `procedure.manifest` only, and the procedures of the rooms with `rooms.json`. It has no hook, no dashboard and no MCP gateway.
 - It listens on `127.0.0.1`. With `tailnet.json`, it also serves `readings.status` on the address of the tailnet.
 
 On a Proxmox node, the readings also have the guests. Each virtual machine and each container has its size, its state and the memory that it uses. The daemon reads them from files, so it needs no API token. The files are `/etc/pve/qemu-server/*.conf`, `/etc/pve/lxc/*.conf` and the cgroup of each guest. The group `www-data` can read the files in `/etc/pve`.
@@ -1508,6 +1522,27 @@ A pool is a group of virtual machines of one size that start and stop. The diffe
 | `book`, `hypervisor` | The daemon cannot read the book or the guests. |
 
 The gauge `headroom.book.differences` gives the count of each kind. The gauges `headroom.guest.memory.limit` and `headroom.guest.memory.used` give the memory of the guests, by the names of the book. The start and the end of a difference each give a span, a log record and a line in the log.
+
+#### The rooms of the boxes
+
+With no more files, the daemon only reads. With the file `rooms.json`, it also grants the room of each virtual machine of the node. It still changes no guest: it starts, stops and resizes none.
+
+```json
+{
+  "format": "headroom-rooms/1",
+  "reserveMb": 8192,
+  "boxes": [
+    { "box": "build-1", "memoryMb": 24576, "tokenFile": "/etc/headroom/boxes/build-1.token" },
+    { "box": "runners", "memoryMb": 16384 }
+  ]
+}
+```
+
+- `reserveMb` is the memory of the node that no box gets, for example for the disk cache and the hypervisor.
+- A box with a `tokenFile` has a daemon with `parent.json`. Each box has its own token of 32 characters or more. The token permits only the report of that box.
+- A box with no `tokenFile` has no daemon. It counts at its full size.
+- When a size does not fit in the memory of the node, the daemon does not use it and names the box in the log.
+- The local procedures `resources.boxes`, `resources.boxSet`, `resources.boxMove` and `resources.boxMoveCancel` read and change the shares. The daemon serves them on `127.0.0.1` only.
 
 #### The remote read
 
@@ -1544,13 +1579,14 @@ The listener answers with these codes:
 | --- | --- |
 | 200 | The readings. |
 | 401 | The token is missing or wrong. The daemon counts it in `headroom.tailnet.refusals`. |
-| 404 | Another path, another method or another procedure. The listener serves only `readings.status`. |
+| 403 | A box sent the report of another box. |
+| 404 | Another path, another method or another procedure. The listener serves `readings.status` for the token of the tailnet, and `resources.boxReport` for the token of a box. |
 | 408 | The headers or the request take too long (5 seconds for the headers, 10 seconds for the request). |
 | 413 | The body has more than 16 KiB. |
 
 The guest names are in the answer. The reader of the tailnet needs the token, and the site that reads them applies its own team cut before it shows a name. The listener has no other limit on the names.
 
-The settings files `otel.env`, `tailnet.json` and `book.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
+The settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json` and `parent.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
 
 ### The comparison of the picks of two queues
 

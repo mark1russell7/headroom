@@ -13,7 +13,7 @@ export function headroomHome(): string {
 }
 
 /**
- * The folder of the settings files `otel.env`, `tailnet.json` and `book.json`. The default is the folder of headroom.
+ * The folder of the settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json` and `parent.json`. The default is the folder of headroom.
  * `HEADROOM_SETTINGS` changes it. Thus a service can get its settings from a folder that the daemon cannot write.
  */
 export function settingsDir(): string {
@@ -23,6 +23,16 @@ export function settingsDir(): string {
 /** The book of a hypervisor node: `book.json` in the folder of the settings. Only the read-only daemon reads it. */
 export function bookPath(): string {
   return join(settingsDir(), "book.json");
+}
+
+/** The rooms of the boxes of a hypervisor node: `rooms.json` in the folder of the settings. Only the read-only daemon reads it. With no file, it grants no room. */
+export function roomsPath(): string {
+  return join(settingsDir(), "rooms.json");
+}
+
+/** The parent of this broker: `parent.json` in the folder of the settings. With no file, the broker sends no report. */
+export function parentPath(): string {
+  return join(settingsDir(), "parent.json");
 }
 
 /** The settings file of the export of the spans: `otel.env` in the folder of the settings. A missing file changes nothing. */
