@@ -43,7 +43,7 @@
  * - `headroom report pool [--days 7] [--level 0.99] [--zone Europe/Zurich] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
  * - `headroom report picks [--days 7] [--json]`: the real picks of the queue beside the picks of a replay of the same leases.
  * - `headroom report head [--days 7] [--json]`: the replay of each hour with head waits of 0, 1, 2, 5 and 10 minutes, and the gate of the wait in force.
- * - `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--json]`: the replay of the start cap, the parts of each wait and the errors of the forecast.
+ * - `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--derive] [--json]`: the replay of the start cap, the parts of each wait and the errors of the forecast. With `--derive`, also the cap that the window gives (H200).
  * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
  * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <name|id>`, `headroom resume-plan`.

@@ -226,6 +226,8 @@ export {
   StartFlow,
   waitPart,
 } from "./cap-replay.ts";
+export { CAP_DERIVE_DAYS, CAP_DERIVE_MAX, CAP_DERIVE_STEP, CAP_DERIVE_WAIT_MS, capDeriveMostLate, deriveStartCap } from "./cap-derive.ts";
+export type { CapDerivation, CapTry, CapTryWaits } from "./cap-derive.ts";
 export type { CapHistory, CapLeaseRow, CapShareGate, CapWait, LeaseStarts, PoolLevelGate, PoolLevelHour, PoolsSample, RateErrors, ReplayPools, ReplayStartCap, StartSample, WaitPart, WaitSplit } from "./cap-replay.ts";
 export { comparePicks, recordedPicks, replayPicks } from "./pick-replay.ts";
 export type { LeasePick, PickComparison, PickDifference, PickWaits } from "./pick-replay.ts";

@@ -1648,13 +1648,14 @@ A push can wait for many causes. The table `start_cap_holds` tells that a lease 
 
 The cap is a safety guard, so the default stays `peak`. Change it only after the two gates of the report pass on the store of the computer. The value of the cap does not change with the rule.
 
-**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
+**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--derive] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
 
 - **The split.** Each wait has four parts: the memory, the first request, the cap and other reasons. `--kind` counts only the jobs of one kind. The replay always has all the jobs.
 - **The gate of the cap share.** The share is the part of the waits under a hold of the cap. The share of the replay must be within 10 % of the real share. When each wait is a wait for the cap, the share is 1 for each cap. Thus compare the minutes of the report too.
 - **The gate of the kernel pools.** The report replays the same days with the rule `window`. The gate fails when the pools pass the level of the automatic drain in an hour that stayed under it.
 - **The errors of the rates.** For each rule, the report compares the expected rate with the rate of the run. It gives all the jobs and the jobs with no past run.
 - **The error of the pool forecast.** For each hour, the report compares the cost of the starts with the real growth of the kernel pools.
+- **The derived cap (H200).** With `--derive`, the report replays the window with at most 5 caps, in steps of 500. A replay stops early when its cap cannot pass. The report gives the lowest cap at which the jobs that are not spawn-heavy wait less than 2 minutes for the cap at p99. The value of the first hour is the median start rate at the grants, and at least 500. The report also gives the rate of a job with no past run. With 7 days of samples and a pass of the gate of the cap share, the report prints the command that sets the cap. Without them, it tells you not to set it.
 
 A gate with no data gives `no read`, not a pass. The store keeps its samples for 7 days, so start the report in that time.
 
