@@ -1304,7 +1304,7 @@ The pooled policy counts each granted lease at its measured use and its peak so 
 
 - `headroom config grant-policy` shows the policy and the pooled margin of the granted leases. Under the holds, the margin is a shadow at p99 beside the room of the holds.
 - `headroom config grant-policy pooled:0.99` sets the pooled policy at a level. `holds` and `--clear` set the default again.
-- The procedure `resources.grant` gives the same view. The gauges `headroom.grant.pooled_margin`, `headroom.grant.holds`, `headroom.grant.dips` and `headroom.grant.members` give it to the telemetry, with the policy as an attribute.
+- The procedure `resources.grant` gives the same view. The gauges `headroom.grant.pooled_margin`, `headroom.grant.holds`, `headroom.grant.dips` and `headroom.grant.members` give it to the telemetry, with the policy as an attribute. The counter `headroom.metrics.read_failures` counts each failed read of the grant gauges. The first failure of each kind also gives an error record and a line in the log.
 
 `headroom report pool [--days 7] [--level 0.99] [--zone <name>] [--json]` is the gate. It opens the store read-only and replays the leases of each day on the real broker, under the holds and under the pooled policy. Each day learns its tables only from the leases that ended before it. The days are civil days of the time zone `--zone`, an IANA name. The default is the zone of the computer.
 
