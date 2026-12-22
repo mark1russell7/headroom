@@ -155,7 +155,7 @@ import { stopTree, type TreeStop, type TreeStopMiss } from "./stop-tree.ts";
 import { itemClass, itemHoldWait, ItemRankBook, type ItemRanksState } from "./item-ranks.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { hourLow, robustTrend, swingOf, TREND_WINDOW_MS, type HourLow, type Reading, type RobustTrend, type Swing } from "./robust-trend.ts";
-import { DriveSpeeds, parseDriveWrites } from "./disk-speed.ts";
+import { DriveSpeeds, driveSamples, parseDriveWrites } from "./disk-speed.ts";
 import { DISK_TREND_WINDOW_MS, diskTrend, driveLoss, type DiskTrend, type DriveLoss, type FreeReading } from "./disk-trend.ts";
 import type { Step } from "./step.ts";
 import { driveTrend, fitTrend, forecastFrom, FORECAST_WINDOW_MS, lossRate, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
@@ -1628,7 +1628,9 @@ export class Engine {
       this.#recordedAt = now;
       const minute = this.#closeMinute(now);
       this.#readers = this.#counters.closeReaders();
-      this.#store.saveSample(now, this.#memory, this.#owners, this.#load, this.#measurements, minute.written, minute.read, this.#readers);
+      // H199: the busy time of each drive goes to the store, so a slow commit of the start log gets its cause.
+      const levels = [...this.#measurements, ...driveSamples(this.#driveSpeeds.speeds())];
+      this.#store.saveSample(now, this.#memory, this.#owners, this.#load, levels, minute.written, minute.read, this.#readers);
       this.#store.saveLeaseUse(now, this.#leaseUseNow());
       this.#store.saveMemoryPeaks(now, this.#peaks.close());
       this.#recordTrends(now);

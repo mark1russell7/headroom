@@ -972,11 +972,18 @@ The longest lag of the live log of H193 was 2,327 ms, and its longest commit too
 
 - The lag of a commit has three parts. The first is the time before the reader got the message. The second is the wait of the rows in the reader, and the third is the commit.
 - The largest part names the cause: `late-message`, `queued` or `slow-commit`. A copy of the WAL and a prune are their own causes.
-- The command reads the samples of the store in the minute of each step. These are the free memory, the free commit, the cores in use and the traced starts a minute. A sample counts when it is less than 90 s from the step.
-- The store has no sample of the disk I/O. Thus a slow disk shows only as a slow commit with a normal state of the memory and of the processors.
+- The command reads the samples of the store in the minute of each step. These are the free memory, the free commit, the cores in use, the traced starts a minute and the busiest drive. A sample counts when it is less than 90 s from the step.
+- The store has one sample a minute of the busy time of each drive, with the id `drive:<mount>`. A slow commit with a drive that is busy for almost all of the minute has a slow disk as its cause.
 - When the store cannot be read, the command gives the causes and says that the state of the system is not known.
 
 **The gate.** `headroom starts --slow --gate` examines the p99 lag of the last 24 hours against 250 ms (`START_LOG_LAG_P99_MS`). The exit code is 0 only when the p99 is 250 ms or less. The histograms must cover 90 % of the span. Else the gate is `not-measured`, and the exit code is 1.
+
+**The check of the daemon.** `start-lag-check.ts` reads the same gate each 10 minutes, with no command of a person.
+
+- The gauge `headroom.start_log.lag.p99` gives the p99 of the last 24 hours in seconds. Its attribute `headroom.start_log.gate` has the state of the gate.
+- The gauge `headroom.start_log.lag.covered` gives the part of the 24 hours that the histograms cover.
+- The counter `headroom.start_log.slow_steps` counts the slow steps by `headroom.start_log.cause`.
+- The log of the daemon gets a line for each new slow step with its cause. A change of the state of the gate gets a line too.
 
 **Part 2.** After the deploy, the p99 of the lag over 24 hours decides the next step. If it is above 250 ms, a change brings it below that value. The prediction goes in the log before the read.
 

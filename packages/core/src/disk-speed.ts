@@ -61,6 +61,18 @@ export interface WriteLife {
   readonly years: number | null;
 }
 
+/** The start of the id of each drive sample in the store, for example `drive:C:`. */
+export const DRIVE_SAMPLE_PREFIX = "drive:";
+
+/** This function gives the sample of each drive for the store: its busy time as a percentage of the last minute. */
+export function driveSamples(speeds: readonly DriveSpeed[]): { readonly id: string; readonly capacity: number; readonly used: number; readonly free: number }[] {
+  return speeds.flatMap(({ mount, busyPercent }) => {
+    if (busyPercent === null) return [];
+    const used = Math.round(busyPercent * 10) / 10;
+    return [{ id: `${DRIVE_SAMPLE_PREFIX}${mount}`, capacity: 100, used, free: Math.round((100 - used) * 10) / 10 }];
+  });
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The days that the written bytes keep. */
 export const DRIVE_WRITE_DAYS: number = 30;

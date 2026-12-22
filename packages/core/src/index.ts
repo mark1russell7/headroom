@@ -431,7 +431,7 @@ export type { TreeStop, TreeStopMiss, TreeStopParts } from "./stop-tree.ts";
 export { driveSize, gb } from "./units.ts";
 export { DISK_TREND_MIN_SPAN_MS, DISK_TREND_WINDOW_MS, diskBursts, diskTrend, driveLoss, driveNotes } from "./disk-trend.ts";
 export type { DiskBursts, DiskTrend, DriveLoss, FreeReading } from "./disk-trend.ts";
-export { DISK_PERFORMANCE_SIZE, DRIVE_WRITE_DAYS, DriveSpeeds, deviceNumbers, parseBlockStat, parseDiskPerformance, parseDriveWrites, writeLife } from "./disk-speed.ts";
+export { DISK_PERFORMANCE_SIZE, DRIVE_SAMPLE_PREFIX, DRIVE_WRITE_DAYS, DriveSpeeds, deviceNumbers, driveSamples, parseBlockStat, parseDiskPerformance, parseDriveWrites, writeLife } from "./disk-speed.ts";
 export type { DriveCounters, DriveSpeed, DriveWrites, WriteLife, WriteRating } from "./disk-speed.ts";
 export { findStep, stepText, withoutStep, type Step, type StepValue } from "./step.ts";
 export type {

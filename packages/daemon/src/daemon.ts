@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
-import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, processIsAlive, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
+import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -67,7 +67,9 @@ import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures
 import { READ_SOURCE_ATTRIBUTE, type ReadFailureReport } from "./read-failures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { reportProcedures } from "./reports.ts";
+import { startLagCheck } from "./start-lag-check.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
+import { SLOW_SAMPLE_IDS } from "./starts-cli.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
 import { defaultRoots, readWorktreePlan, readWorktreeRecord, worktreeRulesKey } from "./worktree-cli.ts";
 import { ownBudgetCheck, ownStartMetrics } from "./own-start-metrics.ts";
@@ -541,6 +543,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // h291: a lease from the store whose client did not come back ends with a line in its log, so the log tells why.
   engine.onChange((changed) => deferred.noteEnded(changed));
   const ownBudget = ownBudgetCheck({ read: () => ownStarts.read(), note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id), log });
+  // H199: the p99 lag of the start log over 24 hours, and the cause of each slow step of its writer.
+  const startLag = startLagCheck({ path: startLogPath(), samples: (from, to) => readResourceSamples(databasePath(), from, to, SLOW_SAMPLE_IDS), log });
   const tick = (): void => {
     try {
       engine.tick();
@@ -549,6 +553,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       // A read of Docker is due every 30 seconds. The reader skips the poll while a read runs.
       docker.poll();
       ownBudget();
+      startLag.poll();
       certificates.poll().catch((error: unknown) => log(`The read of the certificates failed: ${error instanceof Error ? error.message : String(error)}`));
     } catch (error) {
       log(`The tick failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -636,6 +641,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     jumpMetrics.stop();
     driveMetrics.stop();
     speedMetrics.stop();
+    startLag.stop();
     flaggedMetrics.stop();
     endMetrics.stop();
     ownMetrics.stop();

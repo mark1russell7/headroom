@@ -149,6 +149,10 @@ describe("the engine", () => {
       written += 1000;
     }
     expect(engine.driveSpeeds().speeds()[0]?.writtenBytes).toBe(11_000);
+    // H199: the busy time of the drive is a sample of each minute, for the cause of a slow commit.
+    const samples = store.resourceSince(`drive:${drive(0).mount}`, START);
+    expect(samples).toHaveLength(11);
+    expect(samples[0]).toMatchObject({ capacity: 100, used: 0, free: 100 });
     // The last write to the store was at minute 10. The next daemon counts the bytes from there.
     const next = start();
     next.tick();
