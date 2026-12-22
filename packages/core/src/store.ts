@@ -26,7 +26,7 @@ import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
 import type { OpenFilesRow } from "./open-files.ts";
-import type { PoolLease, PoolMemorySample } from "./pool-replay.ts";
+import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
 import type { GrantNumber } from "./grant-number.ts";
 import { redactCommand } from "./redact.ts";
@@ -220,7 +220,21 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(OPEN_FILES_SCHEMA);
   },
+  // The measured use of each granted lease at each minute.
+  (db) => {
+    db.exec(LEASE_USE_SCHEMA);
+  },
 ];
+
+/**
+ * The table of the measured use of each granted lease at each memory sample, in whole MB. The key is the table, with no
+ * second index, so a row takes approximately 25 bytes. Ten leases for 7 days are approximately 100,000 rows.
+ */
+const LEASE_USE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS lease_use (
+  lease_id TEXT NOT NULL, at INTEGER NOT NULL, mb INTEGER NOT NULL, PRIMARY KEY (lease_id, at)
+) WITHOUT ROWID;
+`;
 
 /** The table of the processes with the most open files (`open-files.ts`). Each sample has at most 20 rows. */
 const OPEN_FILES_SCHEMA = `
@@ -500,7 +514,17 @@ export function poolHistory(db: DatabaseSync, since: number, until: number): Poo
     .prepare("SELECT at, total_mb, available_mb FROM memory WHERE at >= ? AND at < ? ORDER BY at")
     .all(since, until)
     .map((row) => ({ at: Number(row["at"]), totalMb: Number(row["total_mb"]), availableMb: Number(row["available_mb"]) }));
-  return { leases: poolLeases(db, since, until), memory };
+  return { leases: withCurves(db, poolLeases(db, since, until)), memory };
+}
+
+/** This function adds the measured use to the leases of a history. A database before the table `lease_use` has no measure. */
+function withCurves(db: DatabaseSync, leases: readonly PoolLease[]): PoolLease[] {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lease_use'").get() === undefined) return [...leases];
+  const read = db.prepare("SELECT at, mb FROM lease_use WHERE lease_id = ? AND at >= ? AND at <= ? ORDER BY at");
+  return leases.map((lease) => {
+    const curve: UsePoint[] = read.all(lease.id, lease.grantedAt, lease.endedAt).map((row) => ({ afterMs: Number(row["at"]) - lease.grantedAt, mb: Number(row["mb"]) }));
+    return curve.length === 0 ? lease : { ...lease, curve };
+  });
 }
 
 /**
@@ -1612,6 +1636,15 @@ export class Store {
       .map(reapEntry);
   }
 
+  /** This function writes the measured use of each granted lease at one memory sample, in MB. */
+  saveLeaseUse(at: number, uses: ReadonlyMap<string, number>): void {
+    if (uses.size === 0) return;
+    const insert = this.#db.prepare("INSERT OR REPLACE INTO lease_use (lease_id, at, mb) VALUES (?, ?, ?)");
+    transaction(this.#db, () => {
+      for (const [id, mb] of uses) insert.run(id, at, Math.round(mb));
+    });
+  }
+
   /** This function writes one sample of the processes with the most open files. */
   saveOpenFiles(rows: readonly OpenFilesRow[]): void {
     if (rows.length === 0) return;
@@ -1795,6 +1828,7 @@ export class Store {
     this.#db.prepare("DELETE FROM readers WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM pool_tags WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM open_files WHERE at < ?").run(before);
+    this.#db.prepare("DELETE FROM lease_use WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM resource_samples WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM memory_peaks WHERE at < ?").run(before);
     this.#db.prepare("DELETE FROM peak_holders WHERE last_at < ?").run(before);

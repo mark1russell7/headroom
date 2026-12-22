@@ -937,12 +937,8 @@ export class Engine {
       // h308: the hold of a long lease follows its measured use, with the margin from data and the floor of its command.
       holdMargin: (id) => (id === MEMORY ? this.#holdMargin : LONG_HOLD_MARGIN),
       floorOf: (lease) => this.#leaseFloor(lease.id),
-      // The admit part of the kind of each id tells the part of a granted lease that its job uses.
-      used: (lease, id) => {
-        const readings = this.#readings;
-        // H187: `null` means that the read does not measure the job, so the lease keeps its amount.
-        return readings === null ? null : (resourceOf(id).admit?.used?.(lease, id, readings, this.#ownership) ?? null);
-      },
+      // The part of a granted lease that its job uses. With `null`, the lease keeps its amount (H187).
+      used: (lease, id) => this.#usedNow(lease, id),
       // H47: a spawn-heavy lease and a lease with the slot browser do not run at the same time.
       conflict: spawnConflict,
       // H178: the expected run time of a job, for the reservation of a first request after its long wait.
@@ -1253,6 +1249,7 @@ export class Engine {
       const minute = this.#closeMinute(now);
       this.#readers = this.#counters.closeReaders();
       this.#store.saveSample(now, this.#memory, this.#owners, this.#load, this.#measurements, minute.written, minute.read, this.#readers);
+      this.#store.saveLeaseUse(now, this.#leaseUseNow());
       this.#store.saveMemoryPeaks(now, this.#peaks.close());
       this.#recordTrends(now);
     }
@@ -2641,6 +2638,26 @@ export class Engine {
     return holds;
   }
 
+  /** This function gives the measured memory of each granted lease at the last read, in MB. A lease that no read measures is not in it. */
+  #leaseUseNow(): Map<string, number> {
+    const uses = new Map<string, number>();
+    for (const lease of this.#broker.leases()) {
+      const mb = lease.state === "granted" ? this.#usedNow(lease, MEMORY) : null;
+      if (mb !== null) uses.set(lease.id, mb);
+    }
+    return uses;
+  }
+
+  /**
+   * This function gives the part of a granted lease that its job uses, from the admit part of the kind of the id. It
+   * gives `null` when no read measures the job (H187).
+   */
+  #usedNow(lease: Lease, id: string): number | null {
+    const readings = this.#readings;
+    return readings === null ? null : (resourceOf(id).admit?.used?.(lease, id, readings, this.#ownership) ?? null);
+  }
+
+  /** This function gives the measured peak of the memory of each granted lease, in MB. */
   #leasePeaks(): Map<string, number> {
     const peaks = new Map<string, number>();
     for (const lease of this.#broker.leases()) {

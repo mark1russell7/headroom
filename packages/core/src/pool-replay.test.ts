@@ -1,7 +1,7 @@
 import { random } from "@mark1russell7/rigor-generators";
 import { describe, expect, it } from "vitest";
 import { HOLDS_POLICY, POOLED_POLICY } from "./pool.ts";
-import { poolGate, poolReplay, useAt, type PoolLease, type PoolMemorySample } from "./pool-replay.ts";
+import { curveAt, measuredShare, poolGate, poolReplay, useAt, type PoolLease, type PoolMemorySample } from "./pool-replay.ts";
 
 // h296: the walk-forward replay gives the leases of a history to the real broker again, under one grant policy. The gate
 // holds the gain of the pooled margin: the p90 wait goes down, and the risk of a use over the budget does not go up.
@@ -12,7 +12,7 @@ const FOLDS = 7;
 const TOTAL_MB = 32_000;
 
 /**
- * A seeded history: a job each 1.5 minutes on average, with an amount of about twice its peak, as the leases of 12-12.
+ * A seeded history: a job each 1.5 minutes on average, with an amount of approximately two times its peak, as the leases of 12-12.
  * The real leases started at their request. The other processes use 6 GB, and more on some folds.
  */
 function history(seed: string, ramp: number): { leases: PoolLease[]; memory: PoolMemorySample[]; folds: number[] } {
@@ -55,6 +55,56 @@ describe("the model use of a job (h296)", () => {
     expect(useAt(1000, 1, 20 * MINUTE, 10 * MINUTE)).toBe(1000);
     expect(useAt(1000, 0.5, 0, 0)).toBe(1000);
   });
+});
+
+describe("the measured use of a job", () => {
+  const curve = [
+    { afterMs: MINUTE, mb: 100 },
+    { afterMs: 2 * MINUTE, mb: 900 },
+    { afterMs: 4 * MINUTE, mb: 300 },
+  ];
+
+  it("gives a straight line between two points, and the first and the last use outside them", () => {
+    expect([0, 1, 1.5, 2, 3, 4, 60].map((minute) => curveAt(curve, minute * MINUTE))).toEqual([100, 100, 500, 900, 600, 300, 300]);
+    expect(curveAt([{ afterMs: 0, mb: 7 }], 5)).toBe(7);
+    expect(() => curveAt([], 0)).toThrow(RangeError);
+  });
+
+  it("tells the part of the run time with a measure", () => {
+    const { leases } = history("measured-share", 0);
+    const [first, second] = leases;
+    if (first === undefined || second === undefined) throw new Error("the history has no leases");
+    const run = (lease: PoolLease): number => lease.endedAt - lease.grantedAt;
+    expect(measuredShare([])).toBe(0);
+    expect(measuredShare([first, second])).toBe(0);
+    expect(measuredShare([{ ...first, curve }, { ...second, curve: [] }])).toBeCloseTo(run(first) / (run(first) + run(second)), 9);
+  });
+
+  it("replays the measured use and not the peak: a history that used little has less use of the leases in the budget", () => {
+    // Each job uses its peak only at one minute, and 100 MB else. The peak model counts the peak for the whole run.
+    const { leases, memory, folds: all } = history("measured-replay", 0);
+    const folds = all.slice(0, 3);
+    const spiky = leases.map((lease) => ({ ...lease, curve: [{ afterMs: 0, mb: 100 }, { afterMs: MINUTE, mb: lease.peakMb ?? 0 }, { afterMs: 2 * MINUTE, mb: 100 }] }));
+    const options = { policy: HOLDS_POLICY, ramp: 0, reserveMb: 2048, folds };
+    const model = poolReplay(leases, memory, options);
+    // A curve changes nothing until the replay asks for it.
+    expect(poolReplay(spiky, memory, options)).toEqual(model);
+    const measured = poolReplay(spiky, memory, { ...options, measured: true });
+    expect(measured.measured).toBe(true);
+    // The use of the leases at each minute is the measured use, so its sum is much smaller than with the peaks.
+    const total = (run: typeof model): number => run.minutes.reduce((sum, minute) => sum + minute.usedMb, 0);
+    expect(total(measured)).toBeLessThan(total(model) * 0.5);
+    // The gate refuses to compare a measured run with a run of the model.
+    expect(() => poolGate(model, measured, { runs: 10 })).toThrow(RangeError);
+  }, 60_000);
+
+  it("gives the same replay when the measured use is the peak from the grant", () => {
+    const { leases, memory, folds: all } = history("measured-parity", 0);
+    const folds = all.slice(0, 3);
+    const flat = leases.map((lease) => ({ ...lease, curve: [{ afterMs: 0, mb: lease.peakMb ?? 0 }] }));
+    const options = { policy: HOLDS_POLICY, ramp: 0, reserveMb: 2048, folds };
+    expect({ ...poolReplay(flat, memory, { ...options, measured: true }), measured: false }).toEqual(poolReplay(leases, memory, options));
+  }, 60_000);
 });
 
 describe("the walk-forward replay of the grant policy (h296)", () => {

@@ -1,0 +1,65 @@
+import { random } from "@mark1russell7/rigor-generators";
+import type { PoolHistory, PoolLease, PoolMemorySample } from "@headroom/core";
+import { describe, expect, it } from "vitest";
+import { poolReport, poolReportLines } from "./pool-report.ts";
+
+// The gate of the grant policy on the measured use. The jobs of this history reach their peak early and hold it, as a
+// test run does. A share of the leases has a measured curve.
+
+const MINUTE = 60_000;
+const FOLD_MS = 6 * 60 * MINUTE;
+const FOLDS = 3;
+const START = 1_800_000_000_000;
+const folds = Array.from({ length: FOLDS + 1 }, (_, index) => START + index * FOLD_MS);
+
+/** A seeded history in which each lease with `draw < measured` has the curve of its use. */
+function history(seed: string, measured: number): PoolHistory {
+  const draw = random(seed);
+  const leases: PoolLease[] = [];
+  for (let at = START, index = 0; at < START + FOLDS * FOLD_MS; at += draw.range(0.5, 2.5) * MINUTE, index += 1) {
+    const amountMb = 3000;
+    const peakMb = Math.round(amountMb * draw.range(0.25, 0.6));
+    const curve = Array.from({ length: 5 }, (_, minute) => ({ afterMs: minute * MINUTE, mb: peakMb }));
+    const has = draw.range(0, 1) < measured;
+    const lease = { id: `l${index}`, job: "vitest run", kind: "test", amountMb, peakMb, priority: 0, loanMs: null, requestedAt: at, grantedAt: at };
+    leases.push({ ...lease, endedAt: at + draw.range(5, 25) * MINUTE, curve: has ? curve : undefined });
+  }
+  const memory: PoolMemorySample[] = [];
+  for (let at = START; at < START + FOLDS * FOLD_MS; at += MINUTE) {
+    let used = 0;
+    for (const lease of leases) if (lease.grantedAt <= at && at < lease.endedAt) used += lease.peakMb ?? 0;
+    memory.push({ at, totalMb: 32_000, availableMb: 26_000 - used });
+  }
+  return { leases, memory };
+}
+
+describe("the report of the grant policy with the measured use", () => {
+  it("lets the measured gate decide when the measures cover the run time, and shows its flip", () => {
+    const report = poolReport(history("report-measured", 1), { folds, reserveMb: 2048, runs: 200 });
+    expect(report.measuredShare).toBe(1);
+    expect(report.measured).toBe(true);
+    expect(report.gates.map((gate) => [gate.ramp, gate.measured])).toEqual([[0, false], [1, false], [0, true]]);
+    // The verdict and the flip are those of the measured gate alone.
+    expect(report.passed).toBe(report.gates[2]?.passed);
+    expect(report.flipFailed).toBe(report.flips[2]?.passed === false);
+    const lines = poolReportLines(report).join("\n");
+    expect(lines).toContain("Pooled, the measured use: ");
+    expect(lines).toContain("The measured use covers 100% of the run time of the leases, so its gate decides.");
+  }, 60_000);
+
+  it("lets the two models decide when the measures cover only a part of the run time", () => {
+    const report = poolReport(history("report-part", 0.5), { folds, reserveMb: 2048, runs: 50 });
+    expect(report.measuredShare).toBeGreaterThan(0.3);
+    expect(report.measuredShare).toBeLessThan(0.7);
+    expect(report.measured).toBe(false);
+    expect(report.gates).toHaveLength(3);
+    expect(report.passed).toBe(report.gates.slice(0, 2).every((gate) => gate.passed));
+    expect(poolReportLines(report).join("\n")).toContain("so the gates of the two models decide.");
+  }, 60_000);
+
+  it("runs only the two models for a history with no measure", () => {
+    const report = poolReport(history("report-none", 0), { folds, reserveMb: 2048, runs: 50 });
+    expect(report.gates.map((gate) => gate.measured)).toEqual([false, false]);
+    expect(poolReportLines(report).join("\n")).toContain("The measured use covers 0% of the run time");
+  }, 60_000);
+});
