@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
@@ -626,6 +626,20 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     )
     .build() as AnyProcedure;
 
+  const startForecast = createProcedure()
+    .path(["resources", "startForecast"])
+    .input(zodAdapter<IdInput>(IdInput))
+    .output(anything<StartCapForecast | null>())
+    .meta({
+      description:
+        "Give the forecast of the wait of a lease for the start cap (H197): the wait in ms, the place in the line and the count of the leases in the line. It gives null for a lease that does not wait for the cap, and with no forecast.",
+      args: ["id"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: IdInput): Promise<StartCapForecast | null> => engine.startCapForecast(input.id))
+    .build() as AnyProcedure;
+
   const release = createProcedure()
     .path(["resources", "release"])
     .input(zodAdapter<ReleaseInput>(ReleaseInput))
@@ -1012,7 +1026,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
+  return [status, lease, fits, defer, adopt, wait, startForecast, release, cancel, job, renew, history, peaks, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
 }
 
 const RestartWhenIdleInput = z.object({

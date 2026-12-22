@@ -1,9 +1,9 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Store, type KeyedLease, type Lease } from "@headroom/core";
+import { START_CAP_SHORT_WAIT_REASON, Store, WAIT_ENDED_REASON, type KeyedLease, type Lease } from "@headroom/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { leaseReport, leaseReportLines, readLeaseReport, replayKey, ruleName, RULE_GRID } from "./lease-report.ts";
+import { foregroundLines, foregroundWaits, leaseReport, leaseReportLines, readLeaseReport, replayKey, ruleName, RULE_GRID } from "./lease-report.ts";
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
@@ -13,6 +13,33 @@ const START = Date.UTC(2026, 10, 10);
 function lease(id: string, job: string, at: number, memoryMb: number | null, peakMb: number | null): KeyedLease {
   return { id, holder: "shop", job, state: "released", memoryMb, peakMb, requestedAt: at, grantedAt: at + MINUTE / 2, endedAt: at + MINUTE, exitCode: 0, keyed: null };
 }
+
+describe("the foreground runs that did not start", () => {
+  it("counts the long waits and the ends by the forecast of each day, with no detached run", () => {
+    const ended = (id: string, at: number, waitMs: number, fields: Partial<KeyedLease>): KeyedLease => ({ ...lease(id, "pnpm test", at, 512, null), state: "released", grantedAt: null, endedAt: at + waitMs, exitCode: null, logged: false, ...fields });
+    const leases = [
+      ended("a", START, 8 * MINUTE, { reason: WAIT_ENDED_REASON }),
+      ended("b", START + MINUTE, 90_000, { reason: WAIT_ENDED_REASON }),
+      ended("c", START + 2 * MINUTE, 59_999, { reason: WAIT_ENDED_REASON }),
+      ended("d", START + DAY, 80, { reason: START_CAP_SHORT_WAIT_REASON }),
+      ended("detached", START, 30 * MINUTE, { reason: WAIT_ENDED_REASON, logged: true }),
+      ended("cancelled", START, 30 * MINUTE, { reason: "cancelled by shop" }),
+      ended("before", START - DAY, 30 * MINUTE, { reason: WAIT_ENDED_REASON }),
+      lease("ran", "pnpm test", START, 512, 100),
+    ];
+    const days = foregroundWaits(leases, START, START + 2 * DAY - 1);
+    expect(days).toEqual([
+      { day: "2026-11-10", longWaits: 2, minutes: 9.5, atOnce: 0 },
+      { day: "2026-11-11", longWaits: 0, minutes: 0, atOnce: 1 },
+    ]);
+    expect(foregroundLines(days).slice(2)).toEqual([
+      "  day         after 60 s or more  minutes of wait  at once, by the forecast",
+      "  2026-11-10                   2              9.5                         0",
+      "  2026-11-11                   0              0.0                         1",
+    ]);
+    expect(leaseReport(leases, 1, START + DAY).foreground?.[0]).toEqual(days[0]);
+  });
+});
 
 describe("leaseReport (H78)", () => {
   it("gives the leases as they ran, the base, the ladder and the rule that the gates choose", () => {

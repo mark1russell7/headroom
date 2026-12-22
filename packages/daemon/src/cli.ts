@@ -119,6 +119,7 @@ import {
   type DrainStatus,
   type History,
   type Job,
+  WAIT_ENDED_REASON,
   type JobExit,
   type JobUsage,
   type Lease,
@@ -166,6 +167,7 @@ import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
 import { autoSlots, BROWSER_SLOT } from "./slots.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
 import { runRefusal } from "./native-paths.ts";
+import { detachedForm, leaveLine, pastWait, shortWaitLine } from "./start-forecast.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
 import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
@@ -1195,16 +1197,24 @@ async function run(argv: string[]): Promise<number> {
     const opt = first.spawn.source === "declared" ? "" : " --no-spawn-heavy: not.";
     console.error(`headroom: this job is ${spawnClassText(first.spawn)}, so it does not run beside a browser test.${opt}`);
   }
+  // A foreground run that cannot start within its --wait ends at once, with the forecast and the detached form.
+  const waitMs = parseTime(values.wait ?? RUN_WAIT_DEFAULT);
+  const past = detachedClient || adopt !== undefined ? null : await pastWait(connection, first, waitMs);
+  if (past !== null) {
+    await leaveLine(connection, first);
+    console.error(shortWaitLine(job, waitMs, past, detachedForm(argv, tokens, past.waitMs, values.job !== undefined)));
+    return 75;
+  }
   // H64: the client of a shell gives up its place when that shell ends. A detached job has no shell on purpose.
   const shellGone = detachedClient || adopt !== undefined ? (): boolean => false : shellWatch(process.env);
-  const { lease, connection: latest } = await waitForGrant(connection, first, Date.now() + parseTime(values.wait ?? RUN_WAIT_DEFAULT), shellGone);
+  const { lease, connection: latest } = await waitForGrant(connection, first, Date.now() + waitMs, shellGone);
   if ((lease.state === "waiting" || lease.state === "granted") && shellGone()) {
     await latest.call(["resources", "release"], { id: lease.id, reason: "the shell of the job ended" });
     console.error(`headroom: the shell of ${job} ended. Nothing ran.`);
     return NOT_STARTED;
   }
   if (lease.state === "waiting") {
-    await latest.call(["resources", "release"], { id: lease.id, reason: "the wait ended" });
+    await latest.call(["resources", "release"], { id: lease.id, reason: WAIT_ENDED_REASON });
     console.error(`headroom: ${job} waited too long (${lease.reason ?? "no room"}). Nothing ran.`);
     return 75;
   }

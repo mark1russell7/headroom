@@ -10,7 +10,7 @@
 
 import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, openSync } from "node:fs";
-import { NO_REJOIN_REASON, type Lease } from "@headroom/core";
+import { NO_REJOIN_REASON, WAIT_ENDED_REASON, type Lease } from "@headroom/core";
 import { context, type Context } from "@opentelemetry/api";
 import { jobStartTrace } from "./spans.ts";
 
@@ -155,7 +155,7 @@ export class DeferredStarts {
     if (now >= entry.deadline) {
       this.#entries.delete(id);
       this.#write(log, `headroom: ${lease.job} waited too long (${lease.reason ?? "no room"}). Nothing ran.`);
-      this.#leases.release(id, "the wait ended");
+      this.#leases.release(id, WAIT_ENDED_REASON);
       return;
     }
     if (lease.reason && lease.reason !== entry.said) {

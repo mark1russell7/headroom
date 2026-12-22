@@ -31,6 +31,8 @@ import {
   replayFloor,
   replayLeases,
   RUNGS,
+  START_CAP_SHORT_WAIT_REASON,
+  WAIT_ENDED_REASON,
   type AmountMeasures,
   type AmountRule,
   type FloorReplay,
@@ -74,6 +76,44 @@ export interface ReplaySide {
   readonly holds: "both" | "over" | "ratio" | "none";
 }
 
+/** The foreground runs of one UTC day that did not start. A foreground run is a run with no log file. */
+export interface ForegroundWaits {
+  /** The day, for example `2026-12-22`. */
+  readonly day: string;
+  /** The runs that ended with exit 75 after a wait of 60 seconds or more. */
+  readonly longWaits: number;
+  /** The minutes that those runs waited, in all. */
+  readonly minutes: number;
+  /** The runs that ended with exit 75 at once, because the forecast wait was longer than their `--wait`. */
+  readonly atOnce: number;
+}
+
+/** A foreground run that ends after this wait counts as a long wait. */
+export const LONG_FOREGROUND_WAIT_MS = 60_000;
+
+/**
+ * This function counts, for each UTC day of the window, the foreground runs that ended with exit 75. Each day of the window
+ * has a row, also with no such run. A run ends with exit 75 when its wait ends with no grant. Before the forecast of
+ * the start cap, each such run waited for its full `--wait`.
+ */
+export function foregroundWaits(leases: readonly KeyedLease[], since: number, until: number): ForegroundWaits[] {
+  const dayOf = (at: number): string => new Date(at).toISOString().slice(0, 10);
+  const days = new Map<string, { longWaits: number; minutes: number; atOnce: number }>();
+  for (let at = since; at < until; at += 86_400_000) days.set(dayOf(at), { longWaits: 0, minutes: 0, atOnce: 0 });
+  days.set(dayOf(until), { longWaits: 0, minutes: 0, atOnce: 0 });
+  for (const lease of leases) {
+    if (lease.logged === true || lease.grantedAt !== null || lease.endedAt === null || lease.requestedAt < since || lease.requestedAt > until) continue;
+    const day = days.get(dayOf(lease.requestedAt));
+    if (day === undefined) continue;
+    if (lease.reason === START_CAP_SHORT_WAIT_REASON) day.atOnce += 1;
+    else if (lease.reason === WAIT_ENDED_REASON && lease.endedAt - lease.requestedAt >= LONG_FOREGROUND_WAIT_MS) {
+      day.longWaits += 1;
+      day.minutes += (lease.endedAt - lease.requestedAt) / 60_000;
+    }
+  }
+  return [...days].map(([day, counts]) => ({ day, ...counts }));
+}
+
 /** The data of `headroom report leases`. */
 export interface LeaseReport {
   readonly days: number;
@@ -100,6 +140,8 @@ export interface LeaseReport {
    * version has none.
    */
   readonly floor?: FloorReplay | undefined;
+  /** The foreground runs of each day that did not start within their wait. A report of an older version has none. */
+  readonly foreground?: readonly ForegroundWaits[] | undefined;
 }
 
 /** This function gives the name of an amount rule, for example `p90×1.2+64MB floor128`. */
@@ -208,6 +250,7 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
     byKind: measuresBy(current.rows, (row) => row.kind ?? "other", JOB_KINDS),
     grid,
     floor: replayFloor(history, since),
+    foreground: foregroundWaits(window, since, until),
   };
 }
 
@@ -323,6 +366,7 @@ export function leaseReportLines(report: LeaseReport): string[] {
         ? `  Of the rules that hold both gates, ${report.chosen.name} has the lowest request/peak sum.`
         : `  No rule of the grid holds both gates. Of the rules that hold the over gate, ${report.chosen.name} has the lowest request/peak sum.`,
     ...(report.floor === undefined ? [] : floorLines(report.floor)),
+    ...(report.foreground === undefined ? [] : foregroundLines(report.foreground)),
   ];
   return lines;
 }
@@ -357,6 +401,18 @@ export function floorLines(floor: FloorReplay): string[] {
     ...list(floor.raised),
     `  ${floor.below.length} ${floor.below.length === 1 ? "lease" : "leases"} started below the floor with a reason (--below-peak).`,
     ...floor.below.slice(-FLOOR_ROWS).map((row) => `  ${row.job.slice(0, 60)} (${row.holder.slice(0, 20)}): ${Math.round(row.memoryMb)} MB, floor ${row.floorMb} MB. Reason: ${row.reason ?? "none"}`),
+  ];
+}
+
+/** This function gives the section of the foreground runs that did not start within their wait. */
+export function foregroundLines(days: readonly ForegroundWaits[]): string[] {
+  return [
+    "",
+    "The foreground runs that ended with exit 75, by the UTC day of the request:",
+    ...table(
+      ["day", "after 60 s or more", "minutes of wait", "at once, by the forecast"],
+      days.map((each) => [each.day, String(each.longWaits), each.minutes.toFixed(1), String(each.atOnce)]),
+    ),
   ];
 }
 

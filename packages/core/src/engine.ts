@@ -39,13 +39,18 @@ import {
   START_CAP_NOTICE_EVERY_MS,
   START_CAP_PASS_GAP_MS,
   START_CAP_PROGRESS_MS,
+  START_CAP_SHORT_WAIT_REASON,
   START_CAP_WAIT_START,
+  expectedRate,
   startCapConflict,
+  startCapForecast,
   startCapNoticeText,
   startCapPass,
   startCapSources,
+  startCapSum,
   type StartCap,
   type StartCapFacts,
+  type StartCapForecast,
   type StartCapHold,
   type StartCapHoldOutcome,
   type StartCapReading,
@@ -2303,6 +2308,31 @@ export class Engine {
     return () => this.#capListeners.delete(listener);
   }
 
+  /**
+   * This function gives the forecast of the wait of a lease for the start cap, with its place in the line. It gives `null`
+   * for a lease that does not wait for the cap, and for a cap with no forecast (`startCapForecast`).
+   */
+  startCapForecast(id: string): StartCapForecast | null {
+    const waits = this.#capWaits();
+    const own = waits.find((each) => each.lease.id === id);
+    if (own === undefined) return null;
+    // A read of the forecast gives no pass.
+    const facts = this.#startCapFacts(false);
+    const granted = this.#broker.leases().filter((each) => each.state === "granted");
+    return startCapForecast({
+      id,
+      now: facts.now,
+      waits: waits.map(({ lease, since }) => ({ id: lease.id, since, requestedAt: lease.requestedAt })),
+      rates: new Map(waits.map(({ lease }) => [lease.id, expectedRate(lease, facts.prior, facts.heavyLimit)])),
+      sum: startCapSum(own.lease, granted, facts),
+      lastPassAt: this.#capPassAt,
+      forecast: facts.forecast ?? null,
+      boundMs: START_CAP_BOUND_MS,
+      gapMs: START_CAP_PASS_GAP_MS,
+      windowMs: facts.windowMs,
+    });
+  }
+
   /** This function gives the start cap at this time (H197), with its pass and the sources of the starts (H294). */
   startCapStatus(): StartCapStatus {
     return this.#startCapStatus();
@@ -3033,7 +3063,7 @@ export class Engine {
       if (holds) this.#capPass = null;
       const passed = holds && lease.state === "granted";
       if (passed) this.#capPasses += 1;
-      const outcome: StartCapHoldOutcome = passed ? "passed" : lease.state === "granted" ? "granted" : "ended";
+      const outcome: StartCapHoldOutcome = passed ? "passed" : lease.state === "granted" ? "granted" : lease.reason === START_CAP_SHORT_WAIT_REASON ? "refused" : "ended";
       this.#store.closeCapHold(lease.id, now, outcome);
       const hold: StartCapHold = { leaseId: lease.id, job: lease.job, holder: lease.holder, since: open.since, until: now, outcome, reason: open.reason };
       for (const listener of this.#capListeners) listener(hold);

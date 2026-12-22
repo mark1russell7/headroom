@@ -1485,7 +1485,16 @@ On 2026-12-12 at 01:25Z, 9 leases waited for the start cap. The computer started
 - The hook gives each source a notice at its next command, at most once in 5 minutes. The notice is the `additionalContext` of the answer of the hook, so the command goes on.
 - The alert `start-cap` names the sources in its text and in its field `sessions`, so a reader can route the alert to each session.
 
-**The records.** The table `start_cap_holds` keeps each hold. A row has the lease, its job and holder, the start and the end of the wait, the first reason and the outcome. The outcome is `passed`, `granted`, `ended` or `restart`. `history` gives the holds in the part `capHolds`. The daemon gives the metrics `headroom.start_cap.waiting`, `headroom.start_cap.oldest_wait`, `headroom.start_cap.passes`, `headroom.start_cap.notices` and `headroom.start_cap.hold.duration`, with the outcome as an attribute.
+**The records.** The table `start_cap_holds` keeps each hold. A row has the lease, its job and holder, the start and the end of the wait, the first reason and the outcome. The outcome is `passed`, `granted`, `ended`, `restart` or `refused`. `history` gives the holds in the part `capHolds`. The daemon gives the metrics `headroom.start_cap.waiting`, `headroom.start_cap.oldest_wait`, `headroom.start_cap.passes`, `headroom.start_cap.notices` and `headroom.start_cap.hold.duration`, with the outcome as an attribute.
+
+**The forecast of the wait.** On 2026-12-12, foreground runs waited their full `--wait` in this line and ended with exit 75. Thus the client asks `resources.startForecast` for its lease before it waits (`startCapForecast()` in `start-cap.ts`). The forecast is the shorter of two times:
+
+- The time of the pass of the lease: 5 minutes for the first place, and 2 minutes more for each later place.
+- The time until the new starts fit under the cap, when the measured rate alone is under it. Thus a short excess gives a short forecast.
+
+When the forecast is longer than `--wait`, the run gives up its place and ends with exit 75. The line gives the forecast, the place and the same command with `--detach`. A run waits as before when no forecast comes. The causes are no read of the starts, the kernel pools at the level of the drain, or a daemon of an older version. The hold of such a run has the outcome `refused` in the table and in the metric of the holds.
+
+`headroom report leases` counts, for each UTC day, the foreground runs that ended with exit 75 after a wait of 60 seconds or more. It also counts the runs that ended at once by the forecast. A run with a log file is not in the counts, because a detached run always has one. The days before the change are in the same table.
 
 **The gate.** `start-cap-pass.test.ts` is a model of the broker on the real engine. The sessions start 1,140 to 1,920 processes a minute, above the cap of 1,000, and 2 to 7 jobs arrive. Each job must start within 5 + 2 (k - 1) minutes plus one read. Without the pass, each job waits to the end of the model.
 

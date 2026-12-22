@@ -562,6 +562,9 @@ export const NO_REJOIN_REASON = "no client came back after a restart of the daem
  */
 export const REJOIN_WAIT_REASON = "waits for its client to come back after a restart of the daemon";
 
+/** The reason of the end of a lease whose client waited for its full `--wait` with no grant. */
+export const WAIT_ENDED_REASON = "the wait ended";
+
 /** The reason of a lease whose process exited with no release. */
 const EXITED = "the process exited";
 

@@ -458,6 +458,10 @@ export interface KeyedLease {
   readonly grantedAt: number | null;
   readonly endedAt: number | null;
   readonly exitCode: number | null;
+  /** The last reason of the lease, for example why its wait ended. */
+  readonly reason?: string | null | undefined;
+  /** This value is true when the run has a log file. A detached run always has one. */
+  readonly logged?: boolean | undefined;
   /** The key and the predictions, or `null` for a lease of an older client. */
   readonly keyed: LeaseKeyRow | null;
 }
@@ -501,7 +505,7 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
   const rows = db
     .prepare(
       `SELECT l.id, l.holder, l.job, l.state, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, l.requested_at, l.granted_at,
-         l.ended_at, l.exit_code, ${keys} FROM leases l ${join} WHERE l.requested_at >= ? ORDER BY l.requested_at, l.id`,
+         l.ended_at, l.exit_code, l.reason AS end_reason, l.log IS NOT NULL AS logged, ${keys} FROM leases l ${join} WHERE l.requested_at >= ? ORDER BY l.requested_at, l.id`,
     )
     .all(since);
   const number = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
@@ -516,6 +520,8 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
     grantedAt: number(row["granted_at"]),
     endedAt: number(row["ended_at"]),
     exitCode: number(row["exit_code"]),
+    reason: row["end_reason"] === null || row["end_reason"] === undefined ? null : String(row["end_reason"]),
+    logged: Number(row["logged"]) === 1,
     keyed: row["kind"] === null || row["kind"] === undefined ? null : toKeyRow(row),
   }));
 }
@@ -1858,7 +1864,7 @@ export class Store {
   }
 }
 
-const CAP_HOLD_OUTCOMES: readonly StartCapHoldOutcome[] = ["granted", "passed", "ended", "restart"];
+const CAP_HOLD_OUTCOMES: readonly StartCapHoldOutcome[] = ["granted", "passed", "ended", "restart", "refused"];
 
 /** This function gives the hold of one row of the table of the holds of the start cap (H294). */
 function capHold(row: Record<string, unknown>): StartCapHold {

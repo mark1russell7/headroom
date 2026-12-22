@@ -15,7 +15,7 @@
  * With no daemon, the walk takes no lease, but it still waits for the end of a hold.
  */
 
-import { type Lease } from "@headroom/core";
+import { WAIT_ENDED_REASON, type Lease } from "@headroom/core";
 import { waitForGrant, type Connection } from "./client.ts";
 
 /** The slot of the jobs that read many files. A slot is a lock of 1 unless `headroom pool files <capacity>` sets more. */
@@ -141,7 +141,7 @@ export async function takeWalkGuard(options: WalkGuardOptions): Promise<WalkGuar
   const first = await connection.call<Lease>(["resources", "lease"], request);
   const { lease, connection: latest } = await waitForGrant(connection, first, now() + options.waitMs, () => false, options.say);
   if (lease.state === "waiting") {
-    await latest.call(["resources", "release"], { id: lease.id, reason: "the wait ended" }).catch(() => undefined);
+    await latest.call(["resources", "release"], { id: lease.id, reason: WAIT_ENDED_REASON }).catch(() => undefined);
     throw new WalkHeldError(`${options.command}: the lease with the slot "${WALK_SLOT}" waited too long (${lease.reason ?? "no room"}). The walk stopped, and it changed nothing.`);
   }
   if (lease.state !== "granted") {
