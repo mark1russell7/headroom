@@ -24,9 +24,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { hostNameOf, isLoopbackHost } from "@procedures/client";
 import type { HostFaceFactory } from "@procedures/peer";
 import { runInIncomingSpan } from "@mark1russell7/otel-ts/incoming-span";
-import { SpanStatusCode, trace } from "@opentelemetry/api";
+import { trace } from "@opentelemetry/api";
 import { denied, hookOutput, noticed, type Status } from "./hook-rating.ts";
-import { HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync, SERVICE_NAME } from "./spans.ts";
+import { failSpan, HOOK_GATE_SPAN, HOOK_RATING_SPAN, inChildSpan, inChildSpanAsync, SERVICE_NAME } from "./spans.ts";
 
 /** The path of the route of the hook. */
 export const HOOK_PATH = "/hooks/pre-tool-use";
@@ -136,8 +136,7 @@ export async function hookVerdict(
         span?.setAttribute("headroom.hook.refused", found !== null);
         return found;
       } catch (error) {
-        span?.recordException(error instanceof Error ? error : String(error));
-        span?.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
+        if (span !== undefined) failSpan(span, error);
         return null;
       }
     });

@@ -4,7 +4,7 @@
  * Only a new decision of the safe stop starts one (`safe-stop-telemetry.ts`). This module loads
  * only the API of OpenTelemetry, so a client can import it.
  */
-import { grantNumberText, Store, type Lease } from "@headroom/core";
+import { grantNumberText, PeakFloorError, Store, type Lease } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
 
@@ -47,9 +47,44 @@ export function leaseAttributes(lease: Lease): Attributes {
   return attributes;
 }
 
+/** The attribute of the refusal of a request: the code of the rule that refused it, for example `PEAK_FLOOR`. */
+export const LEASE_REFUSAL_ATTRIBUTE = "headroom.lease.refusal";
+
+/** A code or a name of an error that is a fixed token, so it can be the value of `error.type`. */
+const ERROR_TOKEN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+/** This function gives the kind of a thrown value: the code of the error, else its name. Neither can hold data of a call. */
+function errorType(error: unknown): string {
+  if (!(error instanceof Error)) return "_OTHER";
+  const { code } = error as { code?: unknown };
+  if (typeof code === "string" && ERROR_TOKEN.test(code)) return code;
+  return ERROR_TOKEN.test(error.name) ? error.name : "_OTHER";
+}
+
+/**
+ * This function gives a span the status `error` with the kind and the message of the error as attributes. A store that keeps
+ * only the attributes of a span can then tell one failure from another.
+ */
+export function failSpan(span: Span, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  span.recordException(error instanceof Error ? error : message);
+  span.setAttributes({ "error.type": errorType(error), "exception.message": message });
+  span.setStatus({ code: SpanStatusCode.ERROR, message });
+}
+
+/**
+ * This function records what `work` threw. A refusal of the peak floor is a decision of the engine and not a
+ * fault. Its span gets the code of the refusal, and no error status. Each other error fails the span.
+ */
+function markThrown(span: Span, error: unknown): void {
+  if (error instanceof PeakFloorError) span.setAttribute(LEASE_REFUSAL_ATTRIBUTE, error.code);
+  else failSpan(span, error);
+}
+
 /**
  * This function runs the synchronous `work` in a child span of the active span, and gives its value. With no active span,
- * it runs `work` with no span. `work` can add attributes to its span. An error of `work` gives the span the status `error`.
+ * it runs `work` with no span. `work` can add attributes to its span. An error of `work` gives the span the status `error`,
+ * with its kind and its message. A refusal of the peak floor gives it only the code of the refusal.
  */
 export function inChildSpan<T>(name: string, attributes: Attributes, work: (span: Span | undefined) => T): T {
   if (!hasSpan(context.active())) return work(undefined);
@@ -57,8 +92,7 @@ export function inChildSpan<T>(name: string, attributes: Attributes, work: (span
     try {
       return work(span);
     } catch (error) {
-      span.recordException(error instanceof Error ? error : String(error));
-      span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
+      markThrown(span, error);
       throw error;
     } finally {
       span.end();
@@ -68,7 +102,8 @@ export function inChildSpan<T>(name: string, attributes: Attributes, work: (span
 
 /**
  * This function runs the asynchronous `work` in a child span of the active span, and gives its value. With no active span,
- * it runs `work` with no span. The span ends when the promise of `work` settles. A rejection gives the span the status `error`.
+ * it runs `work` with no span. The span ends when the promise of `work` settles. A rejection marks the span
+ * as an error of `inChildSpan` does.
  */
 export async function inChildSpanAsync<T>(name: string, attributes: Attributes, work: (span: Span | undefined) => Promise<T>): Promise<T> {
   if (!hasSpan(context.active())) return work(undefined);
@@ -76,8 +111,7 @@ export async function inChildSpanAsync<T>(name: string, attributes: Attributes, 
     try {
       return await work(span);
     } catch (error) {
-      span.recordException(error instanceof Error ? error : String(error));
-      span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
+      markThrown(span, error);
       throw error;
     } finally {
       span.end();
