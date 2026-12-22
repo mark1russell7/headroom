@@ -128,4 +128,37 @@ describe.skipIf(!hasGit)("the scan reads the git files, against git (h245)", () 
     });
     expect(statSync(app).isDirectory()).toBe(true);
   });
+
+  it("asks git status one time for an idle tree with changes, and again after a new index, a new commit, a new top entry or 7 days", async () => {
+    const { root, app, tree } = makeRepo("again");
+    for (const branch of ["changed", "untracked", "touched"]) addTree(app, tree(branch), branch);
+    writeFileSync(join(tree("changed"), "src", "deep", "b.ts"), "export const b = 1;\n");
+    writeFileSync(join(tree("untracked"), "new.txt"), "");
+    // A file with a new time and the same content: git status gives no change, and that answer does not stay.
+    utimesSync(join(tree("touched"), "a.txt"), new Date(), new Date());
+    const changes = join(base, "again", "changes.json");
+    /** This function scans one time, and gives the trees that git status read. */
+    const asked = async (now: number): Promise<string[]> => {
+      const { runner, calls } = counting(nodeRunner({ env }));
+      const scan = await scanWorktrees({ roots: [root], runner, now, changes });
+      expect(Object.fromEntries(scan.trees.map((each) => [pathKey(each.path).split("/").pop(), each.dirty]))).toMatchObject({ changed: true, untracked: true });
+      return calls.map((args) => relative(join(root, "app-wt"), args[args.indexOf("-C") + 1] ?? "")).sort();
+    };
+    expect(await asked(later)).toEqual(["changed", "touched", "untracked"]);
+    expect(await asked(later + 60_000)).toEqual(["touched"]);
+    // A new top entry.
+    writeFileSync(join(tree("untracked"), "newer.txt"), "");
+    expect(await asked(later + 120_000)).toEqual(["touched", "untracked"]);
+    // A new index with the same files.
+    git(tree("changed"), "reset", "-q");
+    expect(await asked(later + 180_000)).toEqual(["changed", "touched"]);
+    // A new commit on the branch of the tree.
+    git(tree("changed"), "commit", "-q", "--allow-empty", "-m", "empty");
+    expect(await asked(later + 240_000)).toEqual(["changed", "touched"]);
+    expect(await asked(later + 300_000)).toEqual(["touched"]);
+    expect(await asked(later + 8 * 86_400_000)).toEqual(["changed", "touched", "untracked"]);
+    // A file that is not valid costs only the saved answers.
+    writeFileSync(changes, "{");
+    expect(await asked(later + 300_000)).toEqual(["changed", "touched", "untracked"]);
+  });
 });

@@ -69,7 +69,7 @@ import { listProcesses } from "./disk-clean.ts";
 import { gitRootOf } from "./disk-report.ts";
 import { walk } from "./disk-walk.ts";
 import { parseMemory, parseTime } from "./parse.ts";
-import { headroomHome, worktreeLogPath, worktreePlanPath, worktreeRemovalsPath, worktreeSummaryPath } from "./paths.ts";
+import { headroomHome, worktreeChangesPath, worktreeLogPath, worktreePlanPath, worktreeRemovalsPath, worktreeSummaryPath } from "./paths.ts";
 import { registeredRepositories, repositoryRoots } from "./worktree-roots.ts";
 import { takeWalkGuard, WALK_WAIT_MS, WalkHeldError } from "./walk-guard.ts";
 
@@ -474,7 +474,7 @@ async function listCommand(argv: readonly string[], deps: WorktreeDeps): Promise
   const args = scanArgs(values);
   if (typeof args === "string") return (output.err(`headroom worktree list: ${args}`), 2);
   return guarded("headroom worktree list", "worktree list", values, deps, async (gate) => {
-    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
+    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, changes: worktreeChangesPath(), sizes: values.sizes === true, gate });
     if (values.json === true) output.out(JSON.stringify({ summary: summarize(scan), ...scan }, null, 2));
     else for (const line of listLines(scan)) output.out(line);
     return 0;
@@ -545,7 +545,7 @@ async function orphansCommand(
   const dryRun = values["dry-run"] === true;
   const command = `headroom worktree clean --orphans${dryRun ? " --dry-run" : ""}`;
   return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
-    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
+    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, changes: worktreeChangesPath(), sizes: values.sizes === true, gate });
     const hooks = hooksFor(args.roots, runner, scan.mains);
     const result = await cleanOrphans(scan, { runner, dryRun, commandLines: await commandLines(), max: limits.max, idleMs, gate, hooks });
     if (!dryRun) {
@@ -579,7 +579,7 @@ async function cleanCommand(argv: readonly string[], deps: WorktreeDeps): Promis
   return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
     const starts = new OwnStartCounter();
     const availableMb = dryRun ? undefined : await memory();
-    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, gate });
+    const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, changes: worktreeChangesPath(), gate });
     const hooks = hooksFor(args.roots, runner, scan.mains);
     const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate, hooks });
     starts.stop();

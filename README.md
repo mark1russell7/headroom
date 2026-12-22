@@ -581,6 +581,8 @@ Each linked worktree has one state:
   - The commits come from the loose objects and the pack files. A walk of at most 5,000 commits from the remote refs counts the commits that are not on a remote.
   - A tree is clean when three facts are true. The cache tree of its index is the tree of HEAD. Each tracked file has the data of the index. Each other file matches a rule of `.gitignore` or `info/exclude`.
   - When the files do not make a fact sure, the scan asks git as before. For example, a file with new data can have the same content, so `git status` decides.
+  - An idle tree with changes gets `git status` one time. The answer stays in `~/.headroom/worktree-changes.json`.
+  - The scan asks again after a new index, a new commit or a new top entry of the tree, and after 7 days. A removal reads the changes again.
 - When git cannot give a fact, the tree is `keep`.
 - The removal keeps the local branch.
 

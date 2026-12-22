@@ -230,6 +230,79 @@ export interface ScanOptions {
    * scan reads only these, so one batch walks the trees of one repository. The roots still set `inRoots` of each tree.
    */
   readonly mains?: readonly string[] | undefined;
+  /**
+   * The JSON file of the idle trees with changes. With it, `git status` runs one time for such a tree, and again only when
+   * the tree has a new index, a new commit or a new top entry, or after {@link CHANGES_KEEP_MS}. Without it, each scan asks.
+   */
+  readonly changes?: string | undefined;
+}
+
+/** The time that an answer "this tree has changes" stays: 7 days. A person can undo a change with no new index. */
+export const CHANGES_KEEP_MS: number = 7 * 24 * 3_600_000;
+
+/** One tree of the file of {@link ScanOptions.changes}. The answer stays while the three facts of the tree stay the same. */
+interface ChangesEntry {
+  readonly at: number;
+  readonly head: string | null;
+  readonly indexMs: number | null;
+  readonly changedAt: number | null;
+}
+
+/**
+ * The idle trees with changes, in a file. It holds only the answer "changes". Thus an old answer can only keep a tree, and
+ * a removal asks git again. The answer "no changes" stays out, because a later edit in a subfolder changes none of the facts.
+ */
+class ChangesFile {
+  readonly #path: string;
+  readonly #runner: WorktreeRunner;
+  readonly #now: number;
+  readonly #entries = new Map<string, ChangesEntry>();
+  #changed = false;
+
+  constructor(path: string, runner: WorktreeRunner, now: number) {
+    this.#path = path;
+    this.#runner = runner;
+    this.#now = now;
+    try {
+      const value: unknown = JSON.parse(runner.readText(path) ?? "{}");
+      for (const [key, entry] of Object.entries((value ?? {}) as Record<string, ChangesEntry | null>)) {
+        const age = now - Number(entry?.at);
+        if (entry !== null && age >= 0 && age < CHANGES_KEEP_MS) this.#entries.set(key, entry);
+      }
+    } catch {
+      // The file is not valid JSON: each tree gets a new answer, and the end of the scan writes a new file.
+    }
+  }
+
+  #facts(tree: string, head: string | null, changedAt: number | null): Omit<ChangesEntry, "at"> {
+    const gitDir = gitDirOf(tree, this.#runner);
+    return { head, changedAt, indexMs: gitDir === null ? null : (this.#runner.stat(join(gitDir, "index"))?.mtimeMs ?? null) };
+  }
+
+  /** This function tells if the file has a valid answer "changes" for a tree. */
+  has(key: string, tree: string, head: string | null, changedAt: number | null): boolean {
+    const entry = this.#entries.get(key);
+    if (entry === undefined) return false;
+    const facts = this.#facts(tree, head, changedAt);
+    return facts.indexMs !== null && entry.indexMs === facts.indexMs && entry.head === head && entry.changedAt === changedAt;
+  }
+
+  /** This function takes a new answer of git. */
+  set(key: string, tree: string, head: string | null, changedAt: number | null, dirty: boolean | null): void {
+    if (dirty === true) this.#entries.set(key, { at: this.#now, ...this.#facts(tree, head, changedAt) });
+    else if (!this.#entries.delete(key)) return;
+    this.#changed = true;
+  }
+
+  /** This function writes the file when an answer changed. A failure costs only the saved answers. */
+  save(): void {
+    if (!this.#changed) return;
+    try {
+      this.#runner.writeText(this.#path, `${JSON.stringify(Object.fromEntries(this.#entries))}\n`);
+    } catch {
+      // The next scan asks git again.
+    }
+  }
 }
 
 /** The gap between the starts of two git commands in a scan that the daemon starts: 500 ms, thus at most 2 git commands each second. */
@@ -956,7 +1029,7 @@ function orphanCandidates(main: string, runner: WorktreeRunner): string[] {
 
 /**
  * This function finds the worktrees under the roots, and gives the state of each. It also finds the orphans. It reads
- * only: it changes no file.
+ * only: it changes no file other than the file of `changes`.
  */
 export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan> {
   const { roots } = options;
@@ -1012,6 +1085,15 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
     const asked = await unpushedByHead(main, unsure, runner);
     counts.set(pathKey(main, platform), asked === null ? null : new Map([...sure, ...asked]));
   }
+  const changes = options.changes === undefined ? null : new ChangesFile(options.changes, runner, now);
+  /** This function asks git for the changes of an idle tree, when the file of the changes has no answer. */
+  const changed = async (entry: PorcelainEntry, changedAt: number | null): Promise<boolean | null> => {
+    const key = pathKey(entry.path, platform);
+    if (changes?.has(key, entry.path, entry.head, changedAt) === true) return true;
+    const dirty = await dirtyOf(entry.path, runner);
+    changes?.set(key, entry.path, entry.head, changedAt, dirty);
+    return dirty;
+  };
   const trees = await eachLimited(entries, 4, async ({ entry, main }): Promise<Worktree> => {
     await gate();
     const path = entry.path;
@@ -1025,7 +1107,7 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
     if (live) unpushed = batch === null || batch === undefined ? await unpushedOf(path, runner) : entry.head === null ? null : (batch.get(entry.head) ?? null);
     const repo = repos.get(pathKey(main, platform));
     const clean = idle && repo !== undefined && files !== null ? cleanFromFiles(path, repo, files) : null;
-    const dirty = !idle ? null : clean !== null ? !clean : await dirtyOf(path, runner);
+    const dirty = !idle ? null : clean !== null ? !clean : await changed(entry, changedAt);
     // An active tree is active with each answer of git status. `false` keeps the reason "git status failed" out of its reasons.
     const { state, reasons } = classifyWorktree({ exists, prunable: entry.prunable, locked: entry.locked, dirty: live && !idle ? false : dirty, unpushed, changedAt, now, idleMs });
     return {
@@ -1043,6 +1125,7 @@ export async function scanWorktrees(options: ScanOptions): Promise<WorktreeScan>
       nodeModulesBytes: live && options.sizes === true ? await nodeModulesBytes(path, runner) : null,
     };
   });
+  changes?.save();
   const orphans: Orphan[] = [];
   for (const main of mains) {
     for (const path of orphanCandidates(main, runner)) {
