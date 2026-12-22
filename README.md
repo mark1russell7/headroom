@@ -230,6 +230,8 @@ The command `headroom starts` reads the file, so it needs no daemon:
 - `headroom starts <pid> --at <time>` gives the program, the command line, the exit and the parents of the pid of a dump.
 - `headroom starts --top --hours 1` ranks the starters of the last hour, by program and by the command line of the parent. `--hours 24` gives the day.
 - The ranking also gives the pairs of a program and its parent program. Each known wasteful pair shows with its cause, its fix and the callers of its parent.
+- `headroom starts --owners --hours 24` gives the starts of each owner against a budget of 60 starts a minute. It leaves out the starts of the harness: its `git` calls and its status line, each with its children.
+- Each owner over the budget shows with its programs and its callers, and the exit code is 3. `--budget <n>` changes the budget.
 - `headroom starts --slow --hours 24` gives the spread of the lag and of the commit time over the span (H199). It also lists each slow step of the writer with its cause. With `--gate`, the exit code is 0 only when the p99 lag of the span is 250 ms or less.
 - `headroom starts --daily --days 7` gives the starts of each UTC day, by the program of the parent and the program. The log keeps its rows 24 hours, but the counts of each day stay 400 days.
 - `headroom starts --match <text>` counts the starts of the last 24 hours whose command line holds the text, and the node starts among them. `--hours <n>` gives a shorter span.
@@ -375,6 +377,7 @@ On 2026-10-25, the available memory fell two times while no job used much memory
 - **The owners.** `system:search` and `system:defender` show the work of the indexer and the scanner in the lists of owners.
 - **The alert `reader` (H192).** An owner of the kind `system` or `other` can read 50 GB or more in the last hour. When less than 2 GB of memory is available then, a warning comes. The alert names the processes of the owner that read most in the last minute. For Windows Search and Defender, it also gives the next step. headroom does not stop them. The alert ends when the reads fall below 37.5 GB, or when more than 2.7 GB is available. `headroom config alerts readerMb 0` turns it off.
 - **The jobs.** Run jobs that read many files (a wide grep, a build of many repos) with `headroom run --slot files`. Only one job holds the slot `files` at a time.
+- **What fills the cache.** `headroom cache-split <file.csv>` reads a counter file of `typeperf`. It names the counter that is high while the cache rises, for example `\Cache\Pin Reads/sec`. `docs/RESOURCES.md` gives the command of the sample.
 - headroom does not trim the cache. A trim needs a privilege that the daemon does not have. `docs/RESOURCES.md` gives the commands for an admin shell.
 - **The owner records.** At the first read of a process, the daemon records its owner, its full command line and its start. It also records its parent with the start of the parent, and its session. The record keeps the owner after the parent ends.
 - **No secret in a stored text (H186).** Before the daemon stores or shows a command line or the name of a job, it puts the mark `[secret]` in place of each secret. An example: `curl -u admin:[secret] https://...`. The rest of the text does not change.

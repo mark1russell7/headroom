@@ -917,6 +917,10 @@ On 2026-11-15 and 2026-11-16, 4 bugchecks stopped this computer, each with the c
 - The section `waste` gives each pair of `KNOWN_WASTE_PAIRS` (`start-pairs.ts`): a parent that starts a child with no need.
 - The first known pair is `tzutil.exe` under `gh.exe`. On Windows, `gh` with no `TZ` starts `tzutil.exe` two times.
 - For each known pair, `waste` gives the top callers: the command lines of the processes that started the parent. Thus a new caller shows by name.
+- `headroom starts --owners [--hours <n>] [--budget <n>]` gives the starts of each owner against a budget, by default 60 a minute.
+- The budget is for the mean of a window of 10 minutes. Thus a short burst gives no finding.
+- The budget leaves out the starts of the harness, because a session cannot cut them. These are the `git` calls of `claude.exe` and the shell of its status line, each with its children.
+- The exit code of `--owners` is 3 when an owner passes the budget. A scheduled job can use the command as a gate.
 - `headroom starts --daily [--days <n>] [--by program|holder]` gives the starts of each UTC day of the last 7 days or `n` days. The default `--by program` groups them by owner and program. The owner is the program of the parent, from the command line of the parent.
 - `headroom starts --match <text> [--hours <n>]` counts the starts of the last 24 hours or `n` hours whose command line holds the text. It also counts the starts of `node` among them. The match is case-sensitive, and an adoption does not count.
 - The JSON of `--match` has `node`, `all` and `span` (`from` and `to` as ISO times). The span starts at the oldest row when the log is younger than the span.
@@ -2015,6 +2019,26 @@ On 2026-10-25, the available memory fell two times, and the reaper of Claude Cod
 - The counter tracker of the engine also counts `readBytes` (`ReadTransferCount`). `CounterTracker.reads()` gives the owners that read most in the last hour.
 - The alert `cache`, a check rule of the kind `memory`. `cacheLevel()` in `resources.ts` gives its level. The limits are `cacheMb` (4096) and `cacheAvailableMb` (6144) of `AlertRules`.
 - The dashboard shows the alert on the memory card.
+
+**What fills the cache.** The size of the cache does not tell its cause. A sample of the counters of the object `Cache` can tell it, and it needs no administrator rights. This command takes 6 hours, with one row each 30 seconds:
+
+```text
+typeperf "\Memory\System Cache Resident Bytes" "\Cache\Copy Reads/sec" "\Cache\Pin Reads/sec" "\Cache\Data Maps/sec" "\Cache\Lazy Write Pages/sec" "\Cache\Dirty Pages" "\Process(System)\IO Data Bytes/sec" -si 30 -sc 720 -f CSV -o cache.csv
+```
+
+| Counter | What it counts |
+|---|---|
+| `Copy Reads/sec` | Reads of file data from the cache by programs |
+| `Pin Reads/sec` | Reads of metadata by the file system before a change |
+| `Data Maps/sec` | Pages that the file system maps into the cache to read them |
+| `Lazy Write Pages/sec`, `Dirty Pages` | Pages that wait for a write to the drive |
+
+`headroom cache-split cache.csv` then compares the windows of 10 minutes (`packages/core/src/cache-split.ts`):
+
+- The top windows are the tenth of the windows with the largest rise of the cache.
+- A counter is high in a window when its mean is above the 0.9 quantile of its means in the other windows.
+- The command names a cause only when the share of a counter is above 50% at the lower end of its Wilson interval. Thus a file with 3 top windows or fewer names no cause. A sample of 6 hours has 4 top windows, and a sample of 24 hours has 15.
+- The result is a relation in time and not a proof. When it names no cause, the next step is a file trace, and that needs an administrator.
 
 **What headroom does not do.** headroom does not trim or flush the cache. `SetSystemFileCacheSize` needs `SeIncreaseQuotaPrivilege`, and a flush of the memory lists needs `SeProfileSingleProcessPrivilege`. The daemon has the least privilege, and has neither of the two.
 

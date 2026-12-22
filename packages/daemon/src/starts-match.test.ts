@@ -92,7 +92,7 @@ describe("headroom starts --match", () => {
   });
 
   it("refuses wrong arguments, and says when the file is not there", async () => {
-    for (const args of [["--match", ""], ["--match", TEXT, "--hours", "0"], ["--match", TEXT, "--hours", "25"], ["--match", TEXT, "--top"], ["--match", TEXT, "--daily"], ["--match", TEXT, "31368"]]) {
+    for (const args of [["--match", ""], ["--match", TEXT, "--hours", "0"], ["--match", TEXT, "--hours", "25"], ["--match", TEXT, "--top"], ["--match", TEXT, "--daily"], ["--match", TEXT, "--owners"], ["--match", TEXT, "31368"]]) {
       const out = output();
       expect(await startsCommand(args, path, out, { now: () => T0 }), args.join(" ")).toBe(2);
       expect(out.errors.join("\n")).toContain("--match <text>");

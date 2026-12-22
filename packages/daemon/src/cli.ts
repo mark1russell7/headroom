@@ -167,6 +167,7 @@ import { mcpCommand } from "./gateway-cli.ts";
 import { diskCommand } from "./disk-cli.ts";
 import { clientArgs, detachedLine, detachedLogPath, noDaemonLine, requeueCommand, routeLine, startDetachedClient, tellParent, waitForDaemon, windowsRelayLaunch } from "./detach.ts";
 import { GPU_USAGE, gpuCommand } from "./gpu-cli.ts";
+import { CACHE_SPLIT_USAGE, cacheSplitCommand } from "./cache-split-cli.ts";
 import { SLOW_SAMPLE_IDS, STARTS_USAGE, startsCommand } from "./starts-cli.ts";
 import { HISTORY_USAGE, historyWindow, MEMORY_USAGE, memoryCommand, WINDOW_OPTIONS } from "./history-cli.ts";
 import { DOCKER_USAGE, dockerCommand } from "./docker-cli.ts";
@@ -401,6 +402,8 @@ const HELP = `headroom: the memory and job broker of this computer
                --daily gives the starts of each UTC day (7 days, or --days N), by the program of the parent
                and the program. --by holder groups them by the owner of headroom status (session:<name>).
                The counts of a day stay for 400 days.
+  ${CACHE_SPLIT_USAGE}
+               Reads a counter file of typeperf. It tells which counter is high while the system file cache rises.
   ${DOCKER_USAGE}                  (each container: its owner, memory and cores; the VM and the disk use)
   ${PEAKS_USAGE}
                The memory peaks of each process and container of 512 MB or more, by minute, kept 7 days.
@@ -2514,6 +2517,8 @@ Usage: ${HISTORY_USAGE}`), 2);
           }
         },
       });
+    case "cache-split":
+      return cacheSplitCommand(rest);
     case "docker":
       return dockerCommand(rest, connect());
     case "peaks":
