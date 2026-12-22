@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Store } from "./store.ts";
 import type { Lease } from "./broker.ts";
 import { finishedBranches, finishedTrees, holderOf, type FolderHolder } from "./worktree-finished.ts";
-import { nodeRunner, scanWorktrees, type GitResult } from "./worktrees.ts";
+import { nodeRunner, pathKey, scanWorktrees, type GitResult } from "./worktrees.ts";
 
 // A real remote, a real clone and real worktrees: one branch with a merge commit, one with a squash merge whose branch the
 // host deleted, one open branch, one local branch and one detached tree.
@@ -79,9 +79,9 @@ describe("the finished trees by owner", () => {
   it("gives each finished tree to the holder of its newest job, and only counts a branch with no known end", async () => {
     const scan = await scanWorktrees({ roots: [base], runner: nodeRunner() });
     const report = await finishedTrees(scan, holders, nodeRunner());
-    expect(report.owners.map((owner) => [owner.holder, owner.trees.map((each) => [each.path, each.branch, each.end, each.state])])).toEqual([
-      ["session:one", [[tree("merged"), "merged", "merged", "active"]]],
-      [null, [[tree("squashed"), "squashed", "gone", "active"]]],
+    expect(report.owners.map((owner) => [owner.holder, owner.trees.map((each) => [pathKey(each.path), each.branch, each.end, each.state])])).toEqual([
+      ["session:one", [[pathKey(tree("merged")), "merged", "merged", "active"]]],
+      [null, [[pathKey(tree("squashed")), "squashed", "gone", "active"]]],
     ]);
     expect(report).toMatchObject({ unknown: 1, errors: [] });
   });

@@ -16,6 +16,8 @@ const hasGit = ((): boolean => {
     return false;
   }
 })();
+/** This function gives a text with forward slashes, the form that git gives on Windows. */
+const slashes = (text: string): string => text.replaceAll("\\", "/");
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 describe("headroom worktree clean --orphans", () => {
@@ -199,13 +201,15 @@ describe.skipIf(!hasGit)("headroom worktree remove (H257)", () => {
       vi.useRealTimers();
     }
     expect(existsSync(tree)).toBe(false);
-    expect(endedRemovals(worktreeRemovalsPath(), nodeRunner())).toMatchObject([{ path: tree, main: app, repo: "app", ok: true }]);
+    const ended = endedRemovals(worktreeRemovalsPath(), nodeRunner());
+    expect(ended.map((entry) => slashes(entry.path))).toEqual([slashes(tree)]);
+    expect(ended).toMatchObject([{ main: app, repo: "app", ok: true }]);
     expect(readWorktreeRecord()?.clean).toMatchObject({ removed: 1, failed: 0, remaining: 0 });
-    const lines = readFileSync(worktreeLogPath(), "utf8").trim().split("\n");
+    const lines = slashes(readFileSync(worktreeLogPath(), "utf8")).trim().split("\n");
     expect(lines).toHaveLength(3);
-    expect(lines[2]).toMatch(new RegExp(`^\\S+ remove ok ${escape(tree)} \\S`));
-    expect(lines[0]).toMatch(new RegExp(`^\\S+ remove-refused failed ${escape(tree)} \\S`));
-    expect(lines[1]).toMatch(new RegExp(`^\\S+ remove ok ${escape(tree)}`));
+    expect(lines[2]).toMatch(new RegExp(`^\\S+ remove ok ${escape(slashes(tree))} \\S`));
+    expect(lines[0]).toMatch(new RegExp(`^\\S+ remove-refused failed ${escape(slashes(tree))} \\S`));
+    expect(lines[1]).toMatch(new RegExp(`^\\S+ remove ok ${escape(slashes(tree))}`));
     // The plan has the count of the real starts of the dry run. The limit is 4 for the main checkout and 2 for each idle tree.
     for (let index = 0; index < 3; index++) git(app, "worktree", "add", "-q", "-b", `p${index}`, join(root, "app-wt", `p${index}`));
     // The trees are new, so they are active: the run reads them from the files of git and starts nothing.
@@ -367,7 +371,7 @@ describe("headroom worktree list --merged (H72)", () => {
     expect(known.code).toBe(0);
     expect(known.lines[0]).toBe("Worktrees with a finished branch: 1 (merged 1, gone 0).");
     expect(known.lines[1]).toBe("session:shop: 1");
-    expect(known.lines[2]).toContain(`${done}  done (merged, active, last change `);
+    expect(known.lines[2]).toContain(`${slashes(done)}  done (merged, active, last change `);
     const alone = await list([], null);
     expect(alone.lines[1]).toBe("No known owner: 1");
     expect(alone.lines).toContain("The daemon did not answer, so the list names no owner.");

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { changeLines, changeOf, DISK_CHANGE_METRIC, DISK_PLACE_METRIC, diskReportMetrics, type ComparedReport } from "./disk-change.ts";
-import { freeableMb, linkedMb, reportLines, runReport, type DiskReport, type Place, type ReportSummary } from "./disk-report.ts";
+import { driveOf, freeableMb, linkedMb, reportLines, runReport, type DiskReport, type Place, type ReportSummary } from "./disk-report.ts";
 
 const MB = 1024 * 1024;
 /** The band of a size: a fixture that writes N MB gives N within 0.05 MB. */
@@ -26,9 +26,12 @@ function write(place: string, name: string, mb: number): string {
 
 const placeOf = (id: string): Place => ({ id, label: `Place ${id}`, paths: [join(base, id)], class: "ask" });
 
+/** The mount of the fixture: the drive on Windows, and the folder on another system. */
+const mount = (): string => driveOf(base) ?? base;
+
 /** This function runs a quick report of some places on one drive with a given free space. */
 const report = (ids: readonly string[], freeMb: number, at: number, before: DiskReport | null = null): Promise<DiskReport> =>
-  runReport({ mode: "quick", drive: null, places: ids.map(placeOf), drives: [{ mount: base, freeMb, totalMb: 100_000 }], deepRoots: [], platform: "linux", budgetMs: 10_000, now: () => at, before });
+  runReport({ mode: "quick", drive: null, places: ids.map(placeOf), drives: [{ mount: mount(), freeMb, totalMb: 100_000 }], deepRoots: [], platform: process.platform, budgetMs: 10_000, now: () => at, before });
 
 describe("the size of a place with hard links", () => {
   it("counts only the files with one link, and marks the rest", async () => {
@@ -78,7 +81,7 @@ describe("the change of a drive between two reports", () => {
     expect(drive?.lostMb).toBe(12);
     expect(drive?.places.map((place) => [place.id, Math.round(place.mb)])).toEqual([["cache", 6], ["logs", -4]]);
     expect(drive?.unexplainedMb).toBeCloseTo(10, BAND);
-    expect(reportLines(second, null).join("\n")).toContain(`drive ${base} lost 12 MB. The places: Place cache +6 MB, Place logs -4 MB. No place explains +10 MB.`);
+    expect(reportLines(second, null).join("\n")).toContain(`drive ${mount()} lost 12 MB. The places: Place cache +6 MB, Place logs -4 MB. No place explains +10 MB.`);
   });
 
   it("counts a new hard link as no growth, because it uses no space", async () => {
@@ -87,7 +90,7 @@ describe("the change of a drive between two reports", () => {
     const first = await report(["store", "app"], 50_000, 60_000);
     linkSync(shared, join(base, "app", "shared.bin"));
     const second = await report(["store", "app"], 50_000, 120_000, first);
-    expect(second.summary.change?.drives).toEqual([{ mount: base, lostMb: 0, places: [], unexplainedMb: 0, unread: 0 }]);
+    expect(second.summary.change?.drives).toEqual([{ mount: mount(), lostMb: 0, places: [], unexplainedMb: 0, unread: 0 }]);
   });
 
   const at = (minute: number): string => new Date(minute * 60_000).toISOString();
