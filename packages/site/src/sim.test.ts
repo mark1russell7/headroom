@@ -31,13 +31,13 @@ describe("the start scenario", () => {
 });
 
 describe("the queue", () => {
-  it("keeps the build in the queue beside a browser test while the sum of the start rates is above the limit", () => {
+  it("starts the build beside a browser test, because the queued job with many starts starts no process yet", () => {
     const sim = started();
     sim.step(40);
     const view = sim.view();
     expect(view.ended.map((row) => row.job)).toContain("pnpm test");
-    const build = view.waiting.find((row) => row.job === "pnpm build");
-    expect(build?.reason).toMatch(/^waits for the browser tests of web \(pnpm e2e\) to end: this job .* above the limit of 600/);
+    expect(view.running.map((row) => row.job).sort()).toEqual(["pnpm build", "pnpm e2e"]);
+    expect(view.waiting.map((row) => row.job)).toEqual(["vitest --pool forks"]);
   });
 
   it("starts the waiting jobs when the browser test ends", () => {

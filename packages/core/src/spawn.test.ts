@@ -314,7 +314,7 @@ describe("Broker sum of the start rates (H47)", () => {
       isAlive: () => true,
       reserveMb: 1000,
       conflict: spawnConflict,
-      groupConflict: (each, granted, before) => startsSumConflict(each, granted, before, (one) => leaseRate(one, null), 600),
+      groupConflict: (each, granted, before, next) => startsSumConflict(each, granted, before, (one) => leaseRate(one, null), 600, next),
     });
     const ask = (request: Omit<LeaseRequest, "amounts"> & { amounts?: LeaseRequest["amounts"] }, spawn?: SpawnClass): Lease => {
       const asked = broker.request({ amounts: {}, ...request }, spawn);
@@ -339,6 +339,38 @@ describe("Broker sum of the start rates (H47)", () => {
     broker.release(vitest.id);
     broker.tick(cap());
     expect(broker.get(e2e.id)).toMatchObject({ state: "granted", reason: null });
+  });
+
+  it("starts the jobs with few starts behind a browser test that waits for memory, and holds the job with many starts", () => {
+    // 1300 MB are free, and the browser test needs 1500 MB. Before, the starts of the push counted in the sum of each job after it.
+    const { broker, ask } = setup();
+    const shot = ask({ holder: "shop", job: "shots", amounts: { memory: 1500, browser: 1 } });
+    const push = ask({ holder: "client", job: "git push", amounts: { memory: 320 } }, { heavy: true, source: "history", perMinute: 931, runs: 3 });
+    const vitest = ask({ holder: "vex", job: "vitest", amounts: { memory: 400 } }, learned(6));
+    const log = ask({ holder: "site", job: "inventory-log", amounts: { memory: 300 } }, learned(4));
+    const small = ask({ holder: "graph", job: "git push", amounts: { memory: 320 } });
+    broker.tick(cap(2300));
+    const reasonOf = (lease: Lease) => broker.get(lease.id)?.reason;
+    expect(reasonOf(shot)).toBe("waits for memory: needs 1500, 1300 free");
+    expect(reasonOf(push)).toMatch(/^waits for the browser tests of shop \(shots\) to run first and end: this job starts many processes/);
+    expect([vitest, log, small].map((lease) => broker.get(lease.id)?.state)).toEqual(["granted", "granted", "granted"]);
+    // The memory comes back: the browser test runs beside the 10 starts a minute of the small jobs.
+    broker.tick(cap(4000));
+    expect(broker.get(shot.id)?.state).toBe("granted");
+    expect(broker.get(push.id)?.state).toBe("waiting");
+  });
+
+  it("counts a job that waits for the sum, but not a job that waits for memory", () => {
+    const { broker, ask } = setup();
+    ask({ holder: "shop", job: "pnpm e2e", amounts: { browser: 1 } });
+    ask({ holder: "client", job: "tsc" }, learned(400));
+    broker.tick(cap(4000));
+    // 500 more starts a minute, but this job cannot start: it needs more memory than is free.
+    const large = ask({ holder: "vex", job: "build", amounts: { memory: 5000 } }, learned(500));
+    const lint = ask({ holder: "site", job: "lint" }, learned(100));
+    broker.tick(cap(4000));
+    expect(broker.get(large.id)?.reason).toMatch(/^waits for memory/);
+    expect(broker.get(lint.id)?.state).toBe("granted");
   });
 
   it("holds a new job that pushes the sum above the limit while a browser test runs, and a later job does not go before it", () => {
@@ -366,23 +398,26 @@ describe("Broker sum of the start rates (H47)", () => {
     expect(broker.get(small.id)?.state).toBe("granted");
   });
 
-  it("does not let a later browser test go before an earlier job that waits for memory and needs the part", () => {
+  it("lets a browser test go before an earlier job that waits for memory, but not when that job waits only for the sum", () => {
     const { broker, ask } = setup();
-    const tsc = ask({ holder: "client", job: "tsc" }, learned(300));
+    ask({ holder: "client", job: "tsc" }, learned(300));
     broker.tick(cap());
     const build = ask({ holder: "server-stack", job: "build", amounts: { memory: 12_000 } }, learned(400));
     broker.tick(cap());
     expect(broker.get(build.id)?.reason).toBe("waits for memory: needs 12000, 11000 free");
     const e2e = ask({ holder: "shop", job: "pnpm e2e", amounts: { browser: 1 } });
     broker.tick(cap());
-    expect(broker.get(e2e.id)).toMatchObject({ state: "waiting", reason: expect.stringContaining(": build (server-stack, queued) 400 and tsc (client) 300 start 700 a minute together,") });
-    // The earlier job gets its memory and runs. The sum is 700, so the browser test still waits.
-    broker.tick(cap(14_000));
-    expect(broker.get(build.id)?.state).toBe("granted");
-    expect(broker.get(e2e.id)?.reason).toMatch(/: build \(server-stack\) 400 and tsc \(client\) 300 start 700/);
-    broker.release(tsc.id);
-    broker.tick(cap(14_000));
+    // The build cannot start, so its starts do not hold the browser test.
     expect(broker.get(e2e.id)?.state).toBe("granted");
+    // The memory comes back. The build waits only for the sum, so a later job does not take its part.
+    broker.tick(cap(14_000));
+    expect(broker.get(build.id)?.reason).toMatch(/^waits for the browser tests of shop \(pnpm e2e\) to end: this job 400 and tsc \(client\) 300 start 700/);
+    const lint = ask({ holder: "site", job: "lint" }, learned(100));
+    broker.tick(cap(14_000));
+    expect(broker.get(lint.id)?.reason).toMatch(/build \(server-stack, queued\) 400/);
+    broker.release(e2e.id);
+    broker.tick(cap(14_000));
+    expect([build, lint].map((lease) => broker.get(lease.id)?.state)).toEqual(["granted", "granted"]);
   });
 });
 

@@ -153,7 +153,7 @@ export { Broker, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_STA
 export { FIT_SHARE_LOW, FIT_SHARE_MIN_SAMPLES, FIT_SHARE_WINDOW_MS, fitShare, fitShareText, isLowShare } from "./fit-share.ts";
 export type { FitShare } from "./fit-share.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
-export type { BrokerOptions, Capacity, Fits, GrantNumberView, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
+export type { BrokerOptions, Capacity, Fits, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
 export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber } from "./grant-number.ts";
 export type { GrantAdmission, GrantNumber, GrantVerdict } from "./grant-number.ts";
 export { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, leaseTreeOrder, liveTempIds, unusedOf } from "./lease-tree.ts";

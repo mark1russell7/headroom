@@ -950,8 +950,8 @@ export class Engine {
       runLeftMs: (lease, elapsedMs) => this.#runLeftMs(lease, elapsedMs),
       // H47: beside a browser test, the sum of the start rates of the other leases stays at or below the limit.
       // H197: the starts of the computer, the unseen part of the new leases and this lease stay at or under the start cap.
-      groupConflict: (lease, granted, before) =>
-        startsSumConflict(lease, granted, before, (each) => this.#startRate(each), this.#conditionFacts().spawnHeavy) ?? startCapConflict(lease, granted, this.#startCapFacts()),
+      groupConflict: (lease, granted, before, next) =>
+        startsSumConflict(lease, granted, before, (each) => this.#startRate(each), this.#conditionFacts().spawnHeavy, next) ?? startCapConflict(lease, granted, this.#startCapFacts()),
       // H31: a lease waits until each of its conditions holds, and a heavy lease waits on a low battery.
       // H34: in a planned drain, a lease waits for the reboot, unless its job runs with --during-drain.
       condition: (lease) => {

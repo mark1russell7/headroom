@@ -312,6 +312,13 @@ export interface Capacity {
   readonly rooms?: Readonly<Record<ResourceId, Room>> | undefined;
 }
 
+/**
+ * This function tells why a lease cannot run beside the other leases together, or gives `null` (H47). `before` has the leases
+ * that wait before the lease in the queue. `next` has the part of `before` that waits only for this rule: the jobs that start
+ * when the rule lets them. A lease of `before` that waits for room, or for the end of one other lease, is not in `next`.
+ */
+export type GroupConflict = (lease: Lease, granted: readonly Lease[], before: readonly Lease[], next: readonly Lease[]) => string | null;
+
 /** The options of a broker. Each option has a default. */
 export interface BrokerOptions {
   readonly now?: (() => number) | undefined;
@@ -390,11 +397,8 @@ export interface BrokerOptions {
    * The default gives `null`.
    */
   readonly conflict?: ((lease: Lease, other: Lease) => string | null) | undefined;
-  /**
-   * This function tells why a lease cannot run beside the other leases together, or gives `null` (H47). It gets the granted
-   * leases and the leases that wait before the lease in the queue. The broker calls it when no pair conflicts. The default gives `null`.
-   */
-  readonly groupConflict?: ((lease: Lease, granted: readonly Lease[], before: readonly Lease[]) => string | null) | undefined;
+  /** The rule for a lease beside all the other leases together. The broker calls it when no pair conflicts. The default gives `null`. */
+  readonly groupConflict?: GroupConflict | undefined;
   /**
    * This function tells why a waiting lease waits for a condition (H31), or gives `null` when each condition holds. A lease
    * that waits for a condition keeps no place in the queue. Thus it does not hold the head, and no later lease waits for it.
@@ -658,7 +662,7 @@ export class Broker {
   readonly #headWaitUnknownRunMs: number;
   readonly #defaultTtlMs: number;
   readonly #conflict: (lease: Lease, other: Lease) => string | null;
-  readonly #groupConflict: (lease: Lease, granted: readonly Lease[], before: readonly Lease[]) => string | null;
+  readonly #groupConflict: GroupConflict;
   readonly #condition: (lease: Lease) => string | null;
   readonly #recordedEnd: (lease: Lease) => LeaseEnd | null;
   readonly #loanMaxMs: number;
@@ -1374,6 +1378,8 @@ export class Broker {
     // The granted leases, with the leases that this tick grants, and the leases that wait before the next lease (H47).
     const granted = [...this.#leases.values()].filter((lease) => lease.state === "granted");
     const before: Lease[] = [];
+    // The leases of `before` that wait only for the group rule. Each other lease of `before` cannot start at this time.
+    const next: Lease[] = [];
     // The place of a lease in the queue. A lease that waits for a condition has no place (H31).
     let place = 0;
     // H178: the reservation of the first request after its long wait. A later request goes first only when it cannot delay it.
@@ -1419,7 +1425,9 @@ export class Broker {
       const open: Record<string, number> = { ...free };
       for (const [id, part] of Object.entries(kept)) open[id] = (open[id] ?? 0) - part;
       const others = inner ? granted.filter((each) => !ancestors.includes(each)) : granted;
-      const conflict = (): string | null => this.#conflictOf(lease, others, inner ? [] : before);
+      const pair = (): string | null => this.#pairConflictOf(lease, others, inner ? [] : before);
+      const group = (): string | null => this.#groupConflict(lease, others, inner ? [] : before, inner ? [] : next);
+      const conflict = (): string | null => pair() ?? group();
       const delays = (): string | null => (hold === null || inner ? null : this.#delays(lease, hold, now, open, granted, capacity));
       // h296: under the pooled policy, a lease in the pool needs the growth of the margin, not its amount.
       const { needs, pool: grown } = this.#needsOf(lease, pool, capacity, now);
@@ -1435,7 +1443,9 @@ export class Broker {
       const tight = this.#shortOf(needs, room);
       // h243: a lease with no parent that fits in the free room, but not beside the inner leases that wait, waits for them.
       const keeps = tight !== null && keeper !== null && !inner && this.#shortOf(needs, free) === null ? `waits for the inner job (${keeper.job}) that keeps the free room` : null;
-      const short = keeps ?? tight ?? conflict() ?? delays();
+      const blocked = keeps ?? tight ?? pair();
+      const grouped = blocked === null ? group() : null;
+      const short = blocked ?? grouped ?? delays();
       // H219: a job that can borrow, and that does not fit in the free room, can start in the room that the long leases lend.
       const admits = (): boolean => conflict() === null && delays() === null;
       const loan = short === null ? null : this.#loanFor(lease, loanRoom, lendable, admits, now);
@@ -1465,6 +1475,7 @@ export class Broker {
         continue;
       }
       before.push(lease);
+      if (grouped !== null) next.push(lease);
       if (lease.reason !== short || lease !== waitingLease) changed.push(this.#set({ ...lease, reason: short }));
       if (inner && tight !== null) {
         innerShort.push({ lease, needs });
@@ -1598,15 +1609,20 @@ export class Broker {
   }
 
   /**
-   * This function tells why a lease cannot run beside a granted lease, or beside a lease that waits before it (H47). It
-   * gives `null` when no lease conflicts. The granted leases come first. Then the group rule examines all of them together.
+   * This function tells why a lease cannot run beside one granted lease, or beside one lease that waits before it (H47). It
+   * gives `null` when no lease conflicts. The granted leases come first.
    */
-  #conflictOf(lease: Lease, granted: readonly Lease[], before: readonly Lease[]): string | null {
+  #pairConflictOf(lease: Lease, granted: readonly Lease[], before: readonly Lease[]): string | null {
     for (const other of [...granted, ...before]) {
       const reason = this.#conflict(lease, other);
       if (reason !== null) return reason;
     }
-    return this.#groupConflict(lease, granted, before);
+    return null;
+  }
+
+  /** This function tells why a lease cannot run beside the granted leases, one by one and then all together. */
+  #conflictOf(lease: Lease, granted: readonly Lease[]): string | null {
+    return this.#pairConflictOf(lease, granted, []) ?? this.#groupConflict(lease, granted, [], []);
   }
 
   /**
@@ -1625,7 +1641,7 @@ export class Broker {
       if (at === Number.POSITIVE_INFINITY) break;
       for (const id of Object.keys(heldAmounts(lease))) room[id] = (room[id] ?? 0) + this.#backOf(lease, id, capacity, now);
       left.splice(left.indexOf(lease), 1);
-      if (this.#shortOf(need, room) === null && this.#conflictOf(head, left, []) === null) {
+      if (this.#shortOf(need, room) === null && this.#conflictOf(head, left) === null) {
         const extra = Object.fromEntries(Object.entries(room).map(([id, value]) => [id, value - (need[id] ?? 0)]));
         return { head, startAt: at, extra };
       }
