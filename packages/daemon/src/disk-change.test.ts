@@ -1,0 +1,160 @@
+import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { changeLines, changeOf, DISK_CHANGE_METRIC, DISK_PLACE_METRIC, diskReportMetrics, type ComparedReport } from "./disk-change.ts";
+import { freeableMb, linkedMb, reportLines, runReport, type DiskReport, type Place, type ReportSummary } from "./disk-report.ts";
+
+const MB = 1024 * 1024;
+/** The band of a size: a fixture that writes N MB gives N within 0.05 MB. */
+const BAND = 1;
+
+let base: string;
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), "headroom-change-"));
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+/** This function writes a file of a size in MB, and makes its folder. */
+function write(place: string, name: string, mb: number): string {
+  mkdirSync(join(base, place), { recursive: true });
+  const path = join(base, place, name);
+  writeFileSync(path, Buffer.alloc(mb * MB, 1));
+  return path;
+}
+
+const placeOf = (id: string): Place => ({ id, label: `Place ${id}`, paths: [join(base, id)], class: "ask" });
+
+/** This function runs a quick report of some places on one drive with a given free space. */
+const report = (ids: readonly string[], freeMb: number, at: number, before: DiskReport | null = null): Promise<DiskReport> =>
+  runReport({ mode: "quick", drive: null, places: ids.map(placeOf), drives: [{ mount: base, freeMb, totalMb: 100_000 }], deepRoots: [], platform: "linux", budgetMs: 10_000, now: () => at, before });
+
+describe("the size of a place with hard links", () => {
+  it("counts only the files with one link, and marks the rest", async () => {
+    write("app", "own.bin", 3);
+    const shared = write("store", "shared.bin", 5);
+    write("store", "loose.bin", 1);
+    linkSync(shared, join(base, "app", "shared.bin"));
+    const made = await report(["store", "app"], 50_000, 1000);
+    const byId = new Map(made.items.map((item) => [item.id, item]));
+    const store = byId.get("store");
+    const app = byId.get("app");
+    if (store === undefined || app === undefined) throw new Error("no place");
+    // The store has 6 MB, and a delete gives back only 1 MB of it. The app links the other 5 MB.
+    expect(freeableMb(store)).toBeCloseTo(1, BAND);
+    expect(linkedMb(store)).toBeCloseTo(5, BAND);
+    expect(freeableMb(app)).toBeCloseTo(3, BAND);
+    // The app comes first, because its delete gives back more.
+    expect(made.summary.top.map((item) => [item.label, item.mb, item.linkedMb])).toEqual([
+      ["Place app", 3, undefined],
+      ["Place store", 1, 5],
+    ]);
+    const lines = reportLines(made, null);
+    expect(lines.findIndex((line) => line.includes("Place app"))).toBeLessThan(lines.findIndex((line) => line.includes("Place store")));
+    expect(lines.find((line) => line.includes("Place store"))).toContain("    1 MB");
+    expect(lines.find((line) => line.includes("Place store"))).toContain("(hard links: 5 MB more stays)");
+    expect(lines.find((line) => line.includes("Place app"))).not.toContain("hard links");
+  });
+
+  it("reads a report from before the mark, where only the pnpm store has the size with one link", () => {
+    expect(freeableMb({ mb: 7 })).toBe(7);
+    expect(linkedMb({ mb: 7 })).toBe(0);
+    expect(linkedMb({ mb: 7, oneLinkMb: 6.5 })).toBe(0);
+  });
+});
+
+describe("the change of a drive between two reports", () => {
+  it("names the place that a fixture of N MB filled, and the loss that no place explains", async () => {
+    write("cache", "a.bin", 2);
+    write("logs", "b.bin", 4);
+    const first = await report(["cache", "logs"], 50_000, 60_000);
+    expect(first.summary.change).toBeUndefined();
+    write("cache", "new.bin", 6);
+    rmSync(join(base, "logs", "b.bin"));
+    // The drive lost 12 MB. The cache grew by 6 MB and the logs gave back 4 MB, so no place explains 10 MB.
+    const second = await report(["cache", "logs"], 49_988, 120_000, first);
+    const [drive] = second.summary.change?.drives ?? [];
+    expect(drive?.lostMb).toBe(12);
+    expect(drive?.places.map((place) => [place.id, Math.round(place.mb)])).toEqual([["cache", 6], ["logs", -4]]);
+    expect(drive?.unexplainedMb).toBeCloseTo(10, BAND);
+    expect(reportLines(second, null).join("\n")).toContain(`drive ${base} lost 12 MB. The places: Place cache +6 MB, Place logs -4 MB. No place explains +10 MB.`);
+  });
+
+  it("counts a new hard link as no growth, because it uses no space", async () => {
+    const shared = write("store", "shared.bin", 5);
+    mkdirSync(join(base, "app"));
+    const first = await report(["store", "app"], 50_000, 60_000);
+    linkSync(shared, join(base, "app", "shared.bin"));
+    const second = await report(["store", "app"], 50_000, 120_000, first);
+    expect(second.summary.change?.drives).toEqual([{ mount: base, lostMb: 0, places: [], unexplainedMb: 0, unread: 0 }]);
+  });
+
+  const at = (minute: number): string => new Date(minute * 60_000).toISOString();
+  const item = (id: string, mb: number, partial = false, drive: string | null = "D:") => ({ id, label: id, paths: [`${drive ?? ""}/${id}`], drive, class: "ask" as const, mb, files: 1, partial, missing: false, links: 0, errors: 0 });
+  const of = (minute: number, freeMb: number, items: ComparedReport["items"], drive: string | null = null): ComparedReport => ({ at: at(minute), drive, drives: [{ mount: "D:", freeMb, totalMb: 9000 }], items });
+
+  it("gives no growth to a partial place, and counts it", () => {
+    const change = changeOf(of(1, 500, [item("a", 10, true), item("b", 5)]), of(2, 400, [item("a", 90), item("b", 25)]));
+    expect(change?.drives).toEqual([{ mount: "D:", lostMb: 100, places: [{ id: "b", label: "b", mb: 20 }], unexplainedMb: 80, unread: 1 }]);
+    expect(changeLines(change ?? { since: at(1), drives: [] })[0]).toContain("1 places have no full size in one of the reports.");
+  });
+
+  it("counts a place that is in one report only, and leaves out a place of another drive", () => {
+    const change = changeOf(of(1, 500, [item("old", 30)]), of(2, 480, [item("new", 50), item("far", 900, false, "C:")]));
+    expect(change?.drives[0]).toMatchObject({ places: [{ id: "new", mb: 50 }, { id: "old", mb: -30 }], unexplainedMb: 0 });
+  });
+
+  it("compares no two reports with another drive filter, and none in the wrong order", () => {
+    expect(changeOf(null, of(2, 400, []))).toBeNull();
+    expect(changeOf(of(1, 500, [], "D:"), of(2, 400, []))).toBeNull();
+    expect(changeOf(of(2, 500, []), of(2, 400, []))).toBeNull();
+  });
+
+  it("counts two mounts of one file system one time, and gives a path to the longest mount", () => {
+    const drives = (freeMb: number, dataMb: number) => [{ mount: "/", freeMb, totalMb: 9000 }, { mount: "/home/a", freeMb, totalMb: 9000 }, { mount: "/data", freeMb: dataMb, totalMb: 700 }];
+    const place = (path: string, mb: number) => ({ ...item(path, mb, false, null), paths: [path] });
+    const change = changeOf(
+      { at: at(1), drive: null, drives: drives(500, 90), items: [place("/home/a/x", 1), place("/data/y", 1)] },
+      { at: at(2), drive: null, drives: drives(480, 80), items: [place("/home/a/x", 21), place("/data/y", 9)] },
+    );
+    expect(change?.drives.map((drive) => [drive.mount, drive.lostMb, drive.places.map((each) => each.mb), drive.unexplainedMb])).toEqual([
+      ["/", 20, [20], 0],
+      ["/data", 10, [8], 2],
+    ]);
+  });
+});
+
+describe("the metrics of the last report", () => {
+  it("gives the size of each place by its links and the change of each drive, and reports a failed read", async () => {
+    const capture = captureTelemetry({ sdk: "external" });
+    const { MeterProvider } = await import("@opentelemetry/sdk-metrics");
+    const provider = new MeterProvider({ readers: [capture.metricReader] });
+    const failures: string[] = [];
+    let read = (): ReportSummary | null => ({
+      at: at0,
+      mode: "quick",
+      ms: 1,
+      drives: [],
+      partial: 0,
+      top: [{ label: "Store", drive: "D:", mb: 7, linkedMb: 90, class: "ask", partial: false }],
+      change: { since: at0, drives: [{ mount: "D:", lostMb: 400, places: [], unexplainedMb: 380, unread: 0 }] },
+    });
+    const gauges = diskReportMetrics(() => read(), provider.getMeter("test"), (failure) => failures.push(failure.message));
+    const values = async (name: string): Promise<number[]> => {
+      const { resourceMetrics } = await capture.metricReader.collect();
+      return resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics.filter((metric) => metric.descriptor.name === name).flatMap((metric) => metric.dataPoints.map((point) => Number(point.value))));
+    };
+    expect(await values(DISK_PLACE_METRIC)).toEqual([7, 90]);
+    expect(await values(DISK_CHANGE_METRIC)).toEqual([400, 380]);
+    read = () => {
+      throw new Error("the file is not readable");
+    };
+    await values(DISK_PLACE_METRIC);
+    expect(failures).toEqual(["the file is not readable"]);
+    gauges.stop();
+    await provider.shutdown();
+  });
+});
+
+const at0 = "2026-12-22T00:00:00.000Z";

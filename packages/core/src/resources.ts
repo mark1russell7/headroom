@@ -664,10 +664,21 @@ const SWING_SHOWN_MB = 100;
 const signedSize = (mb: number): string => `${mb < 0 ? "-" : ""}${diskSize(Math.abs(mb))}`;
 
 /**
+ * This function gives the loss of a drive in a day, and the days until it is full (H72). A loss in one hour looks small,
+ * and the person that reads the alert plans in days.
+ */
+function daysLeftText(perHour: number, freeMb: number): string {
+  const perDay = perHour * 24;
+  const days = freeMb / perDay;
+  const left = days < 1 ? "in less than a day" : `in ${days < 10 ? Number(days.toFixed(1)) : Math.round(days)} days`;
+  return `That is ${diskSize(perDay)} a day, so the drive is full ${left}.`;
+}
+
+/**
  * This function gives the sentences about the history of a drive. The first sentence is the trend with its interval. The range
  * and the difference of two readings are the context, because one build can move both.
  */
-function driveHistoryText(change: Change | undefined): string {
+function driveHistoryText(change: Change | undefined, freeMb: number): string {
   const { trend, swing } = change ?? {};
   const parts: string[] = [];
   if (trend === null) parts.push("Its trend is not known, because it needs 4 hours of readings.");
@@ -675,7 +686,10 @@ function driveHistoryText(change: Change | undefined): string {
     const level = `${Math.floor(trend.coverage * 100)}% interval`;
     const gains = trend.clear && trend.perHour < 0;
     const range = gains ? `${signedSize(-trend.high)} to ${signedSize(-trend.low)}` : `${signedSize(trend.low)} to ${signedSize(trend.high)}`;
-    if (trend.clear) parts.push(`It ${gains ? "gains" : "loses"} ${diskSize(Math.abs(trend.perHour))} an hour over ${trend.hours} hours (${level}: ${range}).`);
+    if (trend.clear) {
+      parts.push(`It ${gains ? "gains" : "loses"} ${diskSize(Math.abs(trend.perHour))} an hour over ${trend.hours} hours (${level}: ${range}).`);
+      if (!gains) parts.push(daysLeftText(trend.perHour, freeMb));
+    }
     else parts.push(`It has no clear trend over ${trend.hours} hours (${level} of the loss in one hour: ${range}).`);
   }
   if (swing !== undefined && swing !== null && swing.maxMb - swing.minMb >= SWING_SHOWN_MB) {
@@ -1135,7 +1149,7 @@ const DISK: Resource = {
           return {
             subject: `drive ${mount}`,
             mb: Math.round(free),
-            message: `Drive ${mount} has ${diskSize(free)} free of ${diskSize(measurement.capacity ?? 0)}.${driveHistoryText(change)}${writers} ${DISK_HINT}`,
+            message: `Drive ${mount} has ${diskSize(free)} free of ${diskSize(measurement.capacity ?? 0)}.${driveHistoryText(change, free)}${writers} ${DISK_HINT}`,
           };
         },
       },

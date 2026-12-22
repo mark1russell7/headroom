@@ -485,11 +485,11 @@ headroom tells the time until each resource reaches a limit, so the sessions act
 
 - **The fit**: the daemon fits a robust line to the points of each instance at each sample, one time each minute. The slope is the median of the slopes of all the pairs of points (Theil–Sen), so one outlier does not move it.
 - **The confidence**: Kendall's tau of the points, from 0 to 1. A fit below 0.5 gives no forecast. A fit also needs 30 minutes of points. A sleep, a restart of the computer or a gap of more than 5 minutes starts the fit again.
-- **The targets**: the limits of the alerts. A drive gets 20 GB free, 5 GB free and full. A kernel pool gets its warning level. The commit charge gets 90% of its limit. The memory gets 1 GB available. The TCP ports get 80% and 95%.
+- **The targets**: the limits of the alerts. A drive gets 25 GB free, 5 GB free and full. A kernel pool gets its warning level. The commit charge gets 90% of its limit. The memory gets 1 GB available. The TCP ports get 80% and 95%.
 - **The battery**: on battery, the forecast is the time left that Windows estimates, with no fit.
 - The processors, the network, the process starts and the slots have no forecast. A target more than 30 days away gives no forecast.
 
-`headroom forecast` lists the forecast of each instance to its nearest limit, for example `Drive D: 20 GB free in 4 days (at 1.1 GB an hour, confidence 0.65).` `--json` gives the data. `headroom status` adds the line `Forecast (24 h)` with the forecasts under 24 hours. Each card of the dashboard shows its forecast in one line, and `Status.resources` gives the field `forecast`.
+`headroom forecast` lists the forecast of each instance to its nearest limit, for example `Drive D: 25 GB free in 4 days (at 1.1 GB an hour, confidence 0.65).` `--json` gives the data. `headroom status` adds the line `Forecast (24 h)` with the forecasts under 24 hours. Each card of the dashboard shows its forecast in one line, and `Status.resources` gives the field `forecast`.
 
 - **Alerts** (kind `forecast`): a warning before a limit. A drive reaches its critical level within 24 hours, or the commit charge 90% within 30 minutes. The two kernel pools together reach the level of the automatic drain within 2 hours (H279). The forecast of one pool to its warning level gives no alert.
 - The message names the rate and the time, for example `Drive C: loses 4.1 GB an hour (interval: 3.9 GB to 4.4 GB an hour). At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC.` A drive message ends with the hint of H21.
@@ -532,6 +532,9 @@ headroom disk clean --apply              # delete it, and log each delete
 - It lists each `*.before-devdrive` copy and marks it `kept`. Only Mark decides about these copies.
 - `--deep` adds the largest folders under the home folder and the root of each drive other than the system drive, to depth 3.
 - The walk does not follow a symbolic link, a junction or another reparse point. A file with two hard links counts one time.
+- The size of a place counts only its files with one link, because a delete gives back only these. A place with more links gets the mark `hard links` with the rest of its size.
+- The report compares itself with the saved report before it. It gives the loss of each drive, the places that grew, and the loss that no place explains.
+- The gauges `headroom.disk.place.size` and `headroom.disk.report.change` give the same numbers from the saved report.
 - The quick report has 30 seconds, and `--deep` has 3 minutes. A place whose time runs out gets a lower limit, marked `partial`.
 - The report saves itself to `~/.headroom/disk-report.json`. The dashboard shows its time and its largest places. `--json` gives the full report.
 
@@ -556,6 +559,7 @@ On Windows, `git worktree remove` fails partway with "Filename too long". The pa
 ```sh
 headroom worktree list                     # the state of each worktree, with counts for each repository
 headroom worktree list --sizes             # also the size of node_modules
+headroom worktree list --merged            # the trees whose branch is merged or gone, by owner
 headroom worktree clean --dry-run          # the plan of the cleanup, also in ~/.headroom/worktree-plan.json
 headroom worktree clean                    # one batch: at most 20 trees
 headroom worktree clean --orphans --dry-run  # the build output of the idle orphans that the cleanup deletes
@@ -575,6 +579,13 @@ A walk of all the worktrees reads many files, and Windows keeps them in its file
 4. When a wait is longer than `--wait` (30 minutes by default), the command stops with exit code 75. A cleanup that stops records the trees that it changed, and the next run examines the rest.
 
 With no daemon, the command takes no lease, but it still waits for the end of a hold. `--holder <name>` sets the holder of the lease. `headroom worktree remove` acts on one tree, so it takes no guard.
+
+`headroom worktree list --merged` tells each owner which of its trees are finished (H72). It removes nothing.
+
+- `merged`: the default branch of the remote holds the last commit of the branch.
+- `gone`: the branch has an upstream that does not exist at the remote. Run `git fetch --prune` first, because the list reads only local refs.
+- The owner is the holder of the last lease whose job ran in the tree (`resources.folderHolders`).
+- A branch with no upstream that is not merged is only in a count, because git does not know if it ended.
 
 Each linked worktree has one state:
 
@@ -1093,7 +1104,7 @@ The alerts tell about a problem before the memory runs out. `headroom status` sh
 | `commit` | The commit charge is above 90% of its limit. |
 | `desktop` | More than 1000 processes run in the session. The desktop heap can run out, and new processes then fail at their start. |
 | `pool` | The kernel pools have an effect (H279): the two pools together are at the level of the automatic drain, or process starts fail with 0xC0000142 while the non-paged pool is above 3 GB or the paged pool above 4 GB. A pool level or a growth alone gives no alert. The alert names the size and the lowest size of the last hour. It gives a growth only when the lowest size grows against the hour before. It names the pool tags that grow in the same way, so a tag that falls back is absent. |
-| `disk` | A fixed drive has less than 20 GB free (a warning), or less than 5 GB free (critical). The alert leads with the trend and its interval, for example `It loses 102 MB an hour over 6 hours (98% interval: 100 MB to 104 MB).` The trend comes from the lowest use of each hour, so one build does not move it. Then the alert gives the range of the free space, and the difference of two readings as context. It names the 3 owners that wrote most in the last hour, each above 100 MB. The counters of a process have no drive. Thus on a computer with more than one fixed drive, the alert says `Most writes on all drives`. It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. A drive smaller than 100 GB uses 20% and 5% of its size. |
+| `disk` | A fixed drive has less than 25 GB free (a warning), or less than 5 GB free (critical). The alert leads with the trend and its interval, for example `It loses 102 MB an hour over 6 hours (98% interval: 100 MB to 104 MB). That is 2.4 GB a day, so the drive is full in 8.4 days.` The trend comes from the lowest use of each hour, so one build does not move it. Then the alert gives the range of the free space, and the difference of two readings as context. It names the 3 owners that wrote most in the last hour, each above 100 MB. The counters of a process have no drive. Thus on a computer with more than one fixed drive, the alert says `Most writes on all drives`. It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. The limit is 20% of the size on a drive under 125 GB, and 5% on a drive under 100 GB. |
 | `ports` | More than 80% of the dynamic TCP ports are in use (a warning), or more than 95% (critical). When no dynamic port is free, new connections fail. The alert names the 3 owners with the most connections, and the count in `TIME_WAIT`. |
 | `service` | A shared service does not answer for 2 checks in a row (one minute): critical for Docker and the MCP servers, a warning for a URL of the setting `health`. An answer after more than 1 second for 3 checks in a row is a warning. The id is `service:<name>`, for example `The Docker engine does not answer since 18:42 UTC (3 min). Containers such as Mongo and the test databases need it. headroom does not restart it.` An idle MCP server and an absent Docker engine give no alert. |
 | `expiry` | A certificate, a trust, a token or a key ends in less than 14 days (a warning), or in less than 3 days (critical). The alert stays after the end. It tells how to renew the record. The id is `expiry:<name>`. |

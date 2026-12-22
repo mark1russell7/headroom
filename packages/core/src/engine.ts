@@ -147,6 +147,7 @@ import {
 import { stopStarted } from "./process-stop.ts";
 import type { RemovalStart } from "./removal-command.ts";
 import { examineRemoval, isRepeat, REMOVAL_NOTICE_MS, removalAlert, REMOVALS_KEPT, type RemovalRecord } from "./removal-watch.ts";
+import type { FolderHolder } from "./worktree-finished.ts";
 import { nodeRunner, type WorktreeRunner } from "./worktrees.ts";
 import { stopTree, type TreeStop, type TreeStopMiss } from "./stop-tree.ts";
 import { itemClass, itemHoldWait, ItemRankBook, type ItemRanksState } from "./item-ranks.ts";
@@ -4835,6 +4836,11 @@ export class Engine {
   onWorktreeRemoval(listener: (record: RemovalRecord) => void): () => void {
     this.#removalListeners.add(listener);
     return () => this.#removalListeners.delete(listener);
+  }
+
+  /** This function gives the holder of the newest lease of each folder where a job ran (H72). The list of the finished worktrees names the owners from it. */
+  folderHolders(): FolderHolder[] {
+    return this.#store.folderHolders();
   }
 
   /** This function gives the last `git worktree remove` commands that the trace saw since the start of the engine, the newest first. */

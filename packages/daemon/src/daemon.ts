@@ -25,6 +25,7 @@ import { toolsFace } from "./tools-face.ts";
 import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
+import { diskReportMetrics } from "./disk-change.ts";
 import { readSummary } from "./disk-report.ts";
 import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
@@ -425,6 +426,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
   // H333: the room from the parent, and the memory of each box of this host.
   const roomGauges = roomMetrics(engine, undefined, undefined, gaugeReadFailed);
+  // H72: the largest places of the last disk report, and what each drive lost since the report before it.
+  const diskGauges = diskReportMetrics(() => readSummary(diskReportPath()), undefined, gaugeReadFailed);
   // H39: the waiting leases of each condition, and the state of the network.
   const conditionsMetrics = conditionMetrics(engine);
   const trendsMetrics = trendMetrics(engine);
@@ -611,6 +614,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     traceCost.stop();
     numberMetrics.stop();
     roomGauges.stop();
+    diskGauges.stop();
     conditionsMetrics.stop();
     trendsMetrics.stop();
     offSelfMemoryMetrics();

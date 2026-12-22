@@ -46,6 +46,7 @@ import type { RatePoint } from "./starts.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
 import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource, type SizedPeak } from "./predict.ts";
 import { MEMORY, type Amounts, type McpServerSpec, type OwnerKind, type OwnerUsage, type PoolTag, type SessionLoad, type SystemMemory } from "./types.ts";
+import type { FolderHolder } from "./worktree-finished.ts";
 
 /** One stored memory sample. */
 export interface MemoryRow extends SystemMemory {
@@ -1468,6 +1469,15 @@ export class Store {
   setDrain(drain: Drain | null): void {
     if (drain === null) this.#db.prepare("DELETE FROM settings WHERE name = 'drain'").run();
     else this.#db.prepare("INSERT INTO settings VALUES ('drain', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(JSON.stringify(drain));
+  }
+
+  /** This function reads the holder of the newest lease of each folder where a job ran (H72). */
+  folderHolders(): FolderHolder[] {
+    // SQLite takes the holder from the row with the newest request.
+    return this.#db
+      .prepare("SELECT folder, holder, MAX(requested_at) AS at FROM leases WHERE folder IS NOT NULL GROUP BY folder ORDER BY folder")
+      .all()
+      .map((row) => ({ folder: String(row["folder"]), holder: String(row["holder"]), at: Number(row["at"]) }));
   }
 
   /** This function reads the leases that ended from a time to an end time, the newest first. By default, no end. */

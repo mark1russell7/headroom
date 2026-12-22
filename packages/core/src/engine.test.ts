@@ -1163,8 +1163,8 @@ describe("Engine forecasts (H32)", () => {
       for (let i = 0; i < 199; i += 1) first.minute();
       const status = first.engine.status();
       const drive = status.resources.find((each) => each.id === "disk:C:");
-      // 25 900 MB free, 6000 MB less each hour: 20 GB free in 54 minutes.
-      expect(drive?.forecast).toMatchObject({ minutes: 54, target: { on: "free", amount: 20_480, name: "warning" }, rate: -6000, confidence: 1, source: "fit" });
+      // 25 900 MB free, 6000 MB less each hour: 25 GB free in 3 minutes.
+      expect(drive?.forecast).toMatchObject({ minutes: 3, target: { on: "free", amount: 25_600, name: "warning" }, rate: -6000, confidence: 1, source: "fit" });
       // The memory and the kernel pools stay flat, so they have no forecast.
       expect(status.resources.filter((each) => each.forecast !== undefined).map((each) => each.id)).toEqual(["disk:C:"]);
       const alert = first.engine.alerts().active.find((each) => each.kind === "forecast");

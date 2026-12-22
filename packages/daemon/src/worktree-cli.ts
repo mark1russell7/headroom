@@ -2,6 +2,7 @@
  * The command `headroom worktree` (H175): the life of the git worktrees of the agent sessions.
  *
  * - `headroom worktree list` gives the state of each worktree, with counts for each state and each repository.
+ * - `headroom worktree list --merged` gives the trees whose branch is merged or gone, by owner (H72).
  * - `headroom worktree clean` removes the trees whose work is on a remote, and the `node_modules` folders of the idle trees.
  *   An idle tree with changes or with commits on no remote gets a backup at its remote first. When the backup fails, the
  *   tree stays.
@@ -59,9 +60,12 @@ import {
   WORKTREE_PAUSE_MS,
   WORKTREE_STATES,
   worktreeRulesSource,
+  finishedTrees,
   type CleanAction,
   type CleanResult,
   type CleanStop,
+  type FinishedReport,
+  type FolderHolder,
   type HookFile,
   type JobFolder,
   type Lease,
@@ -84,7 +88,7 @@ import { registeredRepositories, repositoryRoots } from "./worktree-roots.ts";
 import { takeWalkGuard, WALK_WAIT_MS, WalkHeldError } from "./walk-guard.ts";
 
 export const WORKTREE_USAGE =
-  "headroom worktree list [--root <folder>]... [--repo <main checkout>]... [--idle 24h] [--git-gap 0ms] [--sizes] [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--git-gap 0ms] [--root <folder>]... [--repo <main checkout>]... [--json] [--wait 30m] [--holder <name>] | clean --orphans [--dry-run] [--max 20] [--idle 7d] [--sizes] [--root <folder>]... [--repo <main checkout>]... [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | remove <path> [--root <folder>]...";
+  "headroom worktree list [--root <folder>]... [--repo <main checkout>]... [--idle 24h] [--git-gap 0ms] [--sizes] [--merged] [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--git-gap 0ms] [--root <folder>]... [--repo <main checkout>]... [--json] [--wait 30m] [--holder <name>] | clean --orphans [--dry-run] [--max 20] [--idle 7d] [--sizes] [--root <folder>]... [--repo <main checkout>]... [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | remove <path> [--root <folder>]...";
 
 /** The outputs of the command. The tests replace them. */
 export interface WorktreeOutput {
@@ -259,6 +263,23 @@ export function listLines(scan: WorktreeScan, summary: WorktreeSummary = summari
   }
   for (const error of scan.errors) lines.push(`git worktree list failed: ${error}`);
   lines.push("The states: active (a change in the idle time), removable (all on a remote), keep (changes or commits that are not on a remote), broken (git can prune it).");
+  return lines;
+}
+
+/** This function gives the lines of `headroom worktree list --merged` (H72): the trees with a finished branch, by owner. */
+export function finishedLines(report: FinishedReport, holdersKnown: boolean): string[] {
+  const all = report.owners.flatMap((owner) => owner.trees);
+  const count = (end: string): number => all.filter((tree) => tree.end === end).length;
+  const lines = [`Worktrees with a finished branch: ${all.length} (merged ${count("merged")}, gone ${count("gone")}).`];
+  for (const owner of report.owners) {
+    lines.push(`${owner.holder ?? "No known owner"}: ${owner.trees.length}`);
+    for (const tree of owner.trees) lines.push(`  ${tree.path}  ${tree.branch} (${tree.end}, ${tree.state}, last change ${timeText(tree.changedAt)})`);
+  }
+  if (!holdersKnown) lines.push("The daemon did not answer, so the list names no owner.");
+  if (report.unknown > 0) lines.push(`${report.unknown} trees have a branch with no upstream that is not merged. git does not know if it ended.`);
+  for (const error of report.errors) lines.push(`git failed: ${error}`);
+  lines.push("merged: the default branch of the remote holds the branch. gone: its branch at the remote does not exist (run git fetch --prune first).");
+  lines.push("Each owner removes its own trees: headroom worktree remove <path>. A new branch with no commit is also merged, so look at its state.");
   return lines;
 }
 
@@ -495,11 +516,20 @@ async function guarded(command: string, job: string, values: GuardValues, deps: 
 /** This function gives the output of `headroom worktree list`, and its exit code. */
 async function listCommand(argv: readonly string[], deps: WorktreeDeps): Promise<number> {
   const { output, runner } = deps;
-  const { values } = parseArgs({ args: [...argv], options: { ...SCAN_OPTIONS, sizes: { type: "boolean" } } });
+  const { values } = parseArgs({ args: [...argv], options: { ...SCAN_OPTIONS, sizes: { type: "boolean" }, merged: { type: "boolean" } } });
   const args = scanArgs(values);
   if (typeof args === "string") return (output.err(`headroom worktree list: ${args}`), 2);
   return guarded("headroom worktree list", "worktree list", values, deps, async (gate) => {
     const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
+    if (values.merged === true) {
+      // H72: with no daemon, the trees have no known owner, and the list still names them.
+      const connection = deps.connect();
+      const holders = connection === null ? null : await connection.call<FolderHolder[]>(["resources", "folderHolders"], {}).catch(() => null);
+      const report = await finishedTrees(scan, holders ?? [], runner);
+      if (values.json === true) output.out(JSON.stringify({ at: new Date(scan.at).toISOString(), roots: scan.roots, holders: holders !== null, ...report }, null, 2));
+      else for (const line of finishedLines(report, holders !== null)) output.out(line);
+      return 0;
+    }
     if (values.json === true) output.out(JSON.stringify({ summary: summarize(scan), ...scan }, null, 2));
     else for (const line of listLines(scan)) output.out(line);
     return 0;

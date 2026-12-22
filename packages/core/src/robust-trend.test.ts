@@ -56,7 +56,16 @@ describe("the alert of a drive that swings", () => {
 
   it("leads with the slope and its interval, then gives the range and the difference", () => {
     const [alert] = detect(input([history(swingingFree)]));
-    expect(alert?.message).toMatch(/^Drive D: has 12\.2 GB free of 195 GB\. It loses 1\d\d MB an hour over 6 hours \(98% interval: \d+ MB to \d+ MB\)\. In the last 6 hours, its free space was between 12\.2 GB and 15\.\d GB\. It is 2\.\d GB less than one hour ago\./);
+    expect(alert?.message).toMatch(/^Drive D: has 12\.2 GB free of 195 GB\. It loses 1\d\d MB an hour over 6 hours \(98% interval: \d+ MB to \d+ MB\)\. That is 2\.\d GB a day, so the drive is full in 5\.\d days\. In the last 6 hours, its free space was between 12\.2 GB and 15\.\d GB\. It is 2\.\d GB less than one hour ago\./);
+  });
+
+  it("gives the days left from the free space and the loss: less than one day, and no days for a gain (H72)", () => {
+    // 2 GB an hour and 9.8 GB free: 5 hours.
+    const fast = detect(input([history((back) => 10_000 + (back * 2048) / 60)]));
+    expect(fast[0]?.message).toContain("That is 48 GB a day, so the drive is full in less than a day.");
+    const gain = detect(input([history((back) => 10_000 - (back * 100) / 60)]));
+    expect(gain[0]?.message).toContain("It gains 100 MB an hour");
+    expect(gain[0]?.message).not.toContain("a day");
   });
 
   it("gives no loss for a swing with no net growth", () => {

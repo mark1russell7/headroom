@@ -195,7 +195,7 @@ export interface AlertRules {
   readonly kernelJumpMb: number;
   /** More processes than this in the session start an alert. The default is 1000. */
   readonly processes: number;
-  /** Less free space than this on a fixed drive, in MB, starts a disk warning. The default is 20480. */
+  /** Less free space than this on a fixed drive, in MB, starts a disk warning. The default is 25600: 25 GB (H72). */
   readonly diskWarnMb: number;
   /** Less free space than this on a fixed drive, in MB, starts a critical disk alert, and `headroom run` does not start a job. The default is 5120. */
   readonly diskCriticalMb: number;
@@ -288,7 +288,7 @@ export const DEFAULT_ALERT_RULES: AlertRules = {
   pagedGrowthMb: 500,
   kernelJumpMb: 1024,
   processes: 1000,
-  diskWarnMb: 20_480,
+  diskWarnMb: 25_600,
   diskCriticalMb: 5120,
   portsWarnRatio: 0.8,
   portsCriticalRatio: 0.95,
