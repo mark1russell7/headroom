@@ -48,7 +48,7 @@ const DOCKER: DockerStatus = dockerStatus({
 describe("headroom docker (H38)", () => {
   it("writes each container with its owner, the owners, the VM, the disk use and the cost", () => {
     const lines = dockerLinesOf(DOCKER);
-    // H49: the times are in the local clock, as in the other commands.
+    // The times are in UTC, as in the other commands.
     const at = utcClock(Date.parse("2026-10-25T09:57:00Z"));
     expect(lines[0]).toBe(`Docker 29.9.2 (API 1.56), read at ${at}: 1 of 2 containers run, 566 MB, 0.55 cores.`);
     expect(lines.some((line) => line.startsWith("shop-mongo-1") && line.includes("session:shop") && line.includes("566 MB") && line.endsWith("shop"))).toBe(true);

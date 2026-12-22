@@ -1711,7 +1711,7 @@ The other protected processes counted as 0 until H49. The daemon has no admin ri
 - The disk use: images 33.1 GB (102), images with no container 26.2 GB (99), build cache 17.1 GB (6.6 GB not in use), volumes 2.4 GB (34). The alert `docker:images` starts.
 - The cost: the version, the list and one stats request took 45 to 65 ms. The CPU of the read in the daemon was below the resolution of the counter, 16 ms.
 - `GET /system/df` took 4.6 to 5.0 s in the engine, and 322 KB. The sizes of the images took 3.8 s of it. The parse took approximately 15 ms of CPU in the daemon, one time each 10 minutes.
-- `headroom docker` gives the times of its reads in the local clock, as the other commands do (H49).
+- `headroom docker` gives the times of its reads in UTC, as the other commands do.
 
 ### H49: the memory of each process
 
