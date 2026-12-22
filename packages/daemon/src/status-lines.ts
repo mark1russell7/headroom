@@ -67,6 +67,11 @@ export function usageFileLine(file: string | null): string {
   return file === null ? "usage-file: not set. A job with the condition usage<N waits. Set it with: headroom config usage-file <path>" : `usage-file: ${file}. The condition usage<N reads it.`;
 }
 
+/** This function tells that a cgroup gives the memory, for example in a container, or gives an empty text. */
+export function memoryLimitText(limitedBy: string | undefined): string {
+  return limitedBy === undefined ? "" : ` The limit is of the cgroup ${limitedBy}, not of the computer.`;
+}
+
 /**
  * This function gives the memory stalls of Linux (PSI, H268) as the end of the `Memory:` line, or an empty text with no
  * reading. A stall is an effect of a shortage. A level of free memory is not an effect (H279).
