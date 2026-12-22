@@ -2419,6 +2419,17 @@ export function readResourceSamples(path: string, from: number, to: number, ids:
   }
 }
 
+/** This function reads the path of the role registry from a store file, or `null` with no setting. It opens the file read-only. */
+export function readRolesFile(path: string): string | null {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE name = 'rolesFile'").get();
+    return row === undefined ? null : String(row["value"]);
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * This function reads the history of the leases and samples up to `until` from a store file, and the stored memory
  * reserve (h296). It opens the file read-only, so `headroom report pool` replays the history with no daemon. The reserve

@@ -5,14 +5,15 @@
  *
  * - A lease with a high start rate is a storm. The level is the level of the alert `churn`. A pause of a storm is correct.
  * - A pause of each other lease is a false pause: the rule holds a job that did no harm.
- * - The added time of a pause is a model: the starts of the lease have an equal rate over its run, and the job then waits for
- *   the allowance of `START_PACE_PER_MINUTE`.
+ * - The added time of a pause is a model. The starts of the lease have an equal rate over its run. The job then waits for the
+ *   allowance of `START_PACE_PER_MINUTE`.
  *
  * The replay is pure. The client gives the key of each lease, as for `replayLeases`.
  */
 
 import type { DatabaseSync } from "node:sqlite";
 import { quantile, wilson } from "@mark1russell7/rigor-statistics";
+import { openDatabase } from "@mark1russell7/sqlite";
 import { KIND_RUNS, PEAK_RUNS, type JobKey, type JobKind } from "./predict.ts";
 import { START_PACE_PER_MINUTE, START_SLOW_FACTOR, startBudget, type StartBudget, type StartRung } from "./start-budget.ts";
 import { averageRate } from "./spawn.ts";
@@ -54,6 +55,16 @@ export function startRuns(db: DatabaseSync): StartRun[] {
     const peakPerMinute = peak === null || peak === undefined ? averageRate(starts, (lease.endedAt ?? 0) - (lease.grantedAt ?? 0)) : Number(peak);
     return [{ ...lease, starts, peakPerMinute, stated: row["start_budget"] !== null && row["start_budget"] !== undefined }];
   });
+}
+
+/** This function reads the runs of `startRuns` from a store file. It opens the file read-only, so the report needs no daemon. */
+export function readStartRuns(path: string): StartRun[] {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    return startRuns(db);
+  } finally {
+    db.close();
+  }
 }
 
 /** One lease of the replay, with the budget at its request. */

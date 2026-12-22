@@ -379,7 +379,7 @@ export { afterLimitStop, LIMIT_STOP_FACTOR, limitStopOf, type LimitedEnd } from 
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak, StopRung } from "./predict.ts";
 export { noteOwnStart, OWN_STARTS_BUDGET, OwnStartCounter, ownStartPath, ownStartsLine, overOwnBudget, type HelperStarts, type OwnPathStarts, type OwnStarts } from "./own-starts.ts";
 export { certificateAddress, checkExpiry, EXPIRY_MAX, expiries, expiryText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
-export { floorRefusals, keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readCapHistory, readPoolHistory, readResourceSamples } from "./store.ts";
+export { floorRefusals, keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readCapHistory, readPoolHistory, readResourceSamples, readRolesFile } from "./store.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
@@ -390,7 +390,7 @@ export type { NearAmount, NearReads, NearRequest, NearSource } from "./near-amou
 export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
 export { replayFloor, replayNear } from "./replay.ts";
 export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, NearReplay, NearRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
-export { FALSE_PAUSE_GATE, holdsPaceGate, PACE_FACTORS, paceMeasures, pauseMinutes, replayPace, startRuns } from "./pace-replay.ts";
+export { FALSE_PAUSE_GATE, holdsPaceGate, PACE_FACTORS, paceMeasures, pauseMinutes, readStartRuns, replayPace, startRuns } from "./pace-replay.ts";
 export type { PaceMeasures, PaceReplayOptions, PaceRow, StartRun } from "./pace-replay.ts";
 export { BOOK_DIFFERENCE_KINDS, bookDifferences, bookEntryOf, MEMORY_TOLERANCE } from "./book.ts";
 export type { Book, BookDifference, BookDifferenceKind, BookGuest, BookPool } from "./book.ts";

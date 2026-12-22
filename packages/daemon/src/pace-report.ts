@@ -6,17 +6,16 @@
  * The report opens the store read-only and does not write.
  */
 
-import { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_ALERT_RULES,
   FALSE_PAUSE_GATE,
   holdsPaceGate,
   PACE_FACTORS,
   paceMeasures,
+  readStartRuns,
   replayPace,
   START_PACE_PER_MINUTE,
   START_SLOW_FACTOR,
-  startRuns,
   type PaceMeasures,
   type StartRun,
 } from "@headroom/core";
@@ -68,12 +67,7 @@ export function paceReport(runs: readonly StartRun[], days: number, until: numbe
 
 /** This function reads the report from a store file. It opens the file read-only. */
 export function readPaceReport(path: string, days: number, until: number): PaceReport {
-  const db = new DatabaseSync(path, { readOnly: true });
-  try {
-    return paceReport(startRuns(db), days, until);
-  } finally {
-    db.close();
-  }
+  return paceReport(readStartRuns(path), days, until);
 }
 
 /** This function gives a share as a percent with two decimals, or `no read`. */

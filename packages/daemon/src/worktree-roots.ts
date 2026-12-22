@@ -10,8 +10,7 @@
 
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { DatabaseSync } from "node:sqlite";
-import { RoleBook } from "@headroom/core";
+import { readRolesFile, RoleBook } from "@headroom/core";
 import { expandHome } from "@mark1russell7/files";
 import { databasePath } from "./paths.ts";
 
@@ -52,15 +51,11 @@ export function repositoryRoots(repos: readonly string[], home: string = homedir
 /** This function gives the folders of the repositories of the role registry. It reads the settings of the store read-only, so it needs no daemon. */
 export function registeredRepositories(path: string = databasePath()): string[] {
   if (!existsSync(path)) return [];
-  const db = new DatabaseSync(path, { readOnly: true });
   try {
-    const row = db.prepare("SELECT value FROM settings WHERE name = 'rolesFile'").get();
-    if (row === undefined) return [];
-    return new RoleBook(String(row["value"])).roles().flatMap((role) => role.repos ?? []);
+    const file = readRolesFile(path);
+    return file === null ? [] : new RoleBook(file).roles().flatMap((role) => role.repos ?? []);
   } catch {
     // A store with no table of the settings registers no repository.
     return [];
-  } finally {
-    db.close();
   }
 }

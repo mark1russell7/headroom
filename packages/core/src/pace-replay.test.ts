@@ -1,10 +1,9 @@
-import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Broker } from "./broker.ts";
-import { holdsPaceGate, paceMeasures, pauseMinutes, replayPace, startRuns, type StartRun } from "./pace-replay.ts";
+import { holdsPaceGate, paceMeasures, pauseMinutes, readStartRuns, replayPace, type StartRun } from "./pace-replay.ts";
 import type { JobKey } from "./predict.ts";
 import { Store } from "./store.ts";
 
@@ -73,9 +72,7 @@ describe("the replay of the pace rule", () => {
         // The last run failed before its first child process, so no budget counts it.
         store.saveLease({ ...lease, state: "released", grantedAt: time, endedAt: time + MINUTE, processes, exitCode: processes === 1 ? 1 : 0 });
       });
-      const db = new DatabaseSync(path, { readOnly: true });
-      const runs = startRuns(db);
-      db.close();
+      const runs = readStartRuns(path);
       expect(runs.map((each) => [each.starts, each.peakPerMinute])).toEqual([[70, 70], [90, 90], [80, 80], [300, 300]]);
       const rows = replayPace([...runs, run("next", 100 * MINUTE, 5)], options);
       expect(rows.at(-1)?.budget.most).toBe(Math.max(...store.startTotalsOf("pnpm test", "shop")));
