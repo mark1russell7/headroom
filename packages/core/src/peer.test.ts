@@ -225,7 +225,7 @@ describe("PeerResolver", () => {
   it("gives a claude.exe with no session file no session, and reads the files one time", () => {
     const { sources, calls } = fake({ sessions: [], freshSessions: [] });
     const resolver = new PeerResolver(sources);
-    expect(resolver.resolve(input)).toEqual({ pid: 12, exe: "node.exe", via: [12, 11, 10] });
+    expect(resolver.resolve(input)).toEqual({ pid: 12, exe: "node.exe", via: [12, 11, 10], noSessionFile: true });
     resolver.resolve(input);
     expect(calls.freshSessions).toBe(1);
   });

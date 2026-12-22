@@ -88,7 +88,6 @@ import {
   elapsedText,
   presenceHistoryLines,
   presenceLine,
-  programName,
   stateText,
   readSessions,
   removeLeaseEnd,
@@ -147,6 +146,7 @@ import { GPU_USAGE, gpuCommand } from "./gpu-cli.ts";
 import { SLOW_SAMPLE_IDS, STARTS_USAGE, startsCommand } from "./starts-cli.ts";
 import { HISTORY_USAGE, historyWindow, MEMORY_USAGE, memoryCommand, WINDOW_OPTIONS } from "./history-cli.ts";
 import { DOCKER_USAGE, dockerCommand } from "./docker-cli.ts";
+import { peerLines } from "./peer-lines.ts";
 import { PEAKS_USAGE, peaksCommand } from "./peaks-cli.ts";
 import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.ts";
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
@@ -170,7 +170,7 @@ import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from
 import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
-import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, SET_ROLES_FILE, treeRow, usageFileLine } from "./status-lines.ts";
+import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
 import * as service from "./service.ts";
 
 /** The printer of the output for a person. The new output of the CLI goes through it, not through `console`. */
@@ -1452,14 +1452,7 @@ async function showPeer(argv: string[]): Promise<number> {
     console.log(JSON.stringify(peer, null, 2));
     return 0;
   }
-  console.log(`Peer: ${peer.exe} (process ${peer.pid})`);
-  if (peer.via.length > 1) console.log(`Via: ${peer.via.join(" > ")} (the last is Claude Code)`);
-  if (peer.session === undefined) {
-    console.log(peer.via.length > 1 || programName(peer.exe) === "claude" ? "Session: none (this Claude Code process has no session file)" : "Session: none (no Claude Code process above the peer: anonymous)");
-    return 0;
-  }
-  console.log(`Session: ${peer.session}${peer.sessionId === undefined ? "" : ` (${peer.sessionId})`}`);
-  console.log(`Role: ${peer.role ?? (peer.rolesUnknown === true ? `unknown (no roles file is set. ${SET_ROLES_FILE})` : "none (no role of the registry matches the session)")}`);
+  for (const line of peerLines(peer)) printer.line(line);
   return 0;
 }
 
