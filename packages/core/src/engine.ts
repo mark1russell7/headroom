@@ -3,6 +3,7 @@
  * calls `tick()` every few seconds, and after each request and each release.
  */
 
+import { GRID_CACHE_MS, GRID_UNSET, gridAt, readGrid, type GridFacts, type GridNow } from "./grid.ts";
 import { checkNight, nightReserve, nightState, type NightState, type NightStatus } from "./night.ts";
 import { downloadOf, type NetworkCost } from "./network-cost.ts";
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
@@ -11,7 +12,7 @@ import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
-import { conditionWait, conditionWaits, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
+import { conditionWait, conditionWaits, FactsReader, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
 import { isAbsolute } from "node:path";
 import { CounterTracker, type OwnerCores, type OwnerReads, type OwnerWrites, type ProcessReads } from "./counters.ts";
 import { cpuGroups, LEASE_GROUP, suggestCores, TREE_GROUP, type TrailPoint, type TreeUse } from "./cpu.ts";
@@ -426,6 +427,8 @@ export interface ConfigChange {
   readonly night?: string | null | undefined;
   /** The cores that the leases get together in the quiet hours (H42): above 0, up to the count of processors. `null` gives no limit. */
   readonly nightCores?: number | null | undefined;
+  /** The file of the electric grid for `grid<N` (H43): an absolute path. `null` removes the setting, and `grid<N` then waits. */
+  readonly gridFile?: string | null | undefined;
   /**
    * The images that the safe stop can stop, for example `["SystemSettings.exe"]`. An empty list turns the safe stop off, and
    * `null` gives the default.
@@ -812,6 +815,8 @@ export class Engine {
   #awake: string | null = null;
   /** The reader of the usage file for `usage<N` (H31), with its cache of 30 seconds. */
   readonly #usage: UsageReader;
+  readonly #grid = new FactsReader<GridFacts>(readGrid, GRID_CACHE_MS);
+  #gridFile: string | null;
   /** The facts of the conditions at one time, so one tick reads the settings one time (H31). It also keeps the limit of H47. */
   #facts: { readonly at: number; readonly facts: ConditionFacts; readonly floor: number; readonly spawnHeavy: number; readonly startCap: StartCap } | null = null;
   /** H294: the start of the wait for the start cap of each waiting lease, by lease id. The store keeps a copy for a restart. */
@@ -1000,6 +1005,7 @@ export class Engine {
     this.#cpuReserve = config.cpuReserve;
     this.#night = config.night;
     this.#nightCores = config.nightCores;
+    this.#gridFile = config.gridFile;
     this.#autoDrainMb = config.autoDrainMb;
     this.#traceKinds = config.startTrace;
     this.#traceHold = config.startTraceHold;
@@ -2130,6 +2136,8 @@ export class Engine {
     if (reapAuto !== undefined && reapAuto !== null && typeof reapAuto !== "boolean") throw new RangeError("The automatic reap must be true, false or null");
     const night = change.night === undefined || change.night === null ? change.night : checkNight(change.night);
     const nightCores = change.nightCores;
+    const gridFile = change.gridFile;
+    if (typeof gridFile === "string" && !isAbsolute(gridFile)) throw new RangeError(`The grid file must be an absolute path: ${gridFile}`);
     if (typeof nightCores === "number" && !(Number.isFinite(nightCores) && nightCores > 0 && nightCores <= this.#processors)) {
       throw new RangeError(`The cores of the night must be a number above 0 and up to ${this.#processors}, the count of processors`);
     }
@@ -2172,6 +2180,10 @@ export class Engine {
     if (night !== undefined) {
       this.#store.setConfig("night", night);
       this.#night = this.#store.config().night;
+    }
+    if (gridFile !== undefined) {
+      this.#store.setConfig("gridFile", gridFile);
+      this.#gridFile = this.#store.config().gridFile;
     }
     if (nightCores !== undefined) {
       this.#store.setConfig("nightCores", nightCores === null ? null : String(nightCores));
@@ -2907,6 +2919,18 @@ export class Engine {
     return startPaceOf(this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET);
   }
 
+  /** This function reads the file of the electric grid (H43). The reader keeps it for one minute. */
+  #gridFacts(now: number): GridFacts {
+    return this.#gridFile === null ? GRID_UNSET : this.#grid.read(this.#gridFile, now);
+  }
+
+  /** This function gives the electric grid at this time (H43), or `null` with no file or with old data. */
+  gridNow(): GridNow | null {
+    const now = this.#now();
+    const facts = this.#gridFacts(now);
+    return facts.state === "ok" ? gridAt(facts.points, now) : null;
+  }
+
   /** This function gives the quiet hours at this time (H42). It keeps the state until the next start or end. */
   nightNow(): NightState {
     const now = this.#now();
@@ -3047,6 +3071,8 @@ export class Engine {
     let usage: UsageFacts | undefined;
     let starts: number | null | undefined;
     let network: NetworkCost | null | undefined;
+    let grid: GridFacts | undefined;
+    const readGridFacts = (): GridFacts => this.#gridFacts(now);
     const read = (): NetworkCost | null => this.networkCost();
     const facts: ConditionFacts = {
       now,
@@ -3055,6 +3081,10 @@ export class Engine {
       presence: this.#sampler.presence === undefined ? null : (this.#presence.current?.state ?? null),
       thermal: this.#thermal.state(now),
       night: this.nightNow(),
+      get grid(): GridFacts {
+        grid ??= readGridFacts();
+        return grid;
+      },
       get network(): NetworkCost | null {
         if (network === undefined) network = read();
         return network;

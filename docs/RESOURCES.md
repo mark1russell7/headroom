@@ -1002,6 +1002,7 @@ export interface Condition {
 | `unmetered` | The network is not metered (H39). No read of the cost counts as not metered. | `waits until the network is not metered` |
 | `online` | The network reaches the internet (H39). No read counts as online. | `waits until the network is online` |
 | `night` | The quiet hours of the setting `night` (H42). No setting fails closed. | `waits until the quiet hours start at 22:00 (22:00-07:00)` |
+| `grid<N` | Data of the electric grid for this time, and fewer than N% of the points around it are cleaner (H43). N is 1 to 100. | `waits until the electric grid is in its cleanest 30% (now 308 g/kWh, 50% of the hours are cleaner, next at 10:00)` |
 
 - `parseWhen()` reads `--when`. A value can have a list with commas, and the option can come more than one time. A condition that comes twice counts one time.
 - An unknown name gives a `ConditionError` with the list of the known conditions. The list of the planned names is empty at this time.
@@ -1035,6 +1036,12 @@ The first check that does not hold gives the reason. Each reason starts with "wa
 - With `nightCores`, the CPU reserve in the hours is the count of processors less these cores. The reserve of the presence (H33) applies when it is larger.
 - With `nightCores`, `ecoOf()` gives efficiency mode to each job in the hours, with the reason `the quiet hours keep the fans quiet`.
 - The gauge `headroom.night.active` is 1 in the hours.
+
+**The electric grid (H43).** `grid.ts` reads the file of the setting `gridFile`, at most one time in a minute. The file has the time and the grams of CO2 for each kWh of each point.
+
+- The daemon makes no request to the internet for it. The owner of the computer picks the provider, and a separate program writes the file.
+- The condition fails closed: no file, a wrong file, old data and fewer than 12 points in the window of 48 hours stop the job.
+- The gauge `headroom.grid.carbon_intensity` gives the value of this time.
 
 **The process starts.** `starts<N` lets a job wait for a quiet computer. On 2026-10-25, the browsers of shop failed with `0xC0000142` again, at approximately 1,108 starts in one minute.
 

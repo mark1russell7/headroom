@@ -57,14 +57,14 @@ function lease(id: string, fields: Partial<Lease> = {}): Lease {
 
 describe("the registry of the conditions (H31)", () => {
   it("knows ac, battery>=N, usage<N, starts<N and away, each with a reason in STE", () => {
-    expect(CONDITIONS.map((each) => each.name)).toEqual(["ac", "battery", "usage", "starts", "away", "cool", "unmetered", "online", "night"]);
+    expect(CONDITIONS.map((each) => each.name)).toEqual(["ac", "battery", "usage", "starts", "away", "cool", "unmetered", "online", "night", "grid"]);
     expect(parseCondition("Away")).toEqual({ name: "away", value: null, text: "away" });
     expect(parseCondition("starts < 700")).toEqual({ name: "starts", value: 700, text: "starts<700" });
     expect(parseCondition("ac")).toEqual({ name: "ac", value: null, text: "ac" });
     expect(parseCondition(" Battery >= 50 ")).toEqual({ name: "battery", value: 50, text: "battery>=50" });
     expect(parseCondition("usage<80")).toEqual({ name: "usage", value: 80, text: "usage<80" });
     expect(knownConditionsText()).toBe(
-      "The known conditions: ac (the laptop is plugged in), battery>=N (the battery is at N% or more, or the laptop is plugged in), usage<N (the five-hour usage window of Claude is under N%), starts<N (the computer starts fewer than N processes a minute), away (Mark is away from the laptop), cool (the CPU runs at full speed, with no power or heat limit for 2 minutes), unmetered (the network is not metered), online (the network reaches the internet), night (the quiet hours of the setting night).",
+      "The known conditions: ac (the laptop is plugged in), battery>=N (the battery is at N% or more, or the laptop is plugged in), usage<N (the five-hour usage window of Claude is under N%), starts<N (the computer starts fewer than N processes a minute), away (Mark is away from the laptop), cool (the CPU runs at full speed, with no power or heat limit for 2 minutes), unmetered (the network is not metered), online (the network reaches the internet), night (the quiet hours of the setting night), grid<N (the electric grid is in the cleanest N% of the hours of its file).",
     );
   });
 

@@ -235,6 +235,7 @@ const ConfigSetInput = z.object({
     .describe("The battery floor in percent (H31): on battery below it, a new heavy lease waits. 0 turns it off. null gives the default: 25."),
   night: z.string().min(3).max(20).nullable().optional().describe("The quiet hours in local time (H42), for example 22:00-07:00. null removes them, and the condition night then waits."),
   nightCores: z.number().positive().max(1024).nullable().optional().describe("The cores that the leases get together in the quiet hours (H42). null gives no limit."),
+  gridFile: z.string().min(1).max(1000).nullable().optional().describe("The file with the carbon intensity of the electric grid for grid<N (H43): an absolute path. null removes it, and grid<N then waits."),
   usageFile: z
     .string()
     .min(1)
@@ -919,7 +920,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Config>())
     .meta({
       description:
-        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. night, nightCores: the quiet hours and their cores (H42). cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops no process in this version (H183). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
+        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. night, nightCores: the quiet hours and their cores (H42). gridFile: the file of the electric grid for grid<N (H43). cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops no process in this version (H183). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
@@ -935,6 +936,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           usageFile: input.usageFile,
           night: input.night,
           nightCores: input.nightCores,
+          gridFile: input.gridFile,
           rolesFile: input.rolesFile,
           memoryReserveMb: input.memoryReserveMb,
           cpuReserve: input.cpuReserve,

@@ -676,6 +676,7 @@ headroom run --when "starts<700" -- pnpm e2e
 | `unmetered` | The network is not metered (H39). A phone hotspot is metered. A computer that does not tell the cost counts as not metered. |
 | `online` | The network reaches the internet (H39). A computer that does not tell it counts as online. |
 | `night` | The quiet hours of the setting `night` (H42). With no hours, the job waits, and its reason gives the command. |
+| `grid<N` | The electric grid is in the cleanest N% of the hours of its file (H43). With no file or old data, the job waits. |
 
 - **The wait.** The lease waits until each condition holds and its amounts fit. A lease that waits for a condition does not hold the queue: later leases go before it.
 - **A power event.** When the charger goes in or out, Windows tells the daemon. The daemon reads the battery and runs the admission at once. Thus a lease that waits for `ac` starts in less than a second.
@@ -703,6 +704,18 @@ headroom config night-cpu 4                          # quiet fans: the jobs shar
 - The two uses are apart. With only `night`, the night has the full speed. `night-cpu` also limits the cores of the leases and puts their jobs in efficiency mode.
 - `night-cpu` stops no job. A job that got more cores before the night keeps them, in efficiency mode. `--no-eco` keeps the full speed of one job.
 - `headroom status` has a line `Quiet hours:` while they are on. `--clear` removes each setting.
+
+**The clean hours of the electric grid (H43).** A job that can wait runs when the grid is cleanest, for example `--when "grid<30"`. The effect is small: a laptop uses approximately 20 W.
+
+headroom fetches no data of the grid. Your own program writes a file, and `headroom config grid-file <path>` sets it:
+
+```json
+{ "points": [{ "at": "2026-12-22T14:00:00Z", "gramsPerKwh": 251 }] }
+```
+
+- Each point counts until the next point. The last point counts for 90 minutes.
+- The rank compares this hour with the points of the last 24 hours and the next 24 hours. It needs 12 points or more.
+- The points of a forecast let the reason name the next clean time.
 
 **The usage data.** `usage<N` reads the usage file, at most one time in 30 seconds. The file has no default. `headroom config usage-file <path>` sets it, and `--clear` removes it. `headroom config roles-file <path>` sets the registry of the roles in the same way. The condition fails closed:
 

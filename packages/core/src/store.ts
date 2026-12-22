@@ -731,6 +731,8 @@ export interface Config {
   readonly night: string | null;
   /** The cores that the leases get together in the quiet hours (H42), or `null` for no limit. */
   readonly nightCores: number | null;
+  /** The file with the carbon intensity of the electric grid for `grid<N` (H43). It has no default: `null` with no setting, and `grid<N` then waits. */
+  readonly gridFile: string | null;
   /**
    * The images that the safe stop can stop (`safe-stop.ts`). The default has only `SystemSettings.exe`, and an empty list
    * turns the safe stop off. A new image is a decision of the owner of the computer.
@@ -1117,6 +1119,7 @@ export class Store {
       reapAuto: values.get("reapAuto") === "on",
       night: nightOf(values.get("night")),
       nightCores: nightCoresOf(values.get("nightCores")),
+      gridFile: values.get("gridFile") ?? null,
       safeStopImages: safeStopImagesOf(values.get("safeStopImages")),
       safeStopDryRun: values.get("safeStopDryRun") === "on",
       startTrace: traceKindsOf(values.get("startTrace")),

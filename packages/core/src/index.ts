@@ -252,6 +252,7 @@ export {
   conditionWait,
   conditionWaits,
   DOWNLOAD_CONDITIONS,
+  FactsReader,
   firstUnmet,
   HEAVY_MEMORY_MB,
   heavyWhy,
@@ -289,6 +290,8 @@ export type {
   UnmetCondition,
   UsageFacts,
 } from "./conditions.ts";
+export { GRID_CACHE_MS, GRID_LAST_MS, GRID_POINTS_MIN, GRID_UNSET, GRID_WINDOW_MS, gridAt, gridProblem, nextClean, NO_GRID_WAIT, parseGrid, readGrid } from "./grid.ts";
+export type { GridFacts, GridNow, GridPoint } from "./grid.ts";
 export { checkNight, NO_NIGHT, NO_NIGHT_WAIT, nightLine, nightReserve, nightState, parseNight } from "./night.ts";
 export type { NightState, NightStatus } from "./night.ts";
 export { CONNECTIVITY_HINT_SIZE, downloadOf, networkLine, parseConnectivityHint, parseRoutes } from "./network-cost.ts";

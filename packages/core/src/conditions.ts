@@ -11,6 +11,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import type { Lease } from "./broker.ts";
+import { gridAt, gridProblem, nextClean, type GridFacts } from "./grid.ts";
 import type { NetworkCost } from "./network-cost.ts";
 import { NO_NIGHT_WAIT, type NightState } from "./night.ts";
 import type { PresenceState } from "./presence.ts";
@@ -64,6 +65,8 @@ export interface ConditionFacts {
   readonly network?: NetworkCost | null | undefined;
   /** The quiet hours (H42). With no setting, the condition `night` fails closed. */
   readonly night?: NightState | undefined;
+  /** The carbon intensity of the electric grid (H43). The engine reads the file only when a test reads this field. */
+  readonly grid?: GridFacts | undefined;
 }
 
 /** The operator of a condition with a value. */
@@ -296,6 +299,26 @@ export const CONDITIONS: readonly Condition[] = [
       return `waits until the quiet hours start${night.nextAt === null ? "" : ` at ${localClock(night.nextAt)}`} (${night.hours})`;
     },
     state: () => "outside the quiet hours",
+  },
+  {
+    name: "grid",
+    about: "the electric grid is in the cleanest N% of the hours of its file",
+    value: { op: "<", min: 1, max: 100, example: 30 },
+    test: (facts, value) => {
+      const now = facts.grid?.state === "ok" ? gridAt(facts.grid.points, facts.now) : null;
+      return now !== null && now.rank * 100 < (value ?? 0);
+    },
+    reason: (facts, value) => {
+      const problem = gridProblem(facts.grid, facts.now);
+      const now = facts.grid?.state === "ok" ? gridAt(facts.grid.points, facts.now) : null;
+      if (problem !== null || facts.grid?.state !== "ok" || now === null) return problem ?? "waits until the grid data comes";
+      const next = nextClean(facts.grid.points, facts.now, (value ?? 0) / 100);
+      return `waits until the electric grid is in its cleanest ${value ?? 0}% (now ${Math.round(now.gramsPerKwh)} g/kWh, ${percentText(now.rank)} of the hours are cleaner${next === null ? "" : `, next at ${localClock(next)}`})`;
+    },
+    state: (facts) => {
+      const now = facts.grid?.state === "ok" ? gridAt(facts.grid.points, facts.now) : null;
+      return now === null ? "no data of the electric grid" : `the electric grid at ${Math.round(now.gramsPerKwh)} g/kWh`;
+    },
   },
 ];
 
@@ -575,23 +598,30 @@ export function readUsage(path: string): UsageFacts {
   }
 }
 
-/** The reader of the usage file: it keeps each read for 30 seconds, and it has no file watcher. */
-export class UsageReader {
-  readonly #read: (path: string) => UsageFacts;
+/** The reader of a file with facts for a condition. It keeps each read for a time, and it has no file watcher. */
+export class FactsReader<T> {
+  readonly #read: (path: string) => T;
   readonly #cacheMs: number;
-  #last: { readonly at: number; readonly path: string; readonly facts: UsageFacts } | null = null;
+  #last: { readonly at: number; readonly path: string; readonly facts: T } | null = null;
 
-  constructor(read: (path: string) => UsageFacts = readUsage, cacheMs: number = USAGE_CACHE_MS) {
+  constructor(read: (path: string) => T, cacheMs: number) {
     this.#read = read;
     this.#cacheMs = cacheMs;
   }
 
-  /** This function gives the usage from the file at `path`. A read of the same path in the last 30 seconds gives the kept facts. */
-  read(path: string, now: number): UsageFacts {
+  /** This function gives the facts from the file at `path`. A second read of the same path in the time of the reader gives the kept facts. */
+  read(path: string, now: number): T {
     const last = this.#last;
     if (last !== null && last.path === path && now - last.at < this.#cacheMs && now >= last.at) return last.facts;
     const facts = this.#read(path);
     this.#last = { at: now, path, facts };
     return facts;
+  }
+}
+
+/** The reader of the usage file: it keeps each read for 30 seconds. */
+export class UsageReader extends FactsReader<UsageFacts> {
+  constructor(read: (path: string) => UsageFacts = readUsage, cacheMs: number = USAGE_CACHE_MS) {
+    super(read, cacheMs);
   }
 }
