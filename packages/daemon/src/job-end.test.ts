@@ -150,4 +150,21 @@ describe.skipIf(process.platform !== "win32")("the end of a job at its memory li
       cleanUp(ended.grandchild);
     }
   });
+
+  it("stops a job that goes over the lease that --mem auto learned, and not its first run (H177)", { timeout: 120_000 }, async () => {
+    const run = (name: string, script: string): Promise<Ended> =>
+      headroom(home, ["run", "--mem", "auto", "--wait", "30s", "--job", "learned", "--log", join(home, `${name}.log`), "--", process.execPath, "-e", script]);
+    const first = await run("first", "setTimeout(() => {}, 200)");
+    expect(first.code).toBe(0);
+    expect(first.err).not.toContain("the job cannot use more than");
+    const second = await run("second", command(true));
+    try {
+      expect(second.err).toContain("at the rung job");
+      expect(second.err).toMatch(/the job cannot use more than .*its past runs give its memory/);
+      expect(second.code).not.toBe(0);
+      expect(second.err).toContain("the job reached its memory limit, which --mem auto learned from its past runs.");
+    } finally {
+      cleanUp(second.grandchild);
+    }
+  });
 });

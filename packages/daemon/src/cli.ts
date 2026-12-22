@@ -168,6 +168,7 @@ import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
 import { autoSlots, BROWSER_SLOT } from "./slots.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
 import { runRefusal } from "./native-paths.ts";
+import { learnedLimitLine, learnedLimitMb, limitReachedLine, memoryLimitSource, type MemoryLimitEnd, type MemoryLimitSource } from "./memory-limit.ts";
 import { ScopeSteps } from "./scope-steps.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
 import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
@@ -194,11 +195,12 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom mcp warm [name...] [--timeout 120s]   (start the MCP servers before the sessions)
   headroom status [--json]
   headroom run [--mem 2g|auto] [--cpu 2|auto] [--disk 5g|D:=5g]... [--slot docker]... [--holder name] [--job name]
-               [--priority 0] [--wait 30m] [--limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
+               [--priority 0] [--wait 30m] [--limit | --no-limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
                [--battery-ok] [--during-drain] [--ignore-presence] [--below-peak reason] [--loan 60s]
                [--starts N] [--claim 3g] [--detach] -- <command> [args...]
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
+               --mem auto with a measured run of the job also gives the memory limit. --no-limit: not.
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
                (kind, repository, lockfile and package), its repository, a fit on the count of packages, its kind.
@@ -625,6 +627,8 @@ function runCommand(
 
 /** How `headroom run` holds its job: a job object, and a memory limit and a CPU cap with --limit (H23). */
 interface Enforcement extends LimitOptions {
+  /** The source of the memory limit (H177), or `null` for a job with no limit. */
+  readonly limitSource?: MemoryLimitSource | null | undefined;
   /** True (--keep): no job object, so the processes of the job can stay after the run. */
   readonly keep: boolean;
   /** True (--no-eco): the job keeps its full speed on battery (H30). */
@@ -665,6 +669,8 @@ interface EnforcedEnd extends CommandEnd {
   readonly peakMb: number | null;
   readonly processes: number | null;
   readonly cpuMs: number | null;
+  /** The memory limit of the job and its result (H177), or `null` for a job with no limit. */
+  readonly limit: MemoryLimitEnd | null;
 }
 
 /** This function gives the name of the system that holds the limits of a job: Windows, or the Linux user manager of systemd (H7). */
@@ -797,7 +803,7 @@ async function runEnforced(
     if (first !== null) clearTimeout(first);
   }
   const { code, exit } = end;
-  if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null };
+  if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null, limit: null };
   // H262: a process that the command left, for example a child of a git hook, can hold files of the job. The job object
   // stops it only at the exit of this process. Thus the client stops each such process after the drain, as the stop of H219 does.
   const left = stopJobProcesses(job.pids(), process.pid, (pid) => process.kill(pid));
@@ -815,10 +821,12 @@ async function runEnforced(
   }
   const paced = pacer?.endLine() ?? null;
   if (paced !== null) console.error(paced);
-  if (job.limitMb !== null && job.peakMb() >= job.limitMb * 0.97) {
-    console.error(`headroom: the job reached its memory limit. Ask for a larger lease, for example --mem ${Math.ceil((enforcement.leaseMb ?? 0) * 1.5 / 1024)}g.`);
-  }
-  return { code, exit, peakMb, processes, cpuMs };
+  const source = enforcement.limitSource ?? null;
+  const limitMb = source === "learned" ? (enforcement.learnedMb ?? 0) : (enforcement.leaseMb ?? 0);
+  // A refused limit gives no `limitMb` of the job.
+  const limit = source === null || job.limitMb === null ? null : { source, limitMb, reached: job.peakMb() >= job.limitMb * 0.97 };
+  if (limit?.reached === true) console.error(limitReachedLine(limit.source, limitMb));
+  return { code, exit, peakMb, processes, cpuMs, limit };
 }
 
 /** This function opens a log file of `headroom run --log` to append, with its folder. It gives the absolute path, or an error text. */
@@ -981,6 +989,10 @@ async function run(argv: string[]): Promise<number> {
     console.error("headroom run --limit needs --mem or --cpu: the limit is the memory or the cores of the lease.");
     return 2;
   }
+  if (values.limit && values["no-limit"]) {
+    console.error("headroom run takes --limit or --no-limit, not the two.");
+    return 2;
+  }
   const keep = values.keep === true;
   // H219: the time limit of a loan. A wrong value stops the run here.
   const loan = loanOption(values.loan, { mem: values.mem, keep });
@@ -1099,9 +1111,12 @@ async function run(argv: string[]): Promise<number> {
   }
   const limit = values.limit === true;
   const leaseCores = amounts["cpu"] ?? null;
+  // H177: --mem auto with a measured peak of the job gives the memory limit too. --limit and --loan come first.
+  const limitSource = memoryLimitSource({ limit, noLimit: values["no-limit"] === true, loan: loanMs !== null, keep, suggestion: values.mem === "auto" ? suggestion : null });
   const enforcement: Enforcement = {
     keep,
     limit,
+    limitSource,
     leaseMb: amounts["memory"] ?? null,
     leaseCores,
     startBudget: starts,
@@ -1220,7 +1235,9 @@ async function run(argv: string[]): Promise<number> {
   // H19: with a temp root, the job writes its temp files under its lease. With --keep, the job keeps the TEMP of its
   // parent, because a service that it starts on purpose can use its temp folder after the job ends.
   const temp = keep ? null : await prepareTemp(latest, lease.id);
-  let result: EnforcedEnd = { code: 1, exit: { code: null, signal: null }, peakMb: null, processes: null, cpuMs: null };
+  const learnedMb = limitSource === "learned" ? learnedLimitMb(amounts["memory"] ?? 0, lease.amounts["memory"], claim) : null;
+  if (learnedMb !== null) console.error(learnedLimitLine(learnedMb, mb));
+  let result: EnforcedEnd = { code: 1, exit: { code: null, signal: null }, peakMb: null, processes: null, cpuMs: null, limit: null };
   let tempMb: number | null = null;
   // H29: the heartbeat gives the daemon the count of processes of the job. A daemon that does not answer misses one count.
   // H30: its answer tells if the job runs in efficiency mode. A daemon of an older version gives no answer for it.
@@ -1250,7 +1267,7 @@ async function run(argv: string[]): Promise<number> {
   try {
     // H62: a compose file can give its containers the label `headroom.lease` from this variable.
     // The job gets the span of its job start as TRACEPARENT, so its work joins the trace of its lease.
-    result = await runEnforced(positionals, enforcement, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, ...jobTraceEnv(lease) }, sink, report, loanStop.signal, (step) => scope.add(step));
+    result = await runEnforced(positionals, { ...enforcement, learnedMb }, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, ...jobTraceEnv(lease) }, sink, report, loanStop.signal, (step) => scope.add(step));
   } finally {
     unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);
@@ -1272,7 +1289,7 @@ async function run(argv: string[]): Promise<number> {
   // H202: the end record keeps the exit when no daemon answers the release, for example during a restart of the daemon.
   const recorded = writeLeaseEnd(leaseEndsDir(), { ...release, at: Date.now() });
   try {
-    await scope.send((steps) => (connect() ?? latest).call(["resources", "release"], { ...release, ...steps }));
+    await scope.send((steps) => (connect() ?? latest).call(["resources", "release"], { ...release, ...(result.limit === null ? {} : { memoryLimit: result.limit }), ...steps }));
     if (recorded) removeLeaseEnd(leaseEndsDir(), lease.id);
   } catch {
     // The daemon ends the lease anyway when this process exits. It reads the end record first.

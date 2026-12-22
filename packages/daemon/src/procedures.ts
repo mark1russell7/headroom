@@ -13,6 +13,7 @@ import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, typ
 import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
+import { MemoryLimitInput, recordMemoryLimit } from "./memory-limit.ts";
 import { recordPeer } from "./peer-telemetry.ts";
 import { recordReap } from "./reap-telemetry.ts";
 import { ScopeStepsInput } from "./scope-steps.ts";
@@ -171,6 +172,7 @@ const ReleaseInput = IdInput.extend({
   exitCode: z.number().int().optional().describe("The exit code of the job"),
   signal: z.string().min(1).max(32).optional().describe("The signal that stopped the job, for example SIGTERM"),
   processes: z.number().int().min(0).optional().describe("The processes that the job started, from its job object"),
+  memoryLimit: MemoryLimitInput.optional().describe("The memory limit of the job: its source (--limit, --loan or the past runs), its amount in MB, and if the job reached it (H177)"),
   scope: ScopeStepsInput.optional().describe("The steps of the cgroup of the lease on Linux since the last call: the start and each run of busctl and systemctl (H287)"),
 });
 type ReleaseInput = z.infer<typeof ReleaseInput>;
@@ -647,6 +649,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       const exit = input.exitCode === undefined && input.signal === undefined ? undefined : { code: input.exitCode ?? null, signal: input.signal ?? null };
       const released = found(engine.release(input.id, input.reason, input.peakMb, usageOf(input.usage), exit, input.processes), input.id);
       if (input.scope !== undefined) recordScope(input.id, input.scope);
+      if (input.memoryLimit !== undefined) recordMemoryLimit(input.id, input.memoryLimit);
       return released;
     })
     .build() as AnyProcedure;

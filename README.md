@@ -837,6 +837,7 @@ On Windows, `headroom run` puts the job into a job object:
 
 - When the run ends, Windows stops each process that the job started and that still runs. Thus a test server or a search does not stay as an orphan. `--keep` turns this off, for a command that starts a service on purpose.
 - `--limit` makes the memory of the lease a hard limit: the job cannot commit more. An allocation above the limit fails, and the job stops with its own error.
+- `--mem auto` with a measured run of the job also gives the memory limit (H177). See [The learned limit](#the-learned-limit-h177). `--no-limit` turns it off.
 - With `--cpu N`, `--limit` also puts a hard cap of N cores on the job (H23). Without `--limit`, the job object gets the default weight. The run writes the average cores of the job.
 - The run writes the peak memory of the job, for example `the job used at most 248 MB of its lease of 300 MB`. The ended lease keeps the peak.
 - The run also writes the count of processes that the job started (H29). The lease keeps the count.
@@ -1027,6 +1028,28 @@ headroom: --mem auto gives 1.0 GB: no read, because no run of this job, its key 
 - the 90th percentile of the wait of the install leases, from the request to the grant
 
 It gives them for the leases as they ran, and for a walk-forward replay: each request sees only the runs that ended before it. The replay compares the rule of before H78 with the ladder, over a grid of amount rules. There are two gates. The upper end of the 95% Wilson interval of the over share is at most 5%. The sum of the requests is at most 1.5 times the sum of the peaks. The report chooses the rule with the lowest ratio that holds both gates. When no rule holds both, it chooses the rule with the lowest ratio that holds the over gate. A lease of before H78 has no key. Thus the report takes its kind from its job text, and the replay can test only the rungs `job` and `kind`.
+
+### The learned limit (H177)
+
+A lease with no limit is only a measure. On 2026-11-08, a job used 3.4 GB on a lease of 1 GB. From H177, `--mem auto` also gives a hard memory limit when a past run measured the job itself.
+
+| Amount of `--mem auto` | Hard memory limit |
+| --- | --- |
+| The rung `job`: past runs of the same job | Yes |
+| A floor (H215): the last run of the same command | Yes |
+| The rungs `key`, `repo`, `fit` and `kind`: runs of other jobs | No |
+| The rung `none`: no run | No |
+
+- The limit is the amount of the lease, or the claim of `--claim` when it is larger. The cores get no cap.
+- At the limit, an allocation fails or the system stops a process. The end line names the limit and the next step.
+- The peak of a stopped job is a measure too. Thus the next `--mem auto` of the same command gives a larger amount.
+- `--no-limit` starts the job with no learned limit. `--limit` and `--loan` operate as before, and `--keep` has no limit.
+- The counter `headroom.limit.jobs` counts the ended jobs with a limit. Its attributes are `headroom.limit.source` (`option`, `loan` or `learned`) and `headroom.limit.reached`. A job at its limit also gives the log record `headroom.limit.reached`.
+
+```text
+headroom: the job cannot use more than 832 MB, because its past runs give its memory (--mem auto). --no-limit: no hard limit.
+headroom: the job reached its memory limit, which --mem auto learned from its past runs. Ask for a larger lease, for example --mem 2g, or start it with --no-limit.
+```
 
 ### The floor of a command (H215)
 
