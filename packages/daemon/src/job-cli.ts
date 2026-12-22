@@ -8,6 +8,7 @@
 import { parseArgs } from "node:util";
 import { conditionsText, coresText, countText, diskSize, spawnClassText, unmetText, type JobState } from "@headroom/core";
 import type { Connection } from "./client.ts";
+import { memoryStopOf } from "./memory-stop.ts";
 
 /** The exit code of `headroom job` when no job matches the query. */
 export const NO_JOB = 3;
@@ -59,7 +60,10 @@ export function jobLine(state: JobState, now: number): string {
           : `ended${at} with no exit code${state.reason === null ? "" : ` (${state.reason})`}`;
     parts.push(how, `waited ${span(state.waitedMs)}`, state.ranMs === null ? "did not start" : `ran ${span(state.ranMs)}`);
   }
-  if (state.peakMb !== null) parts.push(`peak ${diskSize(state.peakMb)}`);
+  // The cause of an end at the memory limit. The exit code alone does not tell it.
+  const stopped = memoryStopOf(state);
+  if (stopped !== null) parts.push(stopped);
+  else if (state.peakMb !== null) parts.push(`peak ${diskSize(state.peakMb)}`);
   // H23: the peak cores and the hard cap of the job. A daemon of an older version gives neither.
   if (typeof state.peakCores === "number") parts.push(`peak ${coresText(state.peakCores)}`);
   if (typeof state.cpuCap === "number") parts.push(`capped at ${coresText(state.cpuCap)}`);

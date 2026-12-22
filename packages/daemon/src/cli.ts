@@ -168,6 +168,7 @@ import { autoSlots, BROWSER_SLOT } from "./slots.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
 import { runRefusal } from "./native-paths.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
+import { MEMORY_LIMIT_CODE, memoryStopLine, memoryStopReason, stoppedAtLimit } from "./memory-stop.ts";
 import { POOL_REPORT_USAGE, poolReportLines, readPoolReport } from "./pool-report.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
@@ -665,6 +666,8 @@ interface EnforcedEnd extends CommandEnd {
   readonly peakMb: number | null;
   readonly processes: number | null;
   readonly cpuMs: number | null;
+  /** The reason of the lease when the memory limit stopped the job, or `null`. */
+  readonly memoryStop: string | null;
 }
 
 /** This function gives the name of the system that holds the limits of a job: Windows, or the Linux user manager of systemd (H7). */
@@ -794,7 +797,7 @@ async function runEnforced(
     if (first !== null) clearTimeout(first);
   }
   const { code, exit } = end;
-  if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null };
+  if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null, memoryStop: null };
   // H262: a process that the command left, for example a child of a git hook, can hold files of the job. The job object
   // stops it only at the exit of this process. Thus the client stops each such process after the drain, as the stop of H219 does.
   const left = stopJobProcesses(job.pids(), process.pid, (pid) => process.kill(pid));
@@ -812,10 +815,19 @@ async function runEnforced(
   }
   const paced = pacer?.endLine() ?? null;
   if (paced !== null) console.error(paced);
+  const { leaseMb } = enforcement;
+  const failed = exit.code !== 0;
+  if (leaseMb !== null && stoppedAtLimit({ limitMb: job.limitMb, peakMb: job.peakMb(), failed, kills: job.limitKills() })) {
+    const memoryStop = memoryStopReason(leaseMb, peakMb);
+    const line = memoryStopLine(env["HEADROOM_LEASE"] ?? "", memoryStop, leaseMb);
+    printer.error(line);
+    if (log !== null) appendFileSync(log, `${line}\n`);
+    return { code: MEMORY_LIMIT_CODE, exit, peakMb, processes, cpuMs, memoryStop };
+  }
   if (job.limitMb !== null && job.peakMb() >= job.limitMb * 0.97) {
     console.error(`headroom: the job reached its memory limit. Ask for a larger lease, for example --mem ${Math.ceil((enforcement.leaseMb ?? 0) * 1.5 / 1024)}g.`);
   }
-  return { code, exit, peakMb, processes, cpuMs };
+  return { code, exit, peakMb, processes, cpuMs, memoryStop: null };
 }
 
 /** This function opens a log file of `headroom run --log` to append, with its folder. It gives the absolute path, or an error text. */
@@ -1217,7 +1229,7 @@ async function run(argv: string[]): Promise<number> {
   // H19: with a temp root, the job writes its temp files under its lease. With --keep, the job keeps the TEMP of its
   // parent, because a service that it starts on purpose can use its temp folder after the job ends.
   const temp = keep ? null : await prepareTemp(latest, lease.id);
-  let result: EnforcedEnd = { code: 1, exit: { code: null, signal: null }, peakMb: null, processes: null, cpuMs: null };
+  let result: EnforcedEnd = { code: 1, exit: { code: null, signal: null }, peakMb: null, processes: null, cpuMs: null, memoryStop: null };
   let tempMb: number | null = null;
   // H29: the heartbeat gives the daemon the count of processes of the job. A daemon that does not answer misses one count.
   // H30: its answer tells if the job runs in efficiency mode. A daemon of an older version gives no answer for it.
@@ -1250,17 +1262,19 @@ async function run(argv: string[]): Promise<number> {
     unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);
   }
-  const { code, exit, peakMb, processes, cpuMs } = result;
+  const { code, exit, peakMb, processes, cpuMs, memoryStop } = result;
   const peak = peakMb === null ? "" : `, peak ${mb(peakMb)}`;
   const ended = exit.code === null && exit.signal !== null ? `the job ended with signal ${exit.signal}` : `the job ended with code ${code}`;
   const usage: JobUsage = { ...(peakMb === null ? {} : { peakMb }), ...(tempMb === null ? {} : { tempMb }), ...(cpuMs === null ? {} : { cpuMs }) };
   const release = {
     id: lease.id,
-    reason: `${ended}${peak}`,
+    // The stop at the memory limit comes first, so status, headroom job and each reader of the lease can name it.
+    reason: memoryStop === null ? `${ended}${peak}` : `${memoryStop}, ${ended}`,
     ...(peakMb === null ? {} : { peakMb }),
     ...(Object.keys(usage).length === 0 ? {} : { usage }),
     // H26: the exit of the job, for `headroom job`. A job that a signal stopped has no exit code.
-    ...(exit.code === null ? {} : { exitCode: exit.code }),
+    // A stop at the memory limit has the fixed code of the client, and the reason keeps the exit of the job.
+    ...(memoryStop !== null ? { exitCode: code } : exit.code === null ? {} : { exitCode: exit.code }),
     ...(exit.signal === null ? {} : { signal: exit.signal }),
     ...(processes === null ? {} : { processes }),
   };

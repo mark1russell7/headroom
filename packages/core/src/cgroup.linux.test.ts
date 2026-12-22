@@ -60,7 +60,6 @@ if (close) job.close();
 else { sleeper.kill(); }
 `;
 
-// A fixture run takes about 40 s on a CI runner: MemoryHigh slows the child over the limit before the OOM killer stops it.
 // The run blocks the event loop, so a short timeout of vitest fires after the run and hides its result.
 describe.runIf(enabled)("a lease in a real cgroup v2 scope (H7)", { timeout: 90_000 }, () => {
   let folder: string | null = null;

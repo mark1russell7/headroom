@@ -63,7 +63,7 @@ export const PLATFORM_PARTS: readonly PlatformPart[] = [
   { area: "sampler", part: "presence", windows: "GetLastInputInfo and SHQueryUserNotificationState", file: "core/src/windows-presence.ts", linux: "IdleHint of logind", state: "not needed" },
   { area: "sampler", part: "calls", windows: "RegEnumKeyExW and RegGetValueW (the use of the microphone)", file: "core/src/windows-presence.ts", linux: "no calls on the VM", state: "not needed" },
   { area: "sampler", part: "close", windows: "PowerClearRequest and the end of the power watch", file: "core/src/windows-power.ts", linux: "nothing to close", state: "done" },
-  { area: "job", part: "limitMb", windows: "SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION)", file: "core/src/jobs.ts", linux: "MemoryMax, MemoryHigh and MemorySwapMax=0 of a systemd user scope (cgroup.ts)", state: "done" },
+  { area: "job", part: "limitMb", windows: "SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION)", file: "core/src/jobs.ts", linux: "MemoryMax and MemorySwapMax=0 of a systemd user scope (cgroup.ts)", state: "done" },
   { area: "job", part: "cpu", windows: "SetInformationJobObject (JOBOBJECT_CPU_RATE_CONTROL_INFORMATION)", file: "core/src/jobs.ts", linux: "CPUQuota or CPUWeight of the scope", state: "done" },
   { area: "job", part: "cpuError", windows: "the error of the CPU rate control", file: "core/src/jobs.ts", linux: "a missing cpu controller in the scope (Delegate= of user@.service)", state: "done" },
   { area: "job", part: "cpuMs", windows: "QueryInformationJobObject (the basic accounting)", file: "core/src/jobs.ts", linux: "usage_usec of cpu.stat", state: "done" },

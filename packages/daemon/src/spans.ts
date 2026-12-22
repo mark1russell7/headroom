@@ -7,6 +7,7 @@
 import { grantNumberText, Store, type Lease } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { context, isSpanContextValid, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
+import { memoryStopOf } from "./memory-stop.ts";
 
 /** The name of the service in the resource of each span, and the name of the tracer of the daemon. */
 export const SERVICE_NAME = "headroom";
@@ -42,6 +43,8 @@ export function leaseAttributes(lease: Lease): Attributes {
   if (lease.parent !== undefined) attributes["headroom.lease.parent"] = lease.parent;
   // h305: the claim of the lease in MB, the room that it holds for itself and its inner jobs.
   if (lease.claim !== undefined) attributes["headroom.lease.claim"] = lease.claim;
+  // A job that its memory limit stopped. A trace query finds these leases by this attribute.
+  if (memoryStopOf(lease) !== null) attributes["headroom.lease.memory_limit_stop"] = true;
   // The number of the last decision on the lease, for example 3.17: a box refuses a message with an older number.
   if (lease.number !== undefined) attributes[GRANT_NUMBER_ATTRIBUTE] = grantNumberText(lease.number);
   return attributes;

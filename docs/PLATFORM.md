@@ -57,7 +57,7 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `presence` | GetLastInputInfo and SHQueryUserNotificationState | `core/src/windows-presence.ts` | IdleHint of logind | not needed | - |
 | sampler | `calls` | RegEnumKeyExW and RegGetValueW (the use of the microphone) | `core/src/windows-presence.ts` | no calls on the VM | not needed | - |
 | sampler | `close` | PowerClearRequest and the end of the power watch | `core/src/windows-power.ts` | nothing to close | done | - |
-| job | `limitMb` | SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION) | `core/src/jobs.ts` | MemoryMax, MemoryHigh and MemorySwapMax=0 of a systemd user scope (cgroup.ts) | done | - |
+| job | `limitMb` | SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION) | `core/src/jobs.ts` | MemoryMax and MemorySwapMax=0 of a systemd user scope (cgroup.ts) | done | - |
 | job | `cpu` | SetInformationJobObject (JOBOBJECT_CPU_RATE_CONTROL_INFORMATION) | `core/src/jobs.ts` | CPUQuota or CPUWeight of the scope | done | - |
 | job | `cpuError` | the error of the CPU rate control | `core/src/jobs.ts` | a missing cpu controller in the scope (Delegate= of user@.service) | done | - |
 | job | `cpuMs` | QueryInformationJobObject (the basic accounting) | `core/src/jobs.ts` | usage_usec of cpu.stat | done | - |

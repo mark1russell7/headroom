@@ -180,6 +180,11 @@ export interface Job {
   /** This function gives the peak of the memory that the processes of the job committed together, in MB. */
   peakMb(): number;
   /**
+   * This function gives the count of processes that the kernel stopped at the memory limit of the job, or `null` on a
+   * system with no such count. On Windows, an allocation over the limit fails, and no process stops by the limit itself.
+   */
+  limitKills(): number | null;
+  /**
    * This function puts each process of the job, except the current process, under the memory limit of the job. It gives
    * the count of processes that it moved, and the count that Windows refused. The holder uses it at once after it starts a
    * command, and again at each report. Thus a process that the command started before the first move also goes under the
@@ -293,6 +298,8 @@ export function createWindowsJob(limits: JobLimits = {}): Job {
         return false;
       }
     },
+    // Windows keeps no count of the allocations that the limit refused.
+    limitKills: () => null,
     peakMb: () => {
       const out = {} as ExtendedLimit;
       if (!open || queryInformation(handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, out, extendedSize, null) === 0) return 0;
