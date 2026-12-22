@@ -182,3 +182,28 @@ describe("the requests with no memory or no key in the report (H217)", () => {
     ]);
   });
 });
+
+describe("the record of the floor in the report (H218)", () => {
+  const key = { kind: "build" as const, repo: "shop", lock: null, filter: ".", warm: true, packages: 4, command: "pnpm -s build" };
+  const keyed = (id: string, at: number, memoryMb: number, peakMb: number, belowPeak: string | null): KeyedLease => ({ ...lease(id, "bundle", at, memoryMb, peakMb), keyed: { key, floorMb: 884, belowPeak } as KeyedLease["keyed"] });
+  const refused = { at: START + 5 * MINUTE, holder: "shop", job: "retry", signature: { kind: "build" as const, repo: "shop", filter: ".", warm: true, command: "pnpm -s build" }, statedMb: 500, floorMb: 884, peakMb: 803 };
+
+  it("gives the counts of the starts and of the refusals, and the factor with its interval", () => {
+    const leases = [keyed("a", START, 900, 803, null), keyed("b", START + 2 * MINUTE, 400, 500, "a half input"), keyed("c", START + 10 * MINUTE, 884, 600, null)];
+    const report = leaseReport(leases, 7, START + DAY, [refused, { ...refused, at: START + 20 * MINUTE }]);
+    expect(report.floorWeek).toBeDefined();
+    const text = leaseReportLines(report).join("\n");
+    expect(text).toContain("The floor in the window (H218): 1 start below it with a reason, 2 refusals.");
+    expect(text).toContain("Starts with --below-peak: 1 of 1 with a peak used more than the amount");
+    expect(text).toContain("bundle (shop): 400 MB, floor 884 MB, peak 500 MB. Reason: a half input");
+    expect(text).toContain("used more than the refused amount in 1 of 1");
+    expect(text).toMatch(/retry \(shop\) +500 +884 +884 +600/);
+    expect(text).toMatch(/retry \(shop\) +500 +884 +no run +no run/);
+    expect(text).toContain("It covers 50.0% of the next runs (2 pairs of runs, 1 command).");
+    expect(text).toMatch(/The factor from the data is 1\.\d\d: .* to no read\./);
+  });
+
+  it("gives the section with no start and no refusal", () => {
+    expect(leaseReportLines(leaseReport([], 7, START)).join("\n")).toContain("0 starts below it with a reason, 0 refusals.");
+  });
+});

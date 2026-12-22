@@ -161,7 +161,7 @@ import {
   type ResumePlanFile,
   type WindowsReboot,
 } from "./reboot.ts";
-import { decideFloor, peakFloor, PeakFloorError, type PeakFloor } from "./peak-floor.ts";
+import { decideFloor, peakFloor, PeakFloorError, signatureOf, type PeakFloor } from "./peak-floor.ts";
 import { nearAmount, type NearAmount, type NearRequest } from "./near-amount.ts";
 import { redactCommand, redactKey } from "./redact.ts";
 import { MB, type Sampler } from "./sampler.ts";
@@ -1252,14 +1252,20 @@ export class Engine {
    * hold only the redacted text.
    *
    * H215: a request with a key and a stated memory below the floor of its signature gets a `PeakFloorError`, and no lease.
-   * The floor is the peak of the last run of the same command times 1.1. With a reason (`belowPeak`), the lease starts,
+   * The floor is the peak of the last run of the same command times 1.1. The store keeps each refusal (H218). With a reason (`belowPeak`), the lease starts,
    * and the key row keeps the reason.
    */
   request(input: LeaseRequest): Lease {
     const request = redactRequest(input);
     const key = request.key === undefined || request.key === null ? null : request.key;
     const decision = decideFloor(request.amounts["memory"], key === null ? null : this.floorOf(key), request.belowPeak);
-    if (decision.kind === "refuse") throw new PeakFloorError(decision.statedMb, decision.floor);
+    if (decision.kind === "refuse") {
+      // H218: the refusal has no lease. Its row lets the report join it with the next run of the same command.
+      if (key !== null) {
+        this.#store.saveFloorRefusal({ at: this.#now(), holder: request.holder, job: request.job, signature: signatureOf(key), statedMb: decision.statedMb, floorMb: decision.floor.floorMb, peakMb: decision.floor.run.peakMb });
+      }
+      throw new PeakFloorError(decision.statedMb, decision.floor);
+    }
     this.#readPresence(this.#clock());
     const lease = this.#broker.request(request, this.spawnClass(request.job, request.holder, request.spawnHeavy));
     this.#persist([lease]);

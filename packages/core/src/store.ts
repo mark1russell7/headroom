@@ -28,6 +28,7 @@ import type { MeasuredRun } from "./peak-floor.ts";
 import type { PoolLease, PoolMemorySample } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
 import type { GrantNumber } from "./grant-number.ts";
+import type { FloorRefusal } from "./floor-week.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, type SpawnClass } from "./spawn.ts";
 import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
@@ -219,7 +220,20 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(NATIVE_CHECKS_SCHEMA);
   },
+  // H218: the refusals of the floor of a command. A refused request has no lease, so this table is its only record.
+  (db) => {
+    db.exec(FLOOR_REFUSALS_SCHEMA);
+  },
 ];
+
+/** The table of the refusals of the floor of a command (H218), with the signature of the command. */
+const FLOOR_REFUSALS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS floor_refusals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, holder TEXT NOT NULL, job TEXT NOT NULL, kind TEXT NOT NULL, repo TEXT,
+  filter TEXT, warm INTEGER, command TEXT NOT NULL, stated_mb REAL NOT NULL, floor_mb REAL NOT NULL, peak_mb REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS floor_refusals_at ON floor_refusals (at);
+`;
 
 /**
  * The tables of the numbers of the decisions. `grant_epoch` has one row: the epoch of the last start of the broker.
@@ -371,6 +385,8 @@ export const COMMAND_COLUMNS: readonly (readonly [table: string, column: string]
   ["peak_holders", "command"],
   // H294: the job of each hold of the start cap.
   ["start_cap_holds", "job"],
+  ["floor_refusals", "job"],
+  ["floor_refusals", "command"],
 ]);
 
 /**
@@ -529,6 +545,31 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
     logged: Number(row["logged"]) === 1,
     keyed: row["kind"] === null || row["kind"] === undefined ? null : toKeyRow(row),
   }));
+}
+
+/**
+ * This function reads the refusals of the floor of a command at or after `since`, the oldest first (H218). It only reads.
+ * A database of an older version has no such table, so it gives an empty list.
+ */
+export function floorRefusals(db: DatabaseSync, since: number): FloorRefusal[] {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'floor_refusals'").get() === undefined) return [];
+  const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
+  return db
+    .prepare("SELECT * FROM floor_refusals WHERE at >= ? ORDER BY at, id")
+    .all(since)
+    .flatMap((row) => {
+      const kind = String(row["kind"]);
+      if (!isJobKind(kind)) return [];
+      return [{
+        at: Number(row["at"]),
+        holder: String(row["holder"]),
+        job: String(row["job"]),
+        signature: { kind, repo: text(row["repo"]), filter: text(row["filter"]), warm: row["warm"] === null ? null : Number(row["warm"]) === 1, command: String(row["command"]) },
+        statedMb: Number(row["stated_mb"]),
+        floorMb: Number(row["floor_mb"]),
+        peakMb: Number(row["peak_mb"]),
+      }];
+    });
 }
 
 /** The history of the leases and the memory that the replay of the grant policy reads (h296). */
@@ -1700,6 +1741,19 @@ export class Store {
       }));
   }
 
+  /** This function writes one refusal of the floor of a command (H218). */
+  saveFloorRefusal(entry: FloorRefusal): void {
+    const { kind, repo, filter, warm, command } = entry.signature;
+    this.#db
+      .prepare("INSERT INTO floor_refusals (at, holder, job, kind, repo, filter, warm, command, stated_mb, floor_mb, peak_mb) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(entry.at, entry.holder, entry.job, kind, repo ?? null, filter ?? null, warm === null || warm === undefined ? null : warm ? 1 : 0, command, entry.statedMb, entry.floorMb, entry.peakMb);
+  }
+
+  /** This function gives the refusals of the floor of a command at or after a time, the oldest first (H218). */
+  floorRefusals(since: number): FloorRefusal[] {
+    return floorRefusals(this.#db, since);
+  }
+
   /** This function writes one row of the log of the refusals of long native paths (H203). */
   saveNativeRefusal(entry: NativeRefusalEntry): void {
     this.#db
@@ -1876,6 +1930,7 @@ export class Store {
     this.#db.prepare("DELETE FROM native_refusals WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM native_checks WHERE (day + 1) * ? <= ?").run(CHECK_DAY_MS, reapBefore);
     this.#db.prepare("DELETE FROM start_cap_holds WHERE until IS NOT NULL AND until < ?").run(leasesBefore);
+    this.#db.prepare("DELETE FROM floor_refusals WHERE at < ?").run(leasesBefore);
   }
 
   /** This function closes the database. */

@@ -306,10 +306,12 @@ export {
   RUNGS,
 } from "./predict.ts";
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
-export { keyedLeases, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
+export { floorRefusals, keyedLeases, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
+export { FLOOR_MARGIN_LEVEL, FLOOR_MARGIN_QUANTILE, floorGrowths, floorMargin, floorWeek } from "./floor-week.ts";
+export type { BelowPeakStart, FloorMargin, FloorRefusal, FloorWeek, RefusalOutcome } from "./floor-week.ts";
 export { hasHead, nearAmount, nearFloor } from "./near-amount.ts";
 export type { NearAmount, NearReads, NearRequest, NearSource } from "./near-amount.ts";
 export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";

@@ -1052,6 +1052,14 @@ A client that sends no key gets a key from its job text and its folder. A stated
 
 `headroom report leases` replays the floor over its window, with the same rule as the daemon. It gives the leases that the rule refuses, with their peak over their amount. It also gives the leases of `--mem auto` that it raises, and the leases with a reason. A second section replays the rule of the nearest key: the count of the leases that it changes, and their peak over their amount.
 
+**The record of the floor (H218).** The factor 1.1 is a number set by hand. The store keeps each refusal for as long as the leases, because a refused request has no lease. `headroom report leases` gives these counts of its window, 7 days by default:
+
+- The starts with `--below-peak`, with their reason and their peak over their amount.
+- The refusals, with the amount and the peak of the next run of the same command.
+- The factor from the data. It is the 90th percentile of the peak of a run over the peak of the run before it, with a 95% interval. The interval has no upper end while the pairs of runs are too few.
+
+The report proposes the factor and does not change it. The counter `headroom.lease.floor.refusals` gives the refusals as a metric.
+
 ### The loan of an unused hold (H219)
 
 On 2026-11-21 from 18:40 UTC, no lease got its grant for more than 20 minutes. The available memory was 3.0 to 3.6 GB, and the reserve was 2.0 GB. The lease of a long service held 2.1 GB, its peak of 1.7 GB times 1.25, and used 625 MB. Thus the free room was 0, and a fleet install of 300 MB waited for the whole time.

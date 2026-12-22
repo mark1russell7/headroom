@@ -20,6 +20,10 @@
 import { DatabaseSync } from "node:sqlite";
 import {
   chooseRule,
+  FLOOR_MARGIN_LEVEL,
+  FLOOR_MARGIN_QUANTILE,
+  floorRefusals,
+  floorWeek,
   holdsGates,
   holdsOver,
   JOB_KINDS,
@@ -36,8 +40,10 @@ import {
   WAIT_ENDED_REASON,
   type AmountMeasures,
   type AmountRule,
+  type FloorRefusal,
   type FloorReplay,
   type FloorRow,
+  type FloorWeek,
   type JobKey,
   type JobKind,
   type KeyedLease,
@@ -142,6 +148,8 @@ export interface LeaseReport {
    * version has none.
    */
   readonly floor?: FloorReplay | undefined;
+  /** The record of the floor in the window: the starts below it, the refusals and the factor from the data (H218). A report of an older version has none. */
+  readonly floorWeek?: FloorWeek | undefined;
   /** The walk-forward replay of the rule for a request with no memory or no key (H217). A report of an older version has none. */
   readonly near?: NearReplay | undefined;
   /** The foreground runs of each day that did not start within their wait. A report of an older version has none. */
@@ -213,7 +221,7 @@ function groupBy<T>(list: readonly T[], keyOf: (item: T) => string): Map<string,
  * This function makes the report of the leases from the store (H78). `leases` holds each lease of the store, so the
  * replay sees the runs before the window. The window is the `days` before `until`.
  */
-export function leaseReport(leases: readonly KeyedLease[], days: number, until: number): LeaseReport {
+export function leaseReport(leases: readonly KeyedLease[], days: number, until: number, refusals: readonly FloorRefusal[] = []): LeaseReport {
   const since = until - days * 86_400_000;
   const window = leases.filter((lease) => lease.requestedAt >= since && lease.requestedAt <= until);
   const kindOfLease = (lease: KeyedLease): JobKind => replayKey(lease).kind;
@@ -254,6 +262,7 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
     byKind: measuresBy(current.rows, (row) => row.kind ?? "other", JOB_KINDS),
     grid,
     floor: replayFloor(history, since),
+    floorWeek: floorWeek(history, refusals, since, until),
     near: replayNear(history, { since, keyOf: replayKey, headOf }),
     foreground: foregroundWaits(window, since, until),
   };
@@ -263,7 +272,7 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
 export function readLeaseReport(path: string, days: number, until: number): LeaseReport {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    return leaseReport(keyedLeases(db, 0), days, until);
+    return leaseReport(keyedLeases(db, 0), days, until, floorRefusals(db, until - days * 86_400_000));
   } finally {
     db.close();
   }
@@ -371,6 +380,7 @@ export function leaseReportLines(report: LeaseReport): string[] {
         ? `  Of the rules that hold both gates, ${report.chosen.name} has the lowest request/peak sum.`
         : `  No rule of the grid holds both gates. Of the rules that hold the over gate, ${report.chosen.name} has the lowest request/peak sum.`,
     ...(report.floor === undefined ? [] : floorLines(report.floor)),
+    ...(report.floorWeek === undefined ? [] : floorWeekLines(report.floorWeek)),
     ...(report.near === undefined ? [] : nearLines(report.near)),
     ...(report.foreground === undefined ? [] : foregroundLines(report.foreground)),
   ];
@@ -407,6 +417,40 @@ export function floorLines(floor: FloorReplay): string[] {
     ...list(floor.raised),
     `  ${floor.below.length} ${floor.below.length === 1 ? "lease" : "leases"} started below the floor with a reason (--below-peak).`,
     ...floor.below.slice(-FLOOR_ROWS).map((row) => `  ${row.job.slice(0, 60)} (${row.holder.slice(0, 20)}): ${Math.round(row.memoryMb)} MB, floor ${row.floorMb} MB. Reason: ${row.reason ?? "none"}`),
+  ];
+}
+
+/**
+ * This function gives the section of the record of the floor (H218). The section has the starts below the floor with a
+ * reason, and the refusals with the next run of the same command. Its end is the factor from the data with its interval.
+ */
+export function floorWeekLines(week: FloorWeek): string[] {
+  const { starts, refusals, margin } = week;
+  const over = (list: readonly { readonly memoryMb: number; readonly peakMb: number | null }[]): readonly [number, number, string] => {
+    const ratios = list.flatMap((row) => (row.peakMb === null || row.memoryMb <= 0 ? [] : [row.peakMb / row.memoryMb]));
+    return [ratios.filter((ratio) => ratio > 1).length, ratios.length, times(ratios.length === 0 ? null : quantile(ratios, 0.5))];
+  };
+  const [startsOver, startsMeasured, startsMedian] = over(starts);
+  const [refusedOver, refusedMeasured, refusedMedian] = over(refusals.map((row) => ({ memoryMb: row.statedMb, peakMb: row.next?.peakMb ?? null })));
+  const mb = (value: number | null | undefined): string => (value === null || value === undefined ? "no read" : String(Math.round(value)));
+  const last = <T>(rows: readonly T[]): string[] => (rows.length > FLOOR_ROWS ? [`  (the last ${FLOOR_ROWS} of ${rows.length})`] : []);
+  const factor = (value: number | null): string => (value === null ? "no read" : value.toFixed(2));
+  return [
+    "",
+    `The floor in the window (H218): ${starts.length} ${starts.length === 1 ? "start" : "starts"} below it with a reason, ${refusals.length} ${refusals.length === 1 ? "refusal" : "refusals"}.`,
+    `  Starts with --below-peak: ${startsOver} of ${startsMeasured} with a peak used more than the amount (median peak/amount ${startsMedian}).`,
+    ...starts.slice(-FLOOR_ROWS).map((row) => `  ${row.job.slice(0, 60)} (${row.holder.slice(0, 20)}): ${mb(row.memoryMb)} MB, floor ${mb(row.floorMb)} MB, peak ${mb(row.peakMb)} MB. Reason: ${row.reason}`),
+    ...last(starts),
+    `  Refusals: the next run of the same command used more than the refused amount in ${refusedOver} of ${refusedMeasured} (median peak/refused amount ${refusedMedian}).`,
+    ...(refusals.length === 0
+      ? []
+      : table(
+          ["job (holder)", "refused MB", "floor MB", "next amount MB", "next peak MB"],
+          refusals.slice(-FLOOR_ROWS).map((row) => [`${row.job.slice(0, 60)} (${row.holder.slice(0, 20)})`, mb(row.statedMb), mb(row.floorMb), row.next === null ? "no run" : mb(row.next.memoryMb), row.next === null ? "no run" : mb(row.next.peakMb)]),
+        )),
+    ...last(refusals),
+    `  The factor of the floor is ${margin.current}, set by hand. It covers ${percent(margin.coveredNow)} of the next runs (${margin.pairs} pairs of runs, ${margin.commands} ${margin.commands === 1 ? "command" : "commands"}).`,
+    `  The factor from the data is ${factor(margin.proposed)}: it covers ${Math.round(FLOOR_MARGIN_QUANTILE * 100)}% of the next runs. Its ${Math.round(FLOOR_MARGIN_LEVEL * 100)}% interval goes from ${factor(margin.low)} to ${factor(margin.high)}.`,
   ];
 }
 

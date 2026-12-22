@@ -53,7 +53,7 @@ export function signatureOf(key: JobKey): CommandSignature {
 }
 
 /** This function gives a text of a signature, for a map of the replay. Two keys of one command give one text. */
-export function signatureText(key: JobKey): string {
+export function signatureText(key: CommandSignature): string {
   return JSON.stringify([key.kind, key.repo, key.filter, key.warm, key.command]);
 }
 

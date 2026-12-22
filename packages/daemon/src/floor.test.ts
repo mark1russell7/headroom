@@ -3,10 +3,13 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, PEAK_FLOOR_CODE, PeakFloorError, Store, type JobKey, type Lease, type Sampler } from "@headroom/core";
+import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
+import { metrics } from "@opentelemetry/api";
 import { afterEach, describe, expect, it } from "vitest";
 import { isPeakFloorRefusal } from "./client.ts";
 import { DeferredStarts } from "./deferred.ts";
 import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
+import { FLOOR_REFUSALS_METRIC } from "./floor-count.ts";
 import { keyOfRun } from "./job-key.ts";
 import { resourceProcedures } from "./procedures.ts";
 
@@ -72,11 +75,17 @@ describe("The floor through the procedures (H215)", () => {
       return (await (procedure.handler as unknown as (value: unknown, context: unknown) => Promise<Lease>)(parsed, {})) as Lease;
     };
     const base = { holder: "visuals", job: "visuals bundle retry", amounts: { memory: 500 }, key };
+    const capture = captureTelemetry();
+    metrics.setGlobalMeterProvider(capture.meterProvider);
     await expect(call("resources.lease", base)).rejects.toBeInstanceOf(PeakFloorError);
+    expect((await capture.metricPoints()).map((point) => [point.name, point.attributes])).toContainEqual([FLOOR_REFUSALS_METRIC, { "headroom.floor.detached": false }]);
+    metrics.disable();
     await expect(call("resources.lease", base)).rejects.toMatchObject({ code: PEAK_FLOOR_CODE, floor: { floorMb: 884 } });
     const start = { args: ["--job", "visuals bundle retry"], cwd: dir, env: {}, waitMs: 60_000 };
     await expect(call("resources.defer", { ...base, log: join(dir, "job.log"), start })).rejects.toBeInstanceOf(PeakFloorError);
     expect(store.activeLeases()).toHaveLength(0);
+    // H218: each refusal has its row, also the one of the deferred lease.
+    expect(store.floorRefusals(0).map((row) => [row.statedMb, row.floorMb])).toEqual([[500, 884], [500, 884], [500, 884]]);
     const below = await call("resources.lease", { ...base, belowPeak: "a half input" });
     expect(below.state).toBe("granted");
     expect(store.leaseKeyRow(below.id)).toMatchObject({ floorMb: 884, belowPeak: "a half input" });
