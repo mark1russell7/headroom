@@ -14,10 +14,10 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { LIGHT_KINDS, type JobKey, type JobKind, type Suggestion } from "@headroom/core";
+import { LIGHT_KINDS, redactCommand, type JobKey, type JobKind, type Suggestion } from "@headroom/core";
 import { findUp, isInside, toPosix } from "@mark1russell7/files";
-import { sha256Hex } from "@mark1russell7/rigor-generators";
-import { callOfCommand, callText, type JobCall } from "./job-call.ts";
+import { canonicalJson, sha256Hex } from "@mark1russell7/rigor-generators";
+import { callOfCommand, callText, callWords, type JobCall } from "./job-call.ts";
 import { ASSIGNMENT, autoSlots, PART_END, programName, VALUE_OPTIONS } from "./slots.ts";
 
 /** The facts of the folder of a command, from its files. A fact that the folder does not have is `null`. */
@@ -328,13 +328,33 @@ function pathWord(path: string): string {
  * Thus the runs of a command from two worktrees or two scratchpads have one text. It keeps the name of each file.
  */
 export function normalizeCommand(text: string): string {
-  return text
-    .replace(ABSOLUTE_PATH, pathWord)
-    .replace(UUID, "<id>")
-    .replace(HEX_ID, "<id>")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 500);
+  return normalText(text).slice(0, 500);
+}
+
+/** This function gives the whole normal text of a command, with no limit on its length. */
+function normalText(text: string): string {
+  return text.replace(ABSOLUTE_PATH, pathWord).replace(UUID, "<id>").replace(HEX_ID, "<id>").replace(/\s+/g, " ").trim();
+}
+
+/** The kinds of the jobs that run tests. Only they have a set of tests. */
+const TEST_KINDS: ReadonlySet<JobKind> = new Set(["test", "browser"]);
+
+/** The names of the variables that select the tests of a run: `..._SPAWN_HEAVY` adds the heavy tests, and `..._SHARD` takes one part. */
+const TEST_SWITCH = /(?:^|_)(?:SPAWN_HEAVY|SHARD)$/;
+
+/**
+ * This function gives the mark of the set of tests of a command. Two runs have the same mark when they have the same words, the
+ * same package and the same variables that select tests. The order of the words does not count. The mark comes from the
+ * whole command, because a list of files can be longer than the stored text. It is a hash of the redacted text, so it
+ * tells no file name and no secret.
+ */
+export function testSetOf(text: string, filter: string | null, env: Readonly<Record<string, string | undefined>>): string {
+  const words = normalText(redactCommand(text)).split(" ").sort();
+  const switches = Object.entries(env)
+    .filter(([name, value]) => TEST_SWITCH.test(name) && value !== undefined && value !== "")
+    .map(([name, value]) => `${name}=${value}`)
+    .sort();
+  return sha256Hex(canonicalJson({ filter, switches, words })).slice(0, 16);
 }
 
 /** The programs of other programs. A head of one of these words alone says nothing about the job. */
@@ -482,19 +502,22 @@ export function kindOfWords(argv: readonly string[]): JobKind {
  * This function gives the key of a command from the facts of its folder (H78). It is pure. With a typed call, the kind,
  * the filter and the text of the key come from that call. It is the call of `--key`, or the call that the command maps to.
  * A git push sends the whole repository, so its key has no package filter: a push from each folder of a repository has one key.
+ * Only a test job has the mark of a set of tests. The variables of the environment `env` are a part of that mark.
  */
-export function jobKey(argv: readonly string[], facts: FolderFacts, call: JobCall | null = callOfCommand(argv)): JobKey {
+export function jobKey(argv: readonly string[], facts: FolderFacts, call: JobCall | null = callOfCommand(argv), env: Readonly<Record<string, string | undefined>> = {}): JobKey {
   const text = argv.join(" ");
   const kind = call?.kind ?? kindOfWords(argv);
-  const filter = call === null ? filterOf(text) : call.filter === null ? null : [...new Set(call.filter)].sort().join(" ").slice(0, 1000);
+  const words = call === null ? filterOf(text) : call.filter === null ? null : [...new Set(call.filter)].sort().join(" ").slice(0, 1000);
+  const filter = kind === "push" ? null : (words ?? facts.folder);
   return {
     kind,
     repo: facts.repo === null ? null : facts.repo.slice(0, 200),
     lock: facts.lock,
-    filter: kind === "push" ? null : (filter ?? facts.folder),
+    filter,
     warm: facts.warm,
     packages: facts.packages,
     command: normalizeCommand(call === null ? text : callText(call)),
+    ...(TEST_KINDS.has(kind) ? { testSet: testSetOf(call === null ? text : callWords(call), filter, env) } : {}),
   };
 }
 
@@ -502,9 +525,9 @@ export function jobKey(argv: readonly string[], facts: FolderFacts, call: JobCal
  * This function gives the key of the command of `headroom run`, or `null` when a file cannot be read. A key is a help
  * for the amount: it does not stop a run. With the typed call of `--key`, the folder is the current folder.
  */
-export function keyOfRun(argv: readonly string[], cwd: string, call: JobCall | null = null): JobKey | null {
+export function keyOfRun(argv: readonly string[], cwd: string, call: JobCall | null = null, env: Readonly<Record<string, string | undefined>> = process.env): JobKey | null {
   try {
-    return call === null ? jobKey(argv, readFacts(jobFolder(argv, cwd))) : jobKey(argv, readFacts(cwd), call);
+    return call === null ? jobKey(argv, readFacts(jobFolder(argv, cwd)), undefined, env) : jobKey(argv, readFacts(cwd), call, env);
   } catch {
     return null;
   }

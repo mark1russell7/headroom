@@ -45,6 +45,7 @@ const READS = [
   "history", "holdView", "innerWaits", "jobs", "leaseTree", "mcpServers", "nativeRefusalCounts", "note", "onCapHold", "onChange", "onSafeStop", "peaks", "peer", "poolTags", "ports", "powerEvent",
   "powerStatus", "predictMemory", "reapList", "reapLog", "reapShadow", "runEstimate", "runLeftEstimate", "safeStops", "services", "spawnClass", "startBudgetOf", "startCapNotice",
   "startCapStatus", "startPaceOf", "startSlowOf", "status", "suggest", "thermalStatus", "tick", "treeMb", "waitFor",
+  "leaseStartBudget", "onSafeStopList", "personHolders", "safeStopListChanges",
 ];
 
 const dirs: string[] = [];
@@ -73,8 +74,11 @@ function engineOn(readOnly: boolean): { engine: Engine; stopProcess: ReturnType<
     },
     close: () => undefined,
   };
+  // The store gets the program directly: the lock on the list of the safe stop has tests of its own.
+  const seed = new Store(database);
+  seed.setConfig("safeStopImages", JSON.stringify(["bad.exe"]));
+  seed.close();
   const earlier = new Engine({ sampler: { ...sampler, processes: () => [] }, store: new Store(database), now: () => now, sessionsDir: "/nowhere", stopProcess: () => undefined });
-  earlier.setConfig({ safeStopImages: ["bad.exe"] });
   earlier.request({ holder: "h", job: "held", amounts: { memory: 100 }, ttlMs: 86_400_000 });
   earlier.close();
   const stopProcess = vi.fn<(pid: number) => void>();

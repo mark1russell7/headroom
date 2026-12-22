@@ -114,6 +114,7 @@ export type AlertKind =
   | "worktree"
   | "reap"
   | "safe-stop"
+  | "safe-stop-list"
   | "over"
   | "start-budget"
   | "start-cap"

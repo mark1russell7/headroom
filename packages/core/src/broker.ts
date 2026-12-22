@@ -61,6 +61,11 @@ export interface LeaseRequest {
   readonly download?: string | undefined;
   /** `--any-network` (H39): a job with a big download starts also on a metered or offline network. */
   readonly anyNetwork?: boolean | undefined;
+  /**
+   * `--force`: the lease can use the memory reserve. It still waits for free memory. The engine takes it only from a
+   * person holder (`person.ts`).
+   */
+  readonly force?: boolean | undefined;
   /** The hard cap of the job in cores, with `--cpu N --limit` (H23). The client of `headroom run` sets it on the job object. */
   readonly cpuCap?: number | undefined;
   /** The full path of the folder of the job, from the client of `headroom run` (H62). The rules of the containers read it. */
@@ -213,6 +218,11 @@ export const PERSON_PRIORITY = 100;
 /** This function tells if a person waits on a lease. */
 function forPerson(lease: Lease): boolean {
   return lease.priority >= PERSON_PRIORITY;
+}
+
+/** This function tells if a lease can use the memory reserve (`--force`). */
+function usesReserve(lease: Lease): boolean {
+  return lease.conditions?.force === true;
 }
 
 /**
@@ -1047,7 +1057,7 @@ export class Broker {
     if (request.waitedMs !== undefined && !(Number.isFinite(request.waitedMs) && request.waitedMs >= 0)) throw new RangeError("The time that the job waited must be a number of 0 or more");
     if (request.item !== undefined && !isItemId(request.item)) throw new RangeError("The item must have the form <group>/<id>");
     if (request.kind !== undefined && !(request.kind.trim().length > 0 && request.kind.length <= KIND_MAX_LENGTH)) throw new RangeError(`The kind must be a text of 1 to ${KIND_MAX_LENGTH} characters`);
-    const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence, request.download);
+    const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence, request.download, request.force);
     const now = this.#now();
     const item = request.item ?? (request.parent === undefined ? undefined : this.#leases.get(request.parent)?.item);
     const lease: Lease = {
@@ -1711,7 +1721,9 @@ export class Broker {
       const index = inner ? -1 : place;
       if (!inner) place += 1;
       // h243: a lease with no parent gets the free room less the room that the inner leases that wait keep.
-      const open: Record<string, number> = { ...free };
+      // A lease with `force` can also use the memory reserve, so its free room is larger by the reserve.
+      const usable: Record<string, number> = usesReserve(lease) ? { ...free, [MEMORY]: (free[MEMORY] ?? 0) + this.#room(MEMORY, capacity).reserve } : free;
+      const open: Record<string, number> = { ...usable };
       for (const [id, part] of Object.entries(kept)) open[id] = (open[id] ?? 0) - part;
       const others = inner ? granted.filter((each) => !ancestors.includes(each)) : granted;
       const pair = (): string | null => this.#pairConflictOf(lease, others, inner ? [] : before);
@@ -1721,8 +1733,8 @@ export class Broker {
       // h296: under the pooled policy, a lease in the pool needs the growth of the margin, not its amount.
       const { needs, pool: grown } = this.#needsOf(lease, pool, capacity, now);
       // h305, h243: an inner lease gets the unused hold of its chain, the free room above 0 and the idle holds of other trees.
-      const draws = inner ? this.#drawsOf(lease, needs, ancestors, free, capacity, now) : null;
-      const room: Record<string, number> = draws === null ? open : { ...free };
+      const draws = inner ? this.#drawsOf(lease, needs, ancestors, usable, capacity, now) : null;
+      const room: Record<string, number> = draws === null ? open : { ...usable };
       const loanRoom: Record<string, number> = { ...room };
       for (const [id, draw] of Object.entries(draws ?? {})) {
         room[id] = draw.room;
@@ -1731,7 +1743,7 @@ export class Broker {
       }
       const tight = this.#shortOf(needs, room);
       // h243: a lease with no parent that fits in the free room, but not beside the inner leases that wait, waits for them.
-      const keeps = tight !== null && keeper !== null && !inner && this.#shortOf(needs, free) === null ? keeper : null;
+      const keeps = tight !== null && keeper !== null && !inner && this.#shortOf(needs, usable) === null ? keeper : null;
       const against = keeps === null && tight === null ? pair() : null;
       const blocked = keeps ?? tight ?? against;
       const grouped = blocked === null ? group() : null;
@@ -2028,7 +2040,8 @@ export class Broker {
     for (const [name, amount] of Object.entries(heldAmounts(lease))) {
       const room = this.#room(name, capacity);
       // H33: a reserve that is larger while Mark works does not cancel a lease. The lease waits until Mark is away.
-      const limit = room.capacity - Math.min(room.reserve, room.lowestReserve ?? room.reserve);
+      const reserve = name === MEMORY && usesReserve(lease) ? 0 : Math.min(room.reserve, room.lowestReserve ?? room.reserve);
+      const limit = room.capacity - reserve;
       if (amount > limit) return `${name}: ${amount}${NEVER_FITS_MARK}${limit}`;
     }
     return null;

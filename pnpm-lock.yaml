@@ -221,6 +221,9 @@ importers:
       '@mark1russell7/collections':
         specifier: ^0.11.3
         version: 0.11.3(zod@4.6.7)
+      '@mark1russell7/optional':
+        specifier: ^1.6.0
+        version: 1.6.0
       '@mark1russell7/rigor-statistics':
         specifier: ^0.2.9
         version: 0.2.19

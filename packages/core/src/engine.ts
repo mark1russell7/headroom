@@ -7,7 +7,7 @@ import { GRID_CACHE_MS, GRID_UNSET, gridAt, readGrid, type GridFacts, type GridN
 import { checkNight, nightReserve, nightState, type NightState, type NightStatus } from "./night.ts";
 import { downloadOf, type NetworkCost } from "./network-cost.ts";
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { heldAmounts, Broker, cycleText, isActive, type Capacity, type CycleBreak, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type KindBreak, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
+import { heldAmounts, Broker, cycleText, isActive, PERSON_PRIORITY, type Capacity, type CycleBreak, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type KindBreak, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
 import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-share.ts";
 import { KERNEL_JUMP_ID, KernelJumps, kernelJumpMessage, startedInJump, type KernelJumpCount } from "./kernel-jump.ts";
 import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
@@ -68,7 +68,7 @@ import {
 } from "./start-cap.ts";
 import { largeFileDirs, largeFiles, type LargeFile } from "./disks.ts";
 import { findJobs, leaseSource, matchLeases, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
-import { availableParallelism, homedir } from "node:os";
+import { availableParallelism, homedir, userInfo } from "node:os";
 import { listeningPorts, tcpSummary, type TcpPorts, type TcpSummary } from "./network.ts";
 import { holderRuns, keptPlace, PLACE_KEPT_MS } from "./no-run.ts";
 import { attribute, isOrphan, liveSessions, processKey, readSessions, sameStart, sessionsDir, treeMb, unattributedMb, type SessionRef } from "./owners.ts";
@@ -115,6 +115,7 @@ import {
   isSafeStopImage,
   SAFE_STOP_COMMIT_RATIO,
   SAFE_STOP_HANDLES,
+  SAFE_STOP_IMAGES_DEFAULT,
   SAFE_STOP_NOTICE_MS,
   SAFE_STOPS_SHOWN,
   safeStopAlert,
@@ -129,6 +130,17 @@ import {
   type SafeStopSnapshot,
   type SafeStopStatus,
 } from "./safe-stop.ts";
+import {
+  askAllows,
+  newSafeStopImages,
+  readSafeStopAsk,
+  SafeStopAskError,
+  safeStopListAlert,
+  sameSafeStopImages,
+  type ConfigAuthor,
+  type SafeStopListChange,
+  type SafeStopListEvent,
+} from "./safe-stop-list.ts";
 import { stopStarted } from "./process-stop.ts";
 import type { RemovalStart } from "./removal-command.ts";
 import { examineRemoval, isRepeat, REMOVAL_NOTICE_MS, removalAlert, REMOVALS_KEPT, type RemovalRecord } from "./removal-watch.ts";
@@ -194,6 +206,7 @@ import {
 } from "./reboot.ts";
 import { decideFloor, peakFloor, PeakFloorError, signatureOf, type PeakFloor } from "./peak-floor.ts";
 import { nearAmount, type NearAmount, type NearRequest } from "./near-amount.ts";
+import { checkPersonHolders, ForceRefusedError, isPersonHolder } from "./person.ts";
 import { redactCommand, redactKey } from "./redact.ts";
 import { MB, type Sampler } from "./sampler.ts";
 import type { OwnStarts } from "./own-starts.ts";
@@ -249,6 +262,8 @@ export interface EngineOptions {
   readonly reserveMb?: number | undefined;
   /** The count of logical processors: the capacity of `cpu`. The default is `os.availableParallelism()`. */
   readonly processors?: number | undefined;
+  /** The user of the daemon: the person holder without the setting `personHolders`. The default is the user of the process, and `null` is none. */
+  readonly userName?: string | null | undefined;
   /** The base limits of the alerts. The default is `DEFAULT_ALERT_RULES`. The setting `alerts` changes them (H179). */
   readonly alertRules?: AlertRules | undefined;
   /** The time between two reads of the process list. The default is 10 seconds. */
@@ -506,6 +521,15 @@ export interface Status {
   readonly syncs: StoreSyncs;
 }
 
+/** This function gives the user of this process, or `null` when the system has no name for it. */
+function ownUser(): string | null {
+  try {
+    return userInfo().username || null;
+  } catch {
+    return null;
+  }
+}
+
 /** A change of the settings. A field that is absent stays as it is, and `null` removes the setting. */
 export interface ConfigChange {
   readonly jobTemp?: string | null | undefined;
@@ -552,9 +576,16 @@ export interface ConfigChange {
   readonly gridFile?: string | null | undefined;
   /**
    * The images that the safe stop can stop, for example `["SystemSettings.exe"]`. An empty list turns the safe stop off, and
-   * `null` gives the default.
+   * `null` gives the default. A new program needs an answered ask of the owner (`safe-stop-list.ts`).
    */
   readonly safeStopImages?: readonly string[] | null | undefined;
+  /** The absolute path of the folder of the asks. `null` removes the setting. */
+  readonly asksFolder?: string | null | undefined;
+  /**
+   * The holders that are persons (`person.ts`). An empty list turns the person class off, and `null` gives the default: the
+   * user of the daemon.
+   */
+  readonly personHolders?: readonly string[] | null | undefined;
   /** The dry run of the safe stop: true writes the records and stops no process. `null` gives the default: false. */
   readonly safeStopDryRun?: boolean | null | undefined;
   /**
@@ -882,6 +913,7 @@ export class Engine {
   /** The processes of the read before the last read. */
   #previous: readonly ProcessInfo[] = [];
   readonly #processors: number;
+  readonly #userName: string | null;
   /** The reads of the last call of `capacity()`. The admit parts read them. */
   #readings: Readings | null = null;
   /** The measurements of the last call of `capacity()`. */
@@ -1097,6 +1129,7 @@ export class Engine {
   #safeStopsUnsaved: readonly SafeStopRecord[] = [];
   readonly #safeStopListeners = new Set<(event: SafeStopEvent) => void>();
   readonly #innerStopListeners = new Set<(event: InnerStop) => void>();
+  readonly #safeStopListListeners = new Set<(event: SafeStopListEvent) => void>();
   /** The job processes with no lease, at the last read of the processes. */
   readonly #leaselessProcesses = new LeaselessProcesses();
   #leaseless: Leaseless = NO_LEASELESS;
@@ -1129,6 +1162,7 @@ export class Engine {
     this.#now = options.now ?? Date.now;
     this.#reserveMb = options.reserveMb ?? this.#store.config().memoryReserveMb;
     this.#processors = options.processors ?? availableParallelism();
+    this.#userName = options.userName === undefined ? ownUser() : options.userName;
     this.#processEveryMs = options.processEveryMs ?? 10_000;
     this.#recordEveryMs = options.recordEveryMs ?? 60_000;
     this.#retentionMs = options.retentionMs ?? 7 * 24 * 3_600_000;
@@ -1576,7 +1610,7 @@ export class Engine {
    */
   request(input: LeaseRequest): Lease {
     this.#changes("request");
-    const request = redactRequest(input);
+    const request = this.#classed(redactRequest(input));
     const key = request.key === undefined || request.key === null ? null : request.key;
     const decision = decideFloor(request.amounts["memory"], key === null ? null : this.floorOf(key), request.belowPeak);
     if (decision.kind === "refuse") {
@@ -1651,9 +1685,25 @@ export class Engine {
    * The job and the holder also give its expected run time, so the hold of a long first request counts it (H178).
    */
   fits(input: LeaseRequest): Fits {
-    const request = redactRequest(input);
+    const request = this.#classed(redactRequest(input));
     this.#readPresence(this.#clock());
     return this.#broker.fits(this.#withPlace(request), this.capacity(), this.spawnClass(request.job, request.holder, request.spawnHeavy));
+  }
+
+  /** This function gives the holders that are persons: the setting `personHolders`, or the user of the daemon without it. */
+  personHolders(): readonly string[] {
+    return this.#store.config().personHolders ?? (this.#userName === null ? [] : [this.#userName]);
+  }
+
+  /**
+   * This function gives a request the person class (`person.ts`). A request of a person holder with no stated priority gets
+   * `PERSON_PRIORITY`. A request with `force` from another holder gets a `ForceRefusedError`.
+   */
+  #classed(request: LeaseRequest): LeaseRequest {
+    if (request.force !== true && request.priority !== undefined) return request;
+    const person = isPersonHolder(request.holder, this.personHolders());
+    if (request.force === true && !person) throw new ForceRefusedError(request.holder);
+    return person && request.priority === undefined ? { ...request, priority: PERSON_PRIORITY } : request;
   }
 
   /**
@@ -1670,7 +1720,7 @@ export class Engine {
     if (this.#lately?.minute !== minute) {
       this.#lately = { minute, availableMb: this.#store.memorySince(now - FIT_SHARE_WINDOW_MS).map((row) => row.availableMb) };
     }
-    const share = fitShare(this.#lately.availableMb, memoryMb, this.#reserveMb);
+    const share = fitShare(this.#lately.availableMb, memoryMb, lease.conditions?.force === true ? 0 : this.#reserveMb);
     return share !== null && isLowShare(share) ? share : null;
   }
 
@@ -1715,16 +1765,27 @@ export class Engine {
   /**
    * This function gives the start budget of a job (H233): the most starts of its past runs. The runs come from the first
    * rung of the ladder with enough runs. The rungs are the runs of the holder, of the job, of its key, of its repo and of its kind.
+   * For a test job with a test set, the rungs before the kind read only the runs of that set. Until the set has enough
+   * runs, the budget is at least `START_BUDGET_NEW_TESTS`.
    */
   startBudgetOf(job: string, holder: string | undefined, key: JobKey | null): StartBudget {
     const repo = key?.repo ?? null;
-    return startBudget({
-      own: () => (holder === undefined ? [] : this.#store.startTotalsOf(job, holder, PEAK_RUNS, repo)),
-      job: () => this.#store.startTotalsOf(job, undefined, PEAK_RUNS, repo),
-      key: () => (key === null ? [] : this.#store.keyedStarts(key, "key")),
-      repo: () => (key === null ? [] : this.#store.keyedStarts(key, "repo")),
-      kind: () => (key === null ? [] : this.#store.keyedStarts(key, "kind")),
-    });
+    const testSet = key?.testSet ?? null;
+    return startBudget(
+      {
+        own: () => (holder === undefined ? [] : this.#store.startTotalsOf(job, holder, PEAK_RUNS, repo, testSet)),
+        job: () => this.#store.startTotalsOf(job, undefined, PEAK_RUNS, repo, testSet),
+        key: () => (key === null ? [] : this.#store.keyedStarts(key, "key")),
+        repo: () => (key === null ? [] : this.#store.keyedStarts(key, "repo")),
+        kind: () => (key === null ? [] : this.#store.keyedStarts(key, "kind")),
+      },
+      testSet !== null,
+    );
+  }
+
+  /** This function gives the start budget of a granted lease: the stated budget, else the budget of its past runs. Each other lease has none. */
+  leaseStartBudget(lease: Lease): StartBudget {
+    return lease.state === "granted" ? (this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET) : NO_START_BUDGET;
   }
 
   /** This function gives the memory prediction of a job from the ladder of H78, with the reads of the store. */
@@ -2618,6 +2679,47 @@ export class Engine {
       this.#events.set(alert.id, { alert, until: record.at + SAFE_STOP_NOTICE_MS });
       this.#alerts.set(alert.id, { ...alert, since: record.at });
     }
+    for (const change of this.#store.safeStopListChanges()) {
+      if (change.at + SAFE_STOP_NOTICE_MS <= now) break;
+      const alert = safeStopListAlert(change);
+      this.#events.set(alert.id, { alert, until: change.at + SAFE_STOP_NOTICE_MS });
+      this.#alerts.set(alert.id, { ...alert, since: change.at });
+    }
+  }
+
+  /**
+   * This function checks a change of the list of the safe stop. It gives the record of the change, or `null` when the two lists
+   * have the same programs. A new program needs an answered ask in which the owner approves it, else the function throws
+   * `SafeStopAskError`. The listeners get each refusal too.
+   */
+  #safeStopListChange(after: readonly string[], author: ConfigAuthor): SafeStopListEvent | null {
+    const { safeStopImages: before, asksFolder } = this.#store.config();
+    if (sameSafeStopImages(before, after)) return null;
+    const added = newSafeStopImages(before, after);
+    const base = { at: this.#now(), by: author.by ?? null, before, after, added };
+    if (added.length === 0) return { ...base, ask: null, askFile: null, answeredBy: null, refused: null };
+    const ask = author.ask === undefined ? "the change names no ask" : readSafeStopAsk(asksFolder, author.ask);
+    const missing = typeof ask === "string" ? added : added.filter((image) => !askAllows(ask, image));
+    if (typeof ask !== "string" && missing.length === 0) return { ...base, ask: ask.id, askFile: ask.file, answeredBy: ask.answeredBy, refused: null };
+    const refused = typeof ask === "string" ? ask : `the answer of the ask ${ask.id} does not have the words "allow ${missing[0] ?? ""}"`;
+    const file = typeof ask === "string" ? null : ask.file;
+    this.#tellSafeStopList({ ...base, ask: author.ask ?? null, askFile: file, answeredBy: null, refused });
+    throw new SafeStopAskError(missing, refused);
+  }
+
+  #tellSafeStopList(event: SafeStopListEvent): void {
+    for (const listener of this.#safeStopListListeners) listener(event);
+  }
+
+  /** This function calls the listener for each change of the list of the safe stop, and for each refusal. It gives a function that removes the listener. */
+  onSafeStopList(listener: (event: SafeStopListEvent) => void): () => void {
+    this.#safeStopListListeners.add(listener);
+    return () => this.#safeStopListListeners.delete(listener);
+  }
+
+  /** This function gives the changes of the list of the safe stop, the newest first. */
+  safeStopListChanges(): SafeStopListChange[] {
+    return this.#store.safeStopListChanges();
   }
 
   /**
@@ -2886,9 +2988,10 @@ export class Engine {
   /**
    * This function changes the settings. `null` removes a setting. It refuses a temp root that is not an absolute folder, and
    * a URL of `health` that is not http or https. It refuses a record of `expiry` that is no date and no `https` address. It also refuses a limit of `spawnHeavy` that is not a whole number above 0,
-   * and a bad change of the alert limits (`changeAlertRules`). With an error, it changes no setting.
+   * and a bad change of the alert limits (`changeAlertRules`). It refuses a new program of the safe stop with no ask that approves it.
+   * With an error, it changes no setting. `author` tells who makes the change, and the ask.
    */
-  setConfig(change: ConfigChange): Config {
+  setConfig(change: ConfigChange, author: ConfigAuthor = {}): Config {
     this.#changes("setConfig");
     const alerts = change.alerts === undefined || change.alerts === null ? change.alerts : changeAlertRules(this.#store.config().alerts, change.alerts, this.#baseAlertRules);
     const jobTemp = change.jobTemp === undefined || change.jobTemp === null ? change.jobTemp : checkJobTemp(change.jobTemp);
@@ -2904,6 +3007,8 @@ export class Engine {
     if (typeof roles === "string" && !isAbsolute(roles)) throw new RangeError(`The roles file must be an absolute path: ${roles}`);
     const itemsFile = change.itemsFile;
     if (typeof itemsFile === "string" && !isAbsolute(itemsFile)) throw new RangeError(`The items file must be an absolute path: ${itemsFile}`);
+    const asks = change.asksFolder;
+    if (typeof asks === "string" && !isAbsolute(asks)) throw new RangeError(`The folder of the asks must be an absolute path: ${asks}`);
     const reserve = change.cpuReserve;
     if (typeof reserve === "number" && !(Number.isFinite(reserve) && reserve >= 0 && reserve <= this.#processors)) {
       throw new RangeError(`The CPU reserve must be a number from 0 to ${this.#processors}, the count of processors`);
@@ -2940,7 +3045,11 @@ export class Engine {
     if (grantPolicy !== undefined && grantPolicy !== null && !isGrantPolicy(grantPolicy)) {
       throw new RangeError("The grant policy must be the holds, or pooled with a level above 0.5 and below 1");
     }
+    const personHolders = change.personHolders === undefined || change.personHolders === null ? change.personHolders : checkPersonHolders(change.personHolders);
+    // The check is the last one, because its refusal is an event. It reads the stored folder of the asks, not the folder of this change.
+    const listChange = safeStopImages === undefined ? null : this.#safeStopListChange(safeStopImages ?? SAFE_STOP_IMAGES_DEFAULT, author);
     if (jobTemp !== undefined) this.#store.setConfig("jobTemp", jobTemp);
+    if (personHolders !== undefined) this.#store.setConfig("personHolders", personHolders === null ? null : JSON.stringify(personHolders));
     if (health !== undefined) this.#store.setConfig("health", health);
     if (expiry !== undefined) this.#store.setConfig("expiry", expiry);
     if (limit !== undefined) this.#store.setConfig("spawnHeavy", limit === null ? null : String(limit));
@@ -2984,9 +3093,14 @@ export class Engine {
       this.#store.setConfig("nightCores", nightCores === null ? null : String(nightCores));
       this.#nightCores = this.#store.config().nightCores;
     }
-    if (safeStopImages !== undefined) this.#store.setConfig("safeStopImages", safeStopImages === null ? null : JSON.stringify(safeStopImages));
+    if (asks !== undefined) this.#store.setConfig("asksFolder", asks);
+    if (safeStopImages !== undefined) this.#store.saveSafeStopImages(safeStopImages, listChange);
     if (safeStopDryRun !== undefined) this.#store.setConfig("safeStopDryRun", safeStopDryRun === null ? null : safeStopDryRun ? "on" : "off");
     if (safeStopImages !== undefined || safeStopDryRun !== undefined) this.#safeStop = this.#safeStopConfig();
+    if (listChange !== null) {
+      this.note(safeStopListAlert(listChange), SAFE_STOP_NOTICE_MS);
+      this.#tellSafeStopList(listChange);
+    }
     if (startTrace !== undefined) {
       this.#store.setConfig("startTrace", startTrace);
       this.#setTraceKinds(this.#store.config().startTrace);
@@ -3864,8 +3978,7 @@ export class Engine {
    * start budget runs in efficiency mode, with a hard CPU cap. The function gives `null` for each other job.
    */
   startSlowOf(lease: Lease): StartSlow | null {
-    if (lease.state !== "granted") return null;
-    return startSlowOf(lease.processes, this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET);
+    return startSlowOf(lease.processes, this.leaseStartBudget(lease));
   }
 
   /**
@@ -3874,8 +3987,7 @@ export class Engine {
    * with no past runs, and a lease that is not granted.
    */
   startPaceOf(lease: Lease): StartPaceRule | null {
-    if (lease.state !== "granted") return null;
-    return startPaceOf(this.#leaseStartBudgets().get(lease.id) ?? NO_START_BUDGET);
+    return startPaceOf(this.leaseStartBudget(lease));
   }
 
   /** This function reads the file of the electric grid (H43). The reader keeps it for one minute. */

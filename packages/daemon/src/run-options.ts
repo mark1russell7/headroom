@@ -33,6 +33,8 @@ export const RUN_OPTIONS = {
   "during-drain": { type: "boolean" },
   "ignore-presence": { type: "boolean" },
   "any-network": { type: "boolean" },
+  // The lease of a person can use the memory reserve.
+  force: { type: "boolean" },
   detach: { type: "boolean" },
   "detached-client": { type: "boolean" },
   adopt: { type: "string" },

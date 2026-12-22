@@ -1,6 +1,8 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { seedOf } from "@mark1russell7/rigor-generators";
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { Lease } from "./broker.ts";
 import type { JobKey, MemoryPrediction, RunEstimate } from "./predict.ts";
@@ -12,6 +14,8 @@ import {
   machineStartRateText,
   NO_START_BUDGET,
   START_BUDGET_MIN,
+  START_BUDGET_NEW_TESTS,
+  START_RUNS_MIN,
   startBudget,
   startBudgetAlertText,
   startPaceOf,
@@ -102,6 +106,36 @@ describe("startBudget (H233)", () => {
 
   it("gives no budget with no past run, and leaves out a count that is not a number", () => {
     expect(startBudget(reads({ own: [Number.NaN, -1] }))).toEqual({ budget: null, rung: "none", runs: 0, most: null });
+  });
+});
+
+describe("the start budget of a set of tests", () => {
+  it("lets 3 runs of the set decide, as for each other job", () => {
+    expect(startBudget(reads({ own: [388, 390, 400], kind: [68, 60, 50] }), true)).toEqual({ budget: 500, rung: "own", runs: 3, most: 400 });
+    expect(startBudget(reads({ repo: [20, 20, 20] }), true)).toEqual({ budget: START_BUDGET_MIN, rung: "repo", runs: 3, most: 20 });
+  });
+
+  it("gives the lowest budget of a new set while the set has fewer than 3 runs", () => {
+    expect(startBudget(reads({ kind: [68, 60, 50] }), true)).toEqual({ budget: START_BUDGET_NEW_TESTS, rung: "new-tests", runs: 3, most: 68 });
+    expect(startBudget(reads({ own: [388], job: [388] }), true).budget).toBe(START_BUDGET_NEW_TESTS);
+    // A larger run of the set, or of the kind, keeps its budget.
+    expect(startBudget(reads({ own: [1600] }), true)).toEqual({ budget: 2000, rung: "own", runs: 1, most: 1600 });
+    // No past run at all gives no budget, as for each other job.
+    expect(startBudget(reads({}), true)).toBe(NO_START_BUDGET);
+    expect(startPaceOf(startBudget(reads({ kind: [68] }), true))?.from).toBe("2 times its start budget of 1,000 (from the lowest budget of a set of tests with fewer than 3 runs)");
+  });
+
+  it("gives no budget below the lowest one without 3 runs of the set, for each count of starts (property)", () => {
+    const few = fc.array(fc.integer({ min: 0, max: 5000 }), { maxLength: START_RUNS_MIN - 1 });
+    const kind = fc.array(fc.integer({ min: 0, max: 5000 }), { maxLength: 50 });
+    fc.assert(
+      fc.property(few, few, few, few, kind, (own, job, key, repo, kinds) => {
+        const { budget: value, most } = startBudget(reads({ own, job, key, repo, kind: kinds }), true);
+        if (value === null) expect([own, job, key, repo, kinds].every((runs) => runs.length === 0)).toBe(true);
+        else expect(value).toBeGreaterThanOrEqual(Math.max(START_BUDGET_NEW_TESTS, most ?? 0));
+      }),
+      { seed: seedOf("start budget of a set of tests"), numRuns: 300 },
+    );
   });
 });
 
@@ -203,6 +237,26 @@ describe("Store start totals (H233)", () => {
     expect(store.startTotalsOf("push-2")).toEqual([420]);
     expect(store.startTotalsOf("push-2", "someone-else")).toEqual([]);
     expect(store.keyedStarts(key, "key")).toEqual([420, 300]);
+    store.close();
+  });
+
+  it("reads only the runs of the set of tests of a key, and each run of its kind", () => {
+    const store = new Store(":memory:");
+    const [small, large] = ["a".repeat(16), "b".repeat(16)];
+    const tests = (testSet?: string): JobKey => ({ ...key, kind: "test", command: "vitest run", ...(testSet === undefined ? {} : { testSet }) });
+    [[small, 68], [large, 388], [undefined, 90]].forEach(([testSet, processes], index) => {
+      const id = `run-${index}`;
+      store.saveLease(lease({ id, job: "vitest run", state: "released", grantedAt: 1, endedAt: 1000 + index, exitCode: 0, processes: Number(processes) }));
+      store.saveLeaseKey(id, tests(testSet as string | undefined), memory, run);
+    });
+    expect(store.leaseKey("run-1")).toEqual(tests(large));
+    expect(store.leaseKey("run-2")).toEqual(tests());
+    for (const scope of ["key", "repo"] as const) expect(store.keyedStarts(tests(large), scope)).toEqual([388]);
+    expect(store.keyedStarts(tests(large), "kind")).toEqual([90, 388, 68]);
+    expect(store.keyedStarts(tests(), "key")).toEqual([90, 388, 68]);
+    expect(store.startTotalsOf("vitest run", undefined, 20, "tools", small)).toEqual([68]);
+    expect(store.startTotalsOf("vitest run", "session-b", 20, null, large)).toEqual([388]);
+    expect(store.startTotalsOf("vitest run")).toEqual([90, 388, 68]);
     store.close();
   });
 

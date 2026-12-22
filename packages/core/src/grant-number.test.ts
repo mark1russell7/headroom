@@ -49,7 +49,7 @@ describe("the order of the numbers", () => {
   });
 
   it("refuses a number that is not two whole numbers of 0 or more", () => {
-    for (const bad of [null, 3, {}, { epoch: 1 }, { epoch: -1, seq: 1 }, { epoch: 1, seq: 1.5 }, { epoch: Number.NaN, seq: 0 }, { epoch: "1", seq: 0 }]) {
+    for (const bad of [null, 3, {}, { epoch: 1 }, { epoch: -1, seq: 1 }, { epoch: 1, seq: -1 }, { epoch: 1, seq: 1.5 }, { epoch: Number.NaN, seq: 0 }, { epoch: "1", seq: 0 }]) {
       expect(isGrantNumber(bad), JSON.stringify(bad)).toBe(false);
     }
     expect(isGrantNumber(n(0, 0))).toBe(true);

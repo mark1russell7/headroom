@@ -2,7 +2,7 @@
  * The client of the daemon: it finds the daemon through its discovery file and calls its procedures.
  */
 
-import { PEAK_FLOOR_CODE, processIsAlive, type JobKey, type Lease, type NearAmount } from "@headroom/core";
+import { FORCE_REFUSED_CODE, PEAK_FLOOR_CODE, processIsAlive, type JobKey, type Lease, type NearAmount } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
@@ -144,6 +144,14 @@ export async function callWithKey<T>(connection: Connection, path: readonly stri
     if (input.key === undefined || !NEW_KINDS.has(input.key.kind) || (error as { code?: unknown } | null)?.code !== "VALIDATION_ERROR") throw error;
     return connection.call<T>(path, { ...input, key: { ...input.key, kind: "other" } });
   }
+}
+
+/**
+ * This function tells if an error is a refusal of the request itself. The two refusals are the floor of a command, and
+ * `--force` of a holder that is not a person. A second try gives the same answer, so the job does not start.
+ */
+export function isRequestRefusal(error: unknown): error is Error {
+  return isPeakFloorRefusal(error) || (error instanceof Error && (error as { code?: unknown }).code === FORCE_REFUSED_CODE);
 }
 
 const RESTART_CODES = new Set(["NETWORK_ERROR", "UNAUTHORIZED", "UNAVAILABLE", "SERVICE_UNAVAILABLE"]);

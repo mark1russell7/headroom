@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*`, `disk.*` and `starts.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import { countedRequest } from "./floor-count.ts";
 import { countLimitStop } from "./limit-count.ts";
@@ -25,7 +25,7 @@ import { recordPeer } from "./peer-telemetry.ts";
 import { recordReap } from "./reap-telemetry.ts";
 import { ScopeStepsInput } from "./scope-steps.ts";
 import { recordScope } from "./scope-telemetry.ts";
-import { GRANT_ADMISSION_SPAN, inChildSpan, itemAttributes, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes } from "./spans.ts";
+import { GRANT_ADMISSION_SPAN, inChildSpan, itemAttributes, jobStartTrace, LEASE_DECISION_SPAN, leaseAttributes, startBudgetAttributes } from "./spans.ts";
 import { DAY_MINUTES, selfMemory, type SelfMemory } from "./self-memory.ts";
 import { trace } from "@opentelemetry/api";
 import { tracedSuggestion } from "./suggest-telemetry.ts";
@@ -50,6 +50,12 @@ const JobKeyInput = z
     warm: z.boolean().nullable().describe("True when node_modules is at the root of the workspace, or null with no root"),
     packages: z.number().int().nonnegative().nullable().describe("The count of the packages of the lockfile, or null with no lockfile"),
     command: z.string().max(500).describe("The command with no absolute paths, temporary names or hex ids"),
+    testSet: z
+      .string()
+      .regex(/^[0-9a-f]{16}$/)
+      .nullable()
+      .optional()
+      .describe("The mark of the set of tests of a test job, 16 hex characters. The start budget of the job comes only from the runs of the same set."),
   })
   .describe("The typed key of the job (H78). The ladder of --mem auto matches it. A client of before H78 sends none.");
 
@@ -57,7 +63,7 @@ const LeaseInput = z.object({
   holder: z.string().min(1).max(200).describe("The holder: a session or a role, for example shop"),
   job: z.string().min(1).max(500).describe("The name of the job, for example pnpm test"),
   amounts: Amounts,
-  priority: z.number().int().min(-100).max(100).optional().describe("A higher priority goes first (default: 0)"),
+  priority: z.number().int().min(-100).max(100).optional().describe("A higher priority goes first (default: 100 for a holder of personHolders, else 0)"),
   pid: z.number().int().positive().optional().describe("The process that holds the lease. The lease ends when it exits."),
   ttlMs: z.number().int().positive().max(86_400_000).optional().describe("Without a pid: the heartbeat limit in ms (default: 300000)"),
   log: z.string().min(1).max(1000).optional().describe("The absolute path of the log file of the job"),
@@ -78,6 +84,7 @@ const LeaseInput = z.object({
     .optional()
     .describe("True: a heavy job does not wait while Mark is busy, and gets no efficiency mode while Mark is at the laptop (H33)"),
   anyNetwork: z.boolean().optional().describe("True: a job with a big download starts also on a metered or offline network (H39)"),
+  force: z.boolean().optional().describe("True: the lease can use the memory reserve. Only a holder of personHolders can ask for it. The lease still waits for free memory."),
   cpuCap: z
     .number()
     .positive()
@@ -153,7 +160,7 @@ const LeaseInput = z.object({
 });
 type LeaseInput = z.infer<typeof LeaseInput>;
 
-const FitsInput = LeaseInput.pick({ amounts: true, priority: true, spawnHeavy: true, when: true, timing: true, batteryOk: true, duringDrain: true, ignorePresence: true, loanMs: true, parent: true, claim: true, waitedMs: true, item: true }).extend({
+const FitsInput = LeaseInput.pick({ amounts: true, priority: true, spawnHeavy: true, when: true, timing: true, batteryOk: true, duringDrain: true, ignorePresence: true, force: true, loanMs: true, parent: true, claim: true, waitedMs: true, item: true }).extend({
   holder: LeaseInput.shape.holder.optional().describe(`The holder of the lease to test (default: ${FITS_DEFAULT})`),
   job: LeaseInput.shape.job.optional().describe(`The job of the lease to test. Its past runs give its expected run time (default: ${FITS_DEFAULT}, with no runs).`),
 });
@@ -397,7 +404,24 @@ const ConfigSetInput = z.object({
     .nullable()
     .optional()
     .describe(
-      "The images that the safe stop can stop, for example [\"SystemSettings.exe\"]. headroom stops such a process when it holds more than 2,000,000 handles and 10 % or less of the commit is free. Add an image only with a decision of the owner of the computer, because a stop loses unsaved work. [] turns the safe stop off. null gives the default: SystemSettings.exe.",
+      "The images that the safe stop can stop, for example [\"SystemSettings.exe\"]. headroom stops such a process when it holds more than 2,000,000 handles and 10 % or less of the commit is free. A new image needs ask: the ID of an answered ask in which the owner of the computer approves it, because a stop loses unsaved work. [] turns the safe stop off. null gives the default: SystemSettings.exe.",
+    ),
+  asksFolder: z
+    .string()
+    .min(1)
+    .max(1000)
+    .nullable()
+    .optional()
+    .describe("The folder with one file <id>.json for each ask of the owner. The safe stop reads an answered ask from it. It has no default. null removes the setting, and the safe stop then gets no new image."),
+  by: z.string().min(1).max(200).optional().describe("The holder that makes the change. The record of a change of safeStopImages keeps it."),
+  ask: z.string().min(1).max(SAFE_STOP_ASK_ID_MAX).optional().describe("The ID of the answered ask that approves each new image of safeStopImages"),
+  personHolders: z
+    .array(z.string().min(1).max(200))
+    .max(PERSON_HOLDERS_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "The holders that are persons, for example [\"ana\"]. A lease of such a holder goes to the front of the queue, and only such a holder can use force. [] turns the class off. null gives the default: the user of the daemon.",
     ),
   safeStopDryRun: z
     .boolean()
@@ -640,6 +664,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           duringDrain: input.duringDrain,
           ignorePresence: input.ignorePresence,
           anyNetwork: input.anyNetwork,
+          force: input.force,
           cpuCap: input.cpuCap,
           key: input.key,
           folder: input.folder,
@@ -682,6 +707,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
         batteryOk: input.batteryOk,
         duringDrain: input.duringDrain,
         ignorePresence: input.ignorePresence,
+        force: input.force,
         loanMs: input.loanMs,
         parent: input.parent,
         claim: input.claim,
@@ -898,6 +924,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       const lease = found(engine.renew(input.id, input.processes), input.id);
       if (input.scope !== undefined) recordScope(input.id, input.scope);
       const eco = engine.ecoOf(lease);
+      trace.getActiveSpan()?.setAttributes(startBudgetAttributes(engine.leaseStartBudget(lease)));
       return { ...lease, eco: eco.on, ecoReason: eco.reason, slow: engine.startSlowOf(lease), pace: engine.startPaceOf(lease) };
     })
     .build() as AnyProcedure;
@@ -1136,7 +1163,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Config>())
     .meta({
       description:
-        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. itemsFile: the rank file of the work items. night, nightCores: the quiet hours and their cores (H42). gridFile: the file of the electric grid for grid<N (H43). cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops a process only when its gate is open (H183). learnedLimit: the hard memory limit of --mem auto from the past runs (H177). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
+        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. itemsFile: the rank file of the work items. night, nightCores: the quiet hours and their cores (H42). gridFile: the file of the electric grid for grid<N (H43). cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops a process only when its gate is open (H183). learnedLimit: the hard memory limit of --mem auto from the past runs (H177). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. ask: the answered ask that approves a new program of the safe stop. asksFolder: the folder of the asks. personHolders: the holders whose leases go to the front of the queue. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
@@ -1168,13 +1195,15 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           learnedLimit: input.learnedLimit,
           safeStopImages: input.safeStopImages,
           safeStopDryRun: input.safeStopDryRun,
+          asksFolder: input.asksFolder,
+          personHolders: input.personHolders,
           startTrace: input.startTrace,
           startTraceHold: input.startTraceHold,
           startCap: input.startCap,
           grantPolicy: input.grantPolicy,
           alerts: input.alerts,
         };
-        return engine.setConfig(change);
+        return engine.setConfig(change, { by: input.by, ask: input.ask });
       },
     )
     .build() as AnyProcedure;
@@ -1319,7 +1348,20 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<RemovalRecord[]> => [...engine.worktreeRemovals()])
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops, worktreeRemovals];
+  const safeStopChanges = createProcedure()
+    .path(["resources", "safeStopChanges"])
+    .input(zodAdapter<Empty>(Empty))
+    .output(anything<SafeStopListChange[]>())
+    .meta({
+      description: "Give the changes of the list of the safe stop, the newest first: the time, the holder, the list before and after, and the ask that approves a new program.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (): Promise<SafeStopListChange[]> => engine.safeStopListChanges())
+    .build() as AnyProcedure;
+
+  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops, worktreeRemovals, safeStopChanges];
 }
 
 const RestartWhenIdleInput = z.object({

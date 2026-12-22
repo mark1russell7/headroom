@@ -236,6 +236,7 @@ The alerts of today go onto the rules with no change to their ids, kinds, messag
 | `runaway:<pid>` | `memory` | Outlier: a process above 4096 MB, with no lease. Docker, the system and the kernel are not examined. |
 | `orphan:<pid>` | `memory` | Outlier: a process above 1024 MB with an owner of the kind `other`, whose parent stopped. |
 | `runaway:handles:<pid>` | `handles` | Trail (H48): a process above 100,000 handles, or a gain of more than 20,000 in 5 minutes. Critical above 500,000. Clear after 2 minutes under the line. |
+| `safe-stop-list:<time>` | none | A change of the list of the safe stop, not a rule of a resource. It stays for 24 hours. |
 | `safe-stop:<pid>:<start>` | none | An event of the safe stop, not a rule of a resource. It stays for 24 hours. |
 | `stop:*` | none | An event of the daemon, not a rule of a resource. It stays as it is. |
 
@@ -330,6 +331,9 @@ The broker then has one rule for each id, with no name of a kind in it:
 - `Broker.cancel(id, by)` sets the state `cancelled`, the reason `cancelled by <by> (headroom cancel)` and the field `cancelledBy`. The store keeps it in the column `cancelled_by`. A lease that does not wait does not change.
 - `Engine.raise()` gives a waiting lease a higher priority. The time of the request does not change, so the lease keeps its wait. The procedure is `resources.raise`.
 - The priority 100 (`PERSON_PRIORITY`) is for a lease that a person waits on. It goes before each other lease with no parent, and it holds its place from its first tick.
+- A request of a person holder with no stated priority gets `PERSON_PRIORITY`. The setting `personHolders` gives the names. `null` is the default: the user name of the daemon. An empty list turns the rule off, and a broken value in the store reads as an empty list.
+- The memory reserve holds for each lease. The field `force` of a request is the one exception: the lease can use the memory of the reserve. Only a person holder can state it. The daemon gives the error `FORCE_REFUSED` to each other holder, and it keeps no lease.
+- The span of the request has the attributes `headroom.lease.person` and `headroom.lease.force`. The conditions of the lease show `--force` in `headroom status`.
 - `Engine.cancel()` finds the active leases by an id, a prefix of 8 or more characters, or a job, with an optional holder. More than one waiting match cancels none, unless `all` is true. The procedure is `resources.cancel`.
 - The wait of the client ends at the change. The client of `headroom run` then exits with code 75 and names who cancelled.
 - A lease with a process ends at the next tick after its process exits. The client of `headroom run` gives its process ID, so its lease ends within 2 seconds of its stop.
@@ -1275,6 +1279,16 @@ So a level of one pool is a warning only. The reboot advice and the start budget
 
 The alert `pool` or `pool:paged` comes only for an effect, on each pool that the rule names. The forecast alert reads the forecast of the two pools to the level of the automatic drain, because the drain then holds the heavy jobs. The texts say "warning level", not "alert level".
 
+**The set of tests of a start budget.** `testSetOf()` in `packages/daemon/src/job-key.ts` makes the field `testSet` of the key of a job of the kind `test` or `browser`. It is a hash of these parts:
+
+- The sorted words of the whole redacted command. The stored text ends at 500 characters, and a list of files can be longer.
+- The package filter.
+- The variables of the client whose names end in `SPAWN_HEAVY` or `SHARD`.
+
+The store keeps the mark in the column `lease_keys.test_set`. With a mark, `startBudgetOf()` reads only the runs of the same set at the rungs `own`, `job`, `key` and `repo`. The rung `kind` reads each set. When no rung before the kind has 3 runs, the budget is at least `START_BUDGET_NEW_TESTS`, at the rung `new-tests`. A row of an older client has no mark, so it does not count as a run of the set. The memory ladder does not read the mark. The span of each heartbeat has the budget in `headroom.start_budget.limit`, `.rung` and `.runs`.
+
+The set has one limit. A command with `--changed` does not name its files, so two runs of it have the same mark.
+
 **The start budget (H233, H278).** `machineStartRate()` gives the start rate that keeps the two pools under the level of the automatic drain for 24 hours. The room is the level less the two pools. The rate is the room divided by the bytes of one start and by 1,440 minutes. Before H278 the room was the room of the first pool to its warning level. With the automatic drain off, the start budget gives no rate, and `forecastCap()` keeps the step cap.
 - `Sampler.pendingReboot()` tells if an update waits. On Windows, `windowsReboot()` reads the two keys of `REBOOT_KEYS` through a probe: `RegOpenKeyExW` with the right to read values only. A key that refuses the read exists. A failed read is `unknown`.
 - `drainWait()` gives the reason of a held lease, and `drainStatus()` the state of the drain. `drainLine()` and `drainAlerts()` give its status line and its alerts.
@@ -1747,6 +1761,18 @@ A read with no count of handles or with no commit limit gives a keep. The gain o
 **The settings.** `headroom config safe-stop-images <images>|off` sets the list, with commas between the images. The default is `SystemSettings.exe`. A new image is a decision of the owner of the computer, because a stop loses unsaved work. A stored list that is not valid gives an empty list, so no program gets a stop.
 
 `headroom config safe-stop-dry-run on|off` sets the dry run, and off is the default. In a dry run, it writes the record `would-stop` and stops no process.
+
+**The lock on the list.** The module `safe-stop-list.ts` holds the rule. A program is new when the default list and the stored list do not have it. A new program needs an answered ask of the owner of the computer.
+
+- The setting `asksFolder` gives the folder of the asks, and it has no default. `headroom config asks-folder <path>` sets it. With no folder, each new program is refused.
+- `readSafeStopAsk()` reads the file `<id>.json`. It refuses an ID with a path, a file above 1 MB, a different ID in the file and a status other than `answered`.
+- `askAllows()` reads the answer. An answer with choices has a line `- <question> = <choice> — <text>` for each question. A doubt is a refusal.
+- One change cannot set the folder and use it. The check reads the stored folder.
+- A refusal has the error code `SAFE_STOP_ASK_REQUIRED`, and the engine changes no setting.
+- The step 22 of the store adds the table `safe_stop_changes`. One transaction writes the list and its record. No prune removes a record.
+- `config.set` takes the holder in `by` and the ID in `ask`. The record also has the path of the file and the name in `answeredBy`. The rule does not compare that name, because headroom does not know the owner.
+- The alert `safe-stop-list:<time>` tells each change for 24 hours, also after a restart of the daemon.
+- The span `safe stop list change` and the counter `headroom.safe_stop.list.changes` show each change and each refusal, with the result `kept` or `refused`. The log of the daemon has a line for each.
 
 **The record.** The step 18 of the store adds the table `safe_stops`. The store keeps its rows for 30 days, or for the history of the samples when it is longer. A row has the time, the image, the process ID, the start, the handles and their gain. It also has the free commit, the outcome and the reason. One process gets one record for each new outcome: `stopped`, `would-stop`, `failed` or `kept`.
 

@@ -48,6 +48,10 @@ headroom run --slot docker --mem 1g -- docker compose up -d mongo
 
 - A person waits on a lease with `--priority 100`. That lease goes before each other lease, also before a lease that waited for hours. It keeps its place from its first tick, not after 1 minute.
 - `headroom raise <id>` gives a waiting lease the priority 100. The lease keeps its wait.
+- A command of a person needs no option. A lease whose holder is a person gets the priority 100, unless the command states `--priority`.
+- The person is the user of the daemon by default. `headroom config person-holders ana,ben` sets other names, `off` turns the rule off, and `--clear` sets the default again.
+- The memory reserve holds for a person too. `headroom run --force` lets the lease of a person use the memory of the reserve. The lease still waits for free memory. The daemon refuses `--force` of another holder.
+- The holder of a lease is the name that its command states. The rule sets an order, and it is not an access control.
 - The wait was 10 minutes until h316. A replay of one hour of real leases (85 leases, 8 pushes) measured the two values. With 1 minute, the 8 pushes waited 51.4 minutes in sum, against 140.3. The longest wait of a lease went from 40.0 to 25.9 minutes. The largest lease (3000 MB) waited 13.0 minutes, against 12.7.
 - A lease can run past its expected run. Then the start of the first lease moves later. The broker does not stop a lease that went first.
 - A job with no known run keeps the old head wait of 10 minutes. The rule cannot tell when that job ends.
@@ -261,7 +265,8 @@ A spawn-heavy job and a browser test do not run at the same time:
 - Two spawn-heavy jobs can run together. Two browser tests follow the capacity of the slot `browser`.
 - **The options.** `--spawn-heavy` marks a new job that starts many processes. `--no-spawn-heavy` marks a job as normal, also when its past runs are above the limit.
 - **The sum.** Several moderate jobs together also make a burst. Beside a browser test, the other leases together start at most the limit. Each lease counts its own rate of the last 30 seconds, else its learned peak. A browser test waits while the sum is above the limit. Another lease waits while its rate pushes the sum above the limit. The sum counts the jobs that run, and the queued jobs that wait only for the sum. A job that waits for memory starts no process, so it does not count. Thus a job with few starts goes before a browser test that waits for memory.
-- **The start budget.** `--starts N` gives the budget of a job. Past N starts, `headroom run` pauses the job between starts (H245, Windows). It counts the starts of the job object 4 times a second. Over the budget, it suspends each process of the job, but not itself. When the allowance of 60 starts a minute catches up, it resumes them. At the end, the job gets one line with the count of the pauses and their time. A job with no `--starts` gets the same pauses past 2 times its budget from its past runs. A run that failed before its first child process does not count. A source with 1 or 2 runs does not decide the budget alone. Then the larger budget of that source and of the next sources applies. The daemon gives this rule in the first heartbeat answer, 3 seconds after the start. On 2026-11-30, a test run with no `--starts` made 5,082 starts in 82 seconds with a budget of 50, and got only a warning.
+- **The start budget.** `--starts N` gives the budget of a job. Past N starts, `headroom run` pauses the job between starts (H245, Windows). It counts the starts of the job object 4 times a second. Over the budget, it suspends each process of the job, but not itself. When the allowance of 60 starts a minute catches up, it resumes them. At the end, the job gets one line with the count of the pauses and their time. A job with no `--starts` gets the same pauses past 2 times its budget from its past runs. A run that failed before its first child process does not count. A source with 1 or 2 runs does not decide the budget alone. Then the larger budget of that source and of the next sources applies. A test job reads only the runs of its own set of tests. The next bullet tells the rule. The daemon gives this rule in the first heartbeat answer, 3 seconds after the start. On 2026-11-30, a test run with no `--starts` made 5,082 starts in 82 seconds with a budget of 50, and got only a warning.
+- **The start budget of a test job.** A pause of a test can turn a time limit into a false failure. So a run with more test files does not take the budget of a run with fewer files. The key of a test job has the mark of its set of tests. The mark is a hash of the command, of the package and of the variables that select tests. The names of these variables end in `SPAWN_HEAVY` or `SHARD`. Until the set has 3 runs, the budget is at least 1,000 starts, so the pauses start past 2,000 starts. After 3 runs, the runs of the set give the budget. A stated `--starts N` comes first.
 - **The measure of that rule.** `headroom report pace [--days 7] [--json]` replays the past leases, each with the runs that ended before it. A lease above 600 starts a minute is a storm. A pause of each other lease is a false pause. The report gives the false pauses, the storms that the rule pauses, and the added time. It gives them at 1, 1.5, 2, 3 and 5 times the budget. The rule passes when the upper end of the 95% interval of the false pauses is 1% or less. On a Linux computer with 10,421 leases in 7 days, the rule at 2 times the budget had 48 false pauses (0.46%, at most 0.61%). The median false pause added 0.1 minutes. The same report is the procedure `report.pace`.
 
 
@@ -318,10 +323,20 @@ On 2026-12-17, the Settings app of Windows opened more than 20,000 handles each 
 headroom config safe-stop-images off       # stop no program
 headroom config safe-stop-dry-run on       # write the records, and stop no process
 headroom config safe-stop-images --clear   # the default list
+headroom config asks-folder ~/asks         # the folder of the answered asks
+headroom config safe-stop-images SystemSettings.exe,Widgets.exe --ask stop-widgets
 ```
 
 - Each stop is a record in the store and an alert `safe-stop` for 24 hours. `headroom status` and `headroom status --json` show the last 5 records.
-- Add an image only with a decision of the owner of the computer. A stop loses the work that the program did not save.
+
+**A new program needs the word of the owner of the computer.** A stop loses the work that the program did not save. Thus headroom refuses a list with a new program, unless the change names an answered ask with `--ask <id>`.
+
+- An ask is a question to the owner. It is the file `<id>.json` in the folder of `headroom config asks-folder`, with the fields `status`, `ask`, `answer` and `answeredBy`.
+- The status must be `answered`. The answer starts with `allow Widgets.exe`. It can also start with `yes`, when the question has the words `allow Widgets.exe`.
+- Each other answer approves nothing. An ask can approve more than one program, with the word `allow` before each program.
+- A removal, `off`, the default list and the dry run need no ask. A program that was removed is new again.
+- Each change of the list is a record, with the time, the holder, the two lists and the ask. The procedure `resources.safeStopChanges` gives the records. The alert `safe-stop-list` shows each change for 24 hours.
+- This lock stops a mistake, not an attack. A program of the same user can write a file in the folder.
 
 The design is in [docs/RESOURCES.md](docs/RESOURCES.md#the-safe-stop).
 
@@ -1035,6 +1050,7 @@ headroom fits --mem auto --cpu 1 --priority 31 --job site-install -- node instal
 - The answer is a dry tick. The broker copies its leases, adds the request to the copy and ticks the copy with the capacity of this time. Then it reads the state of the request and drops the copy. No lease changes, and no id is taken.
 - Thus the answer counts each rule of a real tick. These are the free room, the rank in the queue, the conflicts of slots and spawns, the loans of H219 and the hold of H178.
 - `--job` and `--holder` give the past use of the job, and with it its expected time. Without them, the request has the holder and the job `headroom fits`, with no past use.
+- With `--holder` and no `--priority`, the answer has the priority that a run of this holder gets.
 - The exit code is 0 when the lease starts at the next tick, and 1 when it waits or cannot start at any time. Then the line on stderr gives the reason of the broker.
 - The exit code is 3 when there is no read: the daemon does not answer, or it is older than H220. A gate must not pass on exit 3. The exit code is 2 for a wrong use.
 - The answer is true only at its time. The next tick can see less free memory, or a new request of a higher rank. The procedure is `resources.fits`.
@@ -1069,6 +1085,7 @@ The alerts tell about a problem before the memory runs out. `headroom status` sh
 | `runaway` | One process holds more than 4 GB with no lease. Docker and the system are not examined. |
 | `orphan` | A process with no owner holds more than 1 GB, and its parent stopped. |
 | `handles` | One process holds more than 100,000 handles (a warning) or more than 500,000 (critical), or gains more than 20,000 handles in 5 minutes. The id is `runaway:handles:<pid>`. The alert names the owner, also after the parent ended, and the command line (H48). |
+| `safe-stop-list` | The list of the safe stop changed. The message has the two lists, the holder and the ask. The id is `safe-stop-list:<time>`, and the alert stays for 24 hours. |
 | `safe-stop` | headroom stopped a listed program that filled the memory with its handles, or tried to. The id is `safe-stop:<pid>:<start>`, and the alert stays for 24 hours. |
 | `memory` | Less than 1 GB of memory is available. |
 | `cache` | The system file cache holds 4 GB or more, and less than 6 GB of memory is available (a warning) or less than 1 GB (critical). The alert names the owners that read and wrote most in the last hour (H50). |

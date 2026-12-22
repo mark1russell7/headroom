@@ -106,11 +106,11 @@ describe("Store", () => {
 
   it("keeps the settings, and the usage of an ended lease", () => {
     const store = new Store(":memory:");
-    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, itemsFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, learnedLimit: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
+    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, itemsFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, learnedLimit: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, personHolders: null, asksFolder: null, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
     store.setConfig("jobTemp", "D:\\headroom\\tmp");
-    expect(store.config()).toEqual({ jobTemp: "D:\\headroom\\tmp", health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, itemsFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, learnedLimit: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
+    expect(store.config()).toEqual({ jobTemp: "D:\\headroom\\tmp", health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, itemsFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, learnedLimit: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, personHolders: null, asksFolder: null, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
     store.setConfig("jobTemp", null);
-    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, itemsFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, learnedLimit: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
+    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, itemsFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, learnedLimit: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, personHolders: null, asksFolder: null, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
 
     // H27: the setting health. Without it, the list is empty, so the monitor checks no URL (H57).
     store.setConfig("health", JSON.stringify({ "local-site": "http://127.0.0.1:8090/", mongo: "http://127.0.0.1:8081/" }));
@@ -126,7 +126,7 @@ describe("Store", () => {
     store.setConfig("alerts", "not json");
     expect(store.config().alerts).toEqual({});
     store.setConfig("alerts", null);
-    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, itemsFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, learnedLimit: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
+    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, itemsFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, learnedLimit: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, personHolders: null, asksFolder: null, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
     // H47: the limit of a spawn-heavy job. A value that is not a number above 0 gives the default.
     store.setConfig("spawnHeavy", "1200");
     expect(store.config().spawnHeavy).toBe(1200);
@@ -212,7 +212,7 @@ describe("Store", () => {
     old.close();
     new Store(path).close();
     const read = new DatabaseSync(path);
-    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 30 });
+    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 32 });
     const owners = read.prepare("PRAGMA table_info(owners)").all().map((row) => String(row["name"]));
     expect(owners).toEqual(expect.arrayContaining(["write_mb", "read_mb"]));
     const leases = read.prepare("PRAGMA table_info(leases)").all().map((row) => String(row["name"]));
@@ -223,6 +223,8 @@ describe("Store", () => {
     expect(read.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'leases_job'").get()).toEqual({ name: "leases_job" });
     // H183: step 3 makes the tables of the shadow log and of the reap log.
     expect(read.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'reap_%' ORDER BY name").all()).toEqual([{ name: "reap_log" }, { name: "reap_shadow" }]);
+    // Step 22 makes the table of the changes of the list of the safe stop.
+    expect(read.prepare("SELECT name FROM sqlite_master WHERE name = 'safe_stop_changes'").all()).toEqual([{ name: "safe_stop_changes" }]);
     // Step 18 makes the table of the records of the safe stop.
     expect(read.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'safe_stops%' ORDER BY name").all()).toEqual([{ name: "safe_stops" }, { name: "safe_stops_at" }]);
     // H78: step 4 makes the table of the keys and its index for the ladder. H215: step 9 adds the index of the command.
@@ -254,7 +256,7 @@ describe("Store", () => {
     read.close();
     new Store(path).close();
     const again = new DatabaseSync(path);
-    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 30 });
+    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 32 });
     again.close();
   });
 

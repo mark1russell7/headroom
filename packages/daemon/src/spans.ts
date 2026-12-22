@@ -4,7 +4,7 @@
  * Only a new decision of the safe stop starts one (`safe-stop-telemetry.ts`). This module loads
  * only the API and the W3C propagator of OpenTelemetry, so a client can import it.
  */
-import { grantNumberText, itemClassText, Store, type Lease } from "@headroom/core";
+import { grantNumberText, itemClassText, PERSON_PRIORITY, Store, type Lease, type StartBudget } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { context, defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
@@ -52,6 +52,9 @@ export function leaseAttributes(lease: Lease): Attributes {
   if (lease.claim !== undefined) attributes["headroom.lease.claim"] = lease.claim;
   // A job that its memory limit stopped. A trace query finds these leases by this attribute.
   if (memoryStopOf(lease) !== null) attributes["headroom.lease.memory_limit_stop"] = true;
+  // The class of the lease in the queue, so a trace tells why the lease went before the other leases.
+  if (lease.priority >= PERSON_PRIORITY) attributes["headroom.lease.person"] = true;
+  if (lease.conditions?.force === true) attributes["headroom.lease.force"] = true;
   // The number of the last decision on the lease, for example 3.17: a box refuses a message with an older number.
   if (lease.number !== undefined) attributes[GRANT_NUMBER_ATTRIBUTE] = grantNumberText(lease.number);
   // The lease has a kind, so its young hold can come from the peaks of its kind. The kind text is not an attribute.
@@ -69,6 +72,17 @@ export function itemAttributes(lease: Lease, itemClass: number | null): Attribut
   return {
     ...(lease.item === undefined ? {} : { "headroom.lease.item": lease.item }),
     ...(itemClass === null ? {} : { "headroom.lease.item_class": itemClassText(itemClass) }),
+  };
+}
+
+/**
+ * This function gives the attributes of the start budget of a lease for the span of its heartbeat. They are the budget, its
+ * rung and the count of the runs of the rung. So a trace tells why headroom paused a job. A lease with no budget has only the rung `none`.
+ */
+export function startBudgetAttributes(budget: StartBudget): Attributes {
+  return {
+    "headroom.start_budget.rung": budget.rung,
+    ...(budget.budget === null ? {} : { "headroom.start_budget.limit": budget.budget, "headroom.start_budget.runs": budget.runs }),
   };
 }
 

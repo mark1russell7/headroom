@@ -61,6 +61,15 @@ export function callText(call: Pick<JobCall, "procedure" | "input">): string {
 }
 
 /**
+ * This function gives the inputs of a call as words: its procedure, then each input name with its values. A list gives one
+ * word for each value. So a reader can compare two calls with no regard to the order of a list, for example the files of a test run.
+ */
+export function callWords(call: Pick<JobCall, "procedure" | "input">): string {
+  const words = Object.entries(stated(call.input)).flatMap(([name, value]) => [name, ...(isTexts(value) ? value : [String(value)])]);
+  return [call.procedure, ...words].join(" ");
+}
+
+/**
  * This function reads `--key '{"procedure":"pnpm.install","kind":"install","filter":["core"],"input":{"frozen":true}}'`.
  * It gives `null` without the option, and an error text for a wrong value. A kind that headroom does not know is `other`.
  */

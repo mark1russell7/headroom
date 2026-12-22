@@ -22,7 +22,9 @@ import { BATTERY_FLOOR_DEFAULT, type LeaseConditions, type UnmetCondition } from
 import { CPU_RESERVE_DEFAULT } from "./cpu.ts";
 import { AWAY_AFTER_DEFAULT_MS, BUSY_WAIT_DEFAULT_MS, PRESENT_RESERVE_DEFAULT } from "./presence.ts";
 import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.ts";
+import { personHoldersOf } from "./person.ts";
 import { safeStopImagesOf, type SafeStopOutcome, type SafeStopRecord } from "./safe-stop.ts";
+import type { SafeStopListChange } from "./safe-stop-list.ts";
 import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, ShadowTally, ShadowVerdict, StdoutKind } from "./reap.ts";
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
@@ -265,10 +267,19 @@ const MIGRATIONS: readonly Migration[] = [
   },
   // The place of a job that ended with no run, for its next request, and the command that queues a detached job again.
   (db) => {
-    addMissingColumns(db, "leases", { place_at: "INTEGER", requeue: "TEXT" });  },
+    addMissingColumns(db, "leases", { place_at: "INTEGER", requeue: "TEXT" });
+  },
   // The starts of a job by program, from the start trace, when its lease ends.
   (db) => {
     addMissingColumns(db, "leases", { programs: "TEXT" });
+  },
+  // The changes of the list of the safe stop: who, when, the two lists and the ask that approves a new program.
+  (db) => {
+    db.exec(SAFE_STOP_CHANGES_SCHEMA);
+  },
+  // The mark of the set of tests of a test job. The start budget of a test job comes only from the runs of its own set.
+  (db) => {
+    addMissingColumns(db, "lease_keys", { test_set: "TEXT" });
   },
 ];
 
@@ -644,6 +655,7 @@ function toKeyRow(row: Record<string, unknown>): LeaseKeyRow | null {
       warm: warm === null || warm === undefined ? null : Number(warm) === 1,
       packages: number(row["packages"]),
       command: String(row["command"] ?? ""),
+      ...(row["test_set"] === null || row["test_set"] === undefined ? {} : { testSet: String(row["test_set"]) }),
     },
     predictedMb: number(row["predicted_mb"]),
     rung: String(row["rung"]) as Rung,
@@ -808,6 +820,13 @@ CREATE TABLE IF NOT EXISTS reap_log (
 CREATE INDEX IF NOT EXISTS reap_log_at ON reap_log (at);
 `;
 
+/** The table of the changes of the list of the safe stop (`safe-stop-list.ts`). The two lists are JSON texts. No prune removes a row. */
+const SAFE_STOP_CHANGES_SCHEMA = `
+CREATE TABLE IF NOT EXISTS safe_stop_changes (
+  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, by TEXT, before TEXT NOT NULL, after TEXT NOT NULL, ask TEXT, ask_file TEXT, answered_by TEXT
+);
+`;
+
 /** The table of the records of the safe stop (`safe-stop.ts`). Step 18 of the schema makes it. */
 const SAFE_STOP_SCHEMA = `
 CREATE TABLE IF NOT EXISTS safe_stops (
@@ -914,6 +933,16 @@ export interface Config {
   readonly safeStopImages: readonly string[];
   /** The dry run of the safe stop: false by default. True: the safe stop writes its records and stops no process. */
   readonly safeStopDryRun: boolean;
+  /**
+   * The folder of the asks (`safe-stop-list.ts`): one file `<id>.json` for each question to the owner of the computer. It has
+   * no default. Without it, the safe stop gets no new program.
+   */
+  readonly asksFolder: string | null;
+  /**
+   * The holders that are persons (`person.ts`). A request of a person goes to the front of the queue. `null` is the
+   * default: the user of the daemon. An empty list turns the person class off.
+   */
+  readonly personHolders: readonly string[] | null;
   /**
    * The owner kinds of the start trace (H188). The daemon puts their processes in job objects, and also the processes of
    * the granted leases. Then it names each start in their trees. The default is `session`, `mcp`, `service` and `docker`. An
@@ -1344,6 +1373,8 @@ export class Store {
       gridFile: values.get("gridFile") ?? null,
       safeStopImages: safeStopImagesOf(values.get("safeStopImages")),
       safeStopDryRun: values.get("safeStopDryRun") === "on",
+      asksFolder: values.get("asksFolder") ?? null,
+      personHolders: personHoldersOf(values.get("personHolders")),
       startTrace: traceKindsOf(values.get("startTrace")),
       startTraceHold: traceKindsOf(values.get("startTraceHold"), TRACE_HOLD_KINDS),
       startCap: startCapOf(values.get("startCap")),
@@ -1354,7 +1385,7 @@ export class Store {
 
   /**
    * This function sets one setting. `null` removes it. The value of `health`, `expiry`, `alerts`, `startCap`,
-   * `safeStopImages` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * `safeStopImages`, `personHolders` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {
@@ -1410,17 +1441,21 @@ export class Store {
 
   /**
    * This function reads the process starts of the last runs of a job that ended, the newest first (H233). With a holder,
-   * only the runs of that holder. With a repo, it leaves out the runs with a key of another repo.
+   * only the runs of that holder. With a repo, it leaves out the runs with a key of another repo. With a test set, it reads
+   * only the runs of that set of tests.
    */
-  startTotalsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
-    return this.#ofJob("l.processes", COUNTED_STARTS, job, holder, limit, repo);
+  startTotalsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null, testSet: string | null = null): number[] {
+    return this.#ofJob("l.processes", COUNTED_STARTS, job, holder, limit, repo, testSet);
   }
 
   /** This function reads one column of the last runs of a job, the newest first, for `peaksOf` and `runTimesOf`. */
-  #ofJob(column: string, ran: string, job: string, holder: string | undefined, limit: number, repo: string | null): number[] {
-    const join = repo === null ? "" : "LEFT JOIN lease_keys k ON k.lease_id = l.id";
-    const where = [`l.job = ?`, ran, ...(holder === undefined ? [] : ["l.holder = ?"]), ...(repo === null ? [] : ["(k.repo IS NULL OR k.repo = ?)"])];
-    const values = [job, ...(holder === undefined ? [] : [holder]), ...(repo === null ? [] : [repo]), limit];
+  #ofJob(column: string, ran: string, job: string, holder: string | undefined, limit: number, repo: string | null, testSet: string | null = null): number[] {
+    const join = repo === null && testSet === null ? "" : "LEFT JOIN lease_keys k ON k.lease_id = l.id";
+    const where = [
+      `l.job = ?`, ran, ...(holder === undefined ? [] : ["l.holder = ?"]), ...(repo === null ? [] : ["(k.repo IS NULL OR k.repo = ?)"]),
+      ...(testSet === null ? [] : ["k.test_set = ?"]),
+    ];
+    const values = [job, ...(holder === undefined ? [] : [holder]), ...(repo === null ? [] : [repo]), ...(testSet === null ? [] : [testSet]), limit];
     const rows = this.#db.prepare(`SELECT ${column} AS value FROM leases l ${join} WHERE ${where.join(" AND ")} ORDER BY l.ended_at DESC LIMIT ?`).all(...values);
     return rows.map((row) => Number(row["value"]));
   }
@@ -1438,12 +1473,12 @@ export class Store {
   #writeLeaseKey(id: string, key: JobKey, memory: MemoryPrediction, run: RunEstimate, floor: LeaseFloor): void {
     this.#db
       .prepare(
-        `INSERT OR REPLACE INTO lease_keys (lease_id, kind, repo, lock, filter, warm, packages, command, predicted_mb, rung, runs, predicted_ms, run_from, floor_mb, below_peak)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO lease_keys (lease_id, kind, repo, lock, filter, warm, packages, command, predicted_mb, rung, runs, predicted_ms, run_from, floor_mb, below_peak, test_set)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id, key.kind, key.repo ?? null, key.lock ?? null, key.filter ?? null, key.warm === null || key.warm === undefined ? null : key.warm ? 1 : 0,
-        key.packages ?? null, key.command, memory.mb, memory.rung, memory.runs, run.ms, run.from, floor.floorMb, floor.belowPeak,
+        key.packages ?? null, key.command, memory.mb, memory.rung, memory.runs, run.ms, run.from, floor.floorMb, floor.belowPeak, key.testSet ?? null,
       );
   }
 
@@ -1504,9 +1539,12 @@ export class Store {
     return this.#keyed(LIMIT_STOP, "l.peak_mb IS NOT NULL", key, scope, limit).filter((mb) => mb > 0);
   }
 
-  /** This function reads the process starts of the last runs of a scope of a key that ended, the newest first (H233). */
+  /**
+   * This function reads the process starts of the last runs of a scope of a key that ended, the newest first (H233). A key
+   * with a test set reads only the runs of that set at the scopes `key` and `repo`. The scope `kind` reads each set.
+   */
   keyedStarts(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS): number[] {
-    return this.#keyed("l.processes", COUNTED_STARTS, key, scope, limit);
+    return this.#keyed("l.processes", COUNTED_STARTS, key, scope, limit, scope === "kind" ? null : (key.testSet ?? null));
   }
 
   /** This function reads the run times in ms of the last runs of a scope of a key that ended with an exit code (H78). The newest run comes first. */
@@ -1515,8 +1553,10 @@ export class Store {
   }
 
   /** This function reads one column of the last runs of a scope of a key, the newest first. */
-  #keyed(column: string, ran: string, key: JobKey, scope: KeyScope, limit: number): number[] {
-    const { where, values } = keyWhere(key, scope);
+  #keyed(column: string, ran: string, key: JobKey, scope: KeyScope, limit: number, testSet: string | null = null): number[] {
+    const scoped = keyWhere(key, scope);
+    const where = testSet === null ? scoped.where : `${scoped.where} AND k.test_set = ?`;
+    const values = testSet === null ? scoped.values : [...scoped.values, testSet];
     return this.#db
       .prepare(`SELECT ${column} AS value FROM lease_keys k JOIN leases l ON l.id = k.lease_id WHERE ${where} AND ${ran} ORDER BY l.ended_at DESC LIMIT ?`)
       .all(...values, limit)
@@ -2031,6 +2071,37 @@ export class Store {
         files: Number(row["files"]),
         owner: String(row["owner"]),
         holder: row["holder"] === null ? null : String(row["holder"]),
+      }));
+  }
+
+  /**
+   * This function writes the list of the safe stop and the record of its change in one transaction. Thus no change of the
+   * list is without its record. `null` removes the setting. A change with the same programs has no record.
+   */
+  saveSafeStopImages(images: readonly string[] | null, change: SafeStopListChange | null): void {
+    transaction(this.#db, () => {
+      this.setConfig("safeStopImages", images === null ? null : JSON.stringify(images));
+      if (change === null) return;
+      this.#db
+        .prepare("INSERT INTO safe_stop_changes (at, by, before, after, ask, ask_file, answered_by) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(change.at, change.by, JSON.stringify(change.before), JSON.stringify(change.after), change.ask, change.askFile, change.answeredBy);
+    });
+  }
+
+  /** This function reads the changes of the list of the safe stop, the newest first, at most `REAP_ROWS_MAX` rows. */
+  safeStopListChanges(): SafeStopListChange[] {
+    const textOrNull = (value: unknown): string | null => (value === null ? null : String(value));
+    return this.#db
+      .prepare("SELECT * FROM safe_stop_changes ORDER BY id DESC LIMIT ?")
+      .all(REAP_ROWS_MAX)
+      .map((row) => ({
+        at: Number(row["at"]),
+        by: textOrNull(row["by"]),
+        before: JSON.parse(String(row["before"])) as string[],
+        after: JSON.parse(String(row["after"])) as string[],
+        ask: textOrNull(row["ask"]),
+        askFile: textOrNull(row["ask_file"]),
+        answeredBy: textOrNull(row["answered_by"]),
       }));
   }
 

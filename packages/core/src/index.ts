@@ -387,8 +387,10 @@ export { FLOOR_MARGIN_LEVEL, FLOOR_MARGIN_QUANTILE, floorGrowths, floorMargin, f
 export type { BelowPeakStart, FloorMargin, FloorRefusal, FloorWeek, RefusalOutcome } from "./floor-week.ts";
 export { hasHead, nearAmount, nearFloor } from "./near-amount.ts";
 export type { NearAmount, NearReads, NearRequest, NearSource } from "./near-amount.ts";
+export { checkPersonHolders, FORCE_REFUSED_CODE, ForceRefusedError, isPersonHolder, PERSON_HOLDERS_MAX } from "./person.ts";
 export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
 export { replayFloor, replayNear } from "./replay.ts";
+export { redactCommand } from "./redact.ts";
 export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, NearReplay, NearRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
 export { FALSE_PAUSE_GATE, holdsPaceGate, PACE_FACTORS, paceMeasures, pauseMinutes, readStartRuns, replayPace, startRuns } from "./pace-replay.ts";
 export type { PaceMeasures, PaceReplayOptions, PaceRow, StartRun } from "./pace-replay.ts";
@@ -466,6 +468,8 @@ export type {
 export type { ChainLink, RemovalStart } from "./removal-command.ts";
 export { removalText } from "./removal-watch.ts";
 export type { RemovalLink, RemovalOutcome, RemovalRecord } from "./removal-watch.ts";
+export { askAllows, newSafeStopImages, SAFE_STOP_ASK_CODE, SAFE_STOP_ASK_ID_MAX, SafeStopAskError, safeStopListText } from "./safe-stop-list.ts";
+export type { ConfigAuthor, SafeStopAsk, SafeStopListChange, SafeStopListEvent } from "./safe-stop-list.ts";
 export type { Attribution, JobTree, KeptOwner, OwnerRule, ParentRecord, SessionRef } from "./owners.ts";
 export { isItemId, ITEM_HOLD_FROM_MB, ITEM_ID, ITEM_ID_MAX, ITEM_NO_PRIORITY_CLASS, itemClass, itemClassText, itemHoldWait, ItemRankBook, NO_ITEM_CLASS, NO_ITEM_RANKS, parseItemRanks } from "./item-ranks.ts";
 export type { ItemHold, ItemRank, ItemRanks, ItemRanksState } from "./item-ranks.ts";
@@ -868,6 +872,7 @@ export {
   NO_START_BUDGET,
   START_BUDGET_FACTOR,
   START_BUDGET_MIN,
+  START_BUDGET_NEW_TESTS,
   START_FORECAST_FLOOR,
   START_HORIZON_MINUTES,
   START_PACE_CHECK_MS,

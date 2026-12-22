@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
-import { autoReapText, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, removalText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
+import { autoReapText, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -51,7 +51,7 @@ import { removalTelemetry } from "./removal-telemetry.ts";
 import { innerStopTelemetry, innerStopText } from "./inner-stop-telemetry.ts";
 import { NoRunNotices } from "./no-run-notices.ts";
 import { queueMetrics } from "./queue-metrics.ts";
-import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
+import { safeStopListTelemetry, safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { selfMemoryMetrics } from "./self-memory.ts";
@@ -482,6 +482,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     recordRemoval(record);
     if (record.links > 0) log(removalText(record));
   });
+  // The lock on the list of the safe stop: a span, a count and a line in the log for each change and for each refusal.
+  const recordSafeStopList = safeStopListTelemetry();
+  const offSafeStopList = engine.onSafeStopList((event) => {
+    recordSafeStopList(event);
+    log(event.refused === null ? safeStopListText(event) : `The safe stop did not get ${event.added.join(", ")} from ${event.by ?? "a caller with no name"}: ${event.refused}.`);
+  });
   const offCapHold = engine.onCapHold((hold) => {
     capMetrics.hold(hold);
     if (hold.outcome === "passed") log(`The start cap gave a pass to the lease ${hold.leaseId} (${hold.job.slice(0, 120)} of ${hold.holder}) after ${Math.round(((hold.until ?? hold.since) - hold.since) / 1000)} s of wait (H294).`);
@@ -585,6 +591,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     reapMetrics.stop();
     offRemoval();
     offKindBreak();
+    offSafeStopList();
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();
