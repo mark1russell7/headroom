@@ -152,6 +152,7 @@ import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
 import { answers, callWithKey, connect, connectTo, isNetworkError, isPeakFloorRefusal, isRestartError, jobTraceEnv, waitForGrant, type AdmittedLease, type Connection } from "./client.ts";
 import { nearLine } from "./near-request.ts";
 import { DEFAULT_PORT, fileLog, serve } from "./daemon.ts";
+import { serveReadOnly } from "./read-only.ts";
 import { stableCli } from "./deploy.ts";
 import { DEPLOY_USAGE, deployCommand } from "./deploy-cli.ts";
 import { driversOf } from "./drivers.ts";
@@ -209,6 +210,7 @@ const printer = createPrinter({ out: process.stdout, err: process.stderr });
 const HELP = `headroom: the memory and job broker of this computer
 
   headroom serve [--port ${DEFAULT_PORT}] [--reserve 1024] [--background] [--log file]
+  headroom serve --read-only [--port ${DEFAULT_PORT}] [--background] [--log file]
   headroom service install [--port ${DEFAULT_PORT}] [--reserve 1024]
   headroom service restart [--now] [--wait 60m] | stop | start | uninstall | status
   headroom service command [<file>]
@@ -2228,8 +2230,16 @@ async function main(argv: string[]): Promise<number> {
     case "serve": {
       const { values } = parseArgs({
         args: rest,
-        options: { port: { type: "string" }, reserve: { type: "string" }, background: { type: "boolean" }, log: { type: "string" } },
+        options: { port: { type: "string" }, reserve: { type: "string" }, background: { type: "boolean" }, log: { type: "string" }, "read-only": { type: "boolean" } },
       });
+      if (values["read-only"]) {
+        if (values.reserve !== undefined) throw new Error("--reserve has no use with --read-only: the read-only daemon grants nothing.");
+        return serveReadOnly({
+          port: values.port ? Number(values.port) : undefined,
+          mode: values.background ? "background" : "foreground",
+          log: values.log ? fileLog(values.log) : (line) => printer.line(line),
+        });
+      }
       return serve({
         port: values.port ? Number(values.port) : undefined,
         reserveMb: values.reserve ? parseMemory(values.reserve) : undefined,

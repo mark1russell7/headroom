@@ -1312,6 +1312,88 @@ A box is a receiver of the messages of a broker, for example a broker whose room
 
 The procedure `resources.grantNumber` gives the epoch and the number of the last decision. The procedure `resources.admitGrant` gives the verdict on the number of a message of a source. Each admission is a span `grant admission` and adds 1 to `headroom.grant.messages`, by verdict. A refusal also gives a log record `headroom.grant.refused` in the trace of its call. The gauges `headroom.grant.epoch` and `headroom.grant.sequence` give the numbers to the telemetry.
 
+### The read-only daemon of a hypervisor node
+
+`headroom serve --read-only` gives the readings of a computer. It changes nothing on the computer, apart from its own folder: it writes only the samples in `headroom.db`, `daemon.json` and `daemon.log` there. It is for a computer whose jobs headroom does not control, for example a Proxmox node.
+
+- It grants no lease. The engine refuses each method that changes a lease, a setting, a process or a file.
+- It stops no process. The safe stop does not run, and the daemon starts no child process.
+- It has the procedures `readings.status` and `procedure.manifest` only. It has no hook, no dashboard and no MCP gateway.
+- It listens on `127.0.0.1`. With `tailnet.json`, it also serves `readings.status` on the address of the tailnet.
+
+On a Proxmox node, the readings also have the guests. Each virtual machine and each container has its size, its state and the memory that it uses. The daemon reads them from files, so it needs no API token. The files are `/etc/pve/qemu-server/*.conf`, `/etc/pve/lxc/*.conf` and the cgroup of each guest. The group `www-data` can read the files in `/etc/pve`.
+
+`/etc/pve` is a FUSE file system, and a read of it can hang. The daemon reads it with asynchronous calls and a deadline of 5 seconds, so a hung read does not stop the tick of the engine. The daemon opens one read at a time. When a read fails or runs past the deadline, the readings keep the last good guests, and `guestsAt` gives the time of that read. The problem is a line in the log, and a difference of the kind `hypervisor` when the node has a book.
+
+The book of a node tells the memory that each guest can have. With the file `book.json`, the daemon compares the book with the node every 10 seconds:
+
+```json
+{
+  "format": "headroom-book/1",
+  "memoryMb": 64000,
+  "cacheMaxMb": 8192,
+  "guests": [{ "id": 100, "kind": "vm", "name": "build-1", "memoryMb": 24576 }],
+  "pools": [{ "name": "runners", "firstId": 9001, "lastId": 9099, "slots": 2, "memoryMb": 8192 }]
+}
+```
+
+A pool is a group of virtual machines of one size that start and stop. The differences are in `readings.status`, each with its start. An empty list tells that the book and the node agree. A book or a guest file that the daemon cannot read is also a difference. The text of a book that the daemon cannot read names the file `book.json`, not its folder.
+
+| Kind | Difference |
+| --- | --- |
+| `memory` | The node has a different quantity of memory, by more than 1 %. |
+| `cache` | The disk cache of ZFS has a different limit. |
+| `guest-missing` | A guest of the book is not on the node. |
+| `guest-unknown` | A guest of the node is not in the book. |
+| `guest-size` | A guest has a different size. |
+| `pool-slots` | More guests of a pool operate than the book permits. |
+| `book`, `hypervisor` | The daemon cannot read the book or the guests. |
+
+The gauge `headroom.book.differences` gives the count of each kind. The gauges `headroom.guest.memory.limit` and `headroom.guest.memory.used` give the memory of the guests, by the names of the book. The start and the end of a difference each give a span, a log record and a line in the log.
+
+#### The remote read
+
+A host of the tailnet reads the readings of a node with one request. The daemon serves the request on the address of `tailnet.json`:
+
+```json
+{ "address": "100.64.0.7", "port": 4732, "tokenFile": "/etc/headroom/tailnet.token" }
+```
+
+- `address` is an address of the tailnet (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`). The daemon refuses any other address.
+- `port` is a port from 1 to 65535.
+- `tokenFile` is the absolute path of a file with the token of the tailnet. The token has 32 characters or more. It is not the token of the daemon.
+
+The request is `POST http://<addr>:<port>/tailnet/readings/status`, with the header `Authorization: Bearer <token>` and the body `{}`. The answer is a JSON object. The field `format` is `headroom-readings/1`. A change that an old reader cannot read gets a new number.
+
+| Field | Content |
+| --- | --- |
+| `format` | `headroom-readings/1`. |
+| `host` | The name of the computer. |
+| `at` | The time of the status, in milliseconds since the epoch. |
+| `memory` | `totalMb`, `availableMb`, `commitMb` and `commitLimitMb`, all in MiB (1024 \* 1024 bytes). |
+| `pressure` | The memory stalls of Linux in percent of the time: `someAvg10`, `someAvg60`, `fullAvg10` and `fullAvg60`. It is `null` with no PSI. |
+| `starts` | `perMinute`: the process starts in one minute, as an average over 10 minutes. `exact` tells if the rate is exact or a lower bound. |
+| `disks` | Each drive: `mount`, `freeMb`, `totalMb` (MiB) and `dropMbPerHour` (MiB in one hour). The drive of the home folder has the mount `home`. |
+| `leases` | The counts `granted`, `waiting` (for room) and `waitingForCondition`. |
+| `waits` | `oldestMs`: the longest wait of a lease that waits for room, in milliseconds. |
+| `guests` | The guests of the last good read: `id`, `kind`, `name`, `memoryMb` (MiB), `running` and `usedMb` (MiB, or `null`). It is `null` on a computer with no Proxmox. |
+| `guestsAt` | The time of the read of `guests`, in milliseconds since the epoch, or `null` with no guests. A reader tests the age of the guests with it. |
+| `book` | `checkedAt` (milliseconds since the epoch) and the open `differences`, each with `kind`, `subject`, `book`, `actual`, `text` and `since`. It is `null` with no book. |
+
+The listener answers with these codes:
+
+| Code | Cause |
+| --- | --- |
+| 200 | The readings. |
+| 401 | The token is missing or wrong. The daemon counts it in `headroom.tailnet.refusals`. |
+| 404 | Another path, another method or another procedure. The listener serves only `readings.status`. |
+| 408 | The headers or the request take too long (5 seconds for the headers, 10 seconds for the request). |
+| 413 | The body has more than 16 KiB. |
+
+The guest names are in the answer. The reader of the tailnet needs the token, and the fleet site applies its own team cut before it shows a name. The listener has no other limit on the names.
+
+The settings files `otel.env`, `tailnet.json` and `book.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
+
 ### A deploy beside the release that runs (H234)
 
 Before H234, a deploy was `git pull`, then `pnpm install`, then a restart, all in the checkout that the CLI and the daemon run from. On 2026-11-15 and on 2026-11-28, the pull brought the import of a new package. Each `headroom` command failed until the install ended.

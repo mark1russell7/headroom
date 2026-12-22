@@ -301,6 +301,22 @@ export interface EngineOptions {
    * reads it when the process of a lease exited with no release. `null` or no value reads no records.
    */
   readonly leaseEndsDir?: string | null | undefined;
+  /**
+   * True for an engine that only reads. It gives the readings of the computer, and it changes nothing on the computer:
+   *
+   * - It grants no lease. Each method that changes a lease, a setting or a file throws a `ReadOnlyError`.
+   * - It stops no process. The safe stop does not run, and the engine does not use `stopProcess`.
+   * - It takes no lease from the store, sends no request to stay awake and starts no trace.
+   */
+  readonly readOnly?: boolean | undefined;
+}
+
+/** The error of a call that changes something, on an engine that only reads. */
+export class ReadOnlyError extends Error {
+  constructor(operation: string) {
+    super(`headroom only reads on this computer, so it refuses "${operation}".`);
+    this.name = "ReadOnlyError";
+  }
 }
 
 /** One fixed drive, with the speed at which its free space decreases. */
@@ -999,6 +1015,8 @@ export class Engine {
   readonly #sessionKeys = new Set<string>();
   /** The settings of the safe stop. The engine keeps them, so the rule needs no read of the store when the memory is full. */
   #safeStop: SafeStopConfig;
+  /** True for an engine that only reads. */
+  readonly #readOnly: boolean;
   /** The last decision of the safe stop for each live listed process, by `processKey()`. */
   readonly #safeStopBasis = new Map<string, SafeStopBasis>();
   /** The last outcome of the safe stop for each live process, by `processKey()`. One process gets one record of each outcome. */
@@ -1054,7 +1072,9 @@ export class Engine {
     this.#items = new ItemRankBook(this.#store.config().itemsFile);
     this.#peers = this.#peerResolver(this.#roles);
     this.#dockerSource = options.docker ?? (() => undefined);
-    this.#stopProcess = options.stopProcess;
+    this.#readOnly = options.readOnly ?? false;
+    // The second guard of the read-only mode: no path in the engine can reach the stop, also not a new one.
+    this.#stopProcess = this.#readOnly ? () => this.#changes("stopProcess") : options.stopProcess;
     this.#safeStop = this.#safeStopConfig();
     this.#readSafeStops();
     this.#usage = new UsageReader(options.readUsage);
@@ -1099,7 +1119,7 @@ export class Engine {
       // The epoch goes up at each start of the engine, so each decision of this start has a newer number than each before.
       epoch: this.#store.nextEpoch(),
     });
-    this.#broker.restore(this.#store.activeLeases());
+    if (!this.#readOnly) this.#broker.restore(this.#store.activeLeases());
     this.#gate.restore(this.#store.grantGate());
     // h289: the measured peaks of the granted leases. A restart does not start the long run of each lease again.
     this.#broker.restorePeaks(this.#store.leasePeaks());
@@ -1342,7 +1362,7 @@ export class Engine {
       this.#sessions = liveSessions(readSessions(this.#sessionsDir), this.#processes);
       this.#rememberSessions();
       // The safe stop comes before each write to the store, because a write can fail when the commit is full.
-      this.#checkSafeStop(now, sinceMs);
+      if (!this.#readOnly) this.#checkSafeStop(now, sinceMs);
       // H48: an orphan gets the owner of its record, with the label `(orphan)`.
       // H182: the records also keep the parent, its start and the session of each process.
       const { owners, ownerOf, sessionOf, refused } = attribute(this.#processes, this.#sessions, this.#memory, undefined, this.#servers(), this.#records.byKey());
@@ -1354,7 +1374,7 @@ export class Engine {
       const shadow = this.#shadow.sample(now, this.#processes, (info) => this.#records.get(info), (pid) => this.#sampler.stdoutKind?.(pid) ?? "unknown", (info) => this.#keptProgram(info));
       const gate = shadow.length > 0 && this.#store.config().reapAuto ? reapGate(this.#store.shadowTally(), now) : null;
       this.#store.saveShadow(now, shadow);
-      this.#autoReap(now, shadow, gate?.open === true);
+      if (!this.#readOnly) this.#autoReap(now, shadow, gate?.open === true);
       if (!this.#reapNotesRead) this.#readReapNotes(now);
       this.#endReapNotes();
       // H38: the containers of Docker get their part of the owner `docker`. The rest is `docker (VM)`. The processes of
@@ -1389,7 +1409,7 @@ export class Engine {
       this.#recordPeakCores();
       this.#startTracker.read(now, this.#processes, this.#ownership, this.#sampler.processSequence?.(), this.#broker.leases());
       // H188: the trace names the starts in the trees of the traced owners, and puts the new processes of those owners in jobs.
-      this.#readTrace(now);
+      if (!this.#readOnly) this.#readTrace(now);
       this.#starts = this.#startsWithTrace(now);
       // H31: the admission of this tick tests `starts<N` on the new sample, so a waiting lease starts at once when it holds.
       this.#facts = null;
@@ -1418,14 +1438,7 @@ export class Engine {
     }
     // H33: the presence of this tick comes before the admission, so a lease that waits for Mark starts at once.
     this.#readPresence(now);
-    // H34: the automatic drain, the end of a drain at its time --until, and its start, come before the admission of this tick.
-    this.#autoDrain(now);
-    this.#drainBefore(now);
-    const changed = this.#broker.tick(this.capacity());
-    this.#persist(changed);
-    this.#drainAfter(now);
-    this.#recordUnmet();
-    this.#keepAwake();
+    const changed = this.#readOnly ? this.#measureOnly() : this.#admit(now);
     if (now - this.#recordedAt >= this.#recordEveryMs) {
       this.#recordedAt = now;
       const minute = this.#closeMinute(now);
@@ -1443,6 +1456,30 @@ export class Engine {
     return changed;
   }
 
+  /** This function ends and grants leases for a tick, with the drains before and after the admission. It gives the changed leases. */
+  #admit(now: number): Lease[] {
+    // H34: the automatic drain, the end of a drain at its time --until, and its start, come before the admission of this tick.
+    this.#autoDrain(now);
+    this.#drainBefore(now);
+    const changed = this.#broker.tick(this.capacity());
+    this.#persist(changed);
+    this.#drainAfter(now);
+    this.#recordUnmet();
+    this.#keepAwake();
+    return changed;
+  }
+
+  /** This function measures each kind for a tick of an engine that only reads. It asks the broker for nothing. */
+  #measureOnly(): Lease[] {
+    this.capacity();
+    return [];
+  }
+
+  /** This function throws a `ReadOnlyError` on an engine that only reads. Each method that changes something calls it first. */
+  #changes(operation: string): void {
+    if (this.#readOnly) throw new ReadOnlyError(operation);
+  }
+
   /**
    * This function adds a request and grants it at once when it fits. The past runs of its job give its spawn class (H47).
    * A request with a key writes the key and the predictions of its lease to the store (H78). First, the name of the job
@@ -1454,6 +1491,7 @@ export class Engine {
    * and the key row keeps the reason.
    */
   request(input: LeaseRequest): Lease {
+    this.#changes("request");
     const request = redactRequest(input);
     const key = request.key === undefined || request.key === null ? null : request.key;
     const decision = decideFloor(request.amounts["memory"], key === null ? null : this.floorOf(key), request.belowPeak);
@@ -1531,6 +1569,7 @@ export class Engine {
    * is the count of processes that the job started, from its job object (H29).
    */
   release(id: string, reason?: string, peakMb?: number | null, usage?: JobUsage, exit?: JobExit, processes?: number): Lease | undefined {
+    this.#changes("release");
     this.#clock();
     const released = this.#broker.release(id, reason, peakMb ?? null, usage, exit, processes);
     const lease = released === undefined ? undefined : this.#releasePeakCores(this.#measureStarts(released, processes));
@@ -1734,6 +1773,7 @@ export class Engine {
    * applied number, so a restart of the box does not forget it.
    */
   admitGrant(source: string, number: GrantNumber): GrantAdmission {
+    this.#changes("admitGrant");
     // The store keeps the number before the gate in memory does. A write that throws keeps no number, so a retry applies it.
     const admission = this.#gate.verdict(source, number);
     if (admission.applied) this.#store.saveGrantGate(source, admission.number);
@@ -1888,6 +1928,7 @@ export class Engine {
    * It throws a `RangeError` for a query with no reference or with two, or for an `id` shorter than 8 characters.
    */
   cancel(query: CancelQuery): CancelResult {
+    this.#changes("cancel");
     this.#clock();
     const id = query.id?.trim() ?? "";
     const job = query.job ?? "";
@@ -1918,6 +1959,7 @@ export class Engine {
    * first `MIN_ID_PREFIX` characters or more. A lease that does not wait, and a priority that is not higher, change nothing.
    */
   raise(id: string, priority: number): RaiseResult {
+    this.#changes("raise");
     this.#clock();
     if (id.length < MIN_ID_PREFIX) throw new RangeError(`Give the full id of the lease or its first ${MIN_ID_PREFIX} characters or more`);
     const active = this.#broker.leases().filter((lease) => isActive(lease) && lease.id.startsWith(id));
@@ -1967,6 +2009,7 @@ export class Engine {
    * ends none.
    */
   releaseByHand(query: HandReleaseQuery): HandReleaseResult {
+    this.#changes("releaseByHand");
     this.#clock();
     const reference = query.query.trim();
     if (reference === "") throw new RangeError("Give the id of a lease or the name of a job");
@@ -1983,6 +2026,7 @@ export class Engine {
 
   /** This function gives a lease its process, when the daemon started its client (H64). */
   adopt(id: string, pid: number): Lease | undefined {
+    this.#changes("adopt");
     this.#clock();
     const lease = this.#broker.adopt(id, pid);
     if (lease !== undefined) this.#store.saveLease(lease);
@@ -1994,6 +2038,7 @@ export class Engine {
    * once, and the waiting leases that fit get their grants. It gives `undefined` for an unknown id.
    */
   giveBack(id: string, reason: string): Lease | undefined {
+    this.#changes("giveBack");
     this.#clock();
     const before = this.#broker.get(id);
     const lease = this.#broker.startOutsideWait(id, redactCommand(reason), this.capacity());
@@ -2007,7 +2052,8 @@ export class Engine {
    * This function ends the outside wait of a lease. Then it waits until the lease holds its amounts again, or until the
    * lease ends. The signal or the time limit also ends the wait. A second call for the same lease continues the wait.
    */
-  async takeBack(id: string, options: { readonly signal?: AbortSignal | undefined; readonly timeoutMs?: number | undefined } = {}): Promise<Lease> {
+  takeBack(id: string, options: { readonly signal?: AbortSignal | undefined; readonly timeoutMs?: number | undefined } = {}): Promise<Lease> {
+    this.#changes("takeBack");
     this.#clock();
     const before = this.#broker.get(id);
     const lease = this.#broker.endOutsideWait(id);
@@ -2032,6 +2078,7 @@ export class Engine {
 
   /** This function records a heartbeat of a lease. `processes` is the count of processes that its job started so far (H29). */
   renew(id: string, processes?: number): Lease | undefined {
+    this.#changes("renew");
     this.#clock();
     const renewed = this.#broker.renew(id, processes);
     if (renewed === undefined) return undefined;
@@ -2067,6 +2114,7 @@ export class Engine {
 
   /** This function sets the capacity of a pool. A capacity below 0 removes it. */
   setPool(name: string, capacity: number): void {
+    this.#changes("setPool");
     this.#clock();
     this.#store.setPool(name, capacity);
     this.#persist(this.#broker.tick(this.capacity()));
@@ -2158,6 +2206,7 @@ export class Engine {
    * not name the caller. The function `reapFrom()` finds the proof for a request over TCP.
    */
   reap(pid: number, caller: SessionRef | null, unproven?: string): ReapResult {
+    this.#changes("reap");
     const now = this.#now();
     const info = this.#processes.find((each) => each.pid === pid && each.pid !== 0);
     if (info === undefined) return { pid, outcome: "not-found", process: null, message: `No process has the ID ${pid} at the last read.`, notice: null };
@@ -2255,6 +2304,7 @@ export class Engine {
    * - Without a proof, a process of the named session gets no stop. A request to another session is still possible.
    */
   reapFrom(pid: number, claim: SessionRef | null, connection: PeerInput | undefined): ReapResult {
+    this.#changes("reapFrom");
     const proof = this.#callerProof(connection);
     if ("unproven" in proof) return claim === null ? this.reap(pid, null) : this.reap(pid, claim, proof.unproven);
     if (claim !== null && !sameSession(claim, proof.session)) {
@@ -2549,6 +2599,7 @@ export class Engine {
    * case, or `null` for a person with no session. `verdictRefusal()` gives the rights.
    */
   reapVerdict(pid: number, verdict: ShadowVerdict, caller: SessionRef | null): VerdictResult {
+    this.#changes("reapVerdict");
     const row = this.#store.shadowCase(pid);
     if (row === null) return { pid, outcome: "not-found", message: `The shadow log has no case with the process ID ${pid}.`, row: null, gate: this.reapGate() };
     const refusal = verdictRefusal(row, caller);
@@ -2585,6 +2636,7 @@ export class Engine {
    * session gets the name of the session file with its session ID. The name comes from the last read of the session files.
    */
   recordNativeRefusal(entry: NativeRefusalInput): NativeRefusalEntry {
+    this.#changes("recordNativeRefusal");
     const row: NativeRefusalEntry = { ...entry, at: entry.at ?? this.#now(), session: this.#callerName(entry) };
     this.#store.saveNativeRefusal(row);
     return row;
@@ -2599,6 +2651,7 @@ export class Engine {
 
   /** This function adds one check of the gate of long native paths to the counter of its session, source and day. */
   recordNativeCheck(check: NativeCheckInput): void {
+    this.#changes("recordNativeCheck");
     this.#store.countNativeCheck({ at: this.#now(), source: check.source, session: this.#callerName(check), refused: check.refused });
   }
 
@@ -2623,6 +2676,7 @@ export class Engine {
    * and a bad change of the alert limits (`changeAlertRules`). With an error, it changes no setting.
    */
   setConfig(change: ConfigChange): Config {
+    this.#changes("setConfig");
     const alerts = change.alerts === undefined || change.alerts === null ? change.alerts : changeAlertRules(this.#store.config().alerts, change.alerts, this.#baseAlertRules);
     const jobTemp = change.jobTemp === undefined || change.jobTemp === null ? change.jobTemp : checkJobTemp(change.jobTemp);
     const health = change.health === undefined || change.health === null ? change.health : JSON.stringify(checkHealth(change.health));
@@ -2783,6 +2837,7 @@ export class Engine {
    * lease of the store, or whose lease is active, stays. It gives the names of the removed folders.
    */
   sweepJobTemp(): string[] {
+    this.#changes("sweepJobTemp");
     const root = this.#store.config().jobTemp;
     if (root === null) return [];
     // h321: the folder of an ended outer lease stays while an inner lease of it is active.
@@ -2796,6 +2851,7 @@ export class Engine {
 
   /** This function removes the end records of the leases that ended (H202). It gives their IDs. */
   sweepLeaseEnds(): string[] {
+    this.#changes("sweepLeaseEnds");
     if (this.#leaseEndsDir === null) return [];
     return sweepLeaseEnds(this.#leaseEndsDir, (id) => {
       const lease = this.#store.lease(id);
@@ -2810,6 +2866,7 @@ export class Engine {
 
   /** This function adds or changes a server of the MCP gateway. `null` removes it. */
   setMcpServer(name: string, spec: McpServerSpec | null): void {
+    this.#changes("setMcpServer");
     this.#store.setMcpServer(name, spec);
   }
 
@@ -4007,6 +4064,7 @@ export class Engine {
    * the drain when no reboot came. A second drain replaces the first. It throws a `RangeError` for an end before the start.
    */
   setDrain(at: number, until: number | null = null): DrainStatus {
+    this.#changes("setDrain");
     const now = this.#clock();
     if (!Number.isFinite(at)) throw new RangeError("The time of the drain must be a time in milliseconds since the epoch");
     if (until !== null && !(Number.isFinite(until) && until > at && until > now)) throw new RangeError("The end of the drain must come after its start and after the current time");
@@ -4025,6 +4083,7 @@ export class Engine {
    * After a cancel, the automatic rule starts no drain until the pools fall under its end level, or until a reboot.
    */
   cancelDrain(): DrainStatus | null {
+    this.#changes("cancelDrain");
     const now = this.#clock();
     const current = this.drain();
     if (current === null) return null;

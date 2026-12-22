@@ -6,7 +6,7 @@
 
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { uptime as systemUptime } from "node:os";
+import { hostname, uptime as systemUptime } from "node:os";
 import { autoReapText, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
@@ -25,7 +25,9 @@ import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
-import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath } from "./paths.ts";
+import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
+import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
+import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
 import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
@@ -60,7 +62,7 @@ import { launchClean, WorktreeSchedule } from "./worktree-schedule.ts";
 export const DEFAULT_PORT = 4730;
 
 /** A time between two ticks that counts as a sleep of the computer, also with no resume event (H30). The daemon ticks every 2 seconds. */
-const SLEEP_GAP_MS = 60_000;
+export const SLEEP_GAP_MS = 60_000;
 
 /** The time between two sweeps of the temp folders of the ended leases (H19). */
 const SWEEP_EVERY_MS = 10 * 60_000;
@@ -150,6 +152,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // 15 minutes after a bugcheck, and each hook call of each session got a refused connection.
   const requested = options.port ?? DEFAULT_PORT;
   const host = "127.0.0.1";
+  // The name of this computer: the attribute `host.name` of the resource, and the field `host` of the readings.
+  const computer = hostname();
   const early = await openEarlyListener({ port: requested, host });
   const earlyAt = process.uptime();
   // The time from the boot of the computer to the bind: a hook call before it gets a refused connection.
@@ -270,6 +274,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       return deferred.size;
     }),
     ...diskProcedures(() => readSummary(diskReportPath())),
+    // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
+    readingsProcedure(() => readingsOf(engine.status(), computer)),
   ]);
 
   const token = randomBytes(32).toString("hex");
@@ -285,6 +291,14 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     const signals = ["spans", ...(spanExport.meterProvider === undefined ? [] : ["metrics"]), ...(spanExport.loggerProvider === undefined ? [] : ["log records"])];
     log(`headroom exports its ${signals.join(" and ")} to ${spanExport.endpoint}`);
   }
+  // The face of the tailnet: `readings.status` for the other hosts, from `tailnet.json`. With no file, the daemon serves only
+  // 127.0.0.1. A settings file that cannot be read, bad settings or an address that is on no network interface of this
+  // computer do not stop the daemon: the daemon logs the cause and opens no listener on the network.
+  const tailnet = readTailnetSettings(tailnetSettingsPath(), log);
+  const withTailnetFace = (options: ProcedureHostOptions): ProcedureHostOptions => (tailnet === null ? options : withTailnet(options, tailnet, token));
+  // The listener of the face is a part of the service, but its start does not fail. A port that another process has does not
+  // stop the daemon, the hook or the procedures on 127.0.0.1.
+  const tailnetPart = tailnet === null ? null : tailnetListener(tailnet, log);
   // The MCP gateway, the dashboard and the hook (H194) are faces on the same listener as the procedures: /mcp/<name>, / and
   // /hooks/pre-tool-use next to /api.
   const engineAt = process.uptime();
@@ -301,10 +315,11 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const started = await runProcedureHost({
     name: "headroom",
     mode: options.mode ?? "foreground",
-    declare: (svc) => {
+    declare: (svc, procedureHost) => {
       svc.onPhase(STOP_WORK_PHASE, () => stopWork());
+      tailnetPart?.declare(svc, procedureHost);
     },
-    host: withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
+    host: withTailnetFace(withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
         status: () => engine.status(),
         native: async (command, cwd, sessionId) => {
           let session = "a session that headroom does not know";
@@ -335,13 +350,14 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
           return sessionNotice(engine, sessionId, log);
         },
       }),
-    }),
+    })),
     log,
     // The context of the traces and the metrics, with the resource of the daemon and the export. The last stop phase
     // flushes and stops it.
     telemetry: () =>
       startTelemetry({
         version: daemonVersion(),
+        hostName: computer,
         spanProcessors: spanExport.spanProcessors,
         ...(spanExport.meterProvider === undefined ? {} : { meterProvider: spanExport.meterProvider }),
         ...(spanExport.loggerProvider === undefined ? {} : { loggerProvider: spanExport.loggerProvider }),
@@ -383,6 +399,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // The parts of the memory of the daemon itself, beside its samples in the store.
   const offSelfMemoryMetrics = selfMemoryMetrics();
   const offStoppedMetrics = stoppedMetrics(() => stoppedNotices.stopped);
+  // The readings of the computer for the sink: the memory, the stalls, the starts, the drives, the leases and the waits.
+  const readingsMetrics = readingMetrics(() => readingsOf(engine.status(), computer));
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
@@ -527,6 +545,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     offStoppedMetrics();
     offInnerChange();
     leaseInnerMetrics.stop();
+    readingsMetrics.stop();
     unwatch?.();
     clearInterval(timer);
     clearInterval(sweeper);

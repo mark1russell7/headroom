@@ -282,6 +282,9 @@ importers:
       '@mark1russell7/rigor-statistics':
         specifier: ^0.2.9
         version: 0.2.19
+      '@mark1russell7/service':
+        specifier: ^0.8.20
+        version: 0.8.20(@opentelemetry/api@1.10.0)(ws@8.23.0)(zod@4.6.7)
       '@mark1russell7/text':
         specifier: ^0.0.40
         version: 0.0.40
@@ -346,6 +349,9 @@ importers:
       '@types/node':
         specifier: ^26.6.4
         version: 26.6.11
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
