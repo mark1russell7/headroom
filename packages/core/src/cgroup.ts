@@ -4,8 +4,9 @@
  *
  * - The start: `busctl --user` asks the user manager for a transient scope that holds the current process
  *   (`StartTransientUnit` with `PIDs`). The children of the process start in the same scope.
- * - The limits: `MemoryMax`, `MemoryHigh` (90 % of the limit) and `MemorySwapMax=0` for the memory. Thus the job does
- *   not page. `CPUQuota` gives a cap, and `CPUWeight` gives a weight.
+ * - The limits: `MemoryMax` and `MemorySwapMax=0` for the memory. Thus the job does not page. There is no `MemoryHigh`:
+ *   with no swap, the kernel cannot take memory back above it, so it slows each allocation. Such a job does not reach its
+ *   limit. It stays frozen, the client in the scope too, and no stop at the memory limit names the cause. `CPUQuota` gives a cap, and `CPUWeight` gives a weight.
  * - The readings: `cpu.stat`, `memory.peak`, `memory.current` and `cgroup.procs` of the scope.
  * - The changes while the job runs: `systemctl --user set-property --runtime` sets a cap and the efficiency mode. Signals
  *   suspend and resume the processes, and `cgroup.kill` stops the scope.
@@ -112,7 +113,7 @@ export function scopeProperties(limits: JobLimits, processors: number): UnitProp
   ];
   if (limits.memoryMb !== undefined) {
     const max = Math.round(limits.memoryMb * MB);
-    properties.push(["MemoryMax", "t", max], ["MemoryHigh", "t", Math.floor(max * 0.9)], ["MemorySwapMax", "t", 0]);
+    properties.push(["MemoryMax", "t", max], ["MemorySwapMax", "t", 0]);
   }
   if (limits.cpuRate !== undefined) properties.push(["CPUQuotaPerSecUSec", "t", cpuQuotaUsecOf(limits.cpuRate, processors)]);
   else if (limits.cpuWeight !== undefined) properties.push(["CPUWeight", "t", cpuWeightOf(limits.cpuWeight)]);
@@ -246,7 +247,7 @@ function linuxJob(limits: JobLimits, host: CgroupHost, unit: string, dir: string
       peakBytes = Math.max(peakBytes, cgroupBytesOf(host.read(`${dir}/memory.peak`)) ?? 0, cgroupBytesOf(host.read(`${dir}/memory.current`)) ?? 0);
       return peakBytes / MB;
     },
-    oomKills: () => oomKillsOf(host.read(`${dir}/memory.events`)),
+    limitKills: () => oomKillsOf(host.read(`${dir}/memory.events`)),
     processes: () => {
       procs();
       return seen.size;

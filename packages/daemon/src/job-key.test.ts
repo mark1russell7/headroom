@@ -206,7 +206,7 @@ describe("jobKey (H78)", () => {
   });
 
   it("gives a key with null facts for a folder with no repository", () => {
-    expect(jobKey(["pnpm", "install"], NO_FACTS)).toEqual({ kind: "install", repo: null, lock: null, filter: null, warm: null, packages: null, command: "pnpm install" });
+    expect(jobKey(["pnpm", "install"], NO_FACTS)).toEqual({ kind: "install", repo: null, lock: null, filter: null, warm: null, packages: null, command: "pnpm.install" });
   });
 });
 

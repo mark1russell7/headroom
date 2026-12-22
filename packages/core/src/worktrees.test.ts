@@ -18,6 +18,7 @@ import {
   hookNaming,
   hooksPathOf,
   installLinkRefusal,
+  jobFolders,
   keepAlert,
   LinkCache,
   linksInto,
@@ -30,6 +31,7 @@ import {
   trimEndSlashes,
   readRemovals,
   refusal,
+  removeEmptyFolder,
   removeLinksFirst,
   removeNodeModules,
   removeWorktree,
@@ -656,6 +658,65 @@ describe("removeWorktree", () => {
     expect(changed(fake)).toBe(false);
     expect(fake.writes).toEqual([]);
     expect(fake.exists(`${ROOT}/app-wt/unknown/src/a.ts`) && fake.exists(`${ROOT}/app-wt/ghost/.git`) && fake.exists(`${ROOT}/app-wt/elsewhere/src/a.ts`)).toBe(true);
+  });
+
+  it("refuses a tree that holds the folder of a job that runs or waits, and names the job", async () => {
+    const fake = make();
+    const lease = (state: string, folder?: string) => ({ job: "tests of app", id: "ab12", state, folder });
+    const refused = async (...leases: ReturnType<typeof lease>[]): Promise<string | null> =>
+      (await removeWorktree(tree, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, main: `${ROOT}/app`, platform: "linux", dryRun: true, jobs: () => jobFolders(leases) })).refused;
+    expect(await refused(lease("granted", tree))).toMatch(/is the folder of a job: tests of app \(lease ab12, running, in .*Wait for its end, or stop it/);
+    expect(await refused(lease("waiting", `${tree}/packages/one`))).toMatch(/tests of app \(lease ab12, waiting/);
+    expect(await refused(lease("granted", tree), lease("waiting", tree))).toMatch(/the folder of 2 jobs/);
+    // An ended job, a job of an older client, and a folder with the same start of the name hold nothing.
+    expect(await refused(lease("released", tree), lease("granted"), lease("granted", `${tree}-2`), lease("granted", `${ROOT}/app`))).toBeNull();
+  });
+
+  it("removes an empty folder that git does not list, with no entry in the record", async () => {
+    const fake = make();
+    const empty = `${ROOT}/app-wt/left`;
+    fake.add(empty, "dir");
+    const result = await remove(fake, empty);
+    expect(result).toMatchObject({ ok: true, refused: null, rest: { before: 1, after: 0 } });
+    expect(result.steps[0]).toMatch(/git does not list the folder\. The folder is empty/);
+    expect(fake.exists(empty)).toBe(false);
+    expect(fake.waits).toEqual([]);
+  });
+
+  it.each(["linux", "win32"] as const)("tries again when the first delete of an empty folder fails (%s)", async (platform) => {
+    const fake = make();
+    const empty = `${ROOT}/app-wt/left`;
+    fake.add(empty, "dir");
+    lockFor(fake, 1, "EPERM");
+    const result = await removeEmptyFolder(empty, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, platform, sleep: fake.sleep });
+    expect(result).toMatchObject({ ok: true, refused: null });
+    expect(result.steps.at(-1)).toBe("The empty folder was deleted in 2 tries.");
+    expect(fake.waits).toEqual([DELETE_RETRY_MS[0]]);
+    expect(fake.exists(empty)).toBe(false);
+  });
+
+  it("stops after the waits when an empty folder stays locked, and names its holders", async () => {
+    const fake = make();
+    const empty = `${ROOT}/app-wt/left`;
+    fake.add(empty, "dir");
+    lockFor(fake, 99);
+    const holders = async () => [];
+    const result = await removeEmptyFolder(empty, { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, platform: "win32", sleep: fake.sleep, holders });
+    expect(result).toMatchObject({ ok: false, refused: null, rest: { before: 1, after: 1 } });
+    expect(fake.waits).toEqual([...DELETE_RETRY_MS]);
+    expect(result.steps.join(" ")).toMatch(/EBUSY.*still there after 4 tries/);
+  });
+
+  it("refuses an empty folder outside the roots, one that git still names and one with an entry", async () => {
+    const fake = make();
+    const options = { roots: [ROOT], mains: [`${ROOT}/app`], runner: fake, platform: "linux" as const, sleep: fake.sleep };
+    fake.add("/r/elsewhere", "dir");
+    expect((await removeEmptyFolder("/r/elsewhere", options)).refused).toMatch(/outside the roots/);
+    fake.add(`${ROOT}/app-wt/named`, "dir").add(`${ROOT}/app/.git/worktrees/named/gitdir`, "file", OLD, `${ROOT}/app-wt/named/.git\n`);
+    expect((await removeEmptyFolder(`${ROOT}/app-wt/named`, options)).refused).toMatch(/still names .* as a worktree/);
+    fake.add(`${ROOT}/app-wt/full/a.txt`);
+    expect((await removeEmptyFolder(`${ROOT}/app-wt/full`, options)).refused).toMatch(/is not an empty folder/);
+    expect(changed(fake)).toBe(false);
   });
 
   it("drops an old entry when git lists a tree at that path again", async () => {

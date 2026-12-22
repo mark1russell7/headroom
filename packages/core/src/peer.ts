@@ -34,6 +34,11 @@ export interface Peer {
   readonly sessionId?: string;
   /** The name of the session, as the owner `session:<name>` uses it. */
   readonly session?: string;
+  /**
+   * True when the walk found a live `claude.exe` with no session file. The check of the resolver decides it, so it also holds
+   * for a Claude Code process whose name is its version, for example `2.1.312`. An anonymous peer has no field.
+   */
+  readonly noSessionFile?: true;
   /** The role of the session, from the role files and `roles.json` of the registry. It is absent when no role matches. */
   readonly role?: string;
   /** True when the setting `rolesFile` is not set (H57). The role is then not known, which is different from no role. */
@@ -495,7 +500,7 @@ export class PeerResolver {
     if (claude === undefined || !this.#alive(claude)) return { pid: chain.pid, exe: chain.exe, via: [chain.pid] };
     const peer: Peer = { pid: chain.pid, exe: chain.exe, via: [...chain.via] };
     const session = this.#sessionOf(claude);
-    if (session === undefined) return peer;
+    if (session === undefined) return { ...peer, noSessionFile: true };
     const role = roleOf(session, this.#sources.roles());
     const unknown = this.#sources.rolesState?.() === "roles unknown";
     return {

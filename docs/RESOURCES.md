@@ -1695,7 +1695,7 @@ H183 gives the sessions a tool and a record. The automatic rule is off by defaul
 - By default, the list has only the processes of a session. `--all` also lists the orphans that no session started.
 - The process of a session is not in the list. `headroom reap` does not stop a session. A read of the session files can skip a file that Claude Code writes at that time. Thus the list and the stop also keep out each process named `claude` or `claude.exe`. They also keep out each live process that a session file named at an earlier read of the daemon.
 - A process with a session, a `claude` program, the daemon or a lease client below it is not in the list. `headroom reap` does not stop it. A stop of the process can end the processes below it. The result is `session` or `headroom`. A child that started before its parent has a parent ID that is in use again, so the walk skips that child.
-- The daemon and the client of each active lease are not in the list, and `headroom reap` does not stop them. The result is `headroom`. The parent of a client of `headroom run --detach` can end while its job runs, so the client can look like an orphan. `headroom release <id>` ends a lease.
+- The daemon and the client of each active lease are not in the list, and `headroom reap` does not stop them. The result is `headroom`. The parent of a client of `headroom run --detach` can end while its job runs, so the client can look like an orphan. `headroom cancel <id>` stops the job and ends its lease. `headroom release <id>` ends only a lease whose client does not run. For a job that runs, it changes nothing and names `headroom cancel`.
 
 **`headroom reap <pid>`.** A process ID has only the digits 0 to 9. The CLI refuses `0x10` and `1e3`. The CLI finds the session of the caller. `HEADROOM_HOLDER` is a free label, so `headroom reap` does not use it.
 
@@ -1902,7 +1902,7 @@ On 2026-10-25, the available memory fell two times, and the reaper of Claude Cod
 
 **The problem.** The amount of `--mem auto` came from the past runs of the same job name. In the 7 days before 2026-11-16, 6932 leases had a memory request and a peak. 40.9% of them asked for the default of 1024 MB. The requests were 2.12 times the peaks, and 5.1% of the leases used more than their request. Most job names are new: a `--job` name or a command with a new path.
 
-**The key.** The client of `headroom run` sends a `JobKey` with `resources.lease`, `resources.defer` and `resources.suggest`. The field `key` is optional, and the inputs are not strict, so a daemon of before H78 ignores it. `packages/daemon/src/job-key.ts` makes the key with `node:fs` only. It reuses `autoSlots` of `slots.ts` for the kind `browser`. The mapper lives in the CLI until H79 moves it to the procedure layer.
+**The key.** The client of `headroom run` sends a `JobKey` with `resources.lease`, `resources.defer` and `resources.suggest`. The field `key` is optional, and the inputs are not strict, so a daemon of before H78 ignores it. `packages/daemon/src/job-key.ts` makes the key with `node:fs` only. It reuses `autoSlots` of `slots.ts` for the kind `browser`. A client that knows its job sends a typed call with `--key`, and `job-call.ts` checks it. The same file maps five typed commands to the same calls.
 
 **The ladder.** `predictMemory` in `packages/core/src/predict.ts` is pure. It takes the reads of the store as functions, and calls a read only when each rung before it has no run. The rungs are `job`, `key`, `repo`, `fit`, `kind` and `none`. The core compares only the fields of the key with `IS`, so a `null` field matches only a `null` field. The rung `job` leaves out the runs with a key of another repository.
 
@@ -1921,6 +1921,53 @@ On 2026-10-25, the available memory fell two times, and the reaper of Claude Cod
 - No rule of the grid held both gates. The lowest ratio at the over gate was 2.06. Within one job, the peaks vary much: the rung `job` alone gave 1.69 at 4.3% over.
 - The leases of before H78 have no key. Thus the replay tests only the rungs `job` and `kind`. The target of 90% measured or fitted has no read until the leases with a key fill the rungs `key`, `repo` and `fit`.
 - The wait of the install leases of a replay is no read, because the replay does not run the queue. As the leases ran, its 90th percentile was 2.95 minutes.
+
+### The rank file of the work items
+
+The core knows no plan. It reads one file with ranks, as it reads the registry of the roles.
+
+- `item-ranks.ts` parses the file and gives the class of an item (`itemClass`) and the wait of a memory hold (`itemHoldWait`). `ItemRankBook` reads the file again when its time or its size changes.
+- The broker option `itemClass` puts the class before the priority in the order of the waiting leases. The inner leases stay first.
+- The hold operates as a condition of the lease, so a held lease keeps no place and delays no later lease.
+- `Lease.item` comes from the request, or from the outer lease. The store keeps it (step 20 of the store).
+- `Engine.itemClassOf(lease)` gives the class for the span `lease decision`.
+
+## The memory of the daemon
+
+The first target of the daemon was less than 60 MB. A read on Linux with Node 26.15 shows that it is not practical. Node alone needs 63 MB in RAM, and the modules of the daemon add 72 MB.
+
+The table gives the memory in RAM after each step of the start, in one process:
+
+| Step | RAM | Change |
+| --- | --- | --- |
+| Node with no module | 63 MB | |
+| `node:sqlite` | 65 MB | +2 MB |
+| The core of headroom | 100 MB | +35 MB |
+| The context of the telemetry | 103 MB | +3 MB |
+| The client of the procedures | 125 MB | +22 MB |
+| The host of the procedures | 132 MB | +7 MB |
+| The daemon | 135 MB | +3 MB |
+
+One minute after its start, a daemon had 133 MB in RAM:
+
+| Part | RAM | What it is |
+| --- | --- | --- |
+| Program files | 59 MB | The pages of the Node program. Each other Node process shares them. |
+| Heap in use | 39 MB | The live objects and the code of the modules. |
+| Native | 24 MB | The stacks, SQLite and the stripper of the TypeScript types. |
+| Buffers | 8 MB | The memory of buffers outside the heap. |
+| Free heap | 2 MB | The pages that V8 keeps for the next objects. |
+
+The store counts the private memory, not the RAM. The same daemon had 153 MB there.
+
+- The new target is less than 160 MB of private memory one minute after the start. The target of the growth is 0 MB a day.
+- The stripper of the types is the largest part that a change can remove. A process that strips all sources of headroom grows by 40 MB. The compile cache of Node (`NODE_COMPILE_CACHE`) keeps the result. In a daemon, a warm cache saved 8 MB and 0.3 s of the start. The daemon does not use it at this time.
+
+The read stays available:
+
+- `headroom service memory` and the procedure `daemon.memory` give the parts and the samples of a window.
+- The dashboard has the card "The daemon itself", with a chart of the samples.
+- The gauge `headroom.daemon.memory` gives each part, with the attribute `headroom.daemon.memory.part`.
 
 ## Decisions
 

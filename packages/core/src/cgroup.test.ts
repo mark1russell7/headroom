@@ -84,13 +84,12 @@ function fakeHost(options: FakeOptions = {}) {
 }
 
 describe("the properties of the scope of a lease (H7)", () => {
-  it("gives the memory limit, 90 % of it as the high mark, and no swap", () => {
+  it("gives the memory limit and no swap, and no high mark, because a job with no swap freezes above it", () => {
     expect(scopeProperties({ memoryMb: 100 }, 16)).toEqual([
       ["Description", "s", "a lease of headroom"],
       ["CollectMode", "s", "inactive-or-failed"],
       ["OOMPolicy", "s", "continue"],
       ["MemoryMax", "t", 104_857_600],
-      ["MemoryHigh", "t", 94_371_840],
       ["MemorySwapMax", "t", 0],
     ]);
   });
@@ -168,8 +167,8 @@ describe("createLinuxJob", () => {
     const job = await createLinuxJob({ memoryMb: 100, cpuRate: 1250 }, fake.host);
     expect(fake.steps[0]).toBe(
       "busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit " +
-        "ssa(sv)a(sa(sv)) headroom-job-4242-lfls.scope fail 8 PIDs au 1 4242 Description s a lease of headroom " +
-        "CollectMode s inactive-or-failed OOMPolicy s continue MemoryMax t 104857600 MemoryHigh t 94371840 MemorySwapMax t 0 CPUQuotaPerSecUSec t 2000000 0",
+        "ssa(sv)a(sa(sv)) headroom-job-4242-lfls.scope fail 7 PIDs au 1 4242 Description s a lease of headroom " +
+        "CollectMode s inactive-or-failed OOMPolicy s continue MemoryMax t 104857600 MemorySwapMax t 0 CPUQuotaPerSecUSec t 2000000 0",
     );
     expect(job.limitMb).toBe(100);
     expect(job.cpu).toEqual({ mode: "cap", rate: 1250 });
@@ -195,6 +194,14 @@ describe("createLinuxJob", () => {
     fake.tick();
     fake.files.set(`${fake.dir()}/cgroup.procs`, `${PID}\n`);
     expect(job.processes()).toBe(3);
+  });
+
+  it("reads the count of the processes that the kernel stopped at the memory limit", async () => {
+    const fake = fakeHost();
+    const job = await createLinuxJob({ memoryMb: 300 }, fake.host);
+    expect(job.limitKills()).toBeNull();
+    fake.files.set(`${fake.dir()}/memory.events`, "low 0\nhigh 12\nmax 4\noom 2\noom_kill 2\noom_group_kill 0\n");
+    expect(job.limitKills()).toBe(2);
   });
 
   it("keeps the highest memory reading when memory.peak is missing", async () => {
@@ -275,8 +282,8 @@ describe("createLinuxJob", () => {
     const job = await createLinuxJob({ memoryMb: 100 }, old.host);
     const calls = old.steps.filter((step) => step.startsWith("busctl"));
     expect(calls).toHaveLength(2);
-    expect(calls[0]).toContain("fail 7 PIDs au 1 4242 Description s a lease of headroom CollectMode s inactive-or-failed OOMPolicy s continue MemoryMax");
-    expect(calls[1]).toContain("fail 6 PIDs au 1 4242 Description s a lease of headroom CollectMode s inactive-or-failed MemoryMax");
+    expect(calls[0]).toContain("fail 6 PIDs au 1 4242 Description s a lease of headroom CollectMode s inactive-or-failed OOMPolicy s continue MemoryMax");
+    expect(calls[1]).toContain("fail 5 PIDs au 1 4242 Description s a lease of headroom CollectMode s inactive-or-failed MemoryMax");
     expect(job.limitMb).toBe(100);
     job.close();
   });

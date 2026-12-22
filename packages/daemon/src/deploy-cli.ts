@@ -4,7 +4,7 @@
  *
  * - `headroom deploy [<ref>]` deploys a commit. The default is `origin/main`, after a `git fetch`.
  * - `headroom deploy --rollback` points the link back to the release before.
- * - `headroom deploy --status` gives the release that runs, the release before it, and the kept releases.
+ * - `headroom deploy --status` gives the release that runs, the release before it, and the kept releases, the newest first.
  *
  * The old CLI keeps working during the whole deploy, so the deploy can run in a lease of `headroom run`.
  */
@@ -19,6 +19,7 @@ import {
   currentLink,
   defaultReleases,
   deploy,
+  deployStatusLines,
   installOf,
   linkTarget,
   readDeployState,
@@ -134,11 +135,7 @@ export async function deployCommand(args: readonly string[]): Promise<number> {
     const state = readDeployState(releases);
     const running = linkTarget(currentLink(releases));
     if (values.json === true) console.log(JSON.stringify({ ...state, link: currentLink(releases), running, cli: currentCli(releases) }, null, 2));
-    else {
-      console.log(`link:     ${currentLink(releases)} -> ${running ?? "(none)"}`);
-      console.log(`previous: ${state.previous ?? "(none)"}`);
-      for (const record of state.releases) console.log(`release:  ${record.sha.slice(0, 12)} at ${new Date(record.at).toISOString()} ${record.dir}`);
-    }
+    else for (const line of deployStatusLines(state, currentLink(releases), running)) console.log(line);
     return 0;
   }
   mkdirSync(releases, { recursive: true });

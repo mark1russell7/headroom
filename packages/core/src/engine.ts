@@ -7,7 +7,7 @@ import { GRID_CACHE_MS, GRID_UNSET, gridAt, readGrid, type GridFacts, type GridN
 import { checkNight, nightReserve, nightState, type NightState, type NightStatus } from "./night.ts";
 import { downloadOf, type NetworkCost } from "./network-cost.ts";
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { Broker, cycleText, isActive, type Capacity, type CycleBreak, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
+import { heldAmounts, Broker, cycleText, isActive, type Capacity, type CycleBreak, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
 import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-share.ts";
 import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
@@ -63,7 +63,7 @@ import {
   type StartCapStatus,
 } from "./start-cap.ts";
 import { largeFileDirs, largeFiles, type LargeFile } from "./disks.ts";
-import { findJobs, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
+import { findJobs, leaseSource, matchLeases, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
 import { availableParallelism, homedir } from "node:os";
 import { listeningPorts, tcpSummary, type TcpPorts, type TcpSummary } from "./network.ts";
 import { attribute, isOrphan, liveSessions, processKey, readSessions, sameStart, sessionsDir, treeMb, unattributedMb, type SessionRef } from "./owners.ts";
@@ -120,6 +120,7 @@ import {
   type SafeStopStatus,
 } from "./safe-stop.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
+import { itemClass, itemHoldWait, ItemRankBook, type ItemRanksState } from "./item-ranks.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { hourLow, robustTrend, swingOf, TREND_WINDOW_MS, type HourLow, type Reading, type RobustTrend, type Swing } from "./robust-trend.ts";
 import { driveTrend, fitTrend, forecastFrom, FORECAST_WINDOW_MS, lossRate, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
@@ -442,6 +443,8 @@ export interface ConfigChange {
   readonly usageFile?: string | null | undefined;
   /** The registry of the roles (H57): an absolute path. `null` removes the setting, and the roles are then unknown. */
   readonly rolesFile?: string | null | undefined;
+  /** The rank file of the work items: an absolute path. `null` removes the setting, and the queue then has no order by items. */
+  readonly itemsFile?: string | null | undefined;
   /** The memory that a lease does not take (H60): a whole number of MB from 0 to the memory of the computer. `null` gives the default of 1024. */
   readonly memoryReserveMb?: number | null | undefined;
   /** The grant policy of the memory (h296). `null` gives the default: the rule of the holds. */
@@ -551,10 +554,12 @@ export interface Suggestion {
 }
 
 /**
- * A query of `headroom cancel`: the id of a lease or its first 8 characters or more, or the name of a job. `holder` keeps
- * only the leases of that holder. `all` cancels each waiting match, else a query with more than one cancels none.
+ * A query of `headroom cancel`. `query` is a job reference, as `headroom job` takes it. It is the id of a lease,
+ * its first 8 characters or more, or the name of a job. `id` and `job` name one form each. A query has one of the three. `holder`
+ * keeps only the leases of that holder. `all` cancels each waiting match, else a query with more than one cancels none.
  */
 export interface CancelQuery {
+  readonly query?: string | undefined;
   readonly id?: string | undefined;
   readonly job?: string | undefined;
   readonly holder?: string | undefined;
@@ -587,6 +592,24 @@ export interface RaiseResult {
   readonly before: number;
   /** True when the raise changed the priority. */
   readonly raised: boolean;
+}
+
+/** The input of `releaseByHand()`: a job reference, as `headroom job` takes it, and the filter of a holder. */
+export interface HandReleaseQuery {
+  readonly query: string;
+  readonly holder?: string | undefined;
+  /** Who releases: the holder of the caller, or "cli". */
+  readonly by: string;
+}
+
+/** The result of `releaseByHand()`. */
+export interface HandReleaseResult {
+  /** The lease that ended, or `null` when none ended. */
+  readonly released: Lease | null;
+  /** The running leases that stay, because the client of each one runs. `headroom cancel` stops such a job. */
+  readonly running: readonly Lease[];
+  /** The leases that match: the active ones. Without an active match, an id gives its ended lease. */
+  readonly matches: readonly Lease[];
 }
 
 /** One running job that `headroom cancel` stopped (H238). */
@@ -960,6 +983,7 @@ export class Engine {
   readonly #stopProcess: (pid: number) => void;
   /** The role registry: `resources.peer` (H46) and the owners of the containers (H38) read it. */
   readonly #roles: RoleBook;
+  readonly #items: ItemRankBook;
   /** The source of the reads of the Docker engine (H38), the owners of the containers, and the last read with its owners. */
   readonly #dockerSource: () => DockerRead | undefined;
   readonly #containerOwners = new ContainerOwners();
@@ -995,6 +1019,7 @@ export class Engine {
     this.#sleepGapMs = options.sleepGapMs ?? Number.POSITIVE_INFINITY;
     this.#startedAt = this.#now();
     this.#roles = new RoleBook(options.rolesFile ?? this.#store.config().rolesFile);
+    this.#items = new ItemRankBook(this.#store.config().itemsFile);
     this.#peers = this.#peerResolver(this.#roles);
     this.#dockerSource = options.docker ?? (() => undefined);
     this.#stopProcess = options.stopProcess ?? ((pid) => process.kill(pid));
@@ -1029,10 +1054,14 @@ export class Engine {
       condition: (lease) => {
         const drained = drainWait(lease, this.#drain, this.#now(), localClock, this.#drain?.auto ? this.#poolsMb() : null);
         if (drained !== null) return drained;
+        const heldBack = this.#itemHoldWait(lease);
+        if (heldBack !== null) return heldBack;
         const { facts, floor } = this.#conditionFacts();
         // H33: while Mark is busy, a new heavy lease waits, for at most the busy wait.
         return conditionWait(lease, facts, floor) ?? presenceWait(lease, this.#presence.current, this.#policy, facts.now);
       },
+      // The rank file orders the waiting leases by their work items. With no file, all leases have one class.
+      itemClass: (lease) => itemClass(lease.item, this.#items.ranks()),
       // H202: a job that ended while the daemon did not answer keeps the exit from the end record of its client.
       endOf: (lease) => (this.#leaseEndsDir === null ? null : readLeaseEnd(this.#leaseEndsDir, lease.id)),
       // The epoch goes up at each start of the engine, so each decision of this start has a newer number than each before.
@@ -1412,6 +1441,28 @@ export class Engine {
     if (key !== null) this.#saveKey(lease, key, { floorMb: decision.floor?.floorMb ?? null, belowPeak: decision.kind === "below" ? decision.reason : null });
     this.#persist(this.#broker.tick(this.capacity()));
     return this.#broker.get(lease.id) ?? lease;
+  }
+
+  /** This function gives the class of a lease in the queue from its work item, or `null` when no rank file is set. */
+  itemClassOf(lease: Lease): number | null {
+    return this.#items.state() === "not set" ? null : itemClass(lease.item, this.#items.ranks());
+  }
+
+  /** This function gives the state of the rank file of the work items. */
+  itemRanksState(): ItemRanksState {
+    return this.#items.state();
+  }
+
+  /**
+   * This function tells why a lease waits in the memory hold of the rank file, or gives `null`. The inner lease of a granted
+   * large lease does not wait. Its outer job holds its memory until the inner job ends, so a wait frees no memory.
+   */
+  #itemHoldWait(lease: Lease): string | null {
+    const ranks = this.#items.ranks();
+    const wait = itemHoldWait(lease.item, heldAmounts(lease)[MEMORY] ?? 0, ranks, this.#now());
+    if (wait === null || ranks.hold === null || lease.parent === undefined) return wait;
+    const outer = this.#broker.get(lease.parent);
+    return outer?.state === "granted" && (heldAmounts(outer)[MEMORY] ?? 0) >= ranks.hold.fromMb ? null : wait;
   }
 
   /**
@@ -1797,20 +1848,26 @@ export class Engine {
   /**
    * This function takes waiting leases off the queue (`headroom cancel`). Their jobs do not start, and each client of
    * `headroom run` exits with code 75. A query with more than one waiting match cancels none, unless it has `all`.
-   * It throws a `RangeError` for a query with no id and no job, or for an id shorter than 8 characters.
+   * It throws a `RangeError` for a query with no reference or with two, or for an `id` shorter than 8 characters.
    */
   cancel(query: CancelQuery): CancelResult {
     this.#clock();
     const id = query.id?.trim() ?? "";
     const job = query.job ?? "";
-    if ((id === "") === (job === "")) throw new RangeError("Give the id of a lease or the name of a job, not both");
+    const reference = query.query?.trim() ?? "";
+    if ([id, job, reference].filter((each) => each !== "").length !== 1) throw new RangeError("Give the id of a lease or the name of a job, not both");
     if (id !== "" && id.length < MIN_ID_PREFIX) throw new RangeError(`Give the full id of the lease or its first ${MIN_ID_PREFIX} characters or more`);
     const ofQuery = (lease: Lease): boolean =>
       (id === "" ? lease.job === job : lease.id.startsWith(id)) && (query.holder === undefined || lease.holder === query.holder);
-    const active = this.#broker.leases().filter((lease) => isActive(lease) && ofQuery(lease));
+    const leases = this.#broker.leases().filter(isActive);
+    const active = reference === "" ? leases.filter(ofQuery) : matchLeases(leaseSource(leases), reference, { holder: query.holder }).toSorted((a, b) => a.requestedAt - b.requestedAt);
     const waiting = active.filter((lease) => lease.state === "waiting");
     const matches = [...waiting, ...active.filter((lease) => lease.state !== "waiting")];
+    // An ended lease comes back only for its id. An ended job of the name is no match, because its next run can wait later.
     if (matches.length === 0 && id !== "") return { cancelled: [], matches: this.#store.leasesByPrefix(id, 1).filter(ofQuery) };
+    if (matches.length === 0 && reference !== "") {
+      return { cancelled: [], matches: matchLeases(this.#store, reference, { holder: query.holder, limit: 1 }).filter((lease) => lease.id.startsWith(reference)) };
+    }
     if (waiting.length === 0) return this.#cancelRunning(query, matches);
     if (waiting.length > 1 && query.all !== true) return { cancelled: [], matches };
     const cancelled = waiting.flatMap((lease) => this.#broker.cancel(lease.id, query.by) ?? []);
@@ -1864,6 +1921,27 @@ export class Engine {
     }
     this.#persist(this.#broker.tick(this.capacity()));
     return { cancelled: [], matches, stopped };
+  }
+
+  /**
+   * This function ends a lease by hand (`headroom release`). A granted lease whose client runs stays. The end of the lease
+   * alone leaves the processes of its job alive with no lease. The broker then counts their memory as free. `cancel()` stops
+   * such a job. A lease that a session holds itself has the process of the session, and it ends. More than one match
+   * ends none.
+   */
+  releaseByHand(query: HandReleaseQuery): HandReleaseResult {
+    this.#clock();
+    const reference = query.query.trim();
+    if (reference === "") throw new RangeError("Give the id of a lease or the name of a job");
+    const matches = matchLeases(leaseSource(this.#broker.leases().filter(isActive)), reference, { holder: query.holder });
+    if (matches.length === 0) {
+      return { released: null, running: [], matches: matchLeases(this.#store, reference, { holder: query.holder, limit: 1 }).filter((lease) => lease.id.startsWith(reference)) };
+    }
+    const sessions = this.#sessionPids();
+    const running = matches.filter((lease) => lease.state === "granted" && this.#broker.clientRuns(lease) && !(lease.pid !== null && sessions.has(lease.pid)));
+    const [only] = matches;
+    if (matches.length > 1 || running.length > 0 || only === undefined) return { released: null, running, matches };
+    return { released: this.release(only.id, `released by hand by ${query.by} (headroom release)`) ?? null, running: [], matches };
   }
 
   /** This function gives a lease its process, when the daemon started its client (H64). */
@@ -1969,7 +2047,7 @@ export class Engine {
   /**
    * This function gives the process IDs that belong to headroom (H183): the daemon, and the client of each active lease.
    * `headroom reap` does not stop them. The parent of a client of `headroom run --detach` can end while the job
-   * runs, so the client can look like an orphan. `headroom release <id>` ends a lease.
+   * runs, so the client can look like an orphan. `headroom cancel <id>` stops the job and ends its lease.
    */
   #headroomPids(): ReadonlySet<number> {
     const pids = new Set([process.pid]);
@@ -2023,7 +2101,7 @@ export class Engine {
       return { pid, outcome: "session", process: null, message: `${info.name} (pid ${pid}) is a Claude Code program or the process of a session. headroom reap does not stop a session.`, notice: null };
     }
     if (this.#headroomPids().has(pid)) {
-      const what = pid === process.pid ? "the headroom daemon" : "the client of an active lease of headroom run. headroom release <id> ends the lease";
+      const what = pid === process.pid ? "the headroom daemon" : "the client of an active lease of headroom run. headroom cancel <id> stops the job and ends the lease";
       return { pid, outcome: "headroom", process: null, message: `${info.name} (pid ${pid}) is ${what}. headroom reap does not stop it.`, notice: null };
     }
     // A stop of a process can end the processes below it, for example a terminal and the sessions in its consoles.
@@ -2410,6 +2488,8 @@ export class Engine {
     if (typeof usageFile === "string" && !isAbsolute(usageFile)) throw new RangeError(`The usage file must be an absolute path: ${usageFile}`);
     const roles = change.rolesFile;
     if (typeof roles === "string" && !isAbsolute(roles)) throw new RangeError(`The roles file must be an absolute path: ${roles}`);
+    const itemsFile = change.itemsFile;
+    if (typeof itemsFile === "string" && !isAbsolute(itemsFile)) throw new RangeError(`The items file must be an absolute path: ${itemsFile}`);
     const reserve = change.cpuReserve;
     if (typeof reserve === "number" && !(Number.isFinite(reserve) && reserve >= 0 && reserve <= this.#processors)) {
       throw new RangeError(`The CPU reserve must be a number from 0 to ${this.#processors}, the count of processors`);
@@ -2453,6 +2533,10 @@ export class Engine {
     if (roles !== undefined) {
       this.#store.setConfig("rolesFile", roles);
       this.#roles.useFile(this.#store.config().rolesFile);
+    }
+    if (itemsFile !== undefined) {
+      this.#store.setConfig("itemsFile", itemsFile);
+      this.#items.useFile(this.#store.config().itemsFile);
     }
     if (reserve !== undefined) {
       this.#store.setConfig("cpuReserve", reserve === null ? null : String(reserve));
@@ -2671,6 +2755,11 @@ export class Engine {
     return { minMb: this.#peakMinMb, limit: PEAK_LIMIT, peaks, ...(trail === undefined ? {} : { trail }) };
   }
 
+  /** This function gives the owner of a process from the last read of the processes, or `null` for an unknown process. */
+  ownerOf(pid: number): string | null {
+    return this.#ownership.ownerOf.get(pid) ?? null;
+  }
+
   /** This function calls the listener with the leases that change. It gives a function that removes the listener. */
   onChange(listener: (changed: readonly Lease[]) => void): () => void {
     this.#listeners.add(listener);
@@ -2758,6 +2847,11 @@ export class Engine {
     if (first === undefined) return null;
     this.#overNoticeAt.set(first.id, now);
     return overNoticeText(first);
+  }
+
+  /** This function gives the name of the session with an ID, or `null`. The name is the holder of the leases of the session. */
+  sessionName(sessionId: string): string | null {
+    return this.#sessions.find((each) => each.sessionId === sessionId)?.name ?? null;
   }
 
   /**

@@ -19,6 +19,7 @@ import { deadlockStep, drawnOf, drawOf as treeDraw, heldNodes, unusedOf, type Dr
 import { MEMORY, type Amounts } from "./types.ts";
 import { waitCycles, type WaitGraphNode } from "./wait-graph.ts";
 import { conditionCause, shortCause, WaitClocks, type LeaseWait, type WaitChanges } from "./wait-causes.ts";
+import { isItemId } from "./item-ranks.ts";
 import { newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
 
 /** The state of a lease. Only `waiting` and `granted` are active. */
@@ -97,6 +98,11 @@ export interface LeaseRequest {
    * wait for memory at any time.
    */
   readonly claim?: number | undefined;
+  /**
+   * The work item that the job serves, as `<group>/<id>`, from `headroom run --item`. The option `itemClass` of the broker
+   * ranks the waiting leases by it. An inner lease with no item gets the item of its outer lease.
+   */
+  readonly item?: string | undefined;
   /**
    * The job is detached (H64, `headroom run --detach`): the daemon starts its client, outside the job of its outer lease.
    * Thus the end of the outer lease does not end this lease (h321). The daemon sets it, not the client.
@@ -341,6 +347,8 @@ export interface Lease {
   readonly parent?: string | undefined;
   /** The claim of the lease in MB of memory (h305), from its request. A lease with no `--claim` has none. */
   readonly claim?: number | undefined;
+  /** The work item of the job, from its request or from its outer lease. */
+  readonly item?: string | undefined;
   /** The job is detached (H64): its client runs outside the job of its outer lease (h321). Other leases have none. */
   readonly detached?: boolean | undefined;
   /** The time in ms that the job waited before its request, from its request. */
@@ -487,6 +495,11 @@ export interface BrokerOptions {
    * The default gives `null`.
    */
   readonly condition?: ((lease: Lease) => string | null) | undefined;
+  /**
+   * This function gives the class of a waiting lease from its work item. A smaller class starts first. In one class, the
+   * priority and the wait give the order. The default gives one class for all leases.
+   */
+  readonly itemClass?: ((lease: Lease) => number) | undefined;
   /**
    * This function gives the end that the client of a lease wrote before its release, or `null` (H202). The broker reads it
    * when the process of an active lease exited. Thus a job that ended while the daemon did not answer keeps its exit. The
@@ -665,7 +678,7 @@ export const REJOIN_WAIT_REASON = "waits for its client to come back after a res
 export const WAIT_ENDED_REASON = "the wait ended";
 
 /** The reason of a lease whose process exited with no release. */
-const EXITED = "the process exited";
+export const EXITED_REASON = "the process exited";
 
 /**
  * This function gives the reason of an inner lease that ended with its outer lease (h321), for example "its outer lease
@@ -752,6 +765,7 @@ export class Broker {
   readonly #conflict: (lease: Lease, other: Lease) => string | null;
   readonly #groupConflict: GroupConflict;
   readonly #condition: (lease: Lease) => string | null;
+  readonly #itemClass: (lease: Lease) => number;
   readonly #recordedEnd: (lease: Lease) => LeaseEnd | null;
   readonly #loanMaxMs: number;
   /** The grant policy of the memory (h296). */
@@ -831,6 +845,7 @@ export class Broker {
     this.#conflict = options.conflict ?? (() => null);
     this.#groupConflict = options.groupConflict ?? (() => null);
     this.#condition = options.condition ?? (() => null);
+    this.#itemClass = options.itemClass ?? (() => 0);
     this.#recordedEnd = options.endOf ?? (() => null);
     this.#loanMaxMs = options.loanMaxMs ?? LOAN_MAX_DEFAULT_MS;
     this.#grant = options.grant ?? HOLDS_POLICY;
@@ -925,8 +940,10 @@ export class Broker {
     if (request.startBudget !== undefined && !(Number.isInteger(request.startBudget) && request.startBudget > 0)) throw new RangeError("The start budget must be a whole number above 0");
     if (request.claim !== undefined && !(Number.isFinite(request.claim) && request.claim > 0)) throw new RangeError("The claim must be a number of MB above 0");
     if (request.waitedMs !== undefined && !(Number.isFinite(request.waitedMs) && request.waitedMs >= 0)) throw new RangeError("The time that the job waited must be a number of 0 or more");
+    if (request.item !== undefined && !isItemId(request.item)) throw new RangeError("The item must have the form <group>/<id>");
     const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence, request.download);
     const now = this.#now();
+    const item = request.item ?? (request.parent === undefined ? undefined : this.#leases.get(request.parent)?.item);
     const lease: Lease = {
       id: this.#newId(),
       holder: request.holder,
@@ -952,6 +969,7 @@ export class Broker {
       // h290: the parent is a lease that the broker knows before this request. Thus the parents make no loop.
       ...(request.parent !== undefined && this.#leases.has(request.parent) ? { parent: request.parent } : {}),
       ...(request.claim === undefined ? {} : { claim: request.claim }),
+      ...(item === undefined ? {} : { item }),
       ...(request.detached === true ? { detached: true } : {}),
       ...(request.waitedMs === undefined || request.waitedMs === 0 ? {} : { waitedMs: Math.min(request.waitedMs, WAITED_MAX_MS) }),
     };
@@ -1483,7 +1501,7 @@ export class Broker {
       if (reason === null) continue;
       this.#held.delete(lease.id);
       // H202: the client wrote the end of its job, and the daemon did not answer its release. The lease ends as released.
-      const end = reason === EXITED ? this.#recordedEnd(lease) : null;
+      const end = reason === EXITED_REASON ? this.#recordedEnd(lease) : null;
       if (end !== null) {
         changed.push(this.#set(endedLease(lease, end, now)));
         continue;
@@ -1495,11 +1513,11 @@ export class Broker {
 
     // h243: the inner leases go first. Each outer job waits for its inner job, so the room of an inner lease ends a wait of
     // two jobs or more. Then the leases that a person waits on: the wait of another lease does not raise it above them. Then
-    // the order of the priority, then the order of the requests.
+    // the order of the work items, then the order of the priority, then the order of the requests.
     const waiting = [...this.#leases.values()]
       .filter((lease) => lease.state === "waiting")
-      .map((lease) => ({ lease, inner: this.#ancestors(lease).length > 0 ? 1 : 0 }))
-      .sort((a, b) => b.inner - a.inner || Number(forPerson(b.lease)) - Number(forPerson(a.lease)) || this.#rank(b.lease, now) - this.#rank(a.lease, now) || waitsSince(a.lease) - waitsSince(b.lease))
+      .map((lease) => ({ lease, inner: this.#ancestors(lease).length > 0 ? 1 : 0, itemClass: this.#itemClass(lease) }))
+      .sort((a, b) => b.inner - a.inner || Number(forPerson(b.lease)) - Number(forPerson(a.lease)) || a.itemClass - b.itemClass || this.#rank(b.lease, now) - this.#rank(a.lease, now) || waitsSince(a.lease) - waitsSince(b.lease))
       .map((each) => each.lease);
     this.#measure(capacity, now);
     const free = this.#free(capacity, waiting.flatMap((lease) => Object.keys(lease.amounts)), now);
@@ -1849,10 +1867,15 @@ export class Broker {
    * the daemon also ends when its client does not call in that limit.
    */
   #endOf(lease: Lease, now: number): string | null {
-    if (lease.pid !== null && !this.#isAlive(lease.pid)) return EXITED;
+    if (lease.pid !== null && !this.#isAlive(lease.pid)) return EXITED_REASON;
     if (now - lease.heartbeatAt <= lease.ttlMs) return null;
     if (this.#rejoin.has(lease.id)) return NO_REJOIN_REASON;
     return lease.pid === null ? "no heartbeat" : null;
+  }
+
+  /** This function tells if the process of a lease runs. A lease without a process gives false. */
+  clientRuns(lease: Lease): boolean {
+    return lease.pid !== null && this.#isAlive(lease.pid);
   }
 
   #rank(lease: Lease, now: number): number {

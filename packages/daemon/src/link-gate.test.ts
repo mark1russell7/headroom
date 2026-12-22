@@ -142,4 +142,43 @@ describe("the gate of links between checkouts (H223)", () => {
     expect(gate.reading(main)).toBe(false);
     expect(await gate.refusal(`git worktree remove ${tree}`, main)).toContain(`The link ${join(main, "node_modules", "pkg")} in the checkout ${main} points to`);
   });
+
+  it("refuses each delete of a folder that holds a nested junction to a folder outside it, on Windows", async () => {
+    const { main, tree } = repo("outside");
+    const nested = join(tree, "packages", "one", "node_modules", "pkg");
+    mkdirSync(join(tree, "packages", "one", "node_modules"), { recursive: true });
+    junction(join(main, "node_modules", ".pnpm", "pkg@1"), nested);
+    const gate = new LinkGate({ home, platform: "win32" });
+    for (const command of [`git worktree remove --force ${tree}`, `rm -rf ${tree}`, `Remove-Item -Recurse -Force ${tree}`, `cmd /c "rmdir /s /q ${tree}"`, `npx rimraf ${tree}`]) {
+      const refused = await gate.refusal(command, main);
+      expect(refused, command).toContain(`${nested} -> ${join(main, "node_modules", ".pnpm", "pkg@1")}`);
+      expect(refused, command).toContain(`Use headroom worktree remove ${tree}.`);
+    }
+    // A folder that is not a worktree gets a delete that does not follow a link.
+    expect(await gate.refusal("rm -rf packages", tree)).toContain('node -e "fs.rmSync(');
+    expect(await gate.refusal(`rm -rf ${join(tree, "src")}`, main)).toBeNull();
+    // No delete of Linux follows a link.
+    expect(await new LinkGate({ home, platform: "linux" }).refusal(`rm -rf ${tree}`, main)).toBeNull();
+  });
+
+  it("lets the delete go on when each link stays in the folder, or loses no file", async () => {
+    const { main, tree } = repo("inside");
+    junction(join(tree, "node_modules", ".pnpm", "pkg@1"), join(tree, "node_modules", "pkg"));
+    symlinkSync(join(base, "no-such-folder"), join(tree, "gone"), "junction");
+    writeFileSync(join(main, "a.txt"), "a\n");
+    symlinkSync(join(main, "a.txt"), join(tree, "file-link"), "file");
+    expect(await new LinkGate({ home, platform: "win32" }).refusal(`git worktree remove ${tree}`, main)).toBeNull();
+  });
+
+  it("refuses when the walk of the folder passes its time, walks on in the daemon, and then answers", async () => {
+    const { main, tree } = repo("slow");
+    for (const name of ["a", "b", "c"]) mkdirSync(join(tree, "deep", name), { recursive: true });
+    let tick = 0;
+    const gate = new LinkGate({ home, platform: "win32", budgetMs: 0, now: () => (tick += 1) });
+    const command = `rm -rf ${join(tree, "deep")}`;
+    expect(await gate.refusal(command, main)).toMatch(/did not read all of .* in time/);
+    for (let turn = 0; turn < 100 && gate.reading(join(tree, "deep")); turn++) await new Promise((done) => setImmediate(done));
+    expect(gate.reading(join(tree, "deep"))).toBe(false);
+    expect(await gate.refusal(command, main)).toBeNull();
+  });
 });

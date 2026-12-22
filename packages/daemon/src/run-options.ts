@@ -3,7 +3,7 @@
  * foreground runs in the hook (H208) read a run with this one table. Thus the two readings of a run agree.
  */
 
-import { turnId, WAITED_MAX_MS } from "@headroom/core";
+import { isItemId, turnId, WAITED_MAX_MS } from "@headroom/core";
 import { parseMemory, parseTime } from "./parse.ts";
 
 /** The options of `headroom run`. */
@@ -45,6 +45,10 @@ export const RUN_OPTIONS = {
   turn: { type: "string", multiple: true },
   // The time that the job waited for an outside result before this run.
   waited: { type: "string" },
+  // The work item of the job, as <group>/<id>. The rank file of the items orders the waiting leases by it.
+  item: { type: "string" },
+  // The typed call of the job as JSON: its procedure, its kind, its filter and its inputs.
+  key: { type: "string" },
 } as const;
 
 /** A `--mem` below this many MB is probably a wrong unit, for example `--mem 2` for 2 GB. */
@@ -62,6 +66,19 @@ export function memOption(value: string): number {
     throw new Error(`--mem ${value} is ${mb} MB, and that is too small for a job. A number with no unit is in MB. For GB, write --mem ${number}g.`);
   }
   return mb;
+}
+
+/** The environment variable with the item of a job. A sweep or a role sets it one time, and `--item` wins over it. */
+export const ITEM_ENV = "HEADROOM_ITEM";
+
+/**
+ * This function gives the work item of a run: `--item`, or else the value of `HEADROOM_ITEM`. It gives `null` with none of
+ * them. A wrong `--item` gives an error text. A wrong variable gives `null`, because the job did not state it.
+ */
+export function itemOption(value: string | undefined, fromEnv: string | undefined): string | null | { readonly error: string } {
+  if (value === undefined) return fromEnv !== undefined && isItemId(fromEnv) ? fromEnv : null;
+  if (!isItemId(value)) return { error: `--item needs a work item as <group>/<id>, for example --item docs/12, not "${value}".` };
+  return value;
 }
 
 /**

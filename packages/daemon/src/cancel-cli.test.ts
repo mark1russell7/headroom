@@ -45,7 +45,7 @@ describe("headroom cancel", () => {
     const queued = ask("assistant", "pnpm test");
     const wait = engine.waitFor(queued.id, { timeoutMs: 60_000 });
     expect(await cancelCommand([queued.id.slice(0, 8)], connection, "assistant", io())).toBe(0);
-    expect(calls).toEqual([{ path: ["resources", "cancel"], input: { id: queued.id.slice(0, 8), all: false, by: "assistant" } }]);
+    expect(calls).toEqual([{ path: ["resources", "cancel"], input: { query: queued.id.slice(0, 8), all: false, by: "assistant" } }]);
     expect(lines).toEqual([`Cancelled pnpm test (${queued.id.slice(0, 8)}) of assistant. It did not start, and its headroom run exits with code 75.`]);
     const ended = await wait;
     expect(NOT_STARTED).toBe(75);
@@ -99,8 +99,7 @@ describe("headroom cancel", () => {
   it("gives 2 for a wrong use, 1 without the daemon, and the result as JSON", async () => {
     expect(await cancelCommand([], connection, "cli", io())).toBe(2);
     expect(await cancelCommand(["abcdefgh", "--job", "x"], connection, "cli", io())).toBe(2);
-    expect(await cancelCommand(["abc"], connection, "cli", io())).toBe(2);
-    expect(errors.at(-1)).toBe("headroom: give the lease id or its first 8 characters or more, not abc.");
+    expect(await cancelCommand(["a", "b"], connection, "cli", io())).toBe(2);
     expect(calls).toEqual([]);
     expect(await cancelCommand(["abcdefgh"], null, "cli", io())).toBe(1);
     ask("shop", "docker build");

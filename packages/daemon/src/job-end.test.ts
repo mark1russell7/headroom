@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestDaemon } from "./fixtures/test-daemon.ts";
 import { leftText } from "./loan.ts";
+import { MEMORY_LIMIT_CODE } from "./memory-stop.ts";
 
 // H262: the end of a job whose command left a process. The command itself, started as a user starts it.
 const cli = join(import.meta.dirname, "cli.ts");
@@ -31,8 +32,12 @@ writeSync(1, "grandchild " + child.pid + "\\n");
 ${fill ? 'const keep = []; try { for (;;) keep.push(Buffer.alloc(1 << 20, 1)); } catch { writeSync(2, "the allocation failed\\n"); process.exit(3); }' : "process.exit(0);"}
 `;
 
+/** The line of a job that stopped at its memory limit. */
+const STOP_LINE = /headroom: lease [0-9a-f]{8} stopped at its memory limit of 200 MB \(peak \d+ MB\)\. The run exits with code 137\./;
+
 interface Ended {
   readonly code: number | null;
+  readonly out: string;
   readonly err: string;
   /** The pid of the grandchild, or 0 when the command wrote none. */
   readonly grandchild: number;
@@ -57,7 +62,7 @@ function headroom(home: string, args: readonly string[]): Promise<Ended> {
       }
     });
     child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString("utf8")));
-    child.on("close", (code) => resolve({ code, err, grandchild, afterLineMs: lineAt === 0 ? Number.NaN : Date.now() - lineAt }));
+    child.on("close", (code) => resolve({ code, out, err, grandchild, afterLineMs: lineAt === 0 ? Number.NaN : Date.now() - lineAt }));
   });
 }
 
@@ -120,7 +125,8 @@ describe.skipIf(process.platform !== "win32")("the end of a job with no daemon (
   });
 });
 
-describe.skipIf(process.platform !== "win32")("the end of a job at its memory limit (H262)", () => {
+// On Linux, the test needs the user manager of systemd, as `cgroup.linux.test.ts` does.
+describe.skipIf(process.platform !== "win32" && process.env["HEADROOM_CGROUP_TEST"] !== "1")("the end of a job at its memory limit (H262)", () => {
   let home = "";
   let daemon: ChildProcess;
 
@@ -141,13 +147,29 @@ describe.skipIf(process.platform !== "win32")("the end of a job at its memory li
     const ended = await headroom(home, args);
     try {
       expect(ended.grandchild).toBeGreaterThan(0);
-      expect(ended.code).not.toBe(0);
+      expect(ended.code).toBe(MEMORY_LIMIT_CODE);
       expect(ended.afterLineMs).toBeLessThan(DRAIN_MS + MARGIN_MS);
       expect(await ends(ended.grandchild)).toBe(true);
       expect(ended.err).toMatch(/It stopped 1 process that the command left\./);
       expect(ended.err).toContain("the lease limit of 200 MB stopped the job");
+      expect(ended.err).toMatch(STOP_LINE);
+      expect(readFileSync(join(home, "full.log"), "utf8")).toMatch(STOP_LINE);
+      const job = await headroom(home, ["job", "full"]);
+      expect(job.out).toMatch(/exited with code 137 .*stopped at its memory limit of 200 MB \(peak \d+ MB\)/);
     } finally {
       cleanUp(ended.grandchild);
     }
+  });
+
+  it("writes the line of the stop to the log of a detached job", { timeout: 90_000 }, async () => {
+    const log = join(home, "detached.log");
+    // The first test gave the command a peak at the limit, so the floor of H215 refuses this lease without a reason.
+    const started = await headroom(home, ["run", "--detach", "--below-peak", "the test needs the limit", "--mem", "200m", "--limit", "--wait", "30s", "--job", "detached", "--log", log, "--", process.execPath, "-e", command(true)]);
+    expect(started.code).toBe(0);
+    const text = (): string => readFileSync(log, "utf8");
+    for (let read = 0; read < 700 && !STOP_LINE.test(text()); read += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(text()).toMatch(STOP_LINE);
+    expect(text().match(/stopped at its memory limit/g)).toHaveLength(1);
+    cleanUp(Number(/grandchild (\d+)/.exec(text())?.[1] ?? 0));
   });
 });

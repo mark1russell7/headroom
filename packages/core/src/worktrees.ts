@@ -391,6 +391,38 @@ export interface SafetyContext {
    * it, so each push or commit of that checkout fails without it. Without them, the check reads the hooks of `mains`.
    */
   readonly hooks?: readonly HookFile[] | undefined;
+  /**
+   * This function gives the jobs that run or wait, each with its folder. A tree that holds the folder of a job is refused,
+   * because the job then loses its files, or it cannot start. No option skips this rule. Without it, there is no check.
+   */
+  readonly jobs?: (() => readonly JobFolder[]) | undefined;
+}
+
+/** One job that runs or waits, with the folder where it runs. */
+export interface JobFolder {
+  /** The name of the job. */
+  readonly job: string;
+  /** The ID of its lease. */
+  readonly id: string;
+  readonly folder: string;
+  readonly state: "waiting" | "granted";
+}
+
+/** This function gives the folders of the active jobs of a list of leases. A lease with no folder gives none. */
+export function jobFolders(leases: readonly { readonly job: string; readonly id: string; readonly state: string; readonly folder?: string | undefined }[]): JobFolder[] {
+  return leases.flatMap(({ job, id, state, folder }) => (folder !== undefined && (state === "waiting" || state === "granted") ? [{ job, id, folder, state }] : []));
+}
+
+/** This function gives the reason to refuse a tree that holds the folder of a job, or `null`. It compares the real paths too. */
+function jobRefusal(path: string, context: SafetyContext): string | null {
+  const platform = context.platform ?? process.platform;
+  const real = (each: string): string => context.runner.realPath?.(each) ?? each;
+  const forms = [path, real(path)];
+  const inTree = (folder: string): boolean => forms.some((form) => samePath(folder, form, platform) || isInside(form, folder, platform));
+  const held = (context.jobs?.() ?? []).filter(({ folder }) => inTree(folder) || inTree(real(folder)));
+  if (held.length === 0) return null;
+  const names = held.map(({ job, id, state, folder }) => `${job} (lease ${id}, ${state === "granted" ? "running" : "waiting"}, in ${folder})`);
+  return `${path} is the folder of ${held.length === 1 ? "a job" : `${held.length} jobs`}: ${names.join(", ")}. Wait for its end, or stop it with headroom cancel.`;
 }
 
 /** One git hook of a main checkout, with its text. */
@@ -476,7 +508,8 @@ function hookRefusal(path: string, context: Pick<SafetyContext, "hooks" | "mains
 
 /**
  * This function gives the reason to refuse an action on a path, or `null`. It refuses a path outside the roots and a root.
- * It also refuses a main checkout, a folder that holds one, and a folder with a `.git` folder.
+ * It also refuses a main checkout, a folder that holds one, and a folder with a `.git` folder. The last case is a folder
+ * that holds the folder of a job.
  */
 export function refusal(path: string, context: SafetyContext): string | null {
   const platform = context.platform ?? process.platform;
@@ -484,7 +517,7 @@ export function refusal(path: string, context: SafetyContext): string | null {
   if (!context.roots.some((root) => isInside(root, path, platform))) return `${path} is outside the roots (${context.roots.join(", ")}).`;
   if (context.mains.some((main) => samePath(main, path, platform) || isInside(path, main, platform))) return `${path} is a main checkout, or it holds one.`;
   if (context.runner.stat(join(path, ".git"))?.kind === "dir") return `${path} has a .git folder, so it is a main checkout.`;
-  return hookRefusal(path, context);
+  return jobRefusal(path, context) ?? hookRefusal(path, context);
 }
 
 /** This function finds the main checkouts directly under the roots: the folders with a `.git` folder. It skips the links. */
@@ -1344,7 +1377,8 @@ async function listedEntry(main: string, path: string, context: SafetyContext, r
  *
  * Before step 3, the removal adds an entry for the tree to `record`. When the folder is gone, the entry goes. A run on a
  * path that git does not list can finish an earlier removal that stopped partway (H235). The conditions are in
- * {@link halfRemovedRefusal}. Each other path that git does not list gets a refusal.
+ * {@link halfRemovedRefusal}. An empty folder that git does not list goes too ({@link removeEmptyFolder}). Each other path
+ * that git does not list gets a refusal.
  */
 export async function removeWorktree(path: string, options: RemoveOptions): Promise<RemoveResult> {
   const runner = options.runner;
@@ -1377,6 +1411,11 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
     }
   };
   if (listed.entry === undefined) {
+    if (isEmptyFolder(path, runner)) {
+      const result = await removeEmptyFolder(path, options);
+      if (result.ok && options.dryRun !== true) keep(null);
+      return result;
+    }
     const half = halfRemovedRefusal(path, options.main, entries, options);
     if (half !== null) return refuse(`git does not list ${path} as a worktree of ${options.main}. ${half}`);
     steps.push("git does not list the tree, and headroom started its removal before. An earlier run stopped partway.");
@@ -1488,6 +1527,67 @@ export async function removeWorktree(path: string, options: RemoveOptions): Prom
   steps.push(gone ? "git did not list the tree any more, so the rest of the folder was deleted, links first." : "The rest of the folder is still there.");
   if (gone) keep(null);
   return { path, ok: gone, refused: null, steps, nodeModules: modules.removed, rest, ...withBackup, ...unlinked };
+}
+
+/** This function tells if a path is a folder with no entry. A link to a folder is not a folder here. */
+export function isEmptyFolder(path: string, runner: Pick<WorktreeRunner, "entries" | "stat">): boolean {
+  return runner.stat(path)?.kind === "dir" && runner.entries(path)?.length === 0;
+}
+
+/** This function gives the main checkout whose git folder names a path as a linked worktree, or `null`. It starts no git command. */
+export function mainNaming(path: string, mains: readonly string[], runner: WorktreeRunner, platform: NodeJS.Platform = process.platform): string | null {
+  return mains.find((main) => repoCheckouts(main, runner)?.checkouts.some((checkout) => !samePath(checkout, main, platform) && samePath(checkout, path, platform))) ?? null;
+}
+
+/**
+ * This function removes one empty folder that git does not list, for example the rest of a removal that stopped at the
+ * folder itself. An empty folder has no file and no link, so its delete loses nothing, and it needs no entry in the
+ * record of the removals. The rules of safety apply as before. A lock gets the waits of {@link DELETE_RETRY_MS}, also on
+ * Windows. The function reads the folder again before each try, and it stops when the folder has an entry.
+ */
+export async function removeEmptyFolder(path: string, options: Omit<RemoveOptions, "main">): Promise<RemoveResult> {
+  const runner = options.runner;
+  const platform = options.platform ?? process.platform;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const steps: string[] = [];
+  const refuse = (reason: string): RemoveResult => ({ path, ok: false, refused: reason, steps, nodeModules: [] });
+  const unsafe = refusal(path, options);
+  if (unsafe !== null) return refuse(unsafe);
+  if (!isEmptyFolder(path, runner)) return refuse(`${path} is not an empty folder.`);
+  const main = mainNaming(path, options.mains, runner, platform);
+  if (main !== null) return refuse(`${main} still names ${path} as a worktree. headroom worktree clean prunes it.`);
+  steps.push("git does not list the folder. The folder is empty and has no links, so its removal loses nothing.");
+  if (options.dryRun === true) {
+    steps.push("A dry run: the removal changed nothing.");
+    return { path, ok: true, refused: null, steps, nodeModules: [] };
+  }
+  const end = (ok: boolean): RemoveResult => ({ path, ok, refused: null, steps, nodeModules: [], rest: { before: 1, after: ok ? 0 : 1 } });
+  for (let tries = 1; ; tries += 1) {
+    let error: unknown = null;
+    try {
+      runner.removeTree(path);
+    } catch (thrown) {
+      error = thrown;
+    }
+    if (runner.stat(path) === null) {
+      steps.push(`The empty folder was deleted${tries === 1 ? "" : ` in ${tries} tries`}.`);
+      return end(true);
+    }
+    const code = errorCode(error);
+    const wait = DELETE_RETRY_MS[tries - 1];
+    if (code === null || !RETRY_CODES.has(code) || wait === undefined) {
+      steps.push(...deleteFailureSteps(path, error ?? new Error("the folder is still there after the delete"), platform, code !== null && RETRY_CODES.has(code) ? "folders" : "none"));
+      if (code === "EPERM" || code === "EBUSY") steps.push(...treeProcessSteps((await options.holders?.(path).catch(() => null)) ?? null));
+      steps.push(`The empty folder is still there after ${tries} ${tries === 1 ? "try" : "tries"}.`);
+      return end(false);
+    }
+    steps.push(`The delete of the empty folder stopped with ${code}. It tries again in ${wait / 1000} s.`);
+    await sleep(wait);
+    if (runner.stat(path) !== null && !isEmptyFolder(path, runner)) {
+      steps.push(`${path} is not empty any more, so the removal stops.`);
+      return end(false);
+    }
+  }
 }
 
 /** One entry of the record of the removals: a removal that this command started, after its checks of the tree (H235). */
@@ -1778,6 +1878,8 @@ export interface CleanOptions {
   readonly onAction?: ((action: CleanAction) => void) | undefined;
   /** This function gives the time of the end of a removal. The default is the clock of the computer. */
   readonly now?: (() => number) | undefined;
+  /** This function gives the jobs that run or wait. The run skips a tree that holds the folder of one ({@link SafetyContext.jobs}). */
+  readonly jobs?: (() => readonly JobFolder[]) | undefined;
 }
 
 /**
@@ -1858,7 +1960,7 @@ export async function cleanWorktrees(scan: WorktreeScan, options: CleanOptions):
     return links;
   };
   const hooks = options.hooks ?? readHooks(scan.mains, options.runner, options.platform);
-  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner: options.runner, platform: options.platform, linksOf, hooks };
+  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner: options.runner, platform: options.platform, linksOf, hooks, jobs: options.jobs };
   const reads = sharedReads(options.runner, options.platform);
   const limited = !options.dryRun;
   const max = options.max ?? WORKTREE_BATCH_MAX;
@@ -2114,6 +2216,8 @@ export function treeProcessSteps(found: readonly TreeProcess[] | null): string[]
 
 /** The options of `clean --orphans`. */
 export interface OrphanCleanOptions {
+  /** This function gives the jobs that run or wait. The run skips an orphan that holds the folder of one ({@link SafetyContext.jobs}). */
+  readonly jobs?: (() => readonly JobFolder[]) | undefined;
   readonly runner: WorktreeRunner;
   /**
    * The git hooks of the main checkouts, from {@link readHooks} (H257): a tree that a hook names is refused. The default
@@ -2222,7 +2326,7 @@ export async function cleanOrphans(scan: WorktreeScan, options: OrphanCleanOptio
     return links;
   };
   const hooks = options.hooks ?? readHooks(scan.mains, runner, platform);
-  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner, platform, linksOf, hooks };
+  const context: SafetyContext = { roots: scan.roots, mains: scan.mains, runner, platform, linksOf, hooks, jobs: options.jobs };
   const freeBefore = freeSpace(scan.roots, runner);
   const actions: OrphanAction[] = [];
   let changed = 0;
@@ -2447,6 +2551,38 @@ export function treeLinks(tree: string, runner: Pick<WorktreeRunner, "entries">)
     }
   }
   return links;
+}
+
+/** One link in a folder whose target is a folder outside it. */
+export interface OutsideLink {
+  readonly link: string;
+  /** The absolute path of the target, or `null` when the runner cannot read the link. */
+  readonly target: string | null;
+}
+
+/**
+ * This function walks a folder and gives each link, at any depth, to a folder outside it. A recursive delete that follows
+ * such a link deletes files outside the folder. The walk does not go into a link. It gives `null` after each folder that
+ * it read, so the caller can stop it or let other work go on. A link to a file is not in
+ * the answer, and also a link with a missing target. A delete can lose no file through such a link.
+ */
+export function* linksOutOf(folder: string, runner: WorktreeRunner, platform: NodeJS.Platform = process.platform): Generator<OutsideLink | null, void, void> {
+  const real = (path: string): string => runner.realPath?.(path) ?? path;
+  const forms = [folder, real(folder)];
+  const inFolder = (path: string): boolean => forms.some((form) => samePath(path, form, platform) || isInside(form, path, platform));
+  const stack = [folder];
+  while (stack.length > 0) {
+    const at = stack.pop() as string;
+    for (const entry of runner.entries(at) ?? []) {
+      const child = join(at, entry.name);
+      if (entry.kind === "dir") stack.push(child);
+      if (entry.kind !== "link") continue;
+      const target = runner.readLink(child);
+      if (target === null) yield { link: child, target };
+      else if (!inFolder(target) && !inFolder(real(target)) && (runner.stat(target)?.kind ?? "file") !== "file") yield { link: child, target };
+    }
+    yield null;
+  }
 }
 
 /**

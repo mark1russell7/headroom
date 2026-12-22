@@ -24,6 +24,7 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { canonicalHash } from "@mark1russell7/rigor-generators";
+import { errorMessage } from "@mark1russell7/text";
 import { trace } from "@opentelemetry/api";
 import {
   attribute,
@@ -35,7 +36,9 @@ import {
   findMains,
   freedLine,
   freeSpace,
+  isEmptyFolder,
   isInside,
+  jobFolders,
   nodeRunner,
   ORPHAN_IDLE_MS,
   pathKey,
@@ -43,6 +46,7 @@ import {
   readHooks,
   readSessions,
   recordedMain,
+  removeEmptyFolder,
   removeWorktree,
   samePath,
   scanWorktrees,
@@ -58,6 +62,8 @@ import {
   type CleanResult,
   type CleanStop,
   type HookFile,
+  type JobFolder,
+  type Lease,
   type Orphan,
   type OrphanCleanResult,
   OwnStartCounter,
@@ -277,7 +283,7 @@ export function cleanLines(result: CleanResult, scan: WorktreeScan): string[] {
   if (result.stopped === "memory") {
     lines.push(`The run stopped: ${result.availableMb === null ? "too little" : diskSize(result.availableMb)} memory is available. ${left}`);
   }
-  if (result.stopped === "held") lines.push(`The run stopped: the hold did not end in the wait. ${left}`);
+  if (result.stopped === "held") lines.push(`The run stopped: the hold did not end in the wait, or the daemon did not give its jobs. ${left}`);
   lines.push(`Free space: ${freedLine(result)}`);
   return lines;
 }
@@ -296,7 +302,7 @@ export function orphanLines(result: OrphanCleanResult, scan: WorktreeScan): stri
     else lines.push(`  ${action.ok ? "skipped" : "failed"}: ${action.path}: ${action.detail}`);
   }
   if (result.stopped === "max") lines.push(`The run stopped at its limit of orphans. ${result.remaining} orphans are for the next run.`);
-  if (result.stopped === "held") lines.push(`The run stopped: the hold did not end in the wait. ${result.remaining} orphans are for the next run.`);
+  if (result.stopped === "held") lines.push(`The run stopped: the hold did not end in the wait, or the daemon did not give its jobs. ${result.remaining} orphans are for the next run.`);
   lines.push(`Free space: ${freedLine(result)}`);
   return lines;
 }
@@ -554,6 +560,41 @@ function batchArgs(values: { max?: string | undefined; "min-free-mem"?: string |
   }
 }
 
+/** The folders of the jobs that run or wait. {@link JobReads.read} asks the daemon again. */
+interface JobReads {
+  readonly jobs: () => readonly JobFolder[];
+  readonly read: () => Promise<void>;
+}
+
+/**
+ * This function gives the reader of the folders of the jobs. With no daemon, there are no leases, so it gives no job. When
+ * the daemon does not answer, `read` throws: a removal cannot know that no job uses the tree.
+ */
+function jobReads(deps: WorktreeDeps): JobReads {
+  let jobs: readonly JobFolder[] = [];
+  return {
+    jobs: () => jobs,
+    read: async () => {
+      const status = await deps.connect()?.call<{ readonly leases?: readonly Lease[] }>(["resources", "status"], {});
+      jobs = jobFolders(status?.leases ?? []);
+    },
+  };
+}
+
+/**
+ * This function gives a gate that also reads the folders of the jobs before each tree, because a job can start during the
+ * run. When the daemon does not give them, the run stops, and one line tells why.
+ */
+function withJobs(gate: () => Promise<void>, reads: JobReads, output: WorktreeOutput): () => Promise<void> {
+  return async () => {
+    await gate();
+    await reads.read().catch((error: unknown) => {
+      output.err(`headroom worktree clean: the daemon did not give the folders of its jobs (${errorMessage(error)}).`);
+      throw error;
+    });
+  };
+}
+
 /** This function gives the output of `headroom worktree clean --orphans`, and its exit code. */
 async function orphansCommand(
   values: GuardValues & {
@@ -584,7 +625,8 @@ async function orphansCommand(
   return guarded(command, command.replace("headroom ", ""), values, deps, async (gate) => {
     const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, sizes: values.sizes === true, gate });
     const hooks = hooksFor(args.roots, runner, scan.mains);
-    const result = await cleanOrphans(scan, { runner, dryRun, commandLines: await commandLines(), max: limits.max, idleMs, gate, hooks });
+    const reads = jobReads(deps);
+    const result = await cleanOrphans(scan, { runner, dryRun, commandLines: await commandLines(), max: limits.max, idleMs, gate: withJobs(gate, reads, output), hooks, jobs: reads.jobs });
     if (!dryRun) {
       try {
         const at = new Date().toISOString();
@@ -620,7 +662,8 @@ async function cleanCommand(argv: readonly string[], deps: WorktreeDeps): Promis
     // H263: the span of the run tells how many trees the scan read, and if it stopped at --max.
     trace.getActiveSpan()?.setAttributes({ "headroom.worktree.trees": scan.trees.length, "headroom.worktree.unread": scan.unread === true });
     const hooks = hooksFor(args.roots, runner, scan.mains);
-    const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate, hooks, record: worktreeRemovalsPath(), onAction: dryRun ? undefined : logAction });
+    const reads = jobReads(deps);
+    const result = await cleanWorktrees(scan, { runner, dryRun, ...limits, availableMb, gate: withJobs(gate, reads, output), hooks, jobs: reads.jobs, record: worktreeRemovalsPath(), onAction: dryRun ? undefined : logAction });
     starts.stop();
     if (!dryRun) record(scan, result, starts.total);
     // The plan of a run that the gate or --max stopped is not whole, so the dry run writes no plan then.
@@ -649,6 +692,17 @@ async function mainOf(path: string, runner: WorktreeRunner, record: string): Pro
   return recordedMain(path, record, runner);
 }
 
+/** This function names the condition that a path with no main checkout failed, so that the reader knows what is in the way. */
+function notWorktreeReason(path: string, runner: WorktreeRunner): string {
+  const kind = runner.stat(path)?.kind;
+  if (kind === undefined) return "The path does not exist.";
+  if (kind !== "dir") return `The path is a ${kind}, not a folder.`;
+  const entries = runner.entries(path);
+  if (entries === null) return "headroom cannot read the folder.";
+  const git = entries.some((entry) => entry.name === ".git") ? "git cannot read its .git entry" : "It has no .git file";
+  return `${git}, headroom has no record of a removal that it started there, and the folder is not empty (${entries.length} ${entries.length === 1 ? "entry" : "entries"}).`;
+}
+
 /** This function gives the output of `headroom worktree remove <path>`, and its exit code: 0 when the tree is gone, else 1. */
 async function removeCommand(argv: readonly string[], deps: WorktreeDeps): Promise<number> {
   const { runner, output, cwd } = deps;
@@ -665,14 +719,24 @@ async function removeCommand(argv: readonly string[], deps: WorktreeDeps): Promi
   }
   const record = worktreeRemovalsPath();
   const main = existsSync(path) ? await mainOf(path, runner, record) : null;
-  if (main === null) {
-    output.err(`headroom worktree remove: ${path} is not a git worktree. Nothing changed.`);
+  // A folder that a removal left empty has no .git file, and its entry in the record can be gone. It is safe to delete.
+  const empty = main === null && isEmptyFolder(path, runner);
+  if (main === null && !empty) {
+    output.err(`headroom worktree remove: ${path} is not a git worktree. ${notWorktreeReason(path, runner)} Nothing changed.`);
+    return 1;
+  }
+  const reads = jobReads(deps);
+  try {
+    await reads.read();
+  } catch (error) {
+    output.err(`headroom worktree remove: the daemon did not give the folders of its jobs (${errorMessage(error)}). Try again. Nothing changed.`);
     return 1;
   }
   const before = freeSpace(args.roots, runner);
-  const mains = [...findMains(args.roots, runner), main];
+  const mains = [...findMains(args.roots, runner), ...(main === null ? [] : [main])];
   const hooks = hooksFor(args.roots, runner, mains);
-  const result = await removeWorktree(path, { roots: args.roots, mains, runner, main, record, hooks, holders: deps.treeProcesses ?? systemTreeProcesses });
+  const context = { roots: args.roots, mains, runner, record, hooks, jobs: reads.jobs, holders: deps.treeProcesses ?? systemTreeProcesses, sleep: deps.sleep };
+  const result = main === null ? await removeEmptyFolder(path, context) : await removeWorktree(path, { ...context, main });
   // H257: each outcome of a removal has a line in the worktree log, also with --root outside the default roots. The
   // record of removals in flight (H235) is empty again after a removal by design.
   // H260: each link that the removal unlinked before git ran gets its own line.

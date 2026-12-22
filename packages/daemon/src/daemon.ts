@@ -43,6 +43,8 @@ import { reapTelemetry } from "./reap-telemetry.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
+import { selfMemoryMetrics } from "./self-memory.ts";
+import { stoppedMetrics, StoppedNotices } from "./stopped-notices.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures, type RefusalLog } from "./procedures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
@@ -194,6 +196,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     // H202: a job that ends while no daemon answers keeps its exit in an end record.
     leaseEndsDir: leaseEndsDir(),
   });
+  // The end of a job whose client another process stopped goes to its holder: in the hook, in `headroom status` and in the log.
+  const stoppedNotices = new StoppedNotices({ note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id), log });
+  engine.onChange((changed) => stoppedNotices.changed(changed));
   if (unclean !== null) {
     const last = engine.history(Date.now() - 86_400_000).memory.at(-1)?.at;
     const after = last === undefined ? "" : `, after ${new Date(last).toISOString().slice(11, 16)} UTC`;
@@ -313,9 +318,18 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
         },
         // H209: the guard of foreground runs adds the time that past runs of the job or of its key took.
         runTime: hookRunTime(engine),
+        // A session gets the jobs that stopped before their end, with the command that starts each one again.
         // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap. A session
         // with a job over its lease gets a notice too.
-        notice: (sessionId) => sessionNotice(engine, sessionId, log),
+        notice: (sessionId) => {
+          const holder = engine.sessionName(sessionId);
+          const stopped = holder === null ? null : stoppedNotices.take(holder);
+          if (stopped !== null) {
+            log(`The hook gave the notice of a stopped job to the session ${sessionId}.`);
+            return { kind: "job-stopped", text: stopped };
+          }
+          return sessionNotice(engine, sessionId, log);
+        },
       }),
     }),
     log,
@@ -360,6 +374,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const trendsMetrics = trendMetrics(engine);
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   // h243: the counts of the lease trees go with the waits of the inner leases.
+  // The count of the jobs whose client ended with no release.
+  // The parts of the memory of the daemon itself, beside its samples in the store.
+  const offSelfMemoryMetrics = selfMemoryMetrics();
+  const offStoppedMetrics = stoppedMetrics(() => stoppedNotices.stopped);
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
   const offInnerChange = engine.onChange((changed) => leaseInnerMetrics.changed(changed));
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
@@ -494,6 +512,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     numberMetrics.stop();
     conditionsMetrics.stop();
     trendsMetrics.stop();
+    offSelfMemoryMetrics();
+    offStoppedMetrics();
     offInnerChange();
     leaseInnerMetrics.stop();
     unwatch?.();

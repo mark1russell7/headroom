@@ -4,10 +4,11 @@
  * Only a new decision of the safe stop starts one (`safe-stop-telemetry.ts`). This module loads
  * only the API and the W3C propagator of OpenTelemetry, so a client can import it.
  */
-import { grantNumberText, Store, type Lease } from "@headroom/core";
+import { grantNumberText, itemClassText, Store, type Lease } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { context, defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
+import { memoryStopOf } from "./memory-stop.ts";
 
 /** The name of the service in the resource of each span, and the name of the tracer of the daemon. */
 export const SERVICE_NAME = "headroom";
@@ -49,9 +50,22 @@ export function leaseAttributes(lease: Lease): Attributes {
   if (lease.parent !== undefined) attributes["headroom.lease.parent"] = lease.parent;
   // h305: the claim of the lease in MB, the room that it holds for itself and its inner jobs.
   if (lease.claim !== undefined) attributes["headroom.lease.claim"] = lease.claim;
+  // A job that its memory limit stopped. A trace query finds these leases by this attribute.
+  if (memoryStopOf(lease) !== null) attributes["headroom.lease.memory_limit_stop"] = true;
   // The number of the last decision on the lease, for example 3.17: a box refuses a message with an older number.
   if (lease.number !== undefined) attributes[GRANT_NUMBER_ATTRIBUTE] = grantNumberText(lease.number);
   return attributes;
+}
+
+/**
+ * This function gives the attributes of the work item of a lease: its id, and its class in the queue. A lease with no item
+ * has no id. With no rank file, there is no class.
+ */
+export function itemAttributes(lease: Lease, itemClass: number | null): Attributes {
+  return {
+    ...(lease.item === undefined ? {} : { "headroom.lease.item": lease.item }),
+    ...(itemClass === null ? {} : { "headroom.lease.item_class": itemClassText(itemClass) }),
+  };
 }
 
 /**

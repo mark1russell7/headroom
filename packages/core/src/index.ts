@@ -74,6 +74,11 @@ export {
   refusal,
   removeLinksFirst,
   removeNodeModules,
+  isEmptyFolder,
+  jobFolders,
+  linksOutOf,
+  mainNaming,
+  removeEmptyFolder,
   removeWorktree,
   repoCheckouts,
   samePath,
@@ -104,6 +109,8 @@ export type {
   CleanStop,
   FolderMeasure,
   HookFile,
+  JobFolder,
+  OutsideLink,
   ModuleFolder,
   ModuleLink,
   NodeModulesResult,
@@ -157,7 +164,7 @@ export { userSeal, type Seal } from "./seal.ts";
 export { WAIT_CAUSES } from "./wait-causes.ts";
 export type { EndedWait, LeaseWait, WaitCause } from "./wait-causes.ts";
 export type { WaitCycle, WaitGraphNode } from "./wait-graph.ts";
-export { Broker, cycleText, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, PERSON_PRIORITY, processIsAlive, LOCK_CYCLE_REASON_START, RECORDED_END_NOTE, REJOIN_WAIT_REASON, TURN_PREFIX, turnId, WAIT_ENDED_REASON, WAITED_MAX_MS, waitsSince } from "./broker.ts";
+export { Broker, cycleText, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, EXITED_REASON, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, PERSON_PRIORITY, processIsAlive, LOCK_CYCLE_REASON_START, RECORDED_END_NOTE, REJOIN_WAIT_REASON, TURN_PREFIX, turnId, WAIT_ENDED_REASON, WAITED_MAX_MS, waitsSince } from "./broker.ts";
 export { FIT_SHARE_LOW, FIT_SHARE_MIN_SAMPLES, FIT_SHARE_WINDOW_MS, fitShare, fitShareText, isLowShare } from "./fit-share.ts";
 export type { FitShare } from "./fit-share.ts";
 export { CRASH_SAMPLE_MAX_AGE_MS, crashRanks, type CrashRank, type CrashRanks, type RateSample } from "./crash-rank.ts";
@@ -309,7 +316,7 @@ export { checkNight, NO_NIGHT, NO_NIGHT_WAIT, nightLine, nightReserve, nightStat
 export type { NightState, NightStatus } from "./night.ts";
 export { CONNECTIVITY_HINT_SIZE, downloadOf, networkLine, parseConnectivityHint, parseRoutes } from "./network-cost.ts";
 export type { NetworkCost } from "./network-cost.ts";
-export { ALL_JOBS_MS, findJobs, jobState, MIN_ID_PREFIX } from "./job-state.ts";
+export { ALL_JOBS_MS, findJobs, jobState, leaseSource, matchLeases, MIN_ID_PREFIX, type LeaseSource } from "./job-state.ts";
 export type { JobPhase, JobQuery, JobState } from "./job-state.ts";
 export {
   amountOf,
@@ -354,6 +361,8 @@ export type {
   Alerts,
   CancelQuery,
   CancelResult,
+  HandReleaseQuery,
+  HandReleaseResult,
   RaiseResult,
   StoppedJob,
   ConfigChange,
@@ -405,6 +414,8 @@ export type {
   SafeStopStatus,
 } from "./safe-stop.ts";
 export type { Attribution, JobTree, KeptOwner, OwnerRule, ParentRecord, SessionRef } from "./owners.ts";
+export { isItemId, ITEM_HOLD_FROM_MB, ITEM_ID, ITEM_ID_MAX, ITEM_NO_PRIORITY_CLASS, itemClass, itemClassText, itemHoldWait, ItemRankBook, NO_ITEM_CLASS, NO_ITEM_RANKS, parseItemRanks } from "./item-ranks.ts";
+export type { ItemHold, ItemRank, ItemRanks, ItemRanksState } from "./item-ranks.ts";
 export { isClaudeProgram, isLoopback, mergeRoles, parseRoleFile, parseRoles, PEER_MAX_DEPTH, PeerError, PeerResolver, RoleBook, roleOf, startedFirst } from "./peer.ts";
 export {
   isReader,

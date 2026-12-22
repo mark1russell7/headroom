@@ -1,5 +1,5 @@
 /**
- * `headroom report pool [--days 7] [--level 0.99] [--json]` (h296): the walk-forward replay of the grant policy of the memory.
+ * `headroom report pool [--days 7] [--level 0.99] [--zone Europe/Zurich] [--json]` (h296): the walk-forward replay of the grant policy of the memory.
  *
  * The report opens the store read-only in the CLI process. Thus it does not need the daemon, and it does not write. It
  * replays the leases of each day of the window on the real broker, under the rule of the holds and under the pooled
@@ -31,10 +31,11 @@ import {
   type PoolHistory,
   type PoolReplayRun,
 } from "@headroom/core";
+import { addDays, dateOf, firstInstantOf } from "@mark1russell7/algebra/clock";
 import { kindOf } from "./job-key.ts";
 
 /** The usage of the report. */
-export const POOL_REPORT_USAGE = "headroom report pool [--days 7] [--level 0.99] [--json]";
+export const POOL_REPORT_USAGE = "headroom report pool [--days 7] [--level 0.99] [--zone Europe/Zurich] [--json]";
 
 /** The two models of the use of a job over its run. Ramp 0 is its peak from the grant. Ramp 1 is a straight line to its peak. */
 export const POOL_RAMPS: readonly number[] = [0, 1];
@@ -72,21 +73,21 @@ export interface PoolReport {
 }
 
 /**
- * This function gives the folds of a window: the start of each local day, and the end of the window as the last entry.
- * The last day ends at `until`. When `until` is a midnight, the last day is the day before it.
+ * This function gives the folds of a window. Each entry is the start of a day in the time zone `zone`, and the last entry
+ * is the end of the window. The last day ends at `until`. When `until` is the start of a day, the last day is the day before it.
+ * It throws a `RangeError` for a name that is not a time zone.
  */
-export function localFolds(until: number, days: number): number[] {
-  const today = new Date(until);
-  today.setHours(0, 0, 0, 0);
-  if (today.getTime() === until) today.setDate(today.getDate() - 1);
-  const folds: number[] = [];
-  for (let back = days - 1; back >= 0; back -= 1) {
-    const day = new Date(today);
-    day.setDate(day.getDate() - back);
-    folds.push(day.getTime());
-  }
-  folds.push(until);
-  return folds;
+export function dayFolds(until: number, days: number, zone: string): number[] {
+  // The day of the last millisecond before the end. Thus a window that ends at a midnight does not get an empty day.
+  const last = dateOf(until - 1, zone);
+  if (last === undefined) throw new RangeError(`${zone} is not a time zone: give an IANA name, for example Europe/Zurich`);
+  const folds = Array.from({ length: days }, (_, index) => {
+    const day = addDays(last, index + 1 - days);
+    const start = day === undefined ? undefined : firstInstantOf(Date.parse(day), zone);
+    if (start === undefined) throw new RangeError(`the window of ${days} days starts before the calendar`);
+    return start;
+  });
+  return [...folds, until];
 }
 
 /** One model of the use of a job in the replay: the measured use, or a ramp. */
@@ -145,10 +146,10 @@ export function poolReport(history: PoolHistory, options: PoolReportOptions): Po
   };
 }
 
-/** This function reads the report from a store file. It opens the file read-only. */
-export function readPoolReport(path: string, days: number, until: number, level: number = POOLED_LEVEL): PoolReport {
+/** This function reads the report from a store file. It opens the file read-only. The days are the days of the time zone `zone`. */
+export function readPoolReport(path: string, days: number, until: number, zone: string, level: number = POOLED_LEVEL): PoolReport {
   const { history, reserveMb } = readPoolHistory(path, until);
-  return poolReport(history, { folds: localFolds(until, days), reserveMb: reserveMb ?? MEMORY_RESERVE_DEFAULT_MB, level });
+  return poolReport(history, { folds: dayFolds(until, days, zone), reserveMb: reserveMb ?? MEMORY_RESERVE_DEFAULT_MB, level });
 }
 
 /** This function gives a number with a fixed count of decimals and its sign. */
