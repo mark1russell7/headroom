@@ -10,6 +10,13 @@ export function parseMemory(text: string): number {
   return Math.round(match[2]?.toLowerCase() === "g" ? value * 1024 : value);
 }
 
+/** This function reads the cap of `headroom run --disk-rate` (H37) as MB a second, for example `50m`. A cap below 1 MB a second stops the run. */
+export function parseDiskRate(text: string): number {
+  const mb = parseMemory(text.trim().replace(/\/s$/i, ""));
+  if (mb < 1) throw new Error(`Not a disk rate: ${text}. The lowest rate is 1m, for 1 MB a second.`);
+  return mb;
+}
+
 /** A disk amount of `headroom run --disk`: the drive, or `null` for the drive of the current folder, and the MB. */
 export interface DiskAmount {
   readonly mount: string | null;

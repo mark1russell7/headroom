@@ -50,7 +50,7 @@
  */
 
 import { spawn, type StdioOptions } from "node:child_process";
-import { appendFileSync, closeSync, createWriteStream, mkdirSync, openSync } from "node:fs";
+import { appendFileSync, closeSync, createWriteStream, mkdirSync, openSync, realpathSync } from "node:fs";
 import { availableParallelism, homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -182,11 +182,11 @@ import { RAISE_USAGE, raiseCommand } from "./raise-cli.ts";
 import { REAP_USAGE, reapCommand } from "./reap-cli.ts";
 import { personHoldersChange, personHoldersUsage, printPersonHolders } from "./person-cli.ts";
 import { asksFolderChange, asksFolderUsage, printSafeStop, printSafeStopConfig, safeStopInput, safeStopUsage } from "./safe-stop-cli.ts";
-import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
+import { diskAmounts, diskCapLine, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
 import { clockOf, JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
 import { RELEASE_USAGE, releaseCommand } from "./release-cli.ts";
-import { claimOption, detachedWaitMs, ITEM_ENV, itemOption, kindOption, memOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption, turnOption, waitedOption } from "./run-options.ts";
+import { claimOption, detachedWaitMs, diskRateOption, ITEM_ENV, itemOption, kindOption, memOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption, turnOption, waitedOption } from "./run-options.ts";
 import { WAIT_USAGE, waitCommand } from "./outside-wait.ts";
 import { waitEndedLine } from "./deferred.ts";
 import { requeueText } from "./no-run-notices.ts";
@@ -243,7 +243,7 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom mcp list | add | remove | restart | warm | config   (the MCP gateway)
   headroom mcp warm [name...] [--timeout 120s]   (start the MCP servers before the sessions)
   headroom status [--json]
-  headroom run [--mem 2g|auto] [--cpu 2|auto] [--disk 5g|D:=5g]... [--slot docker]... [--holder name] [--job name]
+  headroom run [--mem 2g|auto] [--cpu 2|auto] [--disk 5g|D:=5g]... [--disk-rate 50m] [--slot docker]... [--holder name] [--job name]
                [--priority 0] [--force] [--wait 30m] [--limit | --no-limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
                [--battery-ok] [--during-drain] [--ignore-presence] [--any-network] [--below-peak reason]
@@ -292,6 +292,9 @@ const HELP = `headroom: the memory and job broker of this computer
                The output goes to the --log file, or to a file under the folder of headroom. headroom job <name> gives the state.
                The run prints the lease id first: headroom job <id> gives the state of the job.
                --disk 5g: space on the drive of the current folder. --disk D:=5g: on the drive D:.
+               --disk-rate 50m: the job reads at most 50 MB a second, and writes at most 50 MB a second, on the drive of
+               the current folder. The other jobs keep the rest of the drive. Only Linux has this cap, and the systemd
+               user manager needs the io controller. Without it, one line tells the reason, and the job runs with no cap.
                With a temp root (headroom config job-temp), the job gets its own TEMP folder,
                and the run removes it at the end. --keep-temp: keep the folder.
                A browser test (playwright test, e2e) takes the slot browser. --no-auto-slot: not.
@@ -846,6 +849,8 @@ async function runEnforced(
           : `headroom: the job cannot use more than ${coresText(enforcement.leaseCores ?? 0)} (--limit).`,
       );
     }
+    // H37: a refused cap of the disk rate does not stop the job.
+    if (held !== null && limits.disk !== undefined) printer.error(diskCapLine(limits.disk, held, systemName()));
   }
   const base = held?.peakMb() ?? 0;
   const job = held;
@@ -1173,6 +1178,12 @@ async function run(argv: string[]): Promise<number> {
     console.error(`headroom: ${starts.error}`);
     return 2;
   }
+  // H37: the cap of the disk rate. A wrong value stops the run here.
+  const diskRate = diskRateOption(values["disk-rate"], keep);
+  if (diskRate !== null && typeof diskRate === "object") {
+    printer.error(`headroom: ${diskRate.error}`);
+    return 2;
+  }
   // h305: the claim of the lease. A wrong value stops the run here.
   const claim = claimOption(values.claim);
   if (claim !== null && typeof claim === "object") {
@@ -1321,6 +1332,7 @@ async function run(argv: string[]): Promise<number> {
     hidden: detachedClient,
     // H219: a job on a loan gets the memory limit of --limit.
     loan: loanMs !== null,
+    disk: diskRate === null ? null : { path: realpathSync.native(process.cwd()), mbPerSecond: diskRate },
   };
   // h290: the lease of an outer `headroom run`, when this run is inside its job.
   const outerLease = process.env["HEADROOM_LEASE"] || undefined;

@@ -79,6 +79,8 @@ After a change to the data, write the output of `platformTable()` between the tw
 | job | `limitMb` | SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION) | `core/src/jobs.ts` | MemoryMax and MemorySwapMax=0 of a systemd user scope (cgroup.ts) | done | - |
 | job | `cpu` | SetInformationJobObject (JOBOBJECT_CPU_RATE_CONTROL_INFORMATION) | `core/src/jobs.ts` | CPUQuota or CPUWeight of the scope | done | - |
 | job | `cpuError` | the error of the CPU rate control | `core/src/jobs.ts` | a missing cpu controller in the scope (Delegate= of user@.service) | done | - |
+| job | `disk` | no cap (the disk rate control of a job object ended with Windows 10 version 1607) | `core/src/jobs.ts` | IOReadBandwidthMax and IOWriteBandwidthMax of the scope | done | - |
+| job | `diskError` | the reason of no cap | `core/src/jobs.ts` | a missing io controller (Delegate= of user@.service), no drive for the folder, or an inner lease | done | - |
 | job | `cpuMs` | QueryInformationJobObject (the basic accounting) | `core/src/jobs.ts` | usage_usec of cpu.stat | done | - |
 | job | `peakMb` | QueryInformationJobObject (PeakJobMemoryUsed) | `core/src/jobs.ts` | memory.peak, or the highest memory.current | done | - |
 | job | `limitKills` | no count (an allocation over the limit fails, and no process stops) | `core/src/jobs.ts` | oom_kill of memory.events | done | - |

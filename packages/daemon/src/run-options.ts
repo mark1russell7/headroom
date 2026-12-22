@@ -4,7 +4,7 @@
  */
 
 import { isItemId, turnId, WAITED_MAX_MS } from "@headroom/core";
-import { parseMemory, parseTime } from "./parse.ts";
+import { parseDiskRate, parseMemory, parseTime } from "./parse.ts";
 
 /** The options of `headroom run`. */
 export const RUN_OPTIONS = {
@@ -16,6 +16,8 @@ export const RUN_OPTIONS = {
   priority: { type: "string" },
   wait: { type: "string" },
   disk: { type: "string", multiple: true },
+  // H37: the cap of the reads and of the writes of the job, in MB a second.
+  "disk-rate": { type: "string" },
   limit: { type: "boolean" },
   // H177: no learned memory limit from --mem auto.
   "no-limit": { type: "boolean" },
@@ -56,6 +58,20 @@ export const RUN_OPTIONS = {
   // The kind of the job. The young holds of a kind come from the own peaks of its past runs.
   kind: { type: "string" },
 } as const;
+
+/**
+ * This function reads the cap of `--disk-rate` (H37), in MB a second. No option gives `null`. A wrong value, or an option
+ * beside `--keep`, gives an error text, because a run with `--keep` has no job that holds the cap.
+ */
+export function diskRateOption(text: string | undefined, keep: boolean): number | { readonly error: string } | null {
+  if (text === undefined) return null;
+  if (keep) return { error: "headroom run takes --disk-rate or --keep, not the two: with --keep, no job holds the cap." };
+  try {
+    return parseDiskRate(text);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
 
 /** A `--mem` below this many MB is probably a wrong unit, for example `--mem 2` for 2 GB. */
 export const MEM_MIN_MB = 16;

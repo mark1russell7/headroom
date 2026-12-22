@@ -1002,6 +1002,8 @@ On Windows, `headroom run` puts the job into a job object:
 - `--limit` makes the memory of the lease a hard limit: the job cannot commit more. An allocation above the limit fails, and the job stops.
 - A job that its limit stopped writes one line, for example `headroom: lease 3f2a9c1e stopped at its memory limit of 1000 MB (peak 995 MB)`. The line goes to stderr and to the file of `--log`. The run exits with code 137. The reason of the lease starts with the same words, so `headroom job` and `resources.job` name the stop. The run then writes `the lease limit of 832 MB stopped the job` with a larger `--mem`. The record of the lease keeps the limit as the peak.
 - With `headroom config learned-limit on`, `--mem auto` with a measured run of the job also gives the memory limit (H177). The default is off. See [The learned limit](#the-learned-limit-h177). `--no-limit` turns it off for one run.
+- `--disk-rate 50m` caps the reads and the writes of the job at 50 MB a second each, on the drive of the current folder (H37). It needs no `--limit`. Only Linux has this cap, and the systemd user manager needs the `io` controller. Without the controller, one line tells the reason, and the job runs with no cap.
+  To give the controller, add `Delegate=cpu cpuset io memory pids` in a drop-in of `user@.service`, then log in again.
 - With `--cpu N`, `--limit` also puts a hard cap of N cores on the job (H23). Without `--limit`, the job object gets the default weight. The run writes the average cores of the job.
 - The run writes the peak memory of the job, for example `the job used at most 248 MB of its lease of 300 MB`. The ended lease keeps the peak.
 - The run also writes the count of processes that the job started (H29). The lease keeps the count.

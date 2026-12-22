@@ -553,9 +553,9 @@ export {
 } from "./network.ts";
 export type { Flow, Flows, ListeningPort, OwnerConnections, ProcTcpEndpoints, TcpPorts, TcpSummary } from "./network.ts";
 export { createJob, environmentBlock, startOutsideJob, startUnderShell } from "./enforce.ts";
-export type { Job, JobLimits, ShellStart, StartedProcess } from "./enforce.ts";
-export { SCOPE_OPERATIONS, SCOPE_REFUSALS } from "./cgroup.ts";
-export type { ScopeOperation, ScopeRefusal, ScopeStep } from "./cgroup.ts";
+export type { DiskCap, Job, JobLimits, ShellStart, StartedProcess } from "./enforce.ts";
+export { DISK_CAP_STATES, SCOPE_OPERATIONS, SCOPE_REFUSALS } from "./cgroup.ts";
+export type { DiskCapState, ScopeOperation, ScopeRefusal, ScopeStep } from "./cgroup.ts";
 export { platformOf } from "./platform.ts";
 export type { Platform, PlatformName } from "./platform.ts";
 export { PLATFORM_PARTS, platformTable } from "./platform-survey.ts";

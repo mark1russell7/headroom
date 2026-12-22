@@ -71,6 +71,8 @@ export const PLATFORM_PARTS: readonly PlatformPart[] = [
   { area: "job", part: "limitMb", windows: "SetInformationJobObject (JOBOBJECT_EXTENDED_LIMIT_INFORMATION)", file: "core/src/jobs.ts", linux: "MemoryMax and MemorySwapMax=0 of a systemd user scope (cgroup.ts)", state: "done" },
   { area: "job", part: "cpu", windows: "SetInformationJobObject (JOBOBJECT_CPU_RATE_CONTROL_INFORMATION)", file: "core/src/jobs.ts", linux: "CPUQuota or CPUWeight of the scope", state: "done" },
   { area: "job", part: "cpuError", windows: "the error of the CPU rate control", file: "core/src/jobs.ts", linux: "a missing cpu controller in the scope (Delegate= of user@.service)", state: "done" },
+  { area: "job", part: "disk", windows: "no cap (the disk rate control of a job object ended with Windows 10 version 1607)", file: "core/src/jobs.ts", linux: "IOReadBandwidthMax and IOWriteBandwidthMax of the scope", state: "done" },
+  { area: "job", part: "diskError", windows: "the reason of no cap", file: "core/src/jobs.ts", linux: "a missing io controller (Delegate= of user@.service), no drive for the folder, or an inner lease", state: "done" },
   { area: "job", part: "cpuMs", windows: "QueryInformationJobObject (the basic accounting)", file: "core/src/jobs.ts", linux: "usage_usec of cpu.stat", state: "done" },
   { area: "job", part: "peakMb", windows: "QueryInformationJobObject (PeakJobMemoryUsed)", file: "core/src/jobs.ts", linux: "memory.peak, or the highest memory.current", state: "done" },
   { area: "job", part: "limitKills", windows: "no count (an allocation over the limit fails, and no process stops)", file: "core/src/jobs.ts", linux: "oom_kill of memory.events", state: "done" },

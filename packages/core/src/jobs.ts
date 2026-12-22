@@ -156,7 +156,19 @@ export interface JobLimits {
   readonly cpuRate?: number | undefined;
   /** The weight of the job against the other jobs, from 1 to 9 (H23): `JOB_OBJECT_CPU_RATE_CONTROL_WEIGHT_BASED`. A hard cap wins. */
   readonly cpuWeight?: number | undefined;
+  /** The cap of the disk rate of the job (H37). Without it, the job has no cap. */
+  readonly disk?: DiskCap | undefined;
 }
+
+/** The cap of the disk rate of a job (H37): the reads and the writes each have this limit. */
+export interface DiskCap {
+  /** A path on the drive of the cap, for example the folder of the job. */
+  readonly path: string;
+  readonly mbPerSecond: number;
+}
+
+/** Why Windows gives no cap of the disk rate: the disk rate control of a job object ended with Windows 10 version 1607. */
+export const WINDOWS_DISK_CAP_ERROR = "Windows has no disk rate control of a job object since Windows 10 version 1607";
 
 /** The result of a move of the processes of a job under its memory limit: the count that moved, and the count that Windows refused. */
 export interface Enclosure {
@@ -175,6 +187,10 @@ export interface Job {
   readonly cpu: CpuControl | null;
   /** Why Windows refused the CPU rate, or `null`. The job runs without the rate. */
   readonly cpuError: string | null;
+  /** The cap of the disk rate of the job (H37), or `null` without one, also when the system refused it. */
+  readonly disk: DiskCap | null;
+  /** Why the job has no cap of its disk rate, or `null`. The job runs without the cap. */
+  readonly diskError: string | null;
   /** This function gives the processor time of the job in ms (H23): `TotalUserTime` and `TotalKernelTime`, also of the processes that ended. */
   cpuMs(): number;
   /** This function gives the peak of the memory that the processes of the job committed together, in MB. */
@@ -282,6 +298,8 @@ export function createWindowsJob(limits: JobLimits = {}): Job {
     limitMb,
     cpu,
     cpuError,
+    disk: null,
+    diskError: limits.disk === undefined ? null : WINDOWS_DISK_CAP_ERROR,
     cpuMs: () => {
       const out = accounting();
       return out === null ? 0 : accountingCpuMs(out);

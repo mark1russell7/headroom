@@ -1,6 +1,7 @@
 /**
  * The notice that the hook gives to a session with its next command. The start cap (H294) comes first, then a job that
- * uses more memory than its lease states, then a request to stop a process of the session. The engine keeps the rate limit of each kind.
+ * uses more memory than its lease states. A request to stop a process of the session comes last. The engine keeps the rate
+ * limit of each kind.
  */
 import type { Engine } from "@headroom/core";
 import { metrics, type Meter } from "@opentelemetry/api";

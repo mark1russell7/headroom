@@ -1137,7 +1137,7 @@ export class Engine {
   readonly #flaggedTotal: Record<ReaderRule, number> = { orphan: 0, rate: 0 };
   /** The ids of the active alerts of reap requests, with the key of their process (H183). The alert ends when its process ends. */
   readonly #reapNotes = new Map<string, string>();
-  /** The session that decides on each reap request, by the id of its alert, and whether the hook told it (H183). */
+  /** The session that decides on each reap request, by the id of its alert, and if the hook told it (H183). */
   readonly #reapAsks = new Map<string, { readonly sessionId: string; told: boolean }>();
   /** True after the first read of the processes read the requests of the reap log back (H183). */
   #reapNotesRead = false;
