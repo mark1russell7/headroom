@@ -34,8 +34,8 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `processes` | NtQuerySystemInformation (SystemProcessInformation) | `core/src/windows.ts` | /proc/\<pid\>/stat and status | done | - |
 | sampler | `commandLine` | NtQueryInformationProcess | `core/src/windows.ts` | /proc/\<pid\>/cmdline | done | - |
 | sampler | `stdoutKind` | - | - | /proc/\<pid\>/fd/1 | done | - |
-| sampler | `processSequence` | NtQuerySystemInformation (the start sequence of each process) | `core/src/windows.ts` | the start trace. The processes line of /proc/stat counts each new thread too, so it is no count of starts | gap | H285 |
-| sampler | `startTrace` | CreateIoCompletionPort and a job object for each start | `core/src/trace-windows.ts` | the process connector of netlink, or cgroup.procs | gap | H285 |
+| sampler | `processSequence` | NtQuerySystemInformation (the start sequence of each process) | `core/src/windows.ts` | the count of the start trace. The processes line of /proc/stat counts each new thread too, so it is no count of starts | done | - |
+| sampler | `startTrace` | CreateIoCompletionPort and a job object for each start | `core/src/trace-windows.ts` | the process connector of netlink (trace-linux.ts). Linux before 6.6 needs CAP_NET_ADMIN | done | - |
 | sampler | `poolTags` | NtQuerySystemInformation (the pool tags) | `core/src/windows.ts` | /proc/slabinfo (it needs root) | not needed | - |
 | sampler | `gui` | GetGuiResources | `core/src/windows.ts` | no desktop objects | not needed | - |
 | sampler | `disks` | GetLogicalDrives, GetDriveTypeW, statfs | `core/src/windows.ts` | statfs of each mount | done | - |

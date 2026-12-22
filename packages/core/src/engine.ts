@@ -192,10 +192,13 @@ import {
   type TcpTable,
 } from "./types.ts";
 
-/** One error that the engine caught. The engine tries the operation again, so no caller sees the error. */
+/** One error that the engine caught, so no caller sees it. The engine tries `reap.replay` again. A failed trace stays off. */
 export interface EngineFault {
-  /** The operation that failed. `reap.replay` is the read of the reap requests after a start of the daemon. */
-  readonly operation: "reap.replay";
+  /**
+   * The operation that failed. `reap.replay` is the read of the reap requests after a start of the daemon. `starts.trace` is
+   * the trace of the process starts (H188, H285).
+   */
+  readonly operation: "reap.replay" | "starts.trace";
   readonly error: unknown;
   /** True when the last try of the operation failed too. */
   readonly repeat: boolean;
@@ -748,6 +751,8 @@ export class Engine {
   #trace: StartTrace | null = null;
   /** The reason when the start of the trace failed. The trace starts again only after a change of the setting. */
   #traceError: string | null = null;
+  /** True after the fault of a trace that failed, so the listeners get it one time. */
+  #traceFaulted = false;
   /** The book of the trace: the live processes of the traced trees and the counts of each source. */
   #book = new TraceBook();
   /** The root of each granted lease, by its process ID and its start. */
@@ -2107,7 +2112,7 @@ export class Engine {
     return () => this.#safeStopListeners.delete(listener);
   }
 
-  /** This function calls a listener for each error that the engine catches and tries again. It gives the function that stops the calls. */
+  /** This function calls a listener for each error that the engine catches. It gives the function that stops the calls. */
   onFault(listener: (fault: EngineFault) => void): () => void {
     this.#faultListeners.add(listener);
     return () => this.#faultListeners.delete(listener);
@@ -3534,6 +3539,24 @@ export class Engine {
    * jobs (H188). It starts the trace at its first call. A start that fails stays failed until a change of the setting.
    */
   #readTrace(now: number): void {
+    this.#readTraceEvents(now);
+    const failure = this.#traceFailure();
+    if (failure === null || this.#traceFaulted) return;
+    this.#traceFaulted = true;
+    for (const listener of this.#faultListeners) listener({ operation: "starts.trace", error: new Error(failure), repeat: false });
+  }
+
+  /** This function gives the reason why the start trace does not operate, or `null`. */
+  #traceFailure(): string | null {
+    return this.#traceError ?? this.#trace?.failure() ?? null;
+  }
+
+  /** This function gives the cost of the start trace and the times that the system dropped its messages, or `null` with no trace. */
+  traceCost(): { readonly cpuMs: number; readonly losses: number } | null {
+    return this.#trace === null ? null : { cpuMs: this.#trace.cpuMs(), losses: this.#trace.losses?.() ?? 0 };
+  }
+
+  #readTraceEvents(now: number): void {
     if (this.#traceKinds.length === 0 || this.#traceError !== null) return;
     if (this.#trace === null) {
       if (this.#sampler.startTrace === undefined) return;
@@ -3563,9 +3586,9 @@ export class Engine {
   /** This function gives the starts of the tracker with the starts of the trace (H188). */
   #startsWithTrace(now: number): ProcessStarts {
     const starts = this.#startTracker.summary(now);
-    const failure = this.#traceError ?? this.#trace?.failure() ?? null;
+    const failure = this.#traceFailure();
     const log = this.#trace?.log?.() ?? null;
-    const traced = this.#book.summary(now, { jobs: this.#trace?.jobs() ?? 0, failure, log }, (spanMs) => (starts.exact ? this.#startTracker.recent(now, spanMs) : null));
+    const traced = this.#book.summary(now, { jobs: this.#trace?.jobs() ?? 0, failure, losses: this.#trace?.losses?.(), log }, (spanMs) => (starts.exact ? this.#startTracker.recent(now, spanMs) : null));
     return withTrace(starts, traced);
   }
 
@@ -3584,6 +3607,7 @@ export class Engine {
   #setTraceKinds(kinds: readonly OwnerKind[]): void {
     this.#traceKinds = kinds;
     this.#traceError = null;
+    this.#traceFaulted = false;
     if (kinds.length > 0) return;
     this.#trace?.close();
     this.#trace = null;

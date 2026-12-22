@@ -175,6 +175,7 @@ H29 gives the exact count of all the starts, but a read every 10 seconds sees fe
 - The daemon puts each process of a traced owner in a job object of its own. All the jobs have one completion port. The children of a process go into its job.
 - Windows then sends a message for each start and each exit in the tree. A reader thread takes the messages.
 - The reader reads the name and the parent of each new process, and keeps a handle until the exit. Thus it gets the exit code, also of a process that lives for 10 ms.
+- On Linux, the trace uses the process events of the kernel (H285). They need Linux 6.6 or `CAP_NET_ADMIN`, and a container has none. `headroom status` tells the reason when there is no trace.
 - The jobs have no limit and do not stop their processes. `headroom run --detach` does not need a breakaway from them (H190).
 - The jobs of the sessions refuse a breakaway, so the children of Git Bash stay in the trace (H191). The other jobs let a child break away, for example the restart helper of a service.
 - By default, the trace follows the sessions, the MCP servers, the services, Docker and the processes under the granted leases. The browsers and the editors of Mark stay out of it.

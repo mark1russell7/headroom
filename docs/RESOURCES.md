@@ -405,7 +405,7 @@ The enforce part works in the process of `headroom run`, not in the daemon. The 
 | Slots: `browser`, `docker`, each name (count) | Capacity: configured with `headroom pool`, else 1. Used: the granted leases. | The holders of the granted leases. | Later: a lease that waits more than 30 minutes for a slot. | Counted. A command pattern takes a slot by itself, as `browser` does. | None on the job. The lease ends with its process. |
 | `net:in`, `net:out` (MB/s) | H24. The bytes of the physical and Wi-Fi adapters: `GetIfTable2`, `/proc/net/dev`. Used: the MB/s between two reads. Capacity: the sum of the link speeds, else `null`. | None. The bytes of each process need ETW and admin rights. | Later: a link that stays full. | None. Later: a slot for large downloads. | None. Report only. |
 | `ports:tcp` (count) | H24. The TCP connections of IPv4 and IPv6: `GetExtendedTcpTable`, `/proc/net/tcp`. Capacity: the dynamic port range. Used: the connections with a local port in the range, in each state. | The connections of each owner, from the process of each row. `headroom ports` gives the listening ports of each owner. | Level on used: a warning above 80%, critical above 95%. | None. Later: a port lease for dev servers. | None. Report only. |
-| `procs` (per minute) | H29. The process starts in one minute, as an average over the last 10 minutes. Windows: exact, from the sequence number of the newest process. Elsewhere: a lower bound. Capacity: `null`. H188 adds `procs:traced`, the traced starts, and `procs:failed`, the traced starts that failed with `0xC0000142`. | The starts of each owner: its leased jobs (exact, from the job objects) and its own commands (a lower bound, the new processes of each read). | Level on used: a warning above 600 for 10 minutes (`churn`). | None. | None. Report only: the lease keeps `processes`. |
+| `procs` (per minute) | H29. The process starts in one minute, as an average over the last 10 minutes. Windows: exact, from the sequence number of the newest process. Linux: exact while the trace of H285 operates. Elsewhere: a lower bound. Capacity: `null`. H188 adds `procs:traced`, the traced starts, and `procs:failed`, the traced starts that failed with `0xC0000142`. | The starts of each owner: its leased jobs (exact, from the job objects) and its own commands (a lower bound, the new processes of each read). | Level on used: a warning above 600 for 10 minutes (`churn`). | None. | None. Report only: the lease keeps `processes`. |
 | `battery` (Wh) | H30. Capacity: the full charge. Free: the remaining charge, from `CallNtPowerInformation(SystemBatteryState)`. The measurement also has the power source, the charge state, the percent, the rate in W and the minutes left. No battery: no instance. Linux and macOS: no instance. | None. | Check: a warning below 30 minutes left, critical below 10 minutes or 10%. A warning when leased jobs run on battery. On AC power, no alert. | No amount. The conditions of H31 read the power source and the charge: `ac`, `battery>=N` and the battery floor. | EcoQoS for the processes of `headroom run` on battery, from the answer of the heartbeat. `--no-eco` turns it off. |
 | `power` (W) | H30. Used: the power of the whole computer, from the counter `\Energy Meter(*)\Power` (PDH). Capacity: `null`. No counter set: no instance. Linux and macOS: no instance. | An estimate: the CPU power, shared by the processor time of each owner. | None. The battery alert names the 3 owners with the most power. | None. | A power request keeps the computer awake on AC power while a lease is granted. |
 | `service:<name>` (state) | H27. One instance for each shared service: `service:docker`, `service:mcp:<server>` and each URL of the setting `health`. The measurement has the health: `ok`, `slow`, `down`, `idle` or `absent`. Used: the latency of the last check in ms. | None. | Health: down for 2 checks in a row, critical for Docker and the MCP servers, else a warning. Slow for 3 checks: a warning. | None. | None. headroom does not restart a service. |
@@ -786,6 +786,27 @@ H29 counts all the starts exactly, from the sequence numbers of Windows. An owne
 - The alert `churn` names the sources and their part of all the starts.
 - The kind `procs` gets the instances `procs:traced` and `procs:failed`, in starts in one minute. The dashboard shows them in the panel `Process starts`.
 - `withTrace()` gives each owner the higher of its rate from the reads and its traced rate. An owner that only the trace has gets a row.
+
+**Linux (H285).** `trace-linux.ts` gives the same trace from the process events of the kernel (the process connector of netlink). `trace-linux-reader.ts` is its worker thread.
+
+- The kernel tells each fork, exec and exit of the computer. No process moves to a different cgroup, and no child can leave the trace. Thus `hold` has no effect.
+- The reader keeps the tree of the covered processes. It reads the name of a new process at its exec. A child with no exec keeps the name of its parent.
+- The daemon gets the exit code. A process that a signal stopped has 128 and the number of the signal.
+- The count of all the forks gives the exact rate of the computer (`processSequence`). New threads do not count.
+- From Linux 6.6, each user can read the events in the first network namespace. An older kernel needs `CAP_NET_ADMIN`, and a container has no events.
+- When the kernel gives no events, `headroom status` tells the reason. The rate is then a lower bound, as before.
+- The kernel drops events when the socket is full. The trace counts these losses, reads each process again and tells the losses in the status. The counts are then a lower bound.
+- A root gets its first event at most 200 ms after `cover`. A start before that time is in the count of the computer, but it has no owner.
+- The daemon records the losses in the metric `headroom.trace.losses`, and the processor time in `headroom.trace.cpu.time`. A trace that failed gives one record with the reason.
+
+The other form was a read of `cgroup.procs` of each lease. `trace-linux.test.ts` measures both forms with 400 starts of `/bin/true` in a loop. The numbers are from 2026-12-22, on Linux 6.12. The test reads the `children` file of the loop, because that computer had no cgroup for a lease. Both files list only the live processes.
+
+| Form | Starts found | Cost | Needs |
+| --- | --- | --- | --- |
+| Process events | 400 of 400, and 392 with their name | 0.08 ms of processor time for each start, and 24 MB for the thread | Linux 6.6, or `CAP_NET_ADMIN` |
+| A read each 250 ms | 0 of 400 | 0.006 ms of processor time for each read of `cgroup.procs`, 4 times a second for each lease | A lease in a cgroup |
+
+A read finds only the processes that live at that moment, and it gives no exit code. It also sees no process outside a lease. Thus headroom uses the process events.
 
 **The setting.** `headroom config start-trace <kinds>` sets the kinds, with commas.
 

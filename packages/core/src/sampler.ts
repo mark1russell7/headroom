@@ -45,13 +45,14 @@ export interface Sampler {
   stdoutKind?(pid: number): StdoutKind;
   /**
    * This function gives the sequence number of the newest process at the last read of the processes (H29). Windows gives
-   * each new process the next number, so the change between two reads is the exact count of starts. Only Windows has it.
+   * each new process the next number, so the change between two reads is the exact count of starts. On Linux, it is the count of the start trace (H285), and it
+   * is `undefined` with no trace.
    */
   processSequence?(): number | undefined;
   /**
-   * This function starts the trace of the process starts (H188): a name and a parent for each start. Only Windows has it,
-   * with job objects and a completion port. The engine starts it one time, and closes it with `close()` of the trace.
-   * With `logPath`, the trace also writes the start log (H193).
+   * This function starts the trace of the process starts (H188): a name and a parent for each start. Windows has
+   * job objects with a completion port, and Linux has the process events of the kernel (H285). The engine starts it one time, and closes it with `close()` of the trace.
+   * With `logPath`, the trace also writes the start log (H193). Linux writes no log yet.
    */
   startTrace?(options?: StartTraceOptions): StartTrace;
   /** This function reads the use of the kernel pools by each pool tag. Only Windows has pool tags. */

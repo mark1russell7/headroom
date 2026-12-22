@@ -1549,7 +1549,7 @@ function printConfig(config: Config): void {
     console.log(
       config.startTrace.length === 0
         ? "start-trace: off. The daemon names no process start."
-        : `start-trace: ${config.startTrace.join(",")}${byDefault}. The daemon puts the processes of these owner kinds and of the leases in job objects, and names each start in their trees.`,
+        : `start-trace: ${config.startTrace.join(",")}${byDefault}. The daemon puts the processes of these owner kinds and of the leases in job objects, and names each start in their trees. On Linux, it reads the process events of the kernel and uses no job.`,
     );
   }
   // H191: a daemon of an older version has no setting startTraceHold.

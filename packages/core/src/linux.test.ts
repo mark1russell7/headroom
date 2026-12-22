@@ -117,8 +117,8 @@ describe("the Linux sampler with a fixture of /proc", () => {
     expect(memory.pressure).toEqual({ someAvg10: 1.5, someAvg60: 0.75, fullAvg10: 0.25, fullAvg60: 0.05 });
   });
 
-  it("gives no sequence of process starts, because the processes line of /proc/stat counts threads too (H268)", () => {
-    expect(linuxSampler(root, root).processSequence).toBeUndefined();
+  it("gives no sequence of process starts before the trace, because the processes line of /proc/stat counts threads too (H268, H285)", () => {
+    expect(linuxSampler(root, root).processSequence?.()).toBeUndefined();
   });
 });
 

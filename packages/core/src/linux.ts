@@ -9,8 +9,13 @@ import { linuxReboot, linuxServices } from "./linux-system.ts";
 import { CLOCK_TICKS, parseBootTime, readBootTime, ticksToMs } from "./linux-clock.ts";
 import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
+import { isEnded, parseStat } from "./linux-stat.ts";
 import { MB, type Sampler } from "./sampler.ts";
+import { linuxStartTrace, type LinuxStartTrace } from "./trace-linux.ts";
+import type { StartTrace } from "./trace.ts";
 import type { DiskSpace, MemoryPressure, NetAdapter, ProcessInfo, ProcessLink, SystemMemory, TcpEndpoints, TcpTable, WindowsService } from "./types.ts";
+
+export { parseStat, type StatLine } from "./linux-stat.ts";
 
 /** The reads of `/proc` that the search for the process of a socket uses (H272). A test gives a fake file system. */
 export interface ProcFiles {
@@ -230,44 +235,6 @@ export function parsePressure(text: string): MemoryPressure | undefined {
   return { someAvg10: some.get("avg10") ?? 0, someAvg60: some.get("avg60") ?? 0, fullAvg10: full?.get("avg10") ?? 0, fullAvg60: full?.get("avg60") ?? 0 };
 }
 
-/** The parent, the name, the processor time and the start of a process, from `/proc/<pid>/stat`. */
-export interface StatLine {
-  readonly ppid: number;
-  readonly name: string;
-  /** The processor time of the process in clock ticks: `utime` and `stime`. It is absent in a short line. */
-  readonly cpuTicks?: number;
-  /** The start of the process, in clock ticks after the start of the computer. It is absent in a short line. */
-  readonly startTicks?: number;
-}
-
-/** This function reads the parent, the name, the processor time and the start of a process from the text of `/proc/<pid>/stat`. */
-export function parseStat(text: string): StatLine | null {
-  // The name is in parentheses and can hold spaces, so the fields start after the last ")".
-  const open = text.indexOf("(");
-  const close = text.lastIndexOf(")");
-  if (open < 0 || close < open) return null;
-  const fields = text.slice(close + 2).split(" ");
-  const ppid = Number(fields[1]);
-  if (!Number.isInteger(ppid)) return null;
-  const name = text.slice(open + 1, close);
-  // The fields 14 and 15 of the line are the user time and the kernel time, and the field 22 is the start. The list starts at the field 3.
-  const field = (index: number): number => (fields[index] === undefined ? Number.NaN : Number(fields[index]));
-  const cpuTicks = field(11) + field(12);
-  const startTicks = field(19);
-  return {
-    ppid,
-    name,
-    ...(Number.isFinite(cpuTicks) ? { cpuTicks } : {}),
-    ...(Number.isFinite(startTicks) ? { startTicks } : {}),
-  };
-}
-
-/** This function tells if the text of `/proc/<pid>/stat` is of an ended process: the state `Z` (a zombie) or `X` (dead). */
-function isEnded(text: string): boolean {
-  const state = text.slice(text.lastIndexOf(")") + 2).split(" ")[0];
-  return state === "Z" || state === "X";
-}
-
 /** This function reads `read_bytes` and `write_bytes` of `/proc/<pid>/io`. The file of a process of another user is not readable, so it gives no bytes. */
 function ioOf(path: string): { readonly readBytes?: number | undefined; readonly writeBytes?: number | undefined } {
   try {
@@ -326,9 +293,9 @@ function hiddenParents(list: readonly ProcessLink[], alive: (pid: number) => boo
  * This function makes the sampler of Linux. `root` is the folder of `/proc`, and `sys` is the folder of `/sys`. `alive`
  * tells if a process runs. For a fixture of `/proc`, the default gives no process, because its process IDs are not real.
  *
- * The sampler gives no `processSequence`. The `processes` line of `/proc/stat` is `total_forks` of the kernel, and
- * `copy_process` adds 1 to it for each new thread too. Thus it is no count of process starts. With it, the churn rule
- * counts the threads of a busy program as starts. The count of starts on Linux is H285.
+ * `processSequence` is the count of the start trace (H285), so it needs a trace that operates. The `processes` line of
+ * `/proc/stat` is `total_forks` of the kernel, and `copy_process` adds 1 to it for each new thread too. Thus it is no
+ * count of process starts. With it, the churn rule counts the threads of a busy program as starts.
  */
 export function linuxSampler(root = "/proc", sys = "/sys", alive: (pid: number) => boolean = root === "/proc" ? runs : () => false): Sampler {
   function memory(): SystemMemory {
@@ -473,7 +440,24 @@ export function linuxSampler(root = "/proc", sys = "/sys", alive: (pid: number) 
     return linuxServices(pid, root, programPath);
   }
 
-  return { memory, processes, processTree, commandLine, processStart, holdProcess: (pid) => holdLinuxProcess(pid, processStart), programPath, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, servicesOfProcess, bootedAt: () => Date.now() - uptime() * 1000, pendingReboot: () => linuxReboot(), close: () => {} };
+  let trace: LinuxStartTrace | null = null;
+  /** The starts of the traces before this one, so the count does not go back when a setting starts a new trace. */
+  let before = 0;
+
+  /** This function starts the trace of the process starts (H285). It writes no start log yet, so it does not use `logPath`. */
+  function startTrace(): StartTrace {
+    before = processSequence() ?? before;
+    trace = linuxStartTrace(root);
+    return trace;
+  }
+
+  /** This function gives the count of the process starts of the computer since the first trace, or `undefined` with no trace. */
+  function processSequence(): number | undefined {
+    const starts = trace?.starts();
+    return starts === undefined ? undefined : before + starts;
+  }
+
+  return { memory, processes, processTree, commandLine, processStart, holdProcess: (pid) => holdLinuxProcess(pid, processStart), programPath, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, servicesOfProcess, processSequence, startTrace, bootedAt: () => Date.now() - uptime() * 1000, pendingReboot: () => linuxReboot(), close: () => {} };
 }
 
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */
