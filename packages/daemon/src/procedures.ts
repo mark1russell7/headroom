@@ -62,6 +62,7 @@ const LeaseInput = z.object({
     .boolean()
     .optional()
     .describe("True: a heavy job does not wait while Mark is busy, and gets no efficiency mode while Mark is at the laptop (H33)"),
+  anyNetwork: z.boolean().optional().describe("True: a job with a big download starts also on a metered or offline network (H39)"),
   cpuCap: z
     .number()
     .positive()
@@ -536,6 +537,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           batteryOk: input.batteryOk,
           duringDrain: input.duringDrain,
           ignorePresence: input.ignorePresence,
+          anyNetwork: input.anyNetwork,
           cpuCap: input.cpuCap,
           key: input.key,
           folder: input.folder,

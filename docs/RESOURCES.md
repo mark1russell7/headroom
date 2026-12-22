@@ -999,9 +999,11 @@ export interface Condition {
 | `starts<N` | The computer starts fewer than N processes in one minute, over the last 2 minutes. N is 1 to 100,000. | `waits until the computer starts fewer than 700 processes a minute (now 1,108)` |
 | `away` | Mark is away from the laptop (H33). No read of the presence counts as away. | `waits until Mark is away from the laptop (now at the laptop)` |
 | `cool` | No throttle of the CPU in the last 2 minutes (H35). No read of the speed counters counts as cool. | `waits until the CPU runs at full speed (now 62%, a power or heat limit)` |
+| `unmetered` | The network is not metered (H39). No read of the cost counts as not metered. | `waits until the network is not metered` |
+| `online` | The network reaches the internet (H39). No read counts as online. | `waits until the network is online` |
 
 - `parseWhen()` reads `--when`. A value can have a list with commas, and the option can come more than one time. A condition that comes twice counts one time.
-- An unknown name gives a `ConditionError` with the list of the known conditions. A planned name also names its item: `unmetered` (H39) and `night` (H42).
+- An unknown name gives a `ConditionError` with the list of the known conditions. A planned name also names its item: `night` (H42).
 - `headroom run` reads the conditions before it connects, so a wrong name stops the run with exit code 2. The broker reads them again at the request.
 - A later item adds a condition with one entry in `CONDITIONS` and one field in `ConditionFacts`. It removes the name from `PLANNED_CONDITIONS`.
 
@@ -1012,10 +1014,19 @@ export interface Condition {
 1. The conditions of `--when`.
 2. The conditions of `--timing`: `ac` and `cool` (H35). The reason adds `(--timing): timing numbers on battery or on a throttled CPU are wrong, so run timing tests in CI`.
 3. The battery floor, for a heavy lease without `--battery-ok`: `battery>=<floor>`. The reason names why the lease is heavy and tells about `--battery-ok`.
+4. The network, for a job with a big download and no `--any-network`: `online` and `unmetered` (H39).
 
 The first check that does not hold gives the reason. Each reason starts with "waits until" or "waits for", but not with "waits for memory". Thus the hook of the plugin does not count it.
 
 **The power events.** A power event of H30 sets the state of the engine. The daemon then asks for a tick at once, and that tick reads the battery and runs the admission. Thus a lease that waits for `ac` starts within a second after the charger goes in. Without an event, the battery read comes with the read of the processes, every 10 seconds.
+
+**The network (H39).** `network-cost.ts` has the two parsers and the rule that finds a download.
+
+- Windows: `GetNetworkConnectivityHint` gives the level and the cost. A fixed cost, a variable cost, a roaming connection and data over the limit are metered. The levels "none" and "local access" are offline.
+- Linux: a default route of IPv4 or IPv6 in `/proc/net` means online. The kernel gives no cost.
+- The engine reads the network at each tick with a waiting lease that needs it. Thus a lease starts within one tick after the change, and headroom registers no callback of Windows.
+- The key of the job (H78) tells the download. The lease keeps it in the field `download` of its conditions. A request with no key has no such rule.
+- The gauge `headroom.lease.condition.waiting` counts the waiting leases of each condition. The gauges `headroom.network.online` and `headroom.network.metered` give the state.
 
 **The process starts.** `starts<N` lets a job wait for a quiet computer. On 2026-10-25, the browsers of shop failed with `0xC0000142` again, at approximately 1,108 starts in one minute.
 

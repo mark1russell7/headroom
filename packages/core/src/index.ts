@@ -250,6 +250,9 @@ export {
   CONDITIONS,
   conditionsText,
   conditionWait,
+  conditionWaits,
+  DOWNLOAD_CONDITIONS,
+  firstUnmet,
   HEAVY_MEMORY_MB,
   heavyWhy,
   isConditionWait,
@@ -286,6 +289,8 @@ export type {
   UnmetCondition,
   UsageFacts,
 } from "./conditions.ts";
+export { CONNECTIVITY_HINT_SIZE, downloadOf, networkLine, parseConnectivityHint, parseRoutes } from "./network-cost.ts";
+export type { NetworkCost } from "./network-cost.ts";
 export { ALL_JOBS_MS, findJobs, jobState, MIN_ID_PREFIX } from "./job-state.ts";
 export type { JobPhase, JobQuery, JobState } from "./job-state.ts";
 export {

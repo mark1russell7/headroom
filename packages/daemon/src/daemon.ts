@@ -27,6 +27,7 @@ import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
+import { conditionMetrics } from "./condition-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
@@ -323,6 +324,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const queueHeadMetrics = headMetrics(() => engine.headView());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
+  // H39: the waiting leases of each condition, and the state of the network.
+  const conditionsMetrics = conditionMetrics(engine);
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   // h243: the counts of the lease trees go with the waits of the inner leases.
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
@@ -429,6 +432,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     longHoldMetrics.stop();
     queueHeadMetrics.stop();
     numberMetrics.stop();
+    conditionsMetrics.stop();
     offInnerChange();
     leaseInnerMetrics.stop();
     unwatch?.();

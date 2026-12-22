@@ -3,13 +3,14 @@
  * calls `tick()` every few seconds, and after each request and each release.
  */
 
+import { downloadOf, type NetworkCost } from "./network-cost.ts";
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
 import { Broker, isActive, type Capacity, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
 import { holdMargin, LONG_HOLD_MARGIN } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantNumber } from "./grant-number.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
-import { conditionWait, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
+import { conditionWait, conditionWaits, localClock, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
 import { isAbsolute } from "node:path";
 import { CounterTracker, type OwnerCores, type OwnerReads, type OwnerWrites, type ProcessReads } from "./counters.ts";
 import { cpuGroups, LEASE_GROUP, suggestCores, TREE_GROUP, type TrailPoint, type TreeUse } from "./cpu.ts";
@@ -343,6 +344,8 @@ export interface Status {
    * power request that keeps the computer awake, and the last sleep. The battery and the power are entries of `resources`.
    */
   readonly power: PowerStatus;
+  /** The reach and the cost of the network (H39), or `null` on a computer that does not tell them. A daemon of an older version gives no field. */
+  readonly network?: NetworkCost | null | undefined;
   /**
    * The cores that the broker keeps out of the counted `cpu` pool for Mark at this time (H23). `free.cpu` is after this
    * reserve. While Mark is present, it is the setting plus `presentReserve`. While Mark is away, it is 0 (H33).
@@ -1269,7 +1272,9 @@ export class Engine {
       throw new PeakFloorError(decision.statedMb, decision.floor);
     }
     this.#readPresence(this.#clock());
-    const lease = this.#broker.request(request, this.spawnClass(request.job, request.holder, request.spawnHeavy));
+    // H39: a job with a big download waits for a network that is online and not metered, unless it runs with --any-network.
+    const download = request.anyNetwork === true ? null : downloadOf(key);
+    const lease = this.#broker.request(download === null ? request : { ...request, download }, this.spawnClass(request.job, request.holder, request.spawnHeavy));
     this.#persist([lease]);
     // H78: the key and the predictions of the lease come before the first tick, so its expected run time uses the key.
     if (key !== null) this.#saveKey(lease, key, { floorMb: decision.floor?.floorMb ?? null, belowPeak: decision.kind === "below" ? decision.reason : null });
@@ -2281,6 +2286,7 @@ export class Engine {
       starts: this.#starts,
       startCap: this.#startCapStatus(),
       power: this.powerStatus(),
+      network: this.networkCost(),
       cpuReserve: this.#reserveNow(),
       presence: presenceStatus(this.#presence, this.#policy),
       reboot: this.#rebootBudget(now, forecasts),
@@ -2919,6 +2925,21 @@ export class Engine {
     return change.presence !== undefined || awayAfterMs !== undefined || busyWaitMs !== undefined || presentReserve !== undefined;
   }
 
+  /** This function reads the reach and the cost of the network (H39). A failed read and a computer with no read give `null`. */
+  networkCost(): NetworkCost | null {
+    try {
+      return this.#sampler.networkCost?.() ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** This function counts the waiting leases of each condition (H31): each lease counts for its first condition that does not hold. */
+  conditionWaits(): ReadonlyMap<string, number> {
+    const { facts, floor } = this.#conditionFacts();
+    return conditionWaits(this.#broker.leases(), facts, floor);
+  }
+
   /** This function gives the power state (H30). On battery, the clients of `headroom run` put their jobs in efficiency mode. */
   powerStatus(): PowerStatus {
     const ac = this.#battery?.ac ?? this.#powerState.ac;
@@ -2984,12 +3005,18 @@ export class Engine {
     const tracker = this.#startTracker;
     let usage: UsageFacts | undefined;
     let starts: number | null | undefined;
+    let network: NetworkCost | null | undefined;
+    const read = (): NetworkCost | null => this.networkCost();
     const facts: ConditionFacts = {
       now,
       ac: this.powerStatus().ac,
       percent: this.#battery === undefined ? null : batteryState(this.#battery).percent,
       presence: this.#sampler.presence === undefined ? null : (this.#presence.current?.state ?? null),
       thermal: this.#thermal.state(now),
+      get network(): NetworkCost | null {
+        if (network === undefined) network = read();
+        return network;
+      },
       get usage(): UsageFacts {
         usage ??= config.usageFile === null ? USAGE_UNSET : reader.read(config.usageFile, now);
         return usage;

@@ -65,6 +65,7 @@ import {
   leaseTreeOrder,
   limitStopOf,
   MB,
+  networkLine,
   powerLine,
   isBrowserLease,
   isSpawnWait,
@@ -202,8 +203,8 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom run [--mem 2g|auto] [--cpu 2|auto] [--disk 5g|D:=5g]... [--slot docker]... [--holder name] [--job name]
                [--priority 0] [--wait 30m] [--limit] [--keep] [--keep-temp] [--force-disk] [--no-eco] [--log file]
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
-               [--battery-ok] [--during-drain] [--ignore-presence] [--below-peak reason] [--loan 60s]
-               [--starts N] [--claim 3g] [--detach] -- <command> [args...]
+               [--battery-ok] [--during-drain] [--ignore-presence] [--any-network] [--below-peak reason]
+               [--loan 60s] [--starts N] [--claim 3g] [--detach] -- <command> [args...]
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
                Without --limit, the leased jobs share the processors by equal weights. --keep: no job object.
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
@@ -241,6 +242,8 @@ const HELP = `headroom: the memory and job broker of this computer
                --timing: a timing-sensitive job waits for AC power. Timing tests belong in CI.
                On battery below the floor (${BATTERY_FLOOR_DEFAULT}%), a heavy job waits: 2 GB or more, the slot
                browser, or spawn-heavy. --battery-ok: start it anyway.
+               --when unmetered: wait until the network is not metered. --when online: wait for the network.
+               An install, a Docker pull and a git clone wait for both. --any-network: start it anyway.
                In a planned drain for a reboot, a new job waits. --during-drain: start it anyway.
                In an automatic drain, only a heavy job waits: 2 GB or more, 4 cores or more, the slot
                browser, or spawn-heavy. A light job starts.
@@ -487,6 +490,9 @@ function printStatus(status: DaemonStatus): void {
   // H30: the battery and the power. A computer with no battery and no Energy Meter has no line.
   const power = powerLine(status.resources ?? [], status.power);
   if (power !== null) console.log(power);
+  // H39: a line only while the network is metered or offline. A daemon of an older version gives no state.
+  const network = networkLine(status.network);
+  if (network !== null) console.log(network);
   // H35: a line only while the CPU is throttled or hot. A daemon of an older version gives no state.
   const heat = thermalLine(status.thermal);
   if (heat !== null) console.log(heat);
@@ -943,6 +949,7 @@ async function run(argv: string[]): Promise<number> {
   const batteryOk = values["battery-ok"] === true;
   const duringDrain = values["during-drain"] === true;
   const ignorePresence = values["ignore-presence"] === true;
+  const anyNetwork = values["any-network"] === true;
   if (values["spawn-heavy"] === true && values["no-spawn-heavy"] === true) {
     console.error("headroom run takes --spawn-heavy or --no-spawn-heavy, not both.");
     return 2;
@@ -1141,6 +1148,7 @@ async function run(argv: string[]): Promise<number> {
     ...(batteryOk ? { batteryOk } : {}),
     ...(duringDrain ? { duringDrain } : {}),
     ...(ignorePresence ? { ignorePresence } : {}),
+    ...(anyNetwork ? { anyNetwork } : {}),
     // H23: the status names the capped jobs. The job object of this process holds the cap.
     ...(limit && leaseCores !== null && !keep ? { cpuCap: leaseCores } : {}),
     ...(key === null ? {} : { key }),

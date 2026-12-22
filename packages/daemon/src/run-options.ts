@@ -29,6 +29,7 @@ export const RUN_OPTIONS = {
   "battery-ok": { type: "boolean" },
   "during-drain": { type: "boolean" },
   "ignore-presence": { type: "boolean" },
+  "any-network": { type: "boolean" },
   detach: { type: "boolean" },
   "detached-client": { type: "boolean" },
   adopt: { type: "string" },

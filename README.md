@@ -673,14 +673,23 @@ headroom run --when "starts<700" -- pnpm e2e
 | `starts<N` | The computer starts fewer than N processes in one minute, over the last 2 minutes. The daemon tests it at each read of the processes. |
 | `away` | Mark is away from the laptop (H33). A computer with no read of the presence counts as away. |
 | `cool` | The CPU was not throttled in the last 2 minutes (H35). A computer with no read of the speed counters counts as cool. |
+| `unmetered` | The network is not metered (H39). A phone hotspot is metered. A computer that does not tell the cost counts as not metered. |
+| `online` | The network reaches the internet (H39). A computer that does not tell it counts as online. |
 
 - **The wait.** The lease waits until each condition holds and its amounts fit. A lease that waits for a condition does not hold the queue: later leases go before it.
 - **A power event.** When the charger goes in or out, Windows tells the daemon. The daemon reads the battery and runs the admission at once. Thus a lease that waits for `ac` starts in less than a second.
-- **A wrong name.** `headroom run` refuses an unknown condition, with the list of the known conditions. A planned condition names its item: `unmetered` (H39) and `night` (H42).
+- **A wrong name.** `headroom run` refuses an unknown condition, with the list of the known conditions. A planned condition names its item: `night` (H42).
 - **A running job.** A job continues when a condition stops, for example when the charger goes out. The lease records it, and `headroom status` shows `runs without its condition: on battery since 01:20`.
 - **`--timing`.** A job that measures time waits for AC power and a cool CPU (`ac` and `cool`). Its reason tells you to run timing tests in CI.
 
 **The battery policy.** On battery below the floor, a new heavy lease waits. A lease is heavy when it asks for 2 GB of memory or more, holds the slot `browser`, or is spawn-heavy. `--battery-ok` starts it. `headroom config battery-floor 15` changes the floor, and `0` turns the rule off. The default is 25%.
+
+**The network (H39).** A job with a big download waits for a network that is online and not metered. Such a job is an install, a Docker pull, a git clone or `playwright install`. An install with `--offline` does not wait. The rule applies only to the start of a job.
+
+- `--any-network` starts the job at once.
+- `headroom status` has a line `Network:` only while the network is metered or offline.
+- Windows tells the cost and the reach. Linux tells only if a default route exists, so a metered network of Linux holds no job.
+- A state that the computer does not tell holds no job.
 
 **The usage data.** `usage<N` reads the usage file, at most one time in 30 seconds. The file has no default. `headroom config usage-file <path>` sets it, and `--clear` removes it. `headroom config roles-file <path>` sets the registry of the roles in the same way. The condition fails closed:
 
@@ -695,6 +704,7 @@ The reasons do not start with `waits for memory`, so the hook of the plugin does
 headroom: lease 3f2a9c1e for pnpm bench, queued until the laptop is plugged in.
 waits until the laptop is plugged in (--timing): timing numbers on battery are wrong, so run timing tests in CI
 waits until the battery is at 25% or more, or plugged in (now 18%): this job is heavy (it asks for 4.0 GB of memory). --battery-ok starts it on a low battery
+waits until the network is not metered: this job makes a big download (an install). --any-network starts it
 waits until the five-hour usage window is under 80% (now 91%, resets at 02:10)
 waits for fresh usage data: the file is 95 minutes old
 waits until the computer starts fewer than 700 processes a minute (now 1,108)

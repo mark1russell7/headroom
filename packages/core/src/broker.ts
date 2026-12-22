@@ -53,6 +53,10 @@ export interface LeaseRequest {
   readonly duringDrain?: boolean | undefined;
   /** `--ignore-presence` (H33): a heavy job does not wait while Mark is busy, and gets no efficiency mode for Mark. */
   readonly ignorePresence?: boolean | undefined;
+  /** The big download of the job (H39), for example "an install". Its start waits on a metered or offline network. */
+  readonly download?: string | undefined;
+  /** `--any-network` (H39): a job with a big download starts also on a metered or offline network. */
+  readonly anyNetwork?: boolean | undefined;
   /** The hard cap of the job in cores, with `--cpu N --limit` (H23). The client of `headroom run` sets it on the job object. */
   readonly cpuCap?: number | undefined;
   /** The full path of the folder of the job, from the client of `headroom run` (H62). The rules of the containers read it. */
@@ -818,7 +822,7 @@ export class Broker {
     if (request.loanMs !== undefined && !(Number.isFinite(request.loanMs) && request.loanMs > 0)) throw new RangeError("The time limit of a loan must be a number above 0");
     if (request.startBudget !== undefined && !(Number.isInteger(request.startBudget) && request.startBudget > 0)) throw new RangeError("The start budget must be a whole number above 0");
     if (request.claim !== undefined && !(Number.isFinite(request.claim) && request.claim > 0)) throw new RangeError("The claim must be a number of MB above 0");
-    const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence);
+    const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence, request.download);
     const now = this.#now();
     const lease: Lease = {
       id: this.#newId(),

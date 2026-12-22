@@ -11,6 +11,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import type { Lease } from "./broker.ts";
+import type { NetworkCost } from "./network-cost.ts";
 import type { PresenceState } from "./presence.ts";
 import { BROWSER_SLOT, isSpawnHeavy } from "./spawn.ts";
 import { countText } from "./starts.ts";
@@ -58,6 +59,8 @@ export interface ConditionFacts {
    * the condition `cool` holds.
    */
   readonly thermal?: ThermalState | null | undefined;
+  /** The cost and the reach of the network (H39). A computer that does not tell them gives `null` or no field, and then `unmetered` and `online` hold. */
+  readonly network?: NetworkCost | null | undefined;
 }
 
 /** The operator of a condition with a value. */
@@ -108,6 +111,8 @@ export interface LeaseConditions {
   readonly duringDrain?: boolean | undefined;
   /** `--ignore-presence` (H33): a heavy job does not wait while Mark is busy, and gets no efficiency mode for Mark. */
   readonly ignorePresence?: boolean | undefined;
+  /** The big download of the job (H39), for example "an install". Its start waits on a metered or offline network. `--any-network` leaves it out. */
+  readonly download?: string | undefined;
 }
 
 /** The record of a granted lease that runs without one of its conditions (H31). */
@@ -264,11 +269,27 @@ export const CONDITIONS: readonly Condition[] = [
     reason: (facts) => coolReason(facts.thermal),
     state: (facts) => coolState(facts.thermal),
   },
+  {
+    name: "unmetered",
+    about: "the network is not metered",
+    test: (facts) => facts.network?.metered !== true,
+    reason: () => "waits until the network is not metered",
+    state: () => "on a metered network",
+  },
+  {
+    name: "online",
+    about: "the network reaches the internet",
+    test: (facts) => facts.network?.online !== false,
+    reason: () => "waits until the network is online",
+    state: () => "with no network",
+  },
 ];
+
+/** The conditions of the start of a job with a big download (H39). */
+export const DOWNLOAD_CONDITIONS: readonly string[] = ["online", "unmetered"];
 
 /** The planned conditions, with the item that adds each one. */
 export const PLANNED_CONDITIONS: Readonly<Record<string, { readonly item: string; readonly about: string }>> = {
-  unmetered: { item: "H39", about: "the network is not metered" },
   night: { item: "H42", about: "the quiet hours" },
 };
 
@@ -286,7 +307,7 @@ function formOf(condition: Condition): string {
 export function knownConditionsText(): string {
   const known = CONDITIONS.map((each) => `${formOf(each)} (${each.about})`).join(", ");
   const planned = Object.entries(PLANNED_CONDITIONS).map(([name, each]) => `${name} (${each.item})`).join(", ");
-  return `The known conditions: ${known}. Planned: ${planned}.`;
+  return `The known conditions: ${known}.${planned === "" ? "" : ` Planned: ${planned}.`}`;
 }
 
 const SPEC = /^([a-z][a-z-]*)(?:(>=|<=|>|<|=)(\S*))?$/;
@@ -341,15 +362,17 @@ export function leaseConditions(
   batteryOk: boolean | undefined,
   duringDrain?: boolean | undefined,
   ignorePresence?: boolean | undefined,
+  download?: string | undefined,
 ): LeaseConditions | undefined {
   const specs = parseWhen(when ?? []);
-  if (specs.length === 0 && timing !== true && batteryOk !== true && duringDrain !== true && ignorePresence !== true) return undefined;
+  if (specs.length === 0 && timing !== true && batteryOk !== true && duringDrain !== true && ignorePresence !== true && download === undefined) return undefined;
   return {
     when: specs.map((spec) => spec.text),
     ...(timing === true ? { timing: true } : {}),
     ...(batteryOk === true ? { batteryOk: true } : {}),
     ...(duringDrain === true ? { duringDrain: true } : {}),
     ...(ignorePresence === true ? { ignorePresence: true } : {}),
+    ...(download === undefined ? {} : { download }),
   };
 }
 
@@ -362,8 +385,8 @@ export function heavyWhy(lease: Pick<Lease, "amounts" | "spawn">): string | null
   return null;
 }
 
-/** Where a check of a lease comes from: `--when`, `--timing` or the battery floor. */
-export type CheckSource = "when" | "timing" | "floor";
+/** Where a check of a lease comes from: `--when`, `--timing`, the battery floor, or the big download of the job (H39). */
+export type CheckSource = "when" | "timing" | "floor" | "download";
 
 /** One condition that a lease waits for, with its source. */
 export interface ConditionCheck {
@@ -373,7 +396,8 @@ export interface ConditionCheck {
 
 /**
  * This function gives the conditions that a lease waits for. They are its `--when` conditions and the conditions of
- * `--timing`. A heavy lease without `--battery-ok` also gets the battery floor. `floor` is the floor in percent, or `null` for none.
+ * `--timing`. A heavy lease without `--battery-ok` also gets the battery floor. A lease with a big download also gets
+ * the conditions of the network (H39). `floor` is the floor in percent, or `null` for none.
  */
 export function checksOf(lease: Lease, floor: number | null): ConditionCheck[] {
   const conditions = lease.conditions;
@@ -396,6 +420,11 @@ export function checksOf(lease: Lease, floor: number | null): ConditionCheck[] {
   if (floor !== null && floor > 0 && conditions?.batteryOk !== true && heavyWhy(lease) !== null) {
     checks.push({ spec: { name: "battery", value: floor, text: `battery>=${floor}` }, source: "floor" });
   }
+  if (conditions?.download !== undefined) {
+    for (const name of DOWNLOAD_CONDITIONS) {
+      if (!checks.some((check) => check.spec.text === name)) checks.push({ spec: parseCondition(name), source: "download" });
+    }
+  }
   return checks;
 }
 
@@ -404,7 +433,26 @@ function checkReason(check: ConditionCheck, condition: Condition, facts: Conditi
   const reason = condition.reason(facts, check.spec.value);
   if (check.source === "timing") return `${reason} (--timing): ${TIMING_REASON}`;
   if (check.source === "floor") return `${reason}: this job is heavy (${heavyWhy(lease) ?? "a heavy job"}). --battery-ok starts it on a low battery`;
+  if (check.source === "download") return `${reason}: this job makes a big download (${lease.conditions?.download ?? "a download"}). --any-network starts it`;
   return reason;
+}
+
+/** This function gives the first check of a lease that does not hold, or `null`. */
+export function firstUnmet(lease: Lease, facts: ConditionFacts, floor: number | null): ConditionCheck | null {
+  return checksOf(lease, floor).find((check) => conditionOf(check.spec.name)?.test(facts, check.spec.value) === false) ?? null;
+}
+
+/**
+ * This function counts the waiting leases of each condition: each lease counts for its first condition that does not
+ * hold. The name is `battery` or `unmetered`, with no value, so the count of the names stays small.
+ */
+export function conditionWaits(leases: readonly Lease[], facts: ConditionFacts, floor: number | null): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>(CONDITIONS.map((each) => [each.name, 0]));
+  for (const lease of leases) {
+    const name = lease.state === "waiting" ? firstUnmet(lease, facts, floor)?.spec.name : undefined;
+    if (name !== undefined) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return counts;
 }
 
 /**
@@ -412,21 +460,18 @@ function checkReason(check: ConditionCheck, condition: Condition, facts: Conditi
  * starts with "waits until" or "waits for", and not with "waits for memory". The hook of the plugin counts only memory waits.
  */
 export function conditionWait(lease: Lease, facts: ConditionFacts, floor: number | null): string | null {
-  for (const check of checksOf(lease, floor)) {
-    const condition = conditionOf(check.spec.name);
-    if (condition === undefined || condition.test(facts, check.spec.value)) continue;
-    return checkReason(check, condition, facts, lease);
-  }
-  return null;
+  const check = firstUnmet(lease, facts, floor);
+  const condition = check === null ? undefined : conditionOf(check.spec.name);
+  return check === null || condition === undefined ? null : checkReason(check, condition, facts, lease);
 }
 
 /**
  * This function gives the first condition of a granted lease that does not hold, with its facts, or `null`. Only the
- * conditions of `--when` and `--timing` count: the battery floor is a rule for the start of a job.
+ * conditions of `--when` and `--timing` count: the battery floor and the network of a download are rules for the start of a job.
  */
 export function unmetCheck(lease: Lease, facts: ConditionFacts): { readonly condition: string; readonly state: string } | null {
   for (const check of checksOf(lease, null)) {
-    const condition = conditionOf(check.spec.name);
+    const condition = check.source === "download" ? undefined : conditionOf(check.spec.name);
     if (condition === undefined || condition.test(facts, check.spec.value)) continue;
     return { condition: check.spec.text, state: condition.state(facts, check.spec.value) };
   }

@@ -7,6 +7,7 @@ import { homedir, uptime } from "node:os";
 import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
 import { MB, type Sampler } from "./sampler.ts";
+import { parseRoutes, type NetworkCost } from "./network-cost.ts";
 import type { DiskSpace, MemoryPressure, NetAdapter, ProcessInfo, ProcessLink, SystemMemory, TcpEndpoints, TcpTable } from "./types.ts";
 
 /** The reads of `/proc` that the search for the process of a socket uses (H272). A test gives a fake file system. */
@@ -375,6 +376,18 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     return list;
   }
 
+  /** This function tells if the network has a default route (H39). Linux gives no cost of the network. */
+  function networkCost(): NetworkCost | null {
+    const read = (path: string): string | null => {
+      try {
+        return readFileSync(path, "utf8");
+      } catch {
+        return null;
+      }
+    };
+    return parseRoutes(read(`${root}/net/route`), read(`${root}/net/ipv6_route`));
+  }
+
   /** This function reads the TCP connections of IPv4 and IPv6, and the dynamic port range. The files give no process. */
   function tcp(): TcpTable {
     const read = (path: string): string => {
@@ -437,7 +450,7 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
     return linuxProgramPath(pid, root);
   }
 
-  return { memory, processes, processTree, commandLine, processStart, programPath, stdoutKind, disks: () => linuxDisks(), network, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
+  return { memory, processes, processTree, commandLine, processStart, programPath, stdoutKind, disks: () => linuxDisks(), network, networkCost, tcp, tcpEndpoints, bootedAt: () => Date.now() - uptime() * 1000, close: () => {} };
 }
 
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */
