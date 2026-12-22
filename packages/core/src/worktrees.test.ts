@@ -549,7 +549,7 @@ describe("removeWorktree", () => {
     const result = await remove(fake);
     expect(result).toMatchObject({ ok: false, refused: null });
     expect(result.unlinked?.map(key)).toEqual([`${tree}/cache`]);
-    expect(result.steps.some((step) => step.startsWith(`Could not unlink ${tree}/node_modules: EPERM`))).toBe(true);
+    expect(result.steps.some((step) => key(step).startsWith(key(`Could not unlink ${tree}/node_modules: EPERM`)))).toBe(true);
     expect(result.steps.at(-1)).toMatch(/^A link is still in the tree: .*node_modules\. git worktree remove can delete the files of the target of a link, so the tree stays\.$/);
     expect(fake.order.some((step) => step.startsWith("git remove"))).toBe(false);
     expect(fake.exists(`${tree}/src/a.ts`)).toBe(true);
@@ -1583,9 +1583,10 @@ describe.skipIf(!hasGit)("a real git repository", () => {
     const { root, app, tree } = repoWithTree("linked");
     const link = join(base, "linked", "via");
     symlinkSync(root, link, "junction");
-    // git keeps the path that a tree was added with: a tree added through a link is listed by the link path
-    writeFileSync(join(app, ".git", "worktrees", "half", "gitdir"), `${join(link, "tools-wt", "half", ".git")}\n`);
-    expect(pathKey(git(app, "worktree", "list", "--porcelain"))).toContain(pathKey(join(link, "tools-wt", "half")));
+    // git keeps the path that a tree was added with: a tree added through a link is listed by the link path.
+    // git writes forward slashes on Windows too, and it cuts only `/.git` from the end of the path.
+    writeFileSync(join(app, ".git", "worktrees", "half", "gitdir"), `${join(link, "tools-wt", "half", ".git").replaceAll("\\", "/")}\n`);
+    expect(git(app, "worktree", "list", "--porcelain").split(/\r?\n/).map((line) => pathKey(line))).toContain(pathKey(`worktree ${join(link, "tools-wt", "half")}`));
     const runner = nodeRunner({ env });
     const result = await removeWorktree(realpathSync(tree), { roots: [root], mains: [app], runner, main: app, record: join(base, "linked", "removals.json") });
     expect(result.refused).toBeNull();

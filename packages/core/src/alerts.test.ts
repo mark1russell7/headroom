@@ -146,7 +146,9 @@ describe("detect", () => {
   });
 
   it("gives no disk alert above the limits, and scales the limits down on a small drive", () => {
-    expect(detect({ ...input([], {}), disks: [{ mount: "C:", freeMb: 265_000, totalMb: 774_000 }, { mount: "D:", freeMb: 20_481, totalMb: 200_000 }] })).toEqual([]);
+    expect(detect({ ...input([], {}), disks: [{ mount: "C:", freeMb: 265_000, totalMb: 774_000 }, { mount: "D:", freeMb: 25_600, totalMb: 200_000 }] })).toEqual([]);
+    // H72: the warning starts under 25 GB.
+    expect(diskLevel({ mount: "D:", freeMb: 25_599, totalMb: 200_000 })).toBe("warning");
     // A drive of 30 GB warns below 20% (6 GB) and is critical below 5% (1.5 GB).
     expect(diskLevel({ mount: "E:", freeMb: 8000, totalMb: 30_720 })).toBeNull();
     expect(diskLevel({ mount: "E:", freeMb: 5000, totalMb: 30_720 })).toBe("warning");

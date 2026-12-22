@@ -102,3 +102,7 @@ temp/
 *.tmp
 *.bak
 *.orig
+
+# The mutation tests (Stryker)
+reports/
+.stryker-tmp/

@@ -268,8 +268,8 @@ export interface Change {
   readonly swing?: Swing | null | undefined;
   /** The lowest used part of the last hour, for a kernel pool. */
   readonly low?: HourLow | null | undefined;
-  /** The least-squares fit of a drive over the last 6 hours, with its bursts. */
-  readonly fit?: DiskTrend | undefined;
+  /** This function gives the least-squares fit of a drive over the last 6 hours, with its bursts. Only the text of an alert calls it. */
+  readonly fit?: (() => DiskTrend | undefined) | undefined;
   /** The step in the window: more than half of the change in one minute. */
   readonly step?: Step | undefined;
 }
@@ -670,10 +670,21 @@ const SWING_SHOWN_MB = 100;
 const signedSize = (mb: number): string => `${mb < 0 ? "-" : ""}${driveSize(Math.abs(mb))}`;
 
 /**
+ * This function gives the loss of a drive in a day, and the days until it is full (H72). A loss in one hour looks small,
+ * and the person that reads the alert plans in days.
+ */
+function daysLeftText(perHour: number, freeMb: number): string {
+  const perDay = perHour * 24;
+  const days = freeMb / perDay;
+  const left = days < 1 ? "in less than a day" : `in ${days < 10 ? Number(days.toFixed(1)) : Math.round(days)} days`;
+  return `That is ${driveSize(perDay)} a day, so the drive is full ${left}.`;
+}
+
+/**
  * This function gives the sentences about the history of a drive. The first sentence is the trend with its interval. The range,
  * the step, the bursts and the difference of two readings are the context, because one build can move them.
  */
-function driveHistoryText(change: Change | undefined): string {
+function driveHistoryText(change: Change | undefined, freeMb: number): string {
   const { trend, swing } = change ?? {};
   const parts: string[] = [];
   if (trend === null) parts.push("Its trend is not known, because it needs 4 hours of readings.");
@@ -681,14 +692,17 @@ function driveHistoryText(change: Change | undefined): string {
     const level = `${Math.floor(trend.coverage * 100)}% interval`;
     const gains = trend.clear && trend.perHour < 0;
     const range = gains ? `${signedSize(-trend.high)} to ${signedSize(-trend.low)}` : `${signedSize(trend.low)} to ${signedSize(trend.high)}`;
-    if (trend.clear) parts.push(`It ${gains ? "gains" : "loses"} ${driveSize(Math.abs(trend.perHour))} an hour over ${trend.hours} hours (${level}: ${range}).`);
+    if (trend.clear) {
+      parts.push(`It ${gains ? "gains" : "loses"} ${driveSize(Math.abs(trend.perHour))} an hour over ${trend.hours} hours (${level}: ${range}).`);
+      if (!gains) parts.push(daysLeftText(trend.perHour, freeMb));
+    }
     else parts.push(`It has no clear trend over ${trend.hours} hours (${level} of the loss in one hour: ${range}).`);
   }
   if (swing !== undefined && swing !== null && swing.maxMb - swing.minMb >= SWING_SHOWN_MB) {
     const window = swing.minutes >= 90 ? `${Math.round(swing.minutes / 60)} hours` : `${Math.max(1, Math.round(swing.minutes))} minutes`;
     parts.push(`In the last ${window}, its free space was between ${driveSize(swing.minMb)} and ${driveSize(swing.maxMb)}.`);
   }
-  const notes = driveNotes(change ?? {});
+  const notes = driveNotes({ step: change?.step, fit: change?.fit?.() });
   if (notes !== null) parts.push(`It had ${notes}.`);
   const dropped = change?.freeLoss ?? 0;
   const minutes = (change?.windowMs ?? 0) / 60_000;
@@ -1143,7 +1157,7 @@ const DISK: Resource = {
           return {
             subject: `drive ${mount}`,
             mb: Math.round(free),
-            message: `Drive ${mount} has ${driveSize(free)} free of ${driveSize(measurement.capacity ?? 0)}.${driveHistoryText(change)}${writers} ${DISK_HINT}`,
+            message: `Drive ${mount} has ${driveSize(free)} free of ${driveSize(measurement.capacity ?? 0)}.${driveHistoryText(change, free)}${writers} ${DISK_HINT}`,
           };
         },
       },

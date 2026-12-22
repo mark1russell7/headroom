@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openStartLog, RECORDED_END_NOTE, startsOfPid } from "@headroom/core";
 import { afterAll, describe, expect, it } from "vitest";
+import { endTree } from "./fixtures/test-cleanup.ts";
 import { startTestDaemon, type TestDaemonOptions } from "./fixtures/test-daemon.ts";
 import { killTree } from "./gateway.ts";
 import { writePlannedStop } from "./paths.ts";
@@ -130,7 +131,7 @@ describe("a restart of the daemon with jobs that run (H202)", () => {
   const homeBefore = process.env["HEADROOM_HOME"];
 
   afterAll(async () => {
-    for (const child of children) if (child.exitCode === null && child.pid !== undefined) killTree(child.pid);
+    for (const child of children) endTree(child);
     if (homeBefore === undefined) delete process.env["HEADROOM_HOME"];
     else process.env["HEADROOM_HOME"] = homeBefore;
     await pause(500);

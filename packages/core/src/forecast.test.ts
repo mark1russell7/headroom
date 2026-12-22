@@ -120,7 +120,7 @@ const disk = (free: number, total = 974_848): Measurement => ({ id: "disk:C:", c
 describe("forecastTargets", () => {
   it("gives the limits of the level rules of each kind, and an empty drive", () => {
     expect(forecastTargets(disk(100_000), DEFAULT_ALERT_RULES)).toEqual([
-      { on: "free", amount: 20_480, name: "warning" },
+      { on: "free", amount: 25_600, name: "warning" },
       { on: "free", amount: 5120, name: "critical" },
       { on: "free", amount: 0, name: "empty" },
     ]);
@@ -155,7 +155,7 @@ describe("forecastsOf", () => {
     const now = T0 + 40 * MINUTE;
     const list = forecastsOf(disk(26_000), (part) => (part === "free" ? trend : null), DEFAULT_ALERT_RULES, now);
     expect(list.map((each) => [each.target.name, each.minutes])).toEqual([
-      ["warning", 55],
+      ["warning", 4],
       ["critical", 209],
       ["empty", 260],
     ]);

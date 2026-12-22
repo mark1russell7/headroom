@@ -1010,11 +1010,18 @@ function diskReportCard(s) {
   return h("article", { class: "card res static", "data-id": "disk-report" }, ...head,
     h("div", { class: "sub", text: `The last headroom disk report (${s.mode}) is ${ago(Date.parse(s.at))} old.${partial} headroom disk clean removes only disposable data.` }),
     h("div", { class: "list" }, h("div", { class: "t", text: "The largest places" }), ...s.top.map((t) => h("div", {
-      class: "row own", title: `${t.label}${t.drive ? ` on ${t.drive}` : ""}: ${DISK_CLASS[t.class] || t.class}`,
+      class: "row own", title: `${t.label}${t.drive ? ` on ${t.drive}` : ""}: ${DISK_CLASS[t.class] || t.class}${t.linkedMb ? `. Hard links: a delete does not give back ${diskSize(t.linkedMb)} more` : ""}`,
     },
     h("span", { class: "clip", text: `${t.label}${t.drive ? ` (${t.drive})` : ""}` }),
     h("span", {}, h("span", { class: "bar", style: `width:${((t.mb / top) * 100).toFixed(1)}%` })),
-    h("b", { text: `${diskSize(t.mb)}${t.partial ? "+" : ""}` })))));
+    h("b", { text: `${diskSize(t.mb)}${t.partial ? "+" : ""}` })))),
+    ...((s.change && s.change.drives) || []).map((d) => h("div", { class: "sub", text: diskChangeText(s.change.since, d) })));
+}
+
+/** The change of one drive since the report before the last one: the loss, the places that grew most and the rest. */
+function diskChangeText(since, d) {
+  const grew = d.places.filter((p) => p.mb > 0).slice(0, 3).map((p) => `${p.label} ${diskSize(p.mb)}`);
+  return `Drive ${d.mount} ${d.lostMb < 0 ? "gained" : "lost"} ${diskSize(Math.abs(d.lostMb))} since ${ago(Date.parse(since))} ago.${grew.length ? ` What grew: ${grew.join(", ")}.` : ""} No place explains ${d.unexplainedMb < 0 ? "-" : ""}${diskSize(Math.abs(d.unexplainedMb))}.`;
 }
 
 /** The history of one resource, in a larger chart. A size in MB shows in GB from 2 GB. */

@@ -10,6 +10,7 @@
  * - The expected rate of a lease: the learned peak of the past runs of its job (H47), by the rule `START_CAP_RATE_RULE`.
  *   A job with no runs counts as the 90th percentile of the real peaks of the first runs of other jobs. A job with
  *   `--no-spawn-heavy` counts its learned peak, or 0. A job with `--spawn-heavy` and no runs counts as the spawn-heavy limit.
+ *   A stated `--starts N` bounds the rate of a job with no runs (H328): a run of N starts has at most N in one minute.
  * - A light job, at most 1 % of the cap, does not wait: under the square law it adds at most 2 % to the risk.
  * - A lease that waits longer than the head wait of H178 (10 minutes) stops counting its own rate. It then starts when
  *   the computer and the new leases are under the cap.
@@ -28,7 +29,7 @@
 
 import type { Lease } from "./broker.ts";
 import { forecastCap } from "./start-budget.ts";
-import { countText, type OwnerStarts, type StartSourceName } from "./starts.ts";
+import { countText, RECENT_STARTS_MS, type OwnerStarts, type StartSourceName } from "./starts.ts";
 
 /** One step of the cap: from `afterMs` after the boot, at most `perMinute` process starts in one minute. */
 export interface StartCapStep {
@@ -138,14 +139,18 @@ export const START_CAP_RATE_RULE: StartRateRule = "peak";
  * This function gives the expected start rate of a lease in one minute: the learned rate of its job (H47) by the rule.
  * Without a learned rate, a job with `--no-spawn-heavy` counts as 0, and a job with `--spawn-heavy` as the spawn-heavy
  * limit. Each other job counts as `prior`, the rate of a job with no runs.
+ *
+ * A stated start budget (`--starts N`) is a fact from the caller, so it bounds the rate until the job has its own runs
+ * (H328). The run has at most N starts in one minute. The rule `window` spreads them over the window of the cap.
  */
-export function expectedRate(lease: Pick<Lease, "spawn">, prior: number, heavyLimit: number, rule: StartRateRule = "peak"): number {
+export function expectedRate(lease: Pick<Lease, "spawn" | "startBudget">, prior: number, heavyLimit: number, rule: StartRateRule = "peak"): number {
   const spawn = lease.spawn;
   const learned = (rule === "window" ? (spawn?.windowPerMinute ?? spawn?.perMinute) : spawn?.perMinute) ?? null;
   if (learned !== null) return Math.max(0, learned);
   if (spawn?.source === "opted-out") return 0;
-  if (spawn?.source === "declared") return heavyLimit;
-  return prior;
+  const unlearned = spawn?.source === "declared" ? heavyLimit : prior;
+  const stated = lease.startBudget;
+  return stated === undefined ? unlearned : Math.min(unlearned, rule === "window" ? (stated * MINUTE_MS) / RECENT_STARTS_MS : stated);
 }
 
 /**

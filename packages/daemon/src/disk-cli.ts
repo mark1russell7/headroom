@@ -104,8 +104,9 @@ export async function makeReport(mode: "quick" | "deep", drive: string | null, c
       : [`Temp root of the jobs ${facts?.tempRoot ?? ""}: folders of live jobs ${groups.live.length}, of jobs that are not live ${groups.ended.length}, kept ${groups.kept.length}, other entries ${groups.other.length}.`]),
     ...(store === null ? ["`pnpm store path` gave no answer, so the report has no pnpm store."] : []),
   ];
-  const report = await runReport({ mode, drive, places, drives, deepRoots, notes });
   const path = diskReportPath();
+  // H72: the saved report is the one before this run, so the new report names what grew since then.
+  const report = await runReport({ mode, drive, places, drives, deepRoots, notes, before: readReport(path) });
   try {
     await saveReport(path, report);
     return { report, saved: path };

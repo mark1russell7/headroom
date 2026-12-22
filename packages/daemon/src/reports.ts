@@ -1,6 +1,7 @@
 /**
  * The reports of the daemon as procedures. `report.pool` is the walk-forward replay of the grant policy of the memory.
- * `report.pace` is the replay of the pace rule of the starts, with its false pauses.
+ * `report.pace` is the replay of the pace rule of the starts, with its false pauses. `report.head` is the replay of the
+ * head wait over each hour.
  *
  * - The replay reads the store read-only in a worker thread, because it can take minutes. The daemon answers during it.
  * - One replay runs at a time. A second call with the same input joins the replay that runs, and a call with another
@@ -14,6 +15,7 @@ import type { Meter } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
 import type { Connection } from "./client.ts";
+import { readHeadReport, type HeadReport } from "./head-report.ts";
 import { readPaceReport, type PaceReport } from "./pace-report.ts";
 import { readPoolReport, type PoolReport } from "./pool-report.ts";
 import { measuredReport } from "./report-run.ts";
@@ -31,6 +33,13 @@ export const PACE_REPORT_SPAN = "pace report";
 export const PACE_REPORT_RUNS_METRIC = "headroom.report.pace.runs";
 /** The duration of the reports of the pace rule in seconds, with the same attribute. */
 export const PACE_REPORT_DURATION_METRIC = "headroom.report.pace.duration";
+
+/** The name of the span of one replay of the head wait. */
+export const HEAD_REPORT_SPAN = "head report";
+/** The replays of the head wait, with the attribute `headroom.report.outcome`: `pass`, `fail`, `none` or `error`. */
+export const HEAD_REPORT_RUNS_METRIC = "headroom.report.head.runs";
+/** The duration of the replays of the head wait in seconds, with the same attribute. */
+export const HEAD_REPORT_DURATION_METRIC = "headroom.report.head.duration";
 
 /** The limit of the heap of the replay in MB. */
 const REPORT_HEAP_MB = 1024;
@@ -72,6 +81,18 @@ export function paceReportInWorker(work: PaceReportWork): Promise<PaceReport> {
   return workerResult(new URL("./pace-report-worker.ts", import.meta.url), work, { name: "the pace report", heapMb: REPORT_HEAP_MB });
 }
 
+/** The input of the worker of the replay of the head wait. */
+export interface HeadReportWork {
+  readonly path: string;
+  readonly days: number;
+  readonly until: number;
+}
+
+/** This function replays the head wait in a worker thread. */
+export function headReportInWorker(work: HeadReportWork): Promise<HeadReport> {
+  return workerResult(new URL("./head-report-worker.ts", import.meta.url), work, { name: "the head report", heapMb: REPORT_HEAP_MB });
+}
+
 /** The options of `reportProcedures`. */
 export interface ReportOptions {
   /** The path of the store. The function reads it at each call. */
@@ -80,6 +101,8 @@ export interface ReportOptions {
   readonly run?: ((work: PoolReportWork) => Promise<PoolReport>) | undefined;
   /** The function that makes the report of the pace rule. The default makes it in a worker thread. */
   readonly runPace?: ((work: PaceReportWork) => Promise<PaceReport>) | undefined;
+  /** The function that replays the head wait. The default runs it in a worker thread. */
+  readonly runHead?: ((work: HeadReportWork) => Promise<HeadReport>) | undefined;
   readonly now?: (() => number) | undefined;
   /** The meter of the metrics. The default is the meter of the global provider at the time of the call. */
   readonly meter?: Meter | undefined;
@@ -104,6 +127,11 @@ const PaceInput = z.object({
   days: z.number().int().min(1).max(366).default(7).describe("The count of the days of the window, from 1 to 366. Default: 7."),
 });
 type PaceInput = z.infer<typeof PaceInput>;
+
+const HeadInput = z.object({
+  days: z.number().int().min(1).max(31).default(7).describe("The count of the days of the window, from 1 to 31. Default: 7."),
+});
+type HeadInput = z.infer<typeof HeadInput>;
 
 /** This function makes the procedures of the reports. */
 export function reportProcedures(options: ReportOptions): AnyProcedure[] {
@@ -173,7 +201,46 @@ export function reportProcedures(options: ReportOptions): AnyProcedure[] {
     )
     .build() as AnyProcedure;
 
-  return [pool, pace];
+  const runHead = options.runHead ?? headReportInWorker;
+  /** The replay of the head wait that runs, with its days. A call with the same days joins it. */
+  let replaying: { readonly days: number; readonly report: Promise<HeadReport> } | null = null;
+  const replayHead = (days: number): Promise<HeadReport> =>
+    measuredReport(
+      { span: HEAD_REPORT_SPAN, runs: HEAD_REPORT_RUNS_METRIC, duration: HEAD_REPORT_DURATION_METRIC, what: "the replays of the head wait of the queue" },
+      { "headroom.report.days": days },
+      options.meter,
+      () => runHead({ path: options.path(), days, until: now() }),
+      (report) => ({
+        outcome: report.passed === null ? "none" : report.passed ? "pass" : "fail",
+        attributes: { "headroom.report.leases": report.leases, "headroom.report.hours": report.hours },
+      }),
+    );
+  const head = createProcedure()
+    .path(["report", "head"])
+    .input(zodAdapter<HeadInput>(HeadInput))
+    .output(zodAdapter<HeadReport>(z.custom<HeadReport>(() => true)))
+    .meta({
+      description: "Replay each hour of the last days with head waits of 0, 1, 2, 5 and 10 minutes. The report has the waits of each hour and the verdict of the gate of the head wait in force.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: HeadInput): Promise<HeadReport> => {
+      while (replaying !== null) {
+        if (replaying.days === input.days) return replaying.report;
+        await replaying.report.catch(() => undefined);
+      }
+      const own = { days: input.days, report: replayHead(input.days) };
+      replaying = own;
+      try {
+        return await own.report;
+      } finally {
+        if (replaying === own) replaying = null;
+      }
+    })
+    .build() as AnyProcedure;
+
+  return [pool, pace, head];
 }
 
 /** The codes of an answer that tells that the daemon has no procedure of a report: a daemon of an older version. */
@@ -202,4 +269,9 @@ export function callPoolReport(connection: Connection | null, input: PoolReportI
 /** This function gives the report of the pace rule for the command line, from the daemon or from the store. */
 export function callPaceReport(connection: Connection | null, input: { readonly days: number }, store: { readonly path: string; readonly now: number }): Promise<PaceReport> {
   return callReport(connection, "pace", input, () => readPaceReport(store.path, input.days, store.now));
+}
+
+/** This function gives the replay of the head wait for the command line, from the daemon or from the store. */
+export function callHeadReport(connection: Connection | null, input: { readonly days: number }, store: { readonly path: string; readonly now: number }): Promise<HeadReport> {
+  return callReport(connection, "head", input, () => readHeadReport(store.path, input.days, store.now));
 }

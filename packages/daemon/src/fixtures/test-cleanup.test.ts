@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { endChild, processesEnded, removeFolder, withCleanup } from "./test-cleanup.ts";
+import { endChild, endTree, processesEnded, removeFolder, withCleanup } from "./test-cleanup.ts";
 
 /** This function gives the error of a promise, or `undefined` when it has none. */
 const errorOf = (work: Promise<void>): Promise<unknown> => work.then(() => undefined, (error: unknown) => error);
@@ -35,6 +35,20 @@ describe("the cleanup of a test with real processes", () => {
     const ran: string[] = [];
     await errorOf(withCleanup(() => Promise.resolve(), [busy, () => ran.push("second"), () => ran.push("third")]));
     expect(ran).toEqual(["second", "third"]);
+  });
+
+  it("stops the tree of a live child only: the pid of a child that a signal ended can be the pid of another process", async () => {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+    const stopped: number[] = [];
+    endTree(child, (pid) => stopped.push(pid));
+    expect(stopped).toEqual([child.pid]);
+    const ended = new Promise((resolve) => child.once("exit", resolve));
+    child.kill();
+    await ended;
+    // The exit code does not tell that the child ended.
+    expect(child.exitCode).toBeNull();
+    endTree(child, (pid) => stopped.push(pid));
+    expect(stopped).toHaveLength(1);
   });
 
   it("removes the folder after the end of the process that has it as its working folder", async () => {

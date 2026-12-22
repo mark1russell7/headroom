@@ -14,8 +14,9 @@ import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./daemon.ts";
 import { poolReportLines, type PoolReport } from "./pool-report.ts";
 import { diskProcedures } from "./procedures.ts";
 import { REPORT_OUTCOME_ATTRIBUTE } from "./report-run.ts";
+import { headReportLines, type HeadReport } from "./head-report.ts";
 import { paceReportLines, type PaceReport } from "./pace-report.ts";
-import { callPaceReport, callPoolReport, PACE_REPORT_DURATION_METRIC, PACE_REPORT_RUNS_METRIC, PACE_REPORT_SPAN, POOL_REPORT_DURATION_METRIC, POOL_REPORT_RUNS_METRIC, POOL_REPORT_SPAN, reportProcedures, type PoolReportWork } from "./reports.ts";
+import { callHeadReport, callPaceReport, callPoolReport, HEAD_REPORT_DURATION_METRIC, HEAD_REPORT_RUNS_METRIC, HEAD_REPORT_SPAN, PACE_REPORT_DURATION_METRIC, PACE_REPORT_RUNS_METRIC, PACE_REPORT_SPAN, POOL_REPORT_DURATION_METRIC, POOL_REPORT_RUNS_METRIC, POOL_REPORT_SPAN, reportProcedures, type PoolReportWork } from "./reports.ts";
 import { startTelemetry } from "./telemetry.ts";
 
 const TOKEN = "reports-test-token";
@@ -177,5 +178,46 @@ describe("the procedure report.pace", () => {
     for (const name of [PACE_REPORT_RUNS_METRIC, PACE_REPORT_DURATION_METRIC]) {
       expect(points.filter((point) => point.name === name).map((point) => point.attributes[REPORT_OUTCOME_ATTRIBUTE])).toEqual(["none"]);
     }
+  }, 30_000);
+});
+
+describe("the procedure report.head", () => {
+  it("replays each hour of a store in a worker thread, and gives the same report from the process of the command", async () => {
+    const path = storeFile(200);
+    const connection = await host(reportProcedures({ path: () => path, now: () => NOW }));
+    const report = await callHeadReport(connection, { days: 1 }, { path: "/nowhere/none.db", now: NOW });
+    // One lease each 20 minutes on a free computer: no lease waits, so the gate has no read.
+    expect(report).toMatchObject({ hours: 24, leases: 72, reserveMb: 1024, headWaitMs: 60_000, rows: [], passed: null });
+    expect(headReportLines(report).at(-1)).toMatch(/^Gate: no read/);
+    const older = await host(diskProcedures(() => null));
+    expect(await callHeadReport(older, { days: 1 }, { path, now: NOW })).toEqual(report);
+  }, 30_000);
+
+  it("gives a child span, a count and a duration for each replay, and joins two calls with the same days", async () => {
+    const capture = captured();
+    const meters = captureTelemetry();
+    stops.push(() => meters.shutdown());
+    let runs = 0;
+    const connection = await host(
+      reportProcedures({
+        path: () => "store",
+        now: () => NOW,
+        meter: meters.meterProvider.getMeter("test"),
+        runHead: async () => {
+          runs += 1;
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          return { passed: false, hours: 5, leases: 40 } as HeadReport;
+        },
+      }),
+    );
+    await Promise.all([connection.call(["report", "head"], {}), connection.call(["report", "head"], { days: 7 })]);
+    expect(runs).toBe(1);
+    const spans = (await capture.spans()).filter((each) => each.name === HEAD_REPORT_SPAN);
+    expect(spans.map((span) => span.attributes)).toMatchObject([{ [REPORT_OUTCOME_ATTRIBUTE]: "fail", "headroom.report.days": 7, "headroom.report.leases": 40, "headroom.report.hours": 5 }]);
+    const points = await meters.metricPoints();
+    for (const name of [HEAD_REPORT_RUNS_METRIC, HEAD_REPORT_DURATION_METRIC]) {
+      expect(points.filter((point) => point.name === name).map((point) => point.attributes[REPORT_OUTCOME_ATTRIBUTE])).toEqual(["fail"]);
+    }
+    await expect(connection.call(["report", "head"], { days: 40 })).rejects.toThrow();
   }, 30_000);
 });

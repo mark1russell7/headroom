@@ -7,12 +7,13 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
-import { autoReapText, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
+import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, processIsAlive, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
 import { withConnection } from "./caller.ts";
-import { answers } from "./client.ts";
+import { Canary, canaryProcedure } from "./canary.ts";
+import { answers, connectTo } from "./client.ts";
 import { CLIENT_TITLE, DeferredStarts, launchClient } from "./deferred.ts";
 import { DeferredFiles } from "./deferred-files.ts";
 import { dashboardFace } from "./dashboard.ts";
@@ -25,6 +26,7 @@ import { toolsFace } from "./tools-face.ts";
 import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
+import { diskReportMetrics } from "./disk-change.ts";
 import { readSummary } from "./disk-report.ts";
 import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
@@ -36,6 +38,8 @@ import { grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics } from "./gr
 import { conditionMetrics } from "./condition-metrics.ts";
 import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
+import { githubMetrics, githubProcedures, githubReader, ghStartsOf } from "./github-quota.ts";
+import { roomMetrics } from "./rooms.ts";
 import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { diskSpeedMetrics } from "./disk-speed-metrics.ts";
@@ -129,6 +133,8 @@ export interface ServeOptions {
   /** `foreground` in a terminal: a second Ctrl-C exits at once. `background` for a service. */
   readonly mode?: "foreground" | "background" | undefined;
   readonly log?: ((line: string) => void) | undefined;
+  /** The time between two rounds of the canary lease, in ms. The default is `CANARY_EVERY_MS`, and 0 turns the canary off. */
+  readonly canaryMs?: number | undefined;
 }
 
 /** The pause between the answer of `service.stop` and the start of the clean stop, in milliseconds (h291). */
@@ -192,6 +198,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const docker = new DockerReader({ get: dockerGet(), log });
   // The end of the certificate of each address of the setting expiry. The tick starts each read that is due.
   const certificates = new CertificateReader({ records: () => store.config().expiry });
+  // H40: the quota of the GitHub API that the sessions share. Only a lease with `github>=N` or a call starts a read.
+  const github = githubReader(({ name, message, id }) => log(`headroom cannot read the GitHub quota: ${name}: ${message} (error record ${id})`));
   const sampler = await createSampler();
   const engine = new Engine({
     ownStarts: () => ownStarts.read(),
@@ -202,6 +210,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     services: () => monitor.list(),
     certificates: () => certificates.last(),
     docker: () => docker.last(),
+    githubQuota: () => github.read(),
     sleepGapMs: SLEEP_GAP_MS,
     // H34: at the start of a planned drain, the daemon writes the resume plan (H13) again, for the reboot.
     onDrainStart: () => {
@@ -276,6 +285,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     counts: (from, to) => engine.nativeRefusalCounts(from, to),
     checks: (from, to) => engine.nativeCheckCounts(from, to),
   };
+  let canary: Canary | null = null;
   const registry = daemonRegistry([
     ...resourceProcedures(engine, () => idle.pending(), deferred),
     ...nativeProcedures(nativeImages, refusalLog),
@@ -288,8 +298,11 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       return deferred.size;
     }),
     ...diskProcedures(() => readSummary(diskReportPath()), () => engine.driveSpeeds().speeds()),
+    ...githubProcedures(github, (from) => ghStartsOf(startLogPath(), from)),
     // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
     readingsProcedure(() => readingsOf(engine.status(), computer)),
+    // H336: the last round of the canary lease. The canary starts after the start of the telemetry.
+    canaryProcedure(() => canary?.readings() ?? []),
     // The count of the starts of a command line reads the start log in a worker thread.
     ...startsProcedures(startLogPath()),
     ...reportProcedures({ path: databasePath }),
@@ -411,6 +424,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const longHoldMetrics = holdMetrics(() => engine.holdView(), undefined, gaugeReadFailed);
   // h316: the head wait in force, the first request that keeps its place and the backfill starts ahead of it.
   const queueHeadMetrics = headMetrics(() => engine.headView());
+  engine.onHeadHold((hold) => queueHeadMetrics.ended(hold));
   // The part of the read and written bytes with no owner.
   const unownedMetrics = ioMetrics(() => engine.unownedIo());
   // The starts that the trace of the process starts missed, by the reason.
@@ -427,6 +441,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const endMetrics = expiryMetrics(() => engine.expiries());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
+  // H333: the room from the parent, and the memory of each box of this host.
+  const roomGauges = roomMetrics(engine, undefined, undefined, gaugeReadFailed);
+  // H72: the largest places of the last disk report, and what each drive lost since the report before it.
+  const diskGauges = diskReportMetrics(() => readSummary(diskReportPath()), undefined, gaugeReadFailed);
+  // H40: the calls that each budget of GitHub has left, from the last read.
+  const githubGauge = githubMetrics(() => github.last);
   // H39: the waiting leases of each condition, and the state of the network.
   const conditionsMetrics = conditionMetrics(engine);
   const trendsMetrics = trendMetrics(engine);
@@ -456,7 +476,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   });
   // The wait of each lease, and the count of the jobs that end with no run, by cause.
   const queueWaitMetrics = queueMetrics(Date.now());
-  engine.onChange((changed) => queueWaitMetrics.changed(changed));
+  // A canary lease is not work, so its wait is not in the waits of the jobs. The canary has its own metrics.
+  engine.onChange((changed) => queueWaitMetrics.changed(changed.filter((lease) => lease.holder !== CANARY_HOLDER)));
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
   const offFault = engine.onFault(engineFaults());
   const unread = unreadMetric(() => engine.unreadProcesses());
@@ -581,11 +602,20 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     }
   }, WORKTREE_CHECK_MS);
   monitor.start();
+  // H336: the canary lease calls this daemon over HTTP, as each job does. A parent of this broker is one more hop when a
+  // daemon can reach it.
+  const canaryMs = options.canaryMs ?? CANARY_EVERY_MS;
+  if (canaryMs > 0) {
+    const own = connectTo({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: "" });
+    canary = new Canary({ hops: [{ name: "local", connect: () => own, isAlive: processIsAlive }], log, note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id) });
+    canary.start(canaryMs);
+  }
 
   let stopped = false;
   stopWork = () => {
     if (stopped) return;
     stopped = true;
+    canary?.stop();
     offCapHold();
     offCapChange();
     offPoolForecast();
@@ -614,6 +644,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     unread.stop();
     traceCost.stop();
     numberMetrics.stop();
+    roomGauges.stop();
+    diskGauges.stop();
+    githubGauge.stop();
     conditionsMetrics.stop();
     trendsMetrics.stop();
     offSelfMemoryMetrics();

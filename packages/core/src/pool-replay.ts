@@ -89,8 +89,9 @@ export interface StandingLease {
 /**
  * The options of the broker that a replay can change. They are the rule of the long holds and its parts (h308), and
  * the peaks of the kinds. They are also the head wait and the backfill bound of the hold of the first request (h316).
+ * The last one is the time left of a job that ran past its expected run (h318).
  */
-export type ReplayBrokerOptions = Pick<BrokerOptions, "kindPeakOf" | "holdRule" | "holdMargin" | "holdStepMb" | "floorOf" | "headWaitMs" | "headWaitUnknownRunMs" | "backfillMs">;
+export type ReplayBrokerOptions = Pick<BrokerOptions, "kindPeakOf" | "holdRule" | "holdMargin" | "holdStepMb" | "floorOf" | "headWaitMs" | "headWaitUnknownRunMs" | "backfillMs" | "runLeftMs">;
 
 /** The part of the broker that a replay uses. A queue with these methods can take the place of the broker in a replay. */
 export type ReplayBroker = Pick<Broker, "request" | "tick" | "release" | "restore" | "restorePeaks" | "forget" | "head">;
@@ -500,6 +501,7 @@ export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMe
           ...(lease.loanMs === null ? {} : { loanMs: lease.loanMs }),
           ...(lease.parent === undefined ? {} : { parent: lease.parent }),
           ...(lease.runKind === undefined ? {} : { kind: lease.runKind }),
+          startBudget: cap?.startBudgetOf(lease.id),
         },
         cap?.spawnOf(lease.id),
       );

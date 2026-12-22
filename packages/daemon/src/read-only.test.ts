@@ -72,9 +72,13 @@ describe("headroom serve --read-only", () => {
     const page = await fetch(`http://127.0.0.1:${daemon.port}/hooks/pre-tool-use`, { method: "POST", body: "{}" });
     expect(page.status).toBe(404);
     daemon.child.kill("SIGTERM");
-    expect(await daemon.stopped).toBe(0);
-    // The stop removes the discovery file, and the daemon wrote nothing in the folder of the settings.
-    expect(readdirSync(home)).not.toContain("daemon.json");
+    const code = await daemon.stopped;
+    // The stop removes the discovery file. On Windows, Node ends the process at once, so the daemon gets no signal.
+    if (process.platform !== "win32") {
+      expect(code).toBe(0);
+      expect(readdirSync(home)).not.toContain("daemon.json");
+    }
+    // The daemon wrote nothing in the folder of the settings.
     expect(readdirSync(settings)).toEqual(["book.json"]);
     expect(readFileSync(join(home, "daemon.log"), "utf8")).toContain("headroom only reads on this computer");
   }, 60_000);

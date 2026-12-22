@@ -88,7 +88,10 @@ describe("the watch of the shell of a waiting client (H64)", () => {
     const cancelFirst = (): void => {
       const output = headroom("cancel", "--job", "first", "--holder", "t", "--json");
       first = ((JSON.parse(output) as { stopped?: { pids: number[] }[] }).stopped ?? []).flatMap((each) => each.pids);
-      if (first.length === 0) throw new Error(`The cancel stopped no process of the job first: ${output}`);
+      if (first.length > 0) return;
+      // The job ended before the cancel. Its state and the log of the daemon tell why, and the cleanup removes the folder.
+      const log = readFileSync(join(home, "daemon.log"), "utf8").trimEnd().split("\n").slice(-20).join("\n");
+      throw new Error(`The cancel stopped no process of the job first: ${output}\nThe job: ${headroom("job", "first", "--json")}\nThe end of the daemon log:\n${log}`);
     };
     await withCleanup(
       async () => {

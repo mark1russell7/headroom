@@ -8,6 +8,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { HeadHolds, type HeadHold } from "./head-holds.ts";
 import { leaseConditions, type LeaseConditions, type UnmetCondition } from "./conditions.ts";
 import type { LeaseEnd } from "./ends.ts";
 import type { JobUsage, ResourceId, Room } from "./resources.ts";
@@ -22,6 +23,7 @@ import { waitCycles, type WaitGraphNode } from "./wait-graph.ts";
 import { conditionCause, shortCause, WaitClocks, type LeaseWait, type WaitChanges } from "./wait-causes.ts";
 import { isItemId } from "./item-ranks.ts";
 import { newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
+import { applyRoomOrder, attachedRoom, roomReport, settleRoom, type RoomAnswer, type RoomOrder, type RoomReport, type RoomState } from "./room-grant.ts";
 
 /** The state of a lease. Only `waiting` and `granted` are active. */
 export type LeaseState = "waiting" | "granted" | "released" | "expired" | "cancelled";
@@ -895,6 +897,8 @@ export class Broker {
   #headHeld: string | null = null;
   /** The later leases that started before a first request that kept its place (h316). */
   #backfills = 0;
+  /** The holds of the first request, with their lengths and their overruns (h318). */
+  readonly #headHolds = new HeadHolds();
   /** The grace time of a cycle of waits (h243). */
   readonly #deadlockMs: number;
   /** The granted leases by the id of their outer lease (h243), or `null` after a change of a lease. */
@@ -922,6 +926,13 @@ export class Broker {
   readonly #epoch: number;
   /** The number of the last decision, or the newest restored number. The next decision gets a newer number. */
   #lastNumber: GrantNumber | null = null;
+  /** H333: the room that the parent of this broker gave it, or `null` for a broker with no parent. */
+  #grantedRoom: RoomState | null = null;
+  /**
+   * H333: the part of the memory of each inner lease that its outer leases gave, by the outer lease. While the outer lease
+   * holds its memory, that part is no new memory of the box. After a restart, an inner lease has no parts, so it counts in full.
+   */
+  readonly #chainParts = new Map<string, ReadonlyMap<string, number>>();
   /** The granted inner leases that ended with their outer lease since the last `takeInnerEnds()`, each outer lease first. */
   readonly #innerEnds: string[] = [];
 
@@ -968,9 +979,97 @@ export class Broker {
     return { epoch: this.#epoch, last: this.#lastNumber };
   }
 
+  /** This function gives the room that the parent of this broker gave it (H333), or `null` for a broker with no parent. */
+  room(): RoomState | null {
+    return this.#grantedRoom;
+  }
+
+  /**
+   * This function gives this broker a parent (H333). From this time, the room of the broker is a grant. Its first limit is
+   * the memory that its leases hold, so no new room starts a job before the first order of the parent.
+   */
+  attachRoom(parent: string, box: string, attach: string): RoomReport {
+    this.#grantedRoom = attachedRoom(parent, box, attach, this.roomHeldMb());
+    return roomReport(this.#grantedRoom, this.roomHeldMb());
+  }
+
+  /** This function takes the parent away (H333). The broker uses the memory of its computer again. */
+  detachRoom(): void {
+    this.#grantedRoom = null;
+  }
+
+  /** This function sets the room that a store kept (H333), after `restore()`. The broker keeps its last grant with no word of its parent. */
+  restoreRoom(state: RoomState | null): void {
+    this.#grantedRoom = state === null ? null : settleRoom(state, this.roomHeldMb());
+  }
+
+  /** This function applies an order of the parent (H333). A broker with no parent throws. The next tick uses the new room. */
+  applyRoom(order: RoomOrder): RoomAnswer {
+    if (this.#grantedRoom === null) throw new RangeError("This broker has no parent, so no order applies");
+    const heldMb = this.roomHeldMb();
+    const { state, verdict } = applyRoomOrder(this.#grantedRoom, order, heldMb);
+    this.#grantedRoom = state;
+    return { verdict, applied: verdict === "newer", report: roomReport(state, heldMb) };
+  }
+
+  /** This function gives the report of this broker to its parent (H333), or `null` for a broker with no parent. */
+  roomReport(): RoomReport | null {
+    this.#settleRoom();
+    return this.#grantedRoom === null ? null : roomReport(this.#grantedRoom, this.roomHeldMb());
+  }
+
+  /**
+   * This function gives the memory that the granted leases hold, in MB (H333). An inner lease adds only the part that its
+   * outer leases did not give. The value does not use the lower holds of the long leases, because their jobs can grow again.
+   */
+  roomHeldMb(): number {
+    let sum = 0;
+    for (const lease of this.#leases.values()) if (lease.state === "granted") sum += this.#ownRoomMb(lease);
+    return sum;
+  }
+
+  /** This function gives the memory that a granted lease adds to the held memory of the box (H333). */
+  #ownRoomMb(lease: Lease): number {
+    const amount = heldAmounts(lease)[MEMORY] ?? 0;
+    let given = 0;
+    for (const [outer, part] of this.#chainParts.get(lease.id) ?? []) {
+      const holder = this.#leases.get(outer);
+      if (holder?.state === "granted" && heldAmounts(holder)[MEMORY] !== undefined) given += part;
+    }
+    return Math.max(0, amount - given);
+  }
+
+  /** This function brings the limit of the room down to the held memory during a shrink (H333). */
+  #settleRoom(): void {
+    if (this.#grantedRoom !== null) this.#grantedRoom = settleRoom(this.#grantedRoom, this.roomHeldMb());
+  }
+
+  /** This function tells why more memory does not fit in the room of the parent (H333), or gives `null` when it fits. */
+  #roomShort(moreMb: number): string | null {
+    const room = this.#grantedRoom;
+    if (room === null || moreMb <= 0) return null;
+    const heldMb = this.roomHeldMb();
+    if (heldMb + moreMb <= room.targetMb) return null;
+    return `waits for room of ${room.parent}: needs ${Math.ceil(moreMb)} MB, the leases hold ${Math.ceil(heldMb)} MB, and the limit of this broker is ${Math.floor(room.targetMb)} MB`;
+  }
+
+  /**
+   * This function tells why a lease is larger than the whole room of the parent (H333), or gives `null`. Such a lease waits
+   * for a larger grant, not for a place. Thus it does not hold the queue.
+   */
+  #overRoom(lease: Lease): string | null {
+    const amount = heldAmounts(lease)[MEMORY] ?? 0;
+    return this.#grantedRoom === null || amount <= this.#grantedRoom.targetMb || this.#ancestors(lease).length > 0 ? null : this.#roomShort(amount);
+  }
+
   /** This function gives the head wait in force, the first request that keeps its place, and the backfill starts (h316). */
   head(): HeadView {
     return { headWaitMs: this.#headWaitMs, held: this.#headHeld, backfills: this.#backfills };
+  }
+
+  /** This function gives the holds of the first request that ended since the last call (h318). */
+  takeHeadHolds(): HeadHold[] {
+    return this.#headHolds.take();
   }
 
   /** This function gives the grant policy of the memory (h296). */
@@ -1110,6 +1209,8 @@ export class Broker {
     for (const [id, peaks] of this.#peaks) copy.#peaks.set(id, new Map(peaks));
     // h243: the borrowed parts. The stuck times stay out of the copy, so a dry tick cancels no lease.
     for (const [borrower, lenders] of this.#borrowed) copy.#borrowed.set(borrower, new Map([...lenders].map(([lender, amounts]) => [lender, { ...amounts }])));
+    copy.#grantedRoom = this.#grantedRoom;
+    for (const [id, parts] of this.#chainParts) copy.#chainParts.set(id, parts);
     copy.request(request, spawn);
     copy.tick(capacity);
     const lease = copy.#leases.get(DRY_TICK_ID);
@@ -1379,6 +1480,8 @@ export class Broker {
       if (this.#pools(id, room)) left -= poolMargin(this.#poolOf(granted, now), this.#level());
       free[id] = left;
     }
+    // H333: the room of the parent is a second limit on the memory. The smaller of the two decides.
+    if (this.#grantedRoom !== null) free[MEMORY] = Math.min(free[MEMORY] ?? 0, this.#grantedRoom.targetMb - this.roomHeldMb());
     return free;
   }
 
@@ -1650,6 +1753,7 @@ export class Broker {
     }
     // h321: the end of an outer lease, in this tick or before it, ends its inner leases.
     changed.push(...this.#endInner(now));
+    this.#settleRoom();
 
     // h243: the inner leases go first. Each outer job waits for its inner job, so the room of an inner lease ends a wait of
     // two jobs or more. Then the leases that a person waits on: the wait of another lease does not raise it above them. Then
@@ -1703,10 +1807,11 @@ export class Broker {
         if (lease.reason !== REJOIN_WAIT_REASON) changed.push(this.#set({ ...lease, reason: REJOIN_WAIT_REASON }));
         continue;
       }
-      const unmet = this.#condition(lease);
+      const condition = this.#condition(lease);
+      const unmet = condition ?? this.#overRoom(lease);
       if (unmet !== null) {
         this.#held.add(lease.id);
-        this.#waits.mark(lease.id, lease.requestedAt, conditionCause(unmet), now);
+        this.#waits.mark(lease.id, lease.requestedAt, condition === null ? MEMORY : conditionCause(unmet), now);
         if (lease.reason !== unmet) changed.push(this.#set({ ...lease, reason: unmet }));
         continue;
       }
@@ -1741,7 +1846,10 @@ export class Broker {
         // H219: a loan of an inner lease uses no lent room, so the loan does not count the idle holds two times.
         loanRoom[id] = draw.room - draw.lentRoom;
       }
-      const tight = this.#shortOf(needs, room);
+      // H333: the room of the parent is a hard limit, also for a lease that uses the reserve, a loan or a lent hold.
+      const chainParts = new Map((draws?.[MEMORY]?.chain ?? []).map((part) => [part.id, part.amount]));
+      const over = this.#roomShort((heldAmounts(lease)[MEMORY] ?? 0) - [...chainParts.values()].reduce((sum, part) => sum + part, 0));
+      const tight = over ?? this.#shortOf(needs, room);
       // h243: a lease with no parent that fits in the free room, but not beside the inner leases that wait, waits for them.
       const keeps = tight !== null && keeper !== null && !inner && this.#shortOf(needs, usable) === null ? keeper : null;
       const against = keeps === null && tight === null ? pair() : null;
@@ -1750,7 +1858,7 @@ export class Broker {
       const short = blocked ?? grouped ?? delays();
       // H219: a job that can borrow, and that does not fit in the free room, can start in the room that the long leases lend.
       const admits = (): boolean => conflict() === null && delays() === null;
-      const loan = short === null ? null : this.#loanFor(lease, loanRoom, lendable, admits, now);
+      const loan = short === null || over !== null ? null : this.#loanFor(lease, loanRoom, lendable, admits, now);
       if (short === null || loan !== null) {
         // The amounts of a loan come off the free room too, so a second loan cannot borrow the same room. The part that
         // the chain gives (h290, h243) comes off the holds of the chain, and the next `#heldOf` tells it. h305: the lease
@@ -1768,6 +1876,7 @@ export class Broker {
           const chainMb = memoryDraw.chain.reduce((sum, part) => sum + part.amount, 0);
           this.#draws.set(lease.id, { chainMb, freeMb: Math.max(0, (needs[MEMORY] ?? 0) - chainMb - lent), lentMb: lent });
         }
+        if (chainParts.size > 0) this.#chainParts.set(lease.id, chainParts);
         pool = grown;
         const next = this.#set({ ...lease, state: "granted", grantedAt: now, reason: null, ...(loan === null ? {} : { loan }) });
         granted.push(next);
@@ -1778,7 +1887,7 @@ export class Broker {
       }
       before.push(lease);
       if (grouped !== null) next.push(lease);
-      const cause = keeps !== null ? "inner" : tight !== null ? shortCause(this.#shortId(needs, room) ?? "") : against !== null || grouped !== null ? "conflict" : "head";
+      const cause = keeps !== null ? "inner" : over !== null ? MEMORY : tight !== null ? shortCause(this.#shortId(needs, room) ?? "") : against !== null || grouped !== null ? "conflict" : "head";
       this.#waits.mark(lease.id, lease.requestedAt, cause, now);
       if (lease.reason !== short || lease !== waitingLease) changed.push(this.#set({ ...lease, reason: short }));
       if (inner) innerWaits.push({ lease, needs });
@@ -1799,6 +1908,7 @@ export class Broker {
       if (index === 0 && (forPerson(lease) || now - waitsSince(lease) > this.#headWaitMs)) hold = this.#holdFor(lease, capacity, open, granted, now);
     }
     this.#headHeld = hold === null ? null : hold.head.id;
+    this.#headHolds.tick(hold === null ? null : { leaseId: hold.head.id, startAt: hold.startAt }, now, (id) => this.#leases.get(id)?.state);
     const broken = this.#breakCycles(innerWaits, capacity, now);
     changed.push(...broken);
     changed.push(...this.#endCycles(innerShort, capacity, broken.length === 0 ? free : this.#free(capacity, [], now), now));
@@ -1838,7 +1948,9 @@ export class Broker {
     const returning = [...this.#leases.values()].filter((lease) => this.#returns(lease)).sort((a, b) => waitsSince(a) - waitsSince(b));
     for (const lease of returning) {
       const needs = this.#returnNeeds(lease);
-      if (this.#shortOf(needs, Object.fromEntries(Object.entries(free).map(([id, room]) => [id, room - (kept[id] ?? 0)]))) === null) {
+      // H333: the lease holds its full amount again after the return, also the part that its job uses now.
+      const over = this.#roomShort(lease.gaveBack?.ids.includes(MEMORY) === true ? (heldAmounts({ ...lease, gaveBack: undefined })[MEMORY] ?? 0) : 0);
+      if (over === null && this.#shortOf(needs, Object.fromEntries(Object.entries(free).map(([id, room]) => [id, room - (kept[id] ?? 0)]))) === null) {
         const { gaveBack: _gaveBack, ...full } = lease;
         changed.push(this.#set(full));
         for (const id of Object.keys(needs)) free[id] = (free[id] ?? 0) - this.#heldOf(full, id, this.#room(id, capacity), now);
@@ -2437,6 +2549,7 @@ export class Broker {
       this.#rejoin.delete(lease.id);
       // h243: an ended borrower gives the lent room back to its lenders.
       this.#borrowed.delete(lease.id);
+      this.#chainParts.delete(lease.id);
       this.#stuckSince.delete(lease.id);
     }
     return lease;
