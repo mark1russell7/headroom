@@ -68,6 +68,7 @@ import { largeFileDirs, largeFiles, type LargeFile } from "./disks.ts";
 import { findJobs, leaseSource, matchLeases, MIN_ID_PREFIX, type JobQuery, type JobState } from "./job-state.ts";
 import { availableParallelism, homedir } from "node:os";
 import { listeningPorts, tcpSummary, type TcpPorts, type TcpSummary } from "./network.ts";
+import { holderRuns, keptPlace, PLACE_KEPT_MS } from "./no-run.ts";
 import { attribute, isOrphan, liveSessions, processKey, readSessions, sameStart, sessionsDir, treeMb, unattributedMb, type SessionRef } from "./owners.ts";
 import { OwnerRecords } from "./orphans.ts";
 import {
@@ -576,8 +577,9 @@ export interface ConfigChange {
 }
 
 /**
- * This function redacts a request (H186). The name of its job, the command of its key and its stated kind get a
- * mark in place of each secret. A request with no secret stays the same object.
+ * This function redacts a request (H186). The name of its job, its two commands and its stated kind get a mark in place
+ * of each secret. The two commands are the command of its key and the command that queues the job again. A request with
+ * no secret stays the same object.
  */
 function redactRequest(request: LeaseRequest): LeaseRequest {
   const job = redactCommand(request.job);
@@ -585,7 +587,9 @@ function redactRequest(request: LeaseRequest): LeaseRequest {
   const belowPeak = request.belowPeak === undefined ? undefined : redactCommand(request.belowPeak);
   // A stated kind is a text of the store too.
   const kind = request.kind === undefined ? undefined : redactCommand(request.kind);
-  return job === request.job && key === request.key && belowPeak === request.belowPeak && kind === request.kind ? request : { ...request, job, key, belowPeak, kind };
+  const requeue = request.requeue === undefined ? undefined : redactCommand(request.requeue);
+  const same = job === request.job && key === request.key && belowPeak === request.belowPeak && kind === request.kind && requeue === request.requeue;
+  return same ? request : { ...request, job, key, belowPeak, kind, requeue };
 }
 
 /** This function gives the presence rules from the settings (H33). */
@@ -1571,7 +1575,7 @@ export class Engine {
     // H39: a job with a big download waits for a network that is online and not metered, unless it runs with --any-network.
     const download = request.anyNetwork === true ? null : downloadOf(key);
     const asked = { ...rest, ...(kind === null ? {} : { kind }), ...(download === null ? {} : { download }) };
-    const lease = this.#broker.request(asked, this.spawnClass(request.job, request.holder, request.spawnHeavy));
+    const lease = this.#broker.request(this.#withPlace(asked), this.spawnClass(request.job, request.holder, request.spawnHeavy));
     this.#persist([lease]);
     // H78: the key and the predictions of the lease come before the first tick, so its expected run time uses the key.
     if (key !== null) this.#saveKey(lease, key, { floorMb: decision.floor?.floorMb ?? null, belowPeak: decision.kind === "below" ? decision.reason : null });
@@ -1602,6 +1606,28 @@ export class Engine {
   }
 
   /**
+   * This function gives a request the place of its last end with no run. The store has the ended leases, so the place also
+   * stays after a restart of the daemon.
+   */
+  #withPlace(request: LeaseRequest): LeaseRequest {
+    const now = this.#now();
+    const place = keptPlace(this.#store.leasesOfJob(request.job, { holder: request.holder, since: now - PLACE_KEPT_MS }), now);
+    const { placeAt: _placeAt, ...own } = request;
+    return place === null ? own : { ...own, placeAt: place };
+  }
+
+  /** This function tells if a process of the holder runs, or gives `null` when no session has the name of the holder. */
+  holderRuns(holder: string): boolean | null {
+    const runs = new Set(this.#processes.map((info) => info.pid));
+    return holderRuns(holder, this.#sessions, (pid) => runs.has(pid));
+  }
+
+  /** This function gives the name of the session with an ID, or `null`. The name is the holder of the leases of the session. */
+  sessionName(sessionId: string): string | null {
+    return this.#sessions.find((each) => each.sessionId === sessionId)?.name ?? null;
+  }
+
+  /**
    * This function tells what the next tick does with a request at this time (H220). It makes no lease, and it writes
    * nothing to the store. As in `request()`, the presence comes first, and the past runs of the job give its spawn class.
    * The job and the holder also give its expected run time, so the hold of a long first request counts it (H178).
@@ -1609,7 +1635,7 @@ export class Engine {
   fits(input: LeaseRequest): Fits {
     const request = redactRequest(input);
     this.#readPresence(this.#clock());
-    return this.#broker.fits(request, this.capacity(), this.spawnClass(request.job, request.holder, request.spawnHeavy));
+    return this.#broker.fits(this.#withPlace(request), this.capacity(), this.spawnClass(request.job, request.holder, request.spawnHeavy));
   }
 
   /**
@@ -3201,11 +3227,6 @@ export class Engine {
     if (first === undefined) return null;
     this.#overNoticeAt.set(first.id, now);
     return overNoticeText(first);
-  }
-
-  /** This function gives the name of the session with an ID, or `null`. The name is the holder of the leases of the session. */
-  sessionName(sessionId: string): string | null {
-    return this.#sessions.find((each) => each.sessionId === sessionId)?.name ?? null;
   }
 
   /**

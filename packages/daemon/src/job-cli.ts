@@ -32,7 +32,7 @@ export function span(ms: number): string {
 }
 
 /** This function writes a time in UTC, with its date when the day is not the day of `now`. */
-function clockOf(at: string, now: number): string {
+export function clockOf(at: string, now: number): string {
   return utcNear(Date.parse(at), now);
 }
 

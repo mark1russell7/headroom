@@ -16,7 +16,8 @@
  *   the limit gets a refusal. This applies also under `headroom run` and with a lot of free memory. See `native-paths.ts`.
  * - The gate of links between checkouts (H223) comes next. It refuses an install that writes the links of another
  *   checkout, and a delete that breaks them. The refusal names the link. See `link-gate.ts`.
- * - H294: a call that goes on can get a notice for its session: the start cap, or a job that stopped. The answer then has
+ * - H294: a call that goes on can get a notice for its session: the start cap, a job that stopped, or a
+ *   detached job that did not start. The answer then has
  *   `hookSpecificOutput.additionalContext` and no permission decision.
  */
 
@@ -52,8 +53,8 @@ export interface HookFaceOptions {
    */
   readonly links?: ((command: string, cwd: string | null, sessionId: string | null) => Promise<string | null>) | undefined;
   /**
-   * The notice for a session, or `null`: a job that stopped before its end, the start cap (H294), or a job over its
-   * lease. A call that goes on gets it as more context. A failure gives no notice. The function keeps the rate limit of
+   * The notice for a session, or `null`: a job that stopped before its end, a detached job that did not start, the
+   * start cap (H294), or a job over its lease. A call that goes on gets it as more context. A failure gives no notice. The function keeps the rate limit of
    * the notices.
    */
   readonly notice?: ((sessionId: string) => HookNotice | null) | undefined;
@@ -67,7 +68,7 @@ export interface HookFaceOptions {
 /** A notice of the daemon for the session of a hook event. */
 export interface HookNotice {
   /** The kind, for the attribute `headroom.hook.notice` of the span. */
-  readonly kind: "start-cap" | "over-lease" | "job-stopped";
+  readonly kind: "start-cap" | "over-lease" | "job-stopped" | "no-run";
   readonly text: string;
 }
 

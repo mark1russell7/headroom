@@ -56,6 +56,8 @@ export function leaseAttributes(lease: Lease): Attributes {
   if (lease.number !== undefined) attributes[GRANT_NUMBER_ATTRIBUTE] = grantNumberText(lease.number);
   // The lease has a kind, so its young hold can come from the peaks of its kind. The kind text is not an attribute.
   attributes["headroom.lease.kind_known"] = lease.kind !== undefined;
+  // The age of the place that the lease took from an earlier request with no run.
+  if (lease.placeAt !== undefined) attributes["headroom.lease.place.age"] = (lease.requestedAt - lease.placeAt) / 1000;
   return attributes;
 }
 

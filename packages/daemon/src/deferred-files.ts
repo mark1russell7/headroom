@@ -14,14 +14,13 @@ import { join } from "node:path";
 import type { Seal } from "@headroom/core";
 import { z } from "zod";
 import type { DeferredStart } from "./deferred.ts";
+import type { KeptLimit } from "./wait-limit.ts";
 
 /** The start of a detached job that waits, with the facts that the next daemon needs. */
-export interface KeptStart {
+export interface KeptStart extends KeptLimit {
   /** The ID of the lease. */
   readonly id: string;
   readonly start: DeferredStart;
-  /** The time at which the job stops its wait, in ms. The time of a stopped daemon counts. */
-  readonly deadline: number;
   /** The trace of the request, so the job start joins it also after a crash. */
   readonly traceparent?: string | undefined;
 }
@@ -46,8 +45,9 @@ const FILE_MODE = 0o600;
 
 const Kept = z.object({
   id: z.string().regex(ID),
-  start: z.object({ args: z.array(z.string()), cwd: z.string().min(1), env: z.record(z.string(), z.string()), log: z.string().min(1), waitMs: z.number().positive() }),
-  deadline: z.number(),
+  start: z.object({ args: z.array(z.string()), cwd: z.string().min(1), env: z.record(z.string(), z.string()), log: z.string().min(1), waitMs: z.number().positive().optional() }),
+  deadline: z.number().optional(),
+  holderRan: z.boolean().optional(),
   traceparent: z.string().optional(),
 });
 

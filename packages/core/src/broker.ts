@@ -120,6 +120,13 @@ export interface LeaseRequest {
    * A young lease of a kind with enough past runs holds the peak of its kind times the margin, not its stated amount.
    */
   readonly kind?: string | undefined;
+  /**
+   * The time of the place in the queue that this request takes. It comes from an earlier request of the same job and
+   * holder that ended with no run. The engine sets it, not the client. Without it, the time of the request gives the place.
+   */
+  readonly placeAt?: number | undefined;
+  /** The command that queues the job again, from the client of `headroom run --detach`. The engine redacts its secrets. */
+  readonly requeue?: string | undefined;
 }
 
 /** The start of the id of a turn. A turn is one ordered slot, for example the merge queue of one repository. */
@@ -368,6 +375,18 @@ export interface Lease {
   readonly number?: GrantNumber | undefined;
   /** The kind of the job, from its request. A lease with no key and no `--kind` has none. */
   readonly kind?: string | undefined;
+  /**
+   * The time of the place of the lease in the queue. It comes from an earlier request of the same job and holder that
+   * ended with no run. A lease with no such request has none, and `requestedAt` gives its place.
+   */
+  readonly placeAt?: number | undefined;
+  /** The command that queues the job again, with a mark in place of each secret. Only a detached job has it. */
+  readonly requeue?: string | undefined;
+}
+
+/** This function gives the time that sets the place of a lease in the queue: the time of its old place, or of its request. */
+export function placeOf(lease: Pick<Lease, "requestedAt" | "placeAt">): number {
+  return lease.placeAt ?? lease.requestedAt;
 }
 
 /** The fields of a lease that the engine measures while its job runs (H47, H23, H36), and the record of a condition that stops (H31). */
@@ -729,12 +748,21 @@ export const WAIT_ENDED_REASON = "the wait ended";
 /** The reason of a lease whose process exited with no release. */
 export const EXITED_REASON = "the process exited";
 
+/** The reason of a lease with no process whose heartbeat stopped. */
+export const NO_HEARTBEAT_REASON = "no heartbeat";
+
+/** The start of the reason of an inner lease that ended with its outer lease. */
+export const INNER_END_START = "its outer lease ";
+
+/** The words in the reason of a lease that cannot fit at any time. */
+export const NEVER_FITS_MARK = " is more than the capacity of ";
+
 /**
  * This function gives the reason of an inner lease that ended with its outer lease (h321), for example "its outer lease
  * claude (4a4fb407) ended (h321)".
  */
 export function innerEndReason(outer: Pick<Lease, "id" | "job">): string {
-  return `its outer lease ${outer.job} (${outer.id}) ended (h321)`;
+  return `${INNER_END_START}${outer.job} (${outer.id}) ended (h321)`;
 }
 
 /** The note after the reason of a lease that ended by the end record of its client (H202). */
@@ -1039,6 +1067,8 @@ export class Broker {
       ...(request.detached === true ? { detached: true } : {}),
       ...(request.waitedMs === undefined || request.waitedMs === 0 ? {} : { waitedMs: Math.min(request.waitedMs, WAITED_MAX_MS) }),
       ...(request.kind === undefined ? {} : { kind: request.kind.trim() }),
+      ...(request.placeAt === undefined ? {} : { placeAt: Math.min(now, request.placeAt) }),
+      ...(request.requeue === undefined ? {} : { requeue: request.requeue }),
     };
     return this.#set(lease);
   }
@@ -1958,7 +1988,7 @@ export class Broker {
     if (lease.pid !== null && !this.#isAlive(lease.pid)) return EXITED_REASON;
     if (now - lease.heartbeatAt <= lease.ttlMs) return null;
     if (this.#rejoin.has(lease.id)) return NO_REJOIN_REASON;
-    return lease.pid === null ? "no heartbeat" : null;
+    return lease.pid === null ? NO_HEARTBEAT_REASON : null;
   }
 
   /** This function tells if the process of a lease runs. A lease without a process gives false. */
@@ -1987,7 +2017,7 @@ export class Broker {
       const room = this.#room(name, capacity);
       // H33: a reserve that is larger while Mark works does not cancel a lease. The lease waits until Mark is away.
       const limit = room.capacity - Math.min(room.reserve, room.lowestReserve ?? room.reserve);
-      if (amount > limit) return `${name}: ${amount} is more than the capacity of ${limit}`;
+      if (amount > limit) return `${name}: ${amount}${NEVER_FITS_MARK}${limit}`;
     }
     return null;
   }
@@ -2214,7 +2244,7 @@ export class Broker {
    * takes a lease only when the first request still fits beside it.
    */
   #inCap(lease: Lease, head: Lease, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity, now: number): boolean {
-    const passed = granted.filter((each) => (each.grantedAt ?? 0) > head.requestedAt);
+    const passed = granted.filter((each) => (each.grantedAt ?? 0) > placeOf(head));
     const needs = heldAmounts(head);
     return Object.entries(heldAmounts(lease)).every(([id, amount]) => {
       const need = needs[id];
@@ -2255,7 +2285,7 @@ export class Broker {
   #delays(lease: Lease, hold: Hold, now: number, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity): string | null {
     const run = this.#runOf(lease);
     // h316: the rule cannot tell the end of a job with no known run. So that job keeps the old head wait.
-    if (run === null && !forPerson(hold.head) && now - hold.head.requestedAt <= this.#headWaitUnknownRunMs) return null;
+    if (run === null && !forPerson(hold.head) && now - waitsSince(hold.head) <= this.#headWaitUnknownRunMs) return null;
     const end = run === null ? Number.POSITIVE_INFINITY : now + run;
     if (end <= (hold.startAt ?? now + this.#backfillMs)) return null;
     const extra = hold.extra;
@@ -2388,9 +2418,12 @@ export class Broker {
   }
 }
 
-/** This function gives the start of the wait of a lease: the time of its request, less the time that its job waited before it. */
-export function waitsSince(lease: Pick<Lease, "requestedAt" | "waitedMs">): number {
-  return lease.requestedAt - (lease.waitedMs ?? 0);
+/**
+ * This function gives the start of the wait of a lease for the order of the queue: the time of its place, less the time
+ * that its job waited before it.
+ */
+export function waitsSince(lease: Pick<Lease, "requestedAt" | "placeAt" | "waitedMs">): number {
+  return placeOf(lease) - (lease.waitedMs ?? 0);
 }
 
 /**

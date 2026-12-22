@@ -152,5 +152,13 @@ export function waitedOption(value: string | undefined): number | null | { reado
   return Math.min(Math.round(ms), WAITED_MAX_MS);
 }
 
-/** The longest wait of `headroom run` for its grant when the run gives no `--wait`. */
+/** The longest wait of a `headroom run` with no `--detach` for its grant when the run gives no `--wait`. */
 export const RUN_WAIT_DEFAULT = "30m";
+
+/**
+ * This function gives the longest wait of a detached job in milliseconds. A detached job with no `--wait` has no fixed
+ * limit: it waits while its holder runs. See `wait-limit.ts`.
+ */
+export function detachedWaitMs(wait: string | undefined): number | undefined {
+  return wait === undefined ? undefined : parseTime(wait);
+}

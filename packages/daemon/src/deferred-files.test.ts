@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Lease, Seal } from "@headroom/core";
+import { HOLDER_ENDED_REASON, type Lease, type Seal } from "@headroom/core";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { context, trace } from "@opentelemetry/api";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
@@ -11,6 +11,7 @@ import { DeferredStarts, type DeferredLeases, type DeferredStart } from "./defer
 import { RESTORE_METRIC, restoreLine, restoreMetrics } from "./restore-metrics.ts";
 import { JOB_RESTORE_SPAN, JOB_START_SPAN } from "./spans.ts";
 import { startTelemetry } from "./telemetry.ts";
+import { HOLDER_GONE_WAIT_MS } from "./wait-limit.ts";
 
 let root = "";
 let dir = "";
@@ -86,7 +87,7 @@ function lease(id: string, state: Lease["state"], more: Partial<Lease> = {}): Le
   return { id, job: `job-${id}`, holder: "shop", state, priority: 50, pid: null, ttlMs: 60_000, heartbeatAt: 0, reason: null, ...more } as unknown as Lease;
 }
 
-function daemon(leases: Map<string, Lease>, now: () => number, keeper: StartKeeper = new DeferredFiles(dir, null)) {
+function daemon(leases: Map<string, Lease>, now: () => number, keeper: StartKeeper = new DeferredFiles(dir, null), holder: boolean | null = null) {
   const launched: { id: string; start: DeferredStart; files: string[] }[] = [];
   const lines: string[] = [];
   const errors: string[] = [];
@@ -94,6 +95,7 @@ function daemon(leases: Map<string, Lease>, now: () => number, keeper: StartKeep
   const engine: DeferredLeases = {
     get: (id) => leases.get(id),
     renew: (id) => (renewed.push(id), leases.get(id)),
+    holderRuns: () => holder,
     release: (id, reason) => {
       leases.set(id, lease(id, "released", { reason: reason ?? null }));
       return leases.get(id);
@@ -150,6 +152,31 @@ describe("the starts through a crash of the daemon", () => {
     expect(next.launched).toEqual([]);
     expect(next.lines.at(-1)).toBe("headroom: job-a waited too long (waits for memory). Nothing ran.");
     expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("ends a job with no --wait 30 minutes after a crash when its holder ended with the crash, and keeps the job of a label", () => {
+    const leases = new Map([["a", lease("a", "waiting")]]);
+    const { waitMs: _waitMs, ...open } = START;
+    daemon(leases, () => 0, undefined, true).queue.add("a", open);
+    // The holder ran before the crash, and no session has its name after it.
+    const crash = 5 * HOLDER_GONE_WAIT_MS;
+    let now = crash;
+    const next = daemon(leases, () => now);
+    expect(next.queue.restore()).toEqual(["restored"]);
+    now = crash + HOLDER_GONE_WAIT_MS - 1;
+    next.queue.tick();
+    expect(next.queue.size).toBe(1);
+    now = crash + HOLDER_GONE_WAIT_MS;
+    next.queue.tick();
+    expect(next.queue.size).toBe(0);
+    expect(leases.get("a")?.reason).toBe(HOLDER_ENDED_REASON);
+    // A label has no process, so its job waits.
+    const label = new Map([["b", lease("b", "waiting")]]);
+    daemon(label, () => 0).queue.add("b", open);
+    const later = daemon(label, () => 48 * HOLDER_GONE_WAIT_MS);
+    expect(later.queue.restore()).toEqual(["restored"]);
+    later.queue.tick();
+    expect(later.queue.size).toBe(1);
   });
 
   it("starts nothing for a lease that ended, that has a client or that the store does not know, and deletes each file", () => {

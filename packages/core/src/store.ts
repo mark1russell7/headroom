@@ -261,6 +261,10 @@ const MIGRATIONS: readonly Migration[] = [
     db.exec(KIND_PEAKS_SCHEMA);
     fillKinds(db);
   },
+  // The place of a job that ended with no run, for its next request, and the command that queues a detached job again.
+  (db) => {
+    addMissingColumns(db, "leases", { place_at: "INTEGER", requeue: "TEXT" });
+  },
 ];
 
 /** The table of the refusals of the floor of a command (H218), with the signature of the command. */
@@ -1118,8 +1122,8 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq, item, waited_ms, gave_back, kind)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq, item, waited_ms, gave_back, kind, place_at, requeue)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET priority = excluded.priority, pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
@@ -1140,6 +1144,7 @@ export class Store {
         lease.parent ?? null, lease.claim ?? null, lease.detached === true ? 1 : null,
         lease.number?.epoch ?? null, lease.number?.seq ?? null, lease.item ?? null,
         lease.waitedMs ?? null, lease.gaveBack === undefined ? null : JSON.stringify(lease.gaveBack), lease.kind ?? null,
+        lease.placeAt ?? null, lease.requeue ?? null,
       );
   }
 
@@ -2369,6 +2374,8 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["gave_back"] === null || row["gave_back"] === undefined ? {} : { gaveBack: JSON.parse(String(row["gave_back"])) as GivenBack }),
     ...grantNumberOfRow(row),
     ...(row["kind"] === null || row["kind"] === undefined ? {} : { kind: String(row["kind"]) }),
+    ...(row["place_at"] === null || row["place_at"] === undefined ? {} : { placeAt: Number(row["place_at"]) }),
+    ...(row["requeue"] === null || row["requeue"] === undefined ? {} : { requeue: String(row["requeue"]) }),
   };
 }
 

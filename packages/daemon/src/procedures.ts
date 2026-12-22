@@ -9,6 +9,7 @@ import { countLimitStop } from "./limit-count.ts";
 import { nearRequest } from "./near-request.ts";
 import { connectionOf } from "./caller.ts";
 import type { DeferredStarts } from "./deferred.ts";
+import { REQUEUE_MAX } from "./detach.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
 import { gateCheck, longPathRefusal, nativeLongPath, type NativeGateLog, type NativeImages } from "./native-paths.ts";
@@ -159,12 +160,13 @@ type FitsInput = z.infer<typeof FitsInput>;
 
 const DeferInput = LeaseInput.omit({ pid: true, ttlMs: true }).extend({
   log: z.string().min(1).max(1000).describe("The absolute path of the log file of the job"),
+  requeue: z.string().min(1).max(REQUEUE_MAX).optional().describe("The command that queues the job again. The notice of a job that did not start gives it to the holder, with its secrets redacted."),
   start: z
     .object({
       args: z.array(z.string().max(32_000)).max(1000),
       cwd: z.string().min(1).max(4000),
       env: z.record(z.string().max(32_767), z.string().max(32_767)),
-      waitMs: z.number().int().positive(),
+      waitMs: z.number().int().positive().optional().describe("The longest wait in ms, from --wait. Without it, the job waits while its holder runs."),
     })
     .describe("The start of the client at the grant (H64). The daemon does not write it to the store or to its log. While the job waits, a file that only this user can read keeps it."),
 });

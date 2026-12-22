@@ -206,7 +206,7 @@ describe("the job start of a detached job", () => {
     const lease = { id: "lease-1", state: "granted", priority: 0, heartbeatAt: 0, ttlMs: 60_000 } as unknown as Lease;
     const launched: DeferredStart[] = [];
     const queue = new DeferredStarts({
-      leases: { get: () => lease, renew: () => lease, release: () => lease },
+      leases: { get: () => lease, renew: () => lease, release: () => lease, holderRuns: () => null },
       launch: (_id, start) => launched.push(start),
       write: () => undefined,
     });

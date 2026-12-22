@@ -46,6 +46,8 @@ import { waitCauseMetrics } from "./wait-cause-metrics.ts";
 import { reapTelemetry } from "./reap-telemetry.ts";
 import { removalTelemetry } from "./removal-telemetry.ts";
 import { innerStopTelemetry, innerStopText } from "./inner-stop-telemetry.ts";
+import { NoRunNotices } from "./no-run-notices.ts";
+import { queueMetrics } from "./queue-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
@@ -253,6 +255,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     },
   );
   const deferred = new DeferredStarts({ leases: engine, launch: launchClient(service.node, service.cli, CLIENT_TITLE), keeper, onKeepError: log });
+  // The end of a detached job with no run goes to its holder: in the hook, in `headroom status` and in the log.
+  const noRunNotices = new NoRunNotices({ note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id), log });
+  engine.onChange((changed) => noRunNotices.changed(changed));
   // H203: one cache of the native images of the folders, for the hook and for `headroom run`.
   const nativeImages = new NativeImages();
   // The gate of links between checkouts (H223) keeps its cache of links for the life of the daemon.
@@ -342,7 +347,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
         },
         // H209: the guard of foreground runs adds the time that past runs of the job or of its key took.
         runTime: hookRunTime(engine),
-        // A session gets the jobs that stopped before their end, with the command that starts each one again.
+        // A session gets the jobs that stopped before their end, and its detached jobs that did not start, with the command
+        // that starts each one again.
         // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap. A session
         // with a job over its lease gets a notice too.
         notice: (sessionId) => {
@@ -351,6 +357,11 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
           if (stopped !== null) {
             log(`The hook gave the notice of a stopped job to the session ${sessionId}.`);
             return { kind: "job-stopped", text: stopped };
+          }
+          const noRun = holder === null ? null : noRunNotices.take(holder);
+          if (noRun !== null) {
+            log(`The hook gave the notice of a job that did not start to the session ${sessionId}.`);
+            return { kind: "no-run", text: noRun };
           }
           return sessionNotice(engine, sessionId, log);
         },
@@ -426,6 +437,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     const line = innerStopText(event);
     if (line !== null) log(line);
   });
+  // The wait of each lease, and the count of the jobs that end with no run, by cause.
+  const queueWaitMetrics = queueMetrics(Date.now());
+  engine.onChange((changed) => queueWaitMetrics.changed(changed));
   // The safe stop: a trace for each new decision on a listed program, the counts, and a line in the log for each result.
   const offFault = engine.onFault(engineFaults());
   const unread = unreadMetric(() => engine.unreadProcesses());
