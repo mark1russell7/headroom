@@ -1,6 +1,6 @@
 import { Engine, NO_USAGE_FILE_WAIT, Store, type Sampler } from "@headroom/core";
 import { describe, expect, it } from "vitest";
-import { drawText, kernelPoolsLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
+import { drawText, driveChange, kernelPoolsLine, leaseRow, leaseUseText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
 
 describe("the tree of the leases in `headroom status` (h321)", () => {
   it("gives the parts of the grant of an inner lease, and no text for a lease with no grant inside a tree", () => {
@@ -137,5 +137,18 @@ describe("the loan of a lease in `headroom status` (H219)", () => {
     } finally {
       engine.close();
     }
+  });
+});
+
+describe("the change of a drive in `headroom status`", () => {
+  const trend = { perHour: 400, low: 300, high: 500, coverage: 0.98, hours: 6, tau: 1, at: 0, value: -4000, clear: true };
+
+  it("gives a clear trend as a rate, and a difference of two readings only as a difference", () => {
+    expect(driveChange({ trend, droppedMb: 15_872, windowMinutes: 30 })).toBe(" (400 MB less each hour over 6 hours)");
+    expect(driveChange({ trend: { ...trend, perHour: -400 } })).toBe(" (400 MB more each hour over 6 hours)");
+    // One step of 15.5 GB is no rate.
+    expect(driveChange({ trend: { ...trend, clear: false }, droppedMb: 15_872, windowMinutes: 30 })).toBe(" (15.5 GB less than 30 min ago)");
+    expect(driveChange({ trend: null, droppedMb: 500, windowMinutes: 60 })).toBe("");
+    expect(driveChange({})).toBe("");
   });
 });

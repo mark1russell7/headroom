@@ -17,6 +17,7 @@ import { diskSize, gb } from "./units.ts";
 import type { OwnerCores, OwnerReads, OwnerWrites, ProcessReads } from "./counters.ts";
 import { coresText, cpuRateOf, CPU_RESERVE_DEFAULT, heldMs, type TrailPoint, type TreeUse } from "./cpu.ts";
 import { splitUses, type DockerStatus } from "./docker.ts";
+import type { HourLow, RobustTrend, Swing } from "./robust-trend.ts";
 import { forecastFrom, rateText, spanText, type Forecast, type ForecastTarget, type Part, type TargetName, type Trend } from "./forecast.ts";
 import { dynamicUse, netFlows, tcpByOwner } from "./network.ts";
 import { gpuOwners, gpuOwnersText, type GpuAdapter, type GpuRead } from "./gpu.ts";
@@ -251,6 +252,12 @@ export interface Change {
   readonly usedGain?: number | undefined;
   /** The loss of the free part over the window. */
   readonly freeLoss?: number | undefined;
+  /** The trend of the used part from its hourly lowest values. `null` tells that the history is too short. */
+  readonly trend?: RobustTrend | null | undefined;
+  /** The range of the free part over the window of the trend. */
+  readonly swing?: Swing | null | undefined;
+  /** The lowest used part of the last hour, for a kernel pool. */
+  readonly low?: HourLow | null | undefined;
 }
 
 /** The text of one alert: its subject, its message and its size in MB. */
@@ -584,6 +591,14 @@ export function writersText(writes: readonly OwnerWrites[] | undefined): string 
   return top.length === 0 ? "" : ` Most writes in the last hour: ${top.map((each) => `${each.owner} ${diskSize(each.mbLastHour)}`).join(", ")}.`;
 }
 
+/**
+ * This function gives the text of the top writers for the alert of a drive. The write counters do not name the drive, so the
+ * text tells that the writes are on all the drives. A reader must not take an owner for a writer of this drive.
+ */
+export function driveWritersText(writes: readonly OwnerWrites[] | undefined): string {
+  return writersText(writes).replace("Most writes in the last hour:", "Most writes on all drives in the last hour (the drive of each write is not known):");
+}
+
 /** This function gives the text of the owners that read most in the last hour, or "" when no owner read 100 MB (H50). */
 export function readersText(reads: readonly OwnerReads[] | undefined): string {
   const top = [...(reads ?? [])]
@@ -632,13 +647,44 @@ function forecastRule(name: TargetName, horizonMs: number, text: (facts: Instanc
 /** This function gives "in 3 h 10 min, at 06:40 UTC" for a forecast. */
 const whenText = (forecast: Forecast): string => `in ${spanText(forecast.minutes)}, at ${utcClock(forecast.at)} UTC`;
 
+/** A range of the free space below this size is not a swing that the text names. */
+const SWING_SHOWN_MB = 100;
+
+/** This function gives an amount with its sign for the text of an interval: "-40 MB". */
+const signedSize = (mb: number): string => `${mb < 0 ? "-" : ""}${diskSize(Math.abs(mb))}`;
+
+/**
+ * This function gives the sentences about the history of a drive. The first sentence is the trend with its interval. The range
+ * and the difference of two readings are the context, because one build can move both.
+ */
+function driveHistoryText(change: Change | undefined): string {
+  const { trend, swing } = change ?? {};
+  const parts: string[] = [];
+  if (trend === null) parts.push("Its trend is not known, because it needs 4 hours of readings.");
+  else if (trend !== undefined) {
+    const level = `${Math.floor(trend.coverage * 100)}% interval`;
+    const gains = trend.clear && trend.perHour < 0;
+    const range = gains ? `${signedSize(-trend.high)} to ${signedSize(-trend.low)}` : `${signedSize(trend.low)} to ${signedSize(trend.high)}`;
+    if (trend.clear) parts.push(`It ${gains ? "gains" : "loses"} ${diskSize(Math.abs(trend.perHour))} an hour over ${trend.hours} hours (${level}: ${range}).`);
+    else parts.push(`It has no clear trend over ${trend.hours} hours (${level} of the loss in one hour: ${range}).`);
+  }
+  if (swing !== undefined && swing !== null && swing.maxMb - swing.minMb >= SWING_SHOWN_MB) {
+    const window = swing.minutes >= 90 ? `${Math.round(swing.minutes / 60)} hours` : `${Math.max(1, Math.round(swing.minutes))} minutes`;
+    parts.push(`In the last ${window}, its free space was between ${diskSize(swing.minMb)} and ${diskSize(swing.maxMb)}.`);
+  }
+  const dropped = change?.freeLoss ?? 0;
+  const minutes = (change?.windowMs ?? 0) / 60_000;
+  if (dropped >= 100 && minutes >= 1) parts.push(`It is ${diskSize(dropped)} less than ${minutes >= 55 ? "one hour" : `${Math.round(minutes)} minutes`} ago.`);
+  return parts.length === 0 ? "" : ` ${parts.join(" ")}`;
+}
+
 /** The text of the forecast alert of a drive: the loss in one hour, the time of the critical level, and the top writers. */
 function diskForecastText({ measurement, readings }: InstanceFacts, forecast: Forecast): AlertText {
   const mount = measurement.id.slice("disk:".length);
   return {
     subject: `drive ${mount}`,
     mb: Math.round(measurement.free ?? 0),
-    message: `Drive ${mount} loses ${rateText(forecast.rate, "MB")}. At this rate, it has ${diskSize(forecast.target.amount)} free ${whenText(forecast)}.${writersText(readings.writes)} ${DISK_HINT}`,
+    message: `Drive ${mount} loses ${rateText(forecast.rate, "MB")}. At this rate, it has ${diskSize(forecast.target.amount)} free ${whenText(forecast)}.${driveWritersText(readings.writes)} ${DISK_HINT}`,
   };
 }
 
@@ -666,7 +712,7 @@ function effectsOf(readings: Readings, limits: AlertRules): PoolEffects {
 /**
  * The pool alert of one kernel pool (H279): a warning when the pools have an effect and `poolEffects()` names this pool.
  * A pool above its warning level, a fast growth, or a forecast of one pool alone gives no alert. The text names the size,
- * the warning level when the pool is above it, the growth over the last hour, each effect and the cause. The engine adds
+ * the warning level when the pool is above it, each effect and the cause. It also names the lowest size of the last hour, with its growth. The engine adds
  * the pool tags that grow. The alert of the non-paged pool keeps the id `pool` of before.
  */
 function poolEffectRule(id: PoolId, limits: AlertRules): CheckRule {
@@ -681,13 +727,15 @@ function poolEffectRule(id: PoolId, limits: AlertRules): CheckRule {
       const used = measurement.used ?? 0;
       const pool = effects.over.find((each) => each.id === id);
       const above = pool === undefined ? "" : `, above its warning level of ${gb(pool.alertMb)}`;
-      const growth = change?.usedGain ?? 0;
-      const grew = growth > 0 ? `, ${Math.round(growth)} MB more than one hour ago` : "";
+      // A pool swings with the work, so the text compares the lowest sizes of two hours, not two readings.
+      const low = change?.low ?? null;
+      const growth = Math.round(low?.growthMb ?? 0);
+      const grew = low === null ? "" : ` Its lowest size in the last hour is ${gb(low.lowMb)}${growth >= 1 ? `, ${growth} MB above the lowest size of the hour before` : ""}.`;
       const name = POOL_NAME[id];
       return {
         subject: `${name} pool`,
         mb: Math.round(used),
-        message: [`The ${name} kernel pool is ${gb(used)}${above}${grew}.`, ...effectSentences(effects), POOL_CAUSE[id]].join(" "),
+        message: [`The ${name} kernel pool is ${gb(used)}${above}.${grew}`, ...effectSentences(effects), POOL_CAUSE[id]].join(" "),
       };
     },
   };
@@ -1071,16 +1119,10 @@ const DISK: Resource = {
         text: ({ measurement, change, readings }) => {
           const mount = measurement.id.slice("disk:".length);
           const free = measurement.free ?? 0;
-          const dropped = change?.freeLoss ?? 0;
-          const minutes = (change?.windowMs ?? 0) / 60_000;
-          const window = minutes >= 55 ? "one hour ago" : `${Math.round(minutes)} minutes ago`;
-          const drop = dropped >= 100 && minutes >= 1 ? `, ${diskSize(dropped)} less than ${window}` : "";
-          // The write counters do not name the drive, so each disk alert names the same owners (H20).
-          const writers = writersText(readings.writes);
           return {
             subject: `drive ${mount}`,
             mb: Math.round(free),
-            message: `Drive ${mount} has ${diskSize(free)} free of ${diskSize(measurement.capacity ?? 0)}${drop}.${writers} ${DISK_HINT}`,
+            message: `Drive ${mount} has ${diskSize(free)} free of ${diskSize(measurement.capacity ?? 0)}.${driveHistoryText(change)}${driveWritersText(readings.writes)} ${DISK_HINT}`,
           };
         },
       },
@@ -1955,7 +1997,10 @@ export function forecastsOf(measurement: Measurement, trendOf: (part: Part) => T
   const list: Forecast[] = [];
   for (const target of forecastTargets(measurement, limits)) {
     const trend = trendOf(target.on);
-    const forecast = trend === null ? null : forecastFrom(trend, target, now, measurement[target.on]);
+    const current = measurement[target.on];
+    // A drive starts at the last point of its trend, so a swing of the last minutes does not move the time of the forecast.
+    const reached = trend?.fromLow === true && current !== null && current !== undefined && (target.on === "free" ? current <= target.amount : current >= target.amount);
+    const forecast = trend === null || reached ? null : forecastFrom(trend, target, now, trend.fromLow === true ? null : current);
     if (forecast !== null) list.push(forecast);
   }
   return list.sort((a, b) => a.minutes - b.minutes);

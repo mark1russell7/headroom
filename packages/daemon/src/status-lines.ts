@@ -3,7 +3,7 @@
  * file because `cli.ts` starts its command at each import, so a test cannot import it.
  */
 
-import { conditionsText, diskSize, NO_GRID_WAIT, NO_NIGHT_WAIT, NO_USAGE_FILE_WAIT, unmetText, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
+import { conditionsText, diskSize, NO_GRID_WAIT, NO_NIGHT_WAIT, NO_USAGE_FILE_WAIT, unmetText, type DiskStatus, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
 import { loanText } from "./loan.ts";
 
 /** The command that sets the registry of the roles, as an instruction. */
@@ -95,4 +95,19 @@ export function kernelPoolsLine(memory: Pick<SystemMemory, "kernelNonpagedMb" | 
 /** This function gives the line of the setting `rolesFile` for `headroom config`. */
 export function rolesFileLine(file: string | null): string {
   return file === null ? `roles-file: not set. The roles are unknown. ${SET_ROLES_FILE}` : `roles-file: ${file}. The owners of Docker projects and of peers come from it.`;
+}
+
+/** A difference of two readings below this size gets no text in `headroom status`. */
+const DROP_SHOWN_MB = 1024;
+
+/**
+ * This function gives the change of the free space of a drive for `headroom status`. A clear trend comes first, for example
+ * " (400 MB less each hour over 6 hours)". With no clear trend, the text gives the difference as it is, with its window. A
+ * difference is no rate, because one build can move it. A daemon of an older version gives no trend and no difference.
+ */
+export function driveChange(disk: Partial<Pick<DiskStatus, "trend" | "droppedMb" | "windowMinutes">>): string {
+  const trend = disk.trend ?? null;
+  if (trend !== null && trend.clear) return ` (${diskSize(Math.abs(trend.perHour))} ${trend.perHour > 0 ? "less" : "more"} each hour over ${trend.hours} hours)`;
+  const dropped = disk.droppedMb ?? 0;
+  return dropped >= DROP_SHOWN_MB ? ` (${diskSize(dropped)} less than ${Math.max(1, Math.round(disk.windowMinutes ?? 0))} min ago)` : "";
 }

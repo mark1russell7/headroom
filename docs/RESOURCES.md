@@ -1107,6 +1107,18 @@ The processors, the network, the process starts, the services, the power, the de
 - The fit gives no trend with fewer than 10 points or with less than 30 minutes of points. A slope of 0 or a confidence below 0.5 also gives no trend.
 - The newer half of the window must move with the trend. Thus a single step, for example one download, or a trend that stopped gives no trend.
 
+**The fit of a drive.** The free space of a drive swings by GB in one minute, so `fitTrend()` is not for it. `robust-trend.ts` has the functions:
+
+- `hourLows()` gives the lowest use of each of the last 6 hours. An hour counts only when its readings cover 50 minutes. The points of the trend are thus one hour apart.
+- `robustTrend()` gives the Theil–Sen slope of 4 to 6 points, and the interval of Sen. The ranks of the interval come from the exact distribution of Kendall's S. With 6 points, the interval has a coverage of 98%. With 4 points, it is the full range of the slopes, with a coverage of 91%.
+- A trend is clear when its interval does not hold 0. One step, for example one download, gives no clear trend. Only a clear trend gives a forecast.
+- The forecast starts at the last lowest use, not at the measurement at this time.
+- `hourLow()` gives the lowest size of a kernel pool, or of a pool tag, and its growth against the hour before. The pool alerts and the reboot advice use it.
+
+The metric `headroom.drive.loss` gives the slope and the ends of the interval of each drive. The metric `headroom.pool.low` gives the lowest size of each kernel pool.
+
+The automatic drain keeps the fit of 60 minutes, because its horizon is 2 hours.
+
 `forecastFrom()` gives the time from a trend to a target, from the measurement at this time. It gives `null` in three cases:
 
 - The trend moves away from the target.
@@ -1115,12 +1127,12 @@ The processors, the network, the process starts, the services, the power, the de
 
 `forecast()` does both steps on the points of one instance.
 
-**The engine.** The engine adds no timer. The store gets one sample each minute. At each sample, the engine adds the measurement of each instance with a fit to a cache of the last hour. Then it fits each instance again.
+**The engine.** The engine adds no timer. The store gets one sample each minute. At each sample, the engine adds the measurement of each instance with a fit to a cache of the last hour. The cache of a drive and a kernel pool has 6 hours. Then it fits each instance again.
 
-- A start of the daemon reads the points of the last hour from the table `resource_samples`. The points start after the start of the computer and after the last sleep.
+- A start of the daemon reads the points of the same windows from the table `resource_samples`. The points start after the start of the computer and after the last sleep.
 - A wake empties the cache, so a fit does not span a sleep.
 - `status()` and each check of the alerts give the forecasts from the fits of the last sample and the measurement at that time.
-- The cache has approximately 8 instances of 60 points each.
+- The cache has approximately 4 instances of 60 points, and 4 instances of 360 points.
 
 **Status.** Each entry of `Status.resources` with a forecast gets the field `forecast`: `{ minutes, at, target, rate, confidence, source }`. It is the forecast to the nearest target. `target` is `{ on, amount, name }`, and `rate` is the change of the part of the target in one hour. A loss of free space has a negative rate.
 

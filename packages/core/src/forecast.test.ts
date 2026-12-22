@@ -245,7 +245,7 @@ describe("the forecast alerts", () => {
     expect(rest).toEqual([]);
     expect(alert).toMatchObject({ id: "forecast:disk:C:", kind: "forecast", severity: "warning", subject: "drive C:", mb: 26_000 });
     expect(alert?.message).toBe(
-      "Drive C: loses 4.1 GB an hour. At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC. Most writes in the last hour: session:shop 3.2 GB. Run `headroom disk report` to see what uses the space.",
+      "Drive C: loses 4.1 GB an hour. At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC. Most writes on all drives in the last hour (the drive of each write is not known): session:shop 3.2 GB. Run `headroom disk report` to see what uses the space.",
     );
     // The warning level alone does not alert, and a critical level after 24 hours does not alert.
     expect(forecastAlerts(detect(input({ "disk:C:": [warning] })))).toEqual([]);

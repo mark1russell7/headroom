@@ -12,6 +12,9 @@
  * - A slope of 0, or a confidence below 0.5 (a noisy line).
  * - A newer half of the window that is flat or moves against the trend (a single step, or a trend that stopped).
  *
+ * A drive swings with the temporary files of the builds, so it does not use this fit. Its trend comes from the lowest use of
+ * each hour, over 3 to 6 hours (`robust-trend.ts`).
+ *
  * A forecast to a target also gives nothing in these cases:
  *
  * - The trend moves away from the target.
@@ -20,6 +23,7 @@
  */
 
 import { minutesText } from "./power.ts";
+import type { RobustTrend } from "./robust-trend.ts";
 import type { ResourceKind, ResourceStatus, Unit } from "./resources.ts";
 import { diskSize, gb } from "./units.ts";
 
@@ -67,6 +71,8 @@ export interface Trend {
   /** The count of points and the time between the first point and the last point. */
   readonly points: number;
   readonly spanMs: number;
+  /** `true` when the points are the hourly lowest values of a series that swings. The forecast then starts at `at` and `value`. */
+  readonly fromLow?: boolean | undefined;
 }
 
 /** The options of a fit. Each field has a default. */
@@ -277,4 +283,16 @@ export function forecastLine(resources: readonly ForecastEntry[], horizonMinutes
     .sort((a, b) => (a.forecast?.minutes ?? 0) - (b.forecast?.minutes ?? 0));
   if (near.length === 0) return null;
   return `Forecast (${spanText(horizonMinutes)}): ${near.map((each) => forecastPhrase(each)).join(", ")}.`;
+}
+
+/**
+ * This function gives the trend of the free space of a drive for a forecast, or `null` when the trend is not clear.
+ * The trend of the module `robust-trend.ts` is the change of the use, so the change of the free space has the other sign.
+ */
+export function driveTrend(trend: RobustTrend | null): Trend | null {
+  if (trend === null || !trend.clear) return null;
+  return {
+    on: "free", rate: -trend.perHour, confidence: round2(Math.abs(trend.tau)), at: trend.at, value: -trend.value,
+    points: trend.hours, spanMs: (trend.hours - 1) * HOUR_MS, fromLow: true,
+  };
 }

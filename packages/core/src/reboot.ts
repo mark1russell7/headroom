@@ -83,7 +83,10 @@ export interface PoolBudget {
    * reboot advice (H278) and no alert (H279). With failed starts, it is an effect.
    */
   readonly alertMb: number;
-  /** The growth over the last hour, or `null` with less than 50 minutes of history since the start or the last wake. */
+  /**
+   * The lowest size of the last hour less the lowest size of the hour before. It is `null` with less than 110 minutes of
+   * history since the start or the last wake.
+   */
   readonly growthMbPerHour: number | null;
   /** The fast growth in one hour: 500 MB. Since H279 it starts no alert: a growth is no effect. */
   readonly growthLimitMb: number;

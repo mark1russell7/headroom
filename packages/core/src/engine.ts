@@ -108,7 +108,8 @@ import {
 } from "./safe-stop.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
-import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
+import { hourLow, robustTrend, swingOf, TREND_WINDOW_MS, type HourLow, type Reading, type RobustTrend, type Swing } from "./robust-trend.ts";
+import { driveTrend, fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
 import {
   DISK_HINT,
   fitsHistory,
@@ -266,8 +267,15 @@ export interface EngineOptions {
 
 /** One fixed drive, with the speed at which its free space decreases. */
 export interface DiskStatus extends DiskSpace {
-  /** The free space that the drive loses in one hour, in MB, over the last hour. It is 0 when the free space grew. */
+  /** The free space that the drive loses in one hour, in MB, from two readings of the last hour. It is 0 when the free space grew. */
   readonly dropMbPerHour: number;
+  /** The loss between the two readings, in MB, and the minutes between them. It is a difference, not a trend. */
+  readonly droppedMb: number;
+  readonly windowMinutes: number;
+  /** The trend of the use in MB an hour, from the lowest use of each hour. It is `null` with less than 4 hours of readings. */
+  readonly trend: RobustTrend | null;
+  /** The range of the free space over the window of the trend. It is `null` with no reading. */
+  readonly swing: Swing | null;
 }
 
 /** A row of the tree of the active leases in the status (h321). */
@@ -602,7 +610,9 @@ const EVENT_MS = 15 * 60_000;
 /** The window in which two cut clients of `headroom run` start a stop alert. */
 const STOP_WINDOW_MS = 2 * 60_000;
 const POOL_TAGS_EVERY_MS = 5 * 60_000;
-const POOL_TAGS_KEEP_MS = 60 * 60_000;
+const POOL_TAGS_KEEP_MS = 2 * 60 * 60_000;
+/** The window of the pool tags of a call with no time: the last hour. The hour before is only for the lowest sizes. */
+const POOL_TAGS_WINDOW_MS = 60 * 60_000;
 /** The window of the readings of the free space of the drives. */
 const DISK_KEEP_MS = 60 * 60_000;
 /** The shortest time that the store keeps an ended lease, for `headroom job` (H26). With a shorter retention, the leases stay this long. */
@@ -620,6 +630,9 @@ const GRANT_TABLES_WINDOW_MS = 7 * 24 * 3_600_000;
 const KEYS_KEPT = 2000;
 /** A window shorter than this counts as this long, so one short write does not give a large speed. */
 const DISK_MIN_SPAN_MS = 10 * 60_000;
+
+/** This function gives the time that the points of an instance stay in memory. A drive and a kernel pool swing, so they need hours. */
+const trendKeepMs = (id: string): number => (id.startsWith("disk:") || id.startsWith("pool:") ? TREND_WINDOW_MS : FORECAST_WINDOW_MS);
 /** The time between two searches for large files while a disk alert is active. */
 const FILES_EVERY_MS = 5 * 60_000;
 const FILES_SINCE_MS = 2 * 3_600_000;
@@ -845,6 +858,8 @@ export class Engine {
   readonly #trendPoints = new Map<ResourceId, ResourcePoint[]>();
   /** The fit of each instance and part at the last sample, by `<id>|<part>`. A part with no trend is absent. */
   #trends = new Map<string, Trend>();
+  /** The trend of each drive from the lowest use of each hour, by the id of the instance. */
+  #driveTrends = new Map<string, RobustTrend | null>();
   /** The planned drain for a reboot (H34), from the settings. */
   #drain: Drain | null = null;
   readonly #onDrainStart: () => void;
@@ -1015,19 +1030,19 @@ export class Engine {
   }
 
   /**
-   * This function reads the points of the last hour of each instance with a fit forecast from the store (H32). The points
-   * start after the start of the computer and after the last sleep, so a fit does not span either.
+   * This function reads the points of each instance with a fit forecast from the store (H32). A drive and a kernel
+   * pool get the last 6 hours, and the others get the last hour. The points start after the start of the computer and after the last sleep, so a fit does not span either.
    */
   #seedTrends(): void {
-    const from = this.#startedAt - FORECAST_WINDOW_MS;
+    const from = this.#startedAt - TREND_WINDOW_MS;
     const since = Math.max(from, this.#bootedAt, this.#store.sleepsSince(from).at(-1)?.[1] ?? 0);
     for (const row of this.#store.resourcesSince(since)) {
-      if (!fitsHistory(row.id)) continue;
+      if (!fitsHistory(row.id) || this.#startedAt - row.at > trendKeepMs(row.id)) continue;
       const list = this.#trendPoints.get(row.id) ?? [];
       list.push([row.at, point(row.used), point(row.free)]);
       this.#trendPoints.set(row.id, list);
     }
-    this.#fitTrends();
+    this.#fitTrends(this.#startedAt);
   }
 
   /** This function adds the measurements of a sample to the points of the forecasts, removes the old points, and fits again (H32). */
@@ -1039,28 +1054,65 @@ export class Engine {
       this.#trendPoints.set(each.id, list);
     }
     for (const [id, list] of this.#trendPoints) {
-      const old = list.findIndex((each) => now - each[0] <= FORECAST_WINDOW_MS);
+      const old = list.findIndex((each) => now - each[0] <= trendKeepMs(id));
       if (old < 0) this.#trendPoints.delete(id);
       else if (old > 0) list.splice(0, old);
     }
-    this.#fitTrends();
+    this.#fitTrends(now);
   }
 
-  /** This function fits the used part and the free part of each instance with points. The fit starts after the last wake. */
-  #fitTrends(): void {
+  /**
+   * This function fits the used part and the free part of each instance with points. The fit starts after the last wake. A
+   * drive gets the trend of the lowest use of each hour, because the temporary files of one build move each point.
+   */
+  #fitTrends(now: number): void {
     const since = Math.max(this.#bootedAt, this.#resumedAt);
     const trends = new Map<string, Trend>();
+    const drives = new Map<string, RobustTrend | null>();
     for (const [id, list] of this.#trendPoints) {
+      if (id.startsWith("disk:")) {
+        // The use of a drive is its negative free space: the lowest use of an hour is its highest free space.
+        const robust = robustTrend(list.flatMap((each): Reading[] => (each[2] === null || each[0] < since ? [] : [[each[0], -each[2]]])), now);
+        drives.set(id, robust);
+        const trend = driveTrend(robust);
+        if (trend !== null) trends.set(`${id}|free`, trend);
+        continue;
+      }
       for (const part of ["used", "free"] as const) {
         const trend = fitTrend(list, part, { since });
         if (trend !== null) trends.set(`${id}|${part}`, trend);
       }
     }
     this.#trends = trends;
+    this.#driveTrends = drives;
     // H34: the fit of the two kernel pools together gives the forecast to the level of the automatic drain.
     const nonpaged = this.#trendPoints.get("pool:nonpaged") ?? [];
     const paged = this.#trendPoints.get("pool:paged") ?? [];
     this.#poolsTrend = fitTrend(poolsPoints(nonpaged, paged), "used", { since });
+  }
+
+  /** This function gives the lowest size of a kernel pool in the last hour and its growth against the hour before, or `null`. */
+  #poolLow(id: "pool:nonpaged" | "pool:paged", now: number): HourLow | null {
+    const since = Math.max(this.#bootedAt, this.#resumedAt);
+    return hourLow((this.#trendPoints.get(id) ?? []).flatMap((each): Reading[] => (each[1] === null || each[0] < since ? [] : [[each[0], each[1]]])), now);
+  }
+
+  /** This function gives the history of a drive: its two readings, its trend and its range. */
+  #driveHistory(mount: string, now: number): { droppedMb: number; windowMinutes: number; dropMbPerHour: number; trend: RobustTrend | null; swing: Swing | null } {
+    const points = (this.#trendPoints.get(`disk:${mount}`) ?? []).flatMap((each): Reading[] => (each[2] === null ? [] : [[each[0], each[2]]]));
+    const readings = (this.#diskReadings.get(mount) ?? []).map((each): Reading => [each.at, each.freeMb]);
+    return { ...this.#diskWindow(mount), trend: this.#driveTrends.get(`disk:${mount}`) ?? null, swing: swingOf([...points, ...readings], now) };
+  }
+
+  /** This function gives the trend of each drive and the lowest size of each kernel pool, for the metrics. */
+  trendReadings(): { readonly drives: ReadonlyMap<string, RobustTrend>; readonly pools: ReadonlyMap<string, HourLow> } {
+    const now = this.#now();
+    const drives = new Map([...this.#driveTrends].flatMap(([id, trend]) => (trend === null ? [] : [[id.slice("disk:".length), trend] as const])));
+    const pools = new Map((["pool:nonpaged", "pool:paged"] as const).flatMap((id) => {
+      const low = this.#poolLow(id, now);
+      return low === null ? [] : [[id.slice("pool:".length), low] as const];
+    }));
+    return { drives, pools };
   }
 
   /** This function gives the forecasts of each instance at a time, the nearest first, from the fits of the last sample (H32). */
@@ -2318,7 +2370,7 @@ export class Engine {
       sessions: this.#sessions,
       alerts: [...this.#alerts.values()],
       session: this.#load,
-      disks: this.#disks.map((disk) => ({ mount: disk.mount, freeMb: disk.freeMb, totalMb: disk.totalMb, dropMbPerHour: this.#diskWindow(disk.mount).dropMbPerHour })),
+      disks: this.#disks.map((disk) => ({ mount: disk.mount, freeMb: disk.freeMb, totalMb: disk.totalMb, ...this.#driveHistory(disk.mount, this.#now()) })),
       resources: withKinds(this.#measurements, attribution, forecasts),
       writes: this.#writes,
       reads: this.#reads,
@@ -2480,7 +2532,8 @@ export class Engine {
     // A given time reads the store, which holds days. A window does not reach back past the start of Windows.
     // The store gives only the first and the last snapshot, and the lines read only the rows of their tags.
     const start = Math.max(since ?? 0, this.#bootedAt);
-    const recent = since === undefined ? this.#tags.filter((snapshot) => snapshot.at >= Math.max(this.#bootedAt, this.#resumedAt)) : undefined;
+    const windowStart = Math.max(this.#bootedAt, this.#resumedAt, (this.#tags.at(-1)?.at ?? 0) - POOL_TAGS_WINDOW_MS);
+    const recent = since === undefined ? this.#tags.filter((snapshot) => snapshot.at >= windowStart) : undefined;
     const times = recent ? recent.map((snapshot) => snapshot.at) : this.#store.poolTagTimes(start);
     const firstAt = times[0];
     const lastAt = times.at(-1);
@@ -2507,6 +2560,22 @@ export class Engine {
     const paged = pagedGrowing.slice(0, series);
     const snapshots = recent ?? this.#store.poolTagsSince(start, [...new Set([...nonPaged, ...paged].map((row) => row.tag))]);
     return { ...result, series: this.#tagLines(times, snapshots, nonPaged, paged) };
+  }
+
+  /**
+   * This function gives the sentence of the pool tags that grow and do not fall back, or "". It compares the lowest size of
+   * each tag in the last hour with its lowest size in the hour before. A tag that swings with the work has no growth.
+   */
+  #growingTagsText(pool: "tags" | "paged", now: number): string {
+    const since = Math.max(this.#bootedAt, this.#resumedAt);
+    const snapshots = this.#tags.filter((each) => each.at >= since);
+    const names = new Set(snapshots.at(-1)?.[pool].keys() ?? []);
+    const grown = [...names]
+      .map((tag) => ({ tag, growthMb: hourLow(snapshots.map((each): Reading => [each.at, each[pool].get(tag) ?? 0]), now)?.growthMb ?? 0 }))
+      .filter((row) => row.growthMb >= 1)
+      .sort((a, b) => b.growthMb - a.growthMb)
+      .slice(0, 3);
+    return grown.length === 0 ? "" : ` The tags that grow and do not fall back: ${grown.map((row) => `${row.tag.trim()} +${round(row.growthMb)} MB an hour`).join(", ")}.`;
   }
 
   /**
@@ -2582,18 +2651,17 @@ export class Engine {
     this.#checkDue = false;
     // The kinds of the owners of the processes: the split of Docker (H38) does not change the owner `docker` of a process.
     const kindOf = this.#ownership.kindOf;
-    // The growth of the pool is measured over one hour. A history shorter than 50 minutes gives no growth. A start of the
+    // The cost of a process start is measured over one hour. A history shorter than 50 minutes gives no growth. A start of the
     // computer empties the pools, so the history starts at the start of the computer or later. A sleep stops the growth,
     // so the history also starts at the last wake (H30).
     const first = this.#store.memorySince(Math.max(now - 3_600_000, this.#bootedAt, this.#resumedAt))[0];
     const hourOld = first !== undefined && now - first.at > 50 * 60_000;
-    const poolHourAgoMb = hourOld ? first.kernelNonpagedMb : undefined;
-    const pagedHourAgoMb = hourOld ? first.kernelPagedMb : undefined;
-    // H34: the reboot budget gives the growth of each pool over the same hour.
-    this.#poolGrowth = {
-      nonpaged: poolHourAgoMb === undefined ? null : Math.round(this.#memory.kernelNonpagedMb - poolHourAgoMb),
-      paged: pagedHourAgoMb === undefined ? null : Math.round(this.#memory.kernelPagedMb - pagedHourAgoMb),
-    };
+    // A pool swings with the work. So its growth is the lowest size of the last hour less the lowest size of the hour before.
+    const nonpagedLow = this.#poolLow("pool:nonpaged", now);
+    const pagedLow = this.#poolLow("pool:paged", now);
+    const whole = (low: HourLow | null): number | null => (low === null || low.growthMb === null ? null : Math.round(low.growthMb));
+    // H34: the reboot budget gives the growth of each pool.
+    this.#poolGrowth = { nonpaged: whole(nonpagedLow), paged: whole(pagedLow) };
     // H63: the growth of the two pools against the process starts of the same window. The starts come from the samples of
     // the instance `procs`, one each minute. The read starts one step early, so the first step of the window counts.
     this.#startCost = null;
@@ -2604,12 +2672,13 @@ export class Engine {
       if (starts !== null) this.#startCost = startCost((now - first.at) / 60_000, growthMb, starts);
     }
     const disks: DiskInput[] = this.#disks.map((disk) => {
-      const { droppedMb, windowMinutes } = this.#diskWindow(disk.mount);
-      return { ...disk, droppedMb, windowMinutes };
+      const { droppedMb, windowMinutes, trend, swing } = this.#driveHistory(disk.mount, now);
+      return { ...disk, droppedMb, windowMinutes, trend, swing };
     });
     const found = detect(
       {
-        memory: this.#memory, processes: this.#processes, ownerOf, kindOf, leases: this.#broker.leases(), poolHourAgoMb, pagedHourAgoMb,
+        memory: this.#memory, processes: this.#processes, ownerOf, kindOf, leases: this.#broker.leases(),
+        nonpagedLow, pagedLow,
         load: this.#load, disks, writes: this.#writes, reads: this.#reads, readers: this.#readers, tcp: this.#tcp, services: this.#services(), starts: this.#starts,
         // H279: the pool alerts read the effects of the reboot advice: the level of the automatic drain and the failed starts.
         autoDrain: this.#autoDrainBudget(now),
@@ -2638,10 +2707,8 @@ export class Engine {
     );
     this.#nameLargeFiles(now, found);
     // A pool alert names the tags that grow, so the reader can find the driver.
-    const growing = this.poolTags(3).growing.filter((row) => row.growthMb >= 1);
-    const named = growing.length === 0 ? "" : ` The tags that grow: ${growing.map((row) => `${row.tag.trim()} +${row.growthMb} MB`).join(", ")}.`;
-    const pagedGrowing = this.poolTags(3).pagedGrowing.filter((row) => row.growthMb >= 1);
-    const pagedNamed = pagedGrowing.length === 0 ? "" : ` The tags that grow: ${pagedGrowing.map((row) => `${row.tag.trim()} +${row.growthMb} MB`).join(", ")}.`;
+    const named = this.#growingTagsText("tags", now);
+    const pagedNamed = this.#growingTagsText("paged", now);
     for (const [index, alert] of found.entries()) {
       if ((alert.id === "pool" || alert.id === "forecast:pool:nonpaged") && named) found[index] = { ...alert, message: `${alert.message}${named}` };
       if ((alert.id === "pool:paged" || alert.id === "forecast:pool:paged") && pagedNamed) found[index] = { ...alert, message: `${alert.message}${pagedNamed}` };
@@ -3045,6 +3112,7 @@ export class Engine {
     // H32: a fit does not span the sleep, so the forecasts start again with the points after the wake.
     this.#trendPoints.clear();
     this.#trends = new Map();
+    this.#driveTrends = new Map();
     this.#poolsTrend = null;
     // H34: the times of the automatic drain do not span the sleep.
     this.#autoHighSince = null;

@@ -912,3 +912,6 @@ export type {
   TcpState,
   TcpTable,
 } from "./types.ts";
+export { driveTrend } from "./forecast.ts";
+export { hourLow, hourLows, robustTrend, swingOf } from "./robust-trend.ts";
+export type { HourLow, Reading, RobustTrend, Swing } from "./robust-trend.ts";
