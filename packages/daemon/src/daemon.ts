@@ -30,6 +30,7 @@ import { grantNumberMetrics } from "./grant-numbers.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { cycleTelemetry } from "./cycle-telemetry.ts";
+import { waitCauseMetrics } from "./wait-cause-metrics.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
@@ -331,6 +332,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   });
   // Each cycle of waits that the broker ended: one trace and one count. The alert of the engine names the jobs.
   const offCycle = engine.onCycle(cycleTelemetry());
+  // The parts of each ended wait by cause.
+  const offWaitEnd = engine.onWaitEnd(waitCauseMetrics());
   const offCapHold = engine.onCapHold((hold) => {
     capMetrics.hold(hold);
     if (hold.outcome === "passed") log(`The start cap gave a pass to the lease ${hold.leaseId} (${hold.job.slice(0, 120)} of ${hold.holder}) after ${Math.round(((hold.until ?? hold.since) - hold.since) / 1000)} s of wait (H294).`);
@@ -423,6 +426,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     offCapHold();
     offSafeStop();
     offCycle();
+    offWaitEnd();
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type KeyedLease, type Lease } from "@headroom/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { leaseReport, leaseReportLines, readLeaseReport, replayKey, ruleName, RULE_GRID } from "./lease-report.ts";
+import { leaseReport, leaseReportLines, readLeaseReport, replayKey, ruleName, RULE_GRID, WAIT_SPLIT_GATE, waitLines, waitSplit } from "./lease-report.ts";
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
@@ -128,5 +128,36 @@ describe("The floor section of the report (H215)", () => {
     expect(lines).toContain("  The rule refuses 1. Of those with a peak, 1 of 1 used more than the amount (median peak/amount 1.58×).");
     expect(lines).toContain("  1 lease started below the floor with a reason (--below-peak).");
     expect(lines).toContain("  visuals bundle (visuals): 300 MB, floor 715 MB. Reason: a half input");
+  });
+});
+
+describe("the real waits by cause", () => {
+  const waited = (id: string, ms: number): KeyedLease => ({ ...lease(id, "pnpm test", START, 512, 400), grantedAt: START + ms });
+
+  it("gives the share of each cause, and the parts add up to the measured waits", () => {
+    const leases = [waited("a", 10 * MINUTE), waited("b", 2 * MINUTE), waited("old", 4 * MINUTE), waited("at once", 0), { ...waited("never", 0), grantedAt: null }];
+    const waits = new Map([
+      ["a", { memory: 7 * MINUTE, "start-cap": 3 * MINUTE }],
+      ["b", { "start-cap": 2 * MINUTE }],
+      ["never", { memory: 30 * MINUTE }],
+    ]);
+    const split = waitSplit(leases, waits);
+    expect(split).toMatchObject({ leases: 2, measuredMs: 12 * MINUTE, recordedMs: 12 * MINUTE, unrecorded: { leases: 1, ms: 4 * MINUTE } });
+    expect(split.causes).toEqual([
+      { cause: "memory", ms: 7 * MINUTE, share: 7 / 12, leases: 1, p90Min: 7 },
+      { cause: "start-cap", ms: 5 * MINUTE, share: 5 / 12, leases: 2, p90Min: 3 },
+    ]);
+    const lines = waitLines(split);
+    expect(lines[0]).toBe("The real wait by cause: 2 leases waited 12.0 min from the request to the grant.");
+    expect(lines[2]).toMatch(/memory\s+7\.0 min\s+58\.3%\s+1\s+7\.00 min/);
+    expect(lines.at(-1)).toBe("  1 lease waited 4.0 min with no record of the cause (a daemon of an older version).");
+    expect(leaseReportLines(leaseReport(leases, 1, START + DAY, waits))).toEqual(expect.arrayContaining(lines));
+  });
+
+  it("tells that the parts differ from the measured waits by more than the limit", () => {
+    const at = (ms: number): string => waitLines(waitSplit([waited("a", 100 * MINUTE)], new Map([["a", { cpu: ms }]]))).join("\n");
+    expect(at((1 - WAIT_SPLIT_GATE) * 100 * MINUTE)).not.toContain("Do not use the shares");
+    expect(at(98 * MINUTE)).toContain("The parts differ from the measured wait by 2.0%, above the limit of 1.0%. Do not use the shares.");
+    expect(waitLines(waitSplit([], new Map()))).toEqual(["The real wait by cause: no lease with a record waited."]);
   });
 });

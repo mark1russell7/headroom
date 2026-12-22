@@ -18,6 +18,7 @@ import { growthRatio, HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, peakWindow, type
 import { deadlockStep, drawnOf, drawOf as treeDraw, heldNodes, unusedOf, type Draw, type DrawSource, type TreeFacts, type Waiter, type WaitNode } from "./lease-tree.ts";
 import { MEMORY, type Amounts } from "./types.ts";
 import { waitCycles, type WaitGraphNode } from "./wait-graph.ts";
+import { conditionCause, shortCause, WaitClocks, type LeaseWait, type WaitChanges } from "./wait-causes.ts";
 import { newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
 
 /** The state of a lease. Only `waiting` and `granted` are active. */
@@ -775,6 +776,8 @@ export class Broker {
   /** The cycles of waits over two or more resources that this broker ended, and the breaks since the last `takeCycles()`. */
   #cycles = 0;
   readonly #cycleBreaks: CycleBreak[] = [];
+  /** The time that each waiting lease waited, by cause. */
+  readonly #waits = new WaitClocks();
   /** The epoch of the decisions of this start. */
   readonly #epoch: number;
   /** The number of the last decision, or the newest restored number. The next decision gets a newer number. */
@@ -1018,6 +1021,16 @@ export class Broker {
     const lease = this.#leases.get(id);
     if (lease?.state !== "granted" || lease.gaveBack?.why !== "wait" || lease.gaveBack.ended === true) return lease;
     return this.#set({ ...lease, gaveBack: { ...lease.gaveBack, ended: true } });
+  }
+
+  /** This function sets the clocks of the waiting leases from the rows of a store, after `restore()`. */
+  restoreWaits(rows: Iterable<LeaseWait>): void {
+    this.#waits.restore([...rows].filter((row) => this.#leases.get(row.leaseId)?.state === "waiting"));
+  }
+
+  /** This function gives the changes of the waits by cause since the last call, and clears them. */
+  takeWaits(): WaitChanges {
+    return this.#waits.take();
   }
 
   /** This function gives the cycles of waits that the broker ended since the last call, and clears them. */
@@ -1503,12 +1516,14 @@ export class Broker {
       // h291: a lease from the store gets no grant before its client calls. A grant with no client holds room that no job uses.
       // The lease has no place and holds no room, so it does not delay the leases after it.
       if (this.#rejoin.has(lease.id)) {
+        this.#waits.mark(lease.id, lease.requestedAt, "restart", now);
         if (lease.reason !== REJOIN_WAIT_REASON) changed.push(this.#set({ ...lease, reason: REJOIN_WAIT_REASON }));
         continue;
       }
       const unmet = this.#condition(lease);
       if (unmet !== null) {
         this.#held.add(lease.id);
+        this.#waits.mark(lease.id, lease.requestedAt, conditionCause(unmet), now);
         if (lease.reason !== unmet) changed.push(this.#set({ ...lease, reason: unmet }));
         continue;
       }
@@ -1542,7 +1557,8 @@ export class Broker {
       const tight = this.#shortOf(needs, room);
       // h243: a lease with no parent that fits in the free room, but not beside the inner leases that wait, waits for them.
       const keeps = tight !== null && keeper !== null && !inner && this.#shortOf(needs, free) === null ? keeper : null;
-      const short = keeps ?? tight ?? conflict() ?? delays();
+      const against = keeps === null && tight === null ? conflict() : null;
+      const short = keeps ?? tight ?? against ?? delays();
       // H219: a job that can borrow, and that does not fit in the free room, can start in the room that the long leases lend.
       const admits = (): boolean => conflict() === null && delays() === null;
       const loan = short === null ? null : this.#loanFor(lease, loanRoom, lendable, admits, now);
@@ -1572,6 +1588,8 @@ export class Broker {
         continue;
       }
       before.push(lease);
+      const cause = keeps !== null ? "inner" : tight !== null ? shortCause(this.#shortId(needs, room) ?? "") : against !== null ? "conflict" : "head";
+      this.#waits.mark(lease.id, lease.requestedAt, cause, now);
       if (lease.reason !== short || lease !== waitingLease) changed.push(this.#set({ ...lease, reason: short }));
       if (inner) innerWaits.push({ lease, needs });
       if (inner && tight !== null) {
@@ -2068,11 +2086,13 @@ export class Broker {
 
   /** This function tells which amount does not fit at this time, or gives `null` when all fit. */
   #shortOf(amounts: Amounts, free: Record<string, number>): string | null {
-    for (const [name, amount] of Object.entries(amounts)) {
-      const left = free[name] ?? 0;
-      if (amount > left) return `waits for ${name}: needs ${amount}, ${Math.max(0, Math.floor(left))} free`;
-    }
-    return null;
+    const name = this.#shortId(amounts, free);
+    return name === null ? null : `waits for ${name}: needs ${amounts[name] ?? 0}, ${Math.max(0, Math.floor(free[name] ?? 0))} free`;
+  }
+
+  /** This function gives the id of the first amount that does not fit at this time, or `null` when all fit. */
+  #shortId(amounts: Amounts, free: Record<string, number>): ResourceId | null {
+    return Object.entries(amounts).find(([name, amount]) => amount > (free[name] ?? 0))?.[0] ?? null;
   }
 
   /**
@@ -2168,6 +2188,9 @@ export class Broker {
       lease = { ...change, number: this.#lastNumber };
     }
     this.#leases.set(lease.id, lease);
+    if (before?.state === "waiting" && lease.state !== "waiting") {
+      this.#waits.end(lease.id, lease.requestedAt, lease.grantedAt ?? lease.endedAt ?? this.#now(), lease.state === "granted");
+    }
     if (!isActive(lease)) {
       this.#rejoin.delete(lease.id);
       // h243: an ended borrower gives the lent room back to its lenders.

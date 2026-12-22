@@ -29,6 +29,7 @@ import {
 } from "./docker.ts";
 import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
+import type { EndedWait } from "./wait-causes.ts";
 import { NO_STARTS, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
 import { forecastCap, jobsOverBudget, machineStartRate, NO_START_BUDGET, startBudget, startPaceOf, startSlowOf, statedStartBudget, type StartBudget, type StartPaceRule, type StartSlow } from "./start-budget.ts";
 import {
@@ -810,6 +811,7 @@ export class Engine {
   /** H294: the listeners of the ends of the holds of the start cap. */
   readonly #capListeners = new Set<(hold: StartCapHold) => void>();
   readonly #cycleListeners = new Set<(cycle: CycleBreak) => void>();
+  readonly #waitListeners = new Set<(wait: EndedWait) => void>();
   /** The expected start rate of a job with no runs and the time of its read (H197). The engine reads it again after 10 minutes. */
   #firstRuns: { readonly at: number; readonly rate: number | null } | null = null;
   /**
@@ -952,6 +954,7 @@ export class Engine {
     this.#gate.restore(this.#store.grantGate());
     // h289: the measured peaks of the granted leases. A restart does not start the long run of each lease again.
     this.#broker.restorePeaks(this.#store.leasePeaks());
+    this.#broker.restoreWaits(this.#store.leaseWaits());
     this.#holdMargin = holdMargin(this.#store.holdGrowths(MEMORY));
     this.#restoreCapHolds();
     this.#bootedAt = this.#sampler.bootedAt?.() ?? 0;
@@ -1697,6 +1700,12 @@ export class Engine {
   onCycle(listener: (cycle: CycleBreak) => void): () => void {
     this.#cycleListeners.add(listener);
     return () => this.#cycleListeners.delete(listener);
+  }
+
+  /** This function calls the listener at the end of the wait of each lease, with its parts by cause. It gives a function that removes the listener. */
+  onWaitEnd(listener: (wait: EndedWait) => void): () => void {
+    this.#waitListeners.add(listener);
+    return () => this.#waitListeners.delete(listener);
   }
 
   /** This function records a heartbeat of a lease. `processes` is the count of processes that its job started so far (H29). */
@@ -3529,6 +3538,9 @@ export class Engine {
     this.#store.saveLeasePeaks(peaks, this.#now());
     // h308: a new growth of a long lease at its end changes the margin of the long holds.
     if ((peaks.growths?.length ?? 0) > 0) this.#holdMargin = holdMargin(this.#store.holdGrowths(MEMORY));
+    const waits = this.#broker.takeWaits();
+    this.#store.saveLeaseWaits(waits.saved);
+    for (const wait of waits.ended) for (const listener of this.#waitListeners) listener(wait);
     if (changed.length === 0) return;
     for (const lease of changed) this.#store.saveLease(lease);
     this.#trackCapHolds(changed);

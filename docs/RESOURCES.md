@@ -335,6 +335,8 @@ The broker then has one rule for each id, with no name of a kind in it:
 - `Broker.restore()` gives each active lease from the store a new limit from the start of the daemon. No heartbeat came while the daemon was stopped.
 - A waiting lease from the store also ends after that limit when its client does not call `resources.wait` or `resources.renew`. A live process ID does not keep it. Windows can give the process ID of a stopped client to a new process. The reason is `NO_REJOIN_REASON`.
 
+**The causes of the waits.** `WaitClocks` in `wait-causes.ts` keeps one clock for each waiting lease. Each tick marks the cause of the wait, and the time since the last tick goes to the cause of the last tick. The grant or the end of the lease closes the clock. The store writes a row only when the cause changes, so a long wait for one cause has few writes. The open row has the start of its part, so a restart of the daemon loses no time.
+
 **The graph of the waits.** After the grants of each tick, `Broker.#waitGraph()` makes a node for each granted lease and for each waiting inner lease.
 
 - An outer lease has an edge to each active inner lease, because its job waits for the end of the inner job.

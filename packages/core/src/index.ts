@@ -153,6 +153,8 @@ export {
 } from "./worktree-backup.ts";
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
 export { stuckNodes, waitCycles } from "./wait-graph.ts";
+export { WAIT_CAUSES } from "./wait-causes.ts";
+export type { EndedWait, LeaseWait, WaitCause } from "./wait-causes.ts";
 export type { WaitCycle, WaitGraphNode } from "./wait-graph.ts";
 export { Broker, cycleText, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, processIsAlive, LOCK_CYCLE_REASON_START, RECORDED_END_NOTE, REJOIN_WAIT_REASON, TURN_PREFIX, turnId, WAITED_MAX_MS, waitsSince } from "./broker.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
@@ -309,7 +311,7 @@ export {
   RUNGS,
 } from "./predict.ts";
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
-export { keyedLeases, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
+export { keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";

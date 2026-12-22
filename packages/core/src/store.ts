@@ -31,6 +31,7 @@ import type { GrantNumber } from "./grant-number.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, type SpawnClass } from "./spawn.ts";
 import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
+import { isWaitCause, type LeaseWait, type WaitCause } from "./wait-causes.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
 import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource, type SizedPeak } from "./predict.ts";
 import type { Amounts, McpServerSpec, OwnerKind, OwnerUsage, PoolTag, SessionLoad, SystemMemory } from "./types.ts";
@@ -220,7 +221,22 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     addMissingColumns(db, "leases", { waited_ms: "INTEGER", gave_back: "TEXT" });
   },
+  // The time that each lease waited, by cause.
+  (db) => {
+    db.exec(LEASE_WAITS_SCHEMA);
+  },
 ];
+
+/**
+ * The table of the waits of the leases by cause. The rows of a lease add up to its wait. An open row has the start of its
+ * open part in `since`, so a restart of the daemon does not lose the wait before it.
+ */
+const LEASE_WAITS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS lease_waits (
+  lease_id TEXT NOT NULL, cause TEXT NOT NULL, ms INTEGER NOT NULL, since INTEGER,
+  PRIMARY KEY (lease_id, cause)
+) WITHOUT ROWID;
+`;
 
 /**
  * The tables of the numbers of the decisions. `grant_epoch` has one row: the epoch of the last start of the broker.
@@ -474,6 +490,23 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
     exitCode: number(row["exit_code"]),
     keyed: row["kind"] === null || row["kind"] === undefined ? null : toKeyRow(row),
   }));
+}
+
+/**
+ * This function reads the waits by cause of the leases that a request started at or after `since`, by the id of the lease.
+ * It only reads. A database of an older version has no waits.
+ */
+export function leaseWaitCauses(db: DatabaseSync, since: number): Map<string, Partial<Record<WaitCause, number>>> {
+  const waits = new Map<string, Partial<Record<WaitCause, number>>>();
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lease_waits'").get() === undefined) return waits;
+  const rows = db.prepare("SELECT w.lease_id, w.cause, w.ms FROM lease_waits w JOIN leases l ON l.id = w.lease_id WHERE l.requested_at >= ?").all(since);
+  for (const row of rows) {
+    const cause = String(row["cause"]);
+    if (!isWaitCause(cause)) continue;
+    const id = String(row["lease_id"]);
+    waits.set(id, { ...waits.get(id), [cause]: Number(row["ms"]) });
+  }
+  return waits;
 }
 
 /** The history of the leases and the memory that the replay of the grant policy reads (h296). */
@@ -885,6 +918,26 @@ export class Store {
       .prepare("SELECT growth FROM hold_growths WHERE resource = ? ORDER BY ended_at DESC LIMIT ?")
       .all(id, limit)
       .map((row) => Number(row["growth"]));
+  }
+
+  /** This function writes the changed waits of the leases by cause. */
+  saveLeaseWaits(waits: readonly LeaseWait[]): void {
+    if (waits.length === 0) return;
+    transaction(this.#db, () => {
+      const save = this.#db.prepare("INSERT OR REPLACE INTO lease_waits (lease_id, cause, ms, since) VALUES (?, ?, ?, ?)");
+      for (const wait of waits) save.run(wait.leaseId, wait.cause, Math.round(wait.ms), wait.since);
+    });
+  }
+
+  /** This function reads the waits by cause of the leases that wait. */
+  leaseWaits(): LeaseWait[] {
+    return this.#db
+      .prepare("SELECT w.lease_id, w.cause, w.ms, w.since FROM lease_waits w JOIN leases l ON l.id = w.lease_id WHERE l.state = 'waiting' ORDER BY w.lease_id, w.cause")
+      .all()
+      .flatMap((row) => {
+        const cause = String(row["cause"]);
+        return isWaitCause(cause) ? [{ leaseId: String(row["lease_id"]), cause, ms: Number(row["ms"]), since: row["since"] === null ? null : Number(row["since"]) }] : [];
+      });
   }
 
   /** This function reads the measured peaks of the granted leases (h289). */
@@ -1768,6 +1821,7 @@ export class Store {
     this.#db.prepare("DELETE FROM peak_holders WHERE last_at < ?").run(before);
     this.#db.prepare("DELETE FROM leases WHERE ended_at IS NOT NULL AND ended_at < ?").run(leasesBefore);
     this.#db.prepare("DELETE FROM lease_keys WHERE lease_id NOT IN (SELECT id FROM leases)").run();
+    this.#db.prepare("DELETE FROM lease_waits WHERE lease_id NOT IN (SELECT id FROM leases)").run();
     // The margin of the long holds reads only the last `HOLD_GROWTHS_KEPT` growths of each resource.
     this.#db.prepare("DELETE FROM hold_growths WHERE ended_at < ?").run(leasesBefore);
     this.#db

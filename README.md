@@ -1025,6 +1025,15 @@ headroom: --mem auto gives 1.0 GB: no read, because no run of this job, its key 
 
 It gives them for the leases as they ran, and for a walk-forward replay: each request sees only the runs that ended before it. The replay compares the rule of before H78 with the ladder, over a grid of amount rules. There are two gates. The upper end of the 95% Wilson interval of the over share is at most 5%. The sum of the requests is at most 1.5 times the sum of the peaks. The report chooses the rule with the lowest ratio that holds both gates. When no rule holds both, it chooses the rule with the lowest ratio that holds the over gate. A lease of before H78 has no key. Thus the report takes its kind from its job text, and the replay can test only the rungs `job` and `kind`.
 
+**The real wait by cause.** The report also splits the time from the request to the grant of each lease by cause. The largest cause tells which grant rule to change first.
+
+- The causes in the resources are the memory, the CPU, a slot, and the room of an inner job.
+- The causes in the rules are the start cap, another condition, a conflict, and the place of the first request.
+- Two more causes are a restart of the daemon and the time to the first tick.
+- The broker gives the time between two ticks to one cause, so the parts of a lease add up to its wait. The table `lease_waits` keeps them, also over a restart of the daemon.
+- When the parts differ from the measured waits by more than 1%, the report tells you not to use the shares.
+- The counter `headroom.lease.wait.time` gives the same time in seconds, with the attributes `headroom.wait.cause` and `headroom.wait.granted`.
+
 ### The floor of a command (H215)
 
 On 2026-11-19, a bundle build did not get its lease of 900 MB in 8 minutes. The session asked again with 500 MB, and the job used 803 MB. A lease below the real use of its job defeats the hold of the memory, because the daemon grants memory that is not there.
