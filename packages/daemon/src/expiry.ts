@@ -2,8 +2,9 @@
  * The things that expire: the read of the certificates, the metric, the `headroom expiry` command and the setting.
  *
  * - The reader makes one TLS connection to each address of the setting `expiry`, reads the certificate and closes the
- *   connection. It sends no request. It accepts a certificate that ended or that no authority signed, because it only reads
- *   the end.
+ *   connection. It sends no request. It verifies the certificate, because a program on the path can send a false end.
+ * - A certificate that ended before the first read has no known end. Its end is then the time of that read, so the alert
+ *   starts. The authority of a private server goes in `NODE_EXTRA_CA_CERTS`.
  * - A read is due each 6 hours, and each 10 minutes after a read that failed. The tick of the daemon starts it.
  */
 
@@ -26,14 +27,17 @@ export const CERTIFICATE_SPAN = "certificate read";
 /** The time that is left before the end of each thing that expires, in seconds. It is below 0 after the end. */
 export const EXPIRY_METRIC = "headroom.expiry.time_left";
 
-/** This function gives the end of the certificate of an `https` address. An error or no answer in the time limit rejects. */
-export function certificateEnd(address: string, timeoutMs: number = CERTIFICATE_TIMEOUT_MS): Promise<number> {
+/**
+ * This function gives the end of the certificate of an `https` address. An error, a certificate that is not valid or no
+ * answer in the time limit rejects. `ca` replaces the authorities of Node.js.
+ */
+export function certificateEnd(address: string, timeoutMs: number = CERTIFICATE_TIMEOUT_MS, ca?: string): Promise<number> {
   const target = certificateAddress(address);
   if (target === null) return Promise.reject(new Error("The address is not an https address"));
   return new Promise((resolve, reject) => {
     // SNI takes a name and not an IP address.
     const named = /[a-z]/i.test(target.host) && !target.host.includes(":");
-    const socket = tlsConnect({ host: target.host, port: target.port, rejectUnauthorized: false, ...(named ? { servername: target.host } : {}) });
+    const socket = tlsConnect({ host: target.host, port: target.port, ...(ca === undefined ? {} : { ca }), ...(named ? { servername: target.host } : {}) });
     // One timer bounds the whole read: the name, the connection and the handshake.
     const limit = setTimeout(() => socket.destroy(new Error(`No certificate in ${timeoutMs / 1000} s`)), timeoutMs);
     socket.once("secureConnect", () => {
@@ -48,6 +52,11 @@ export function certificateEnd(address: string, timeoutMs: number = CERTIFICATE_
       reject(new Error("The server closed the connection before its certificate"));
     });
   });
+}
+
+/** This function tells if a read failed because the certificate ended. */
+function hasEnded(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "CERT_HAS_EXPIRED";
 }
 
 /** The options of a certificate reader. The tests replace each one. */
@@ -108,7 +117,8 @@ export class CertificateReader {
       } catch (error) {
         span.recordException(error instanceof Error ? error : String(error));
         span.setStatus({ code: SpanStatusCode.ERROR, message: errorText(error) });
-        return { endsAt: last?.endsAt ?? null, checkedAt: this.#now(), error: errorText(error) };
+        const checkedAt = this.#now();
+        return { endsAt: last?.endsAt ?? (hasEnded(error) ? checkedAt : null), checkedAt, error: errorText(error) };
       } finally {
         span.end();
       }

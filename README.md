@@ -842,7 +842,7 @@ mcp:loom                 idle           -  16:02 (2.7 h)    -        -
 A certificate, the trust of a package registry, a token and a key have an end date. When one ends, a job fails at a time that nobody expects. The setting `expiry` keeps a record of each one, by name:
 
 - `headroom config expiry <name> 2027-03-31` keeps an end date. A date with a time and a zone is also good. A date with no time ends at the start of the day in UTC.
-- `headroom config expiry <name> https://host:port` reads the end from the certificate of that server, each 6 hours. A new certificate then needs no change of the record.
+- `headroom config expiry <name> https://host:port` reads the end from the certificate of that server, each 6 hours. A new certificate then needs no change of the record. headroom verifies the certificate. For a server with a private authority, give the daemon the file of that authority in `NODE_EXTRA_CA_CERTS`. A certificate that ended before the first read gets the time of that read as its end.
 - `headroom config expiry <name> --clear` removes one record. The limit is 50 records.
 - A record holds no secret. Do not write a token or a key in it. An error of the command does not repeat a value that it refused.
 

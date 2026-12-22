@@ -37,12 +37,39 @@ afterEach(() => {
 });
 
 describe("the read of a certificate", () => {
-  it.each([["2031-05-06T07:08:09Z"], ["2020-01-02T03:04:05Z"]])("gives the end %s of a server, also of a certificate that ended", async (text) => {
-    const server = createServer(selfSigned(new Date(text)));
+  /** This function starts a server on `host` with a certificate for localhost. It gives the address and the certificate. */
+  async function serve(end: string, host = "localhost"): Promise<{ address: string; cert: string }> {
+    const pair = selfSigned(new Date(end));
+    const server = createServer(pair);
     server.on("tlsClientError", () => undefined);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    server.on("secureConnection", (socket) => socket.on("error", () => undefined));
+    await new Promise<void>((resolve) => server.listen(0, host, resolve));
     closers.push(() => server.close());
-    expect(await certificateEnd(`https://127.0.0.1:${(server.address() as AddressInfo).port}`)).toBe(Date.parse(text));
+    return { address: `https://${host}:${(server.address() as AddressInfo).port}`, cert: pair.cert };
+  }
+
+  it("gives the end of a certificate that a known authority signed", async () => {
+    const { address, cert } = await serve("2099-05-06T07:08:09Z");
+    expect(await certificateEnd(address, undefined, cert)).toBe(Date.parse("2099-05-06T07:08:09Z"));
+  });
+
+  it("refuses a certificate that no known authority signed, and a certificate of a different name", async () => {
+    const unknown = await serve("2099-05-06T07:08:09Z");
+    await expect(certificateEnd(unknown.address)).rejects.toMatchObject({ code: "DEPTH_ZERO_SELF_SIGNED_CERT" });
+    const other = await serve("2099-05-06T07:08:09Z", "127.0.0.1");
+    await expect(certificateEnd(other.address, undefined, other.cert)).rejects.toMatchObject({ code: "ERR_TLS_CERT_ALTNAME_INVALID" });
+  });
+
+  it("gives an end to a certificate that ended before the first read, so the alert starts", async () => {
+    const { address, cert } = await serve("2020-01-02T03:04:05Z");
+    let now = NOW;
+    const reader = new CertificateReader({ records: () => ({ old: address }), now: () => now, read: (each) => certificateEnd(each, undefined, cert) });
+    await reader.poll();
+    expect(reader.last().get(address)).toEqual({ endsAt: NOW, checkedAt: NOW, error: "certificate has expired" });
+    // The next read keeps the first end, so the time after the end grows.
+    now += CERTIFICATE_RETRY_MS;
+    await reader.poll();
+    expect(reader.last().get(address)).toMatchObject({ endsAt: NOW, checkedAt: now });
   });
 
   it("rejects with a server that sends nothing, at the time limit", async () => {
