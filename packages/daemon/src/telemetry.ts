@@ -10,7 +10,7 @@
  *   loop (`nodejs.eventloop.delay.p99`). They feed the capacity model of the daemon.
  * - The host starts the context before its listeners, and its last stop phase, `flush the output`, stops it.
  * - Each procedure call is a span of the host (`tracingInterceptor` of `@procedures/client`, in `daemonPolicy`).
- * - Each call of the hook is a span (`runInIncomingSpan` of otel-ts, in `hook-face.ts`), in the trace of the `traceparent` header of its caller.
+ * - Each call of the hook is a span (`runInIncomingSpan` of `@mark1russell7/otel-ts`), in the trace of the `traceparent` header of its caller.
  * - In a span of the host, a lease decision, a job start and a write of a lease row are child spans (`spans.ts`).
  * - Each line of the log of the daemon in a span gets the trace id and the span id of that span (`withTraceIds`).
  * - The resource has the attribute `host.name`, so the sink keeps the spans and the metrics of each computer apart.

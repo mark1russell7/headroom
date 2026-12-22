@@ -4,6 +4,7 @@
  * - Plugin 0.2.0 replaced the command hook `node ${CLAUDE_PLUGIN_ROOT}/hooks/route.ts` with an HTTP hook. A session keeps the
  *   hooks of its start. So a session that started before it still starts this file at each Bash or PowerShell call.
  * - The file posts the hook input to `POST /hooks/pre-tool-use` of the daemon and writes the answer.
+ * - The request has the `traceparent` of the variable `TRACEPARENT`, so the call is in the trace of the session.
  * - A daemon from before H194 has no such route (404). Then the file rates the command with the one copy of the rating
  *   (`packages/daemon/src/hook-rating.ts`), from the status of the daemon, as the old hook did.
  * - Each failure ends with no output and the exit code 0, so the tool call goes on with no error text.
@@ -18,6 +19,9 @@ import { join } from "node:path";
 
 /** The longest wait for the daemon, as the old hook. A session does not wait more. */
 const TIMEOUT_MS = 1000;
+
+/** The form of a W3C `traceparent`. A value with a line end makes `fetch` throw, and the hook then refuses nothing. */
+const TRACEPARENT_FORM = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/;
 
 /** The status of the daemon that the rating reads. */
 interface Status {
@@ -67,9 +71,10 @@ async function main(): Promise<void> {
   for await (const chunk of process.stdin) input += chunk;
   const found = daemon();
   if (found === null) return;
+  const traceparent = process.env["TRACEPARENT"] ?? "";
   const res = await fetch(`${found.origin}/hooks/pre-tool-use`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-headroom-client": "hook" },
+    headers: { "content-type": "application/json", "x-headroom-client": "hook", ...(TRACEPARENT_FORM.test(traceparent) ? { traceparent } : {}) },
     body: input || "{}",
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });

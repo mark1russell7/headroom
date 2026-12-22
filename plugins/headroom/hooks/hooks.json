@@ -9,8 +9,10 @@
             "url": "http://127.0.0.1:4730/hooks/pre-tool-use",
             "timeout": 1,
             "headers": {
-              "x-headroom-client": "hook"
-            }
+              "x-headroom-client": "hook",
+              "traceparent": "$TRACEPARENT"
+            },
+            "allowedEnvVars": ["TRACEPARENT"]
           }
         ]
       }

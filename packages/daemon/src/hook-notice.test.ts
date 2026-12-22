@@ -1,5 +1,5 @@
-import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { runInIncomingSpan } from "@mark1russell7/otel-ts/incoming-span";
+import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { afterEach, describe, expect, it } from "vitest";
 import { HOOK_PATH, hookVerdict, type HookNotice } from "./hook-face.ts";
