@@ -34,7 +34,7 @@ describe("the share of the recent samples in which a size fitted", () => {
 describe("the share of a lease in the engine", () => {
   const start = 1_700_000_000_000;
 
-  /** This function gives an engine with 6 hours of samples, and 2500 MB available now. */
+  /** This function gives an engine with 6 hours of samples, and 2500 MB available at the last read. */
   function engine(clock: () => number): Engine {
     const memory = (availableMb: number) => ({ totalMb: 28_000, availableMb, commitMb: 1000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 900 });
     const sampler: Sampler = { memory: () => memory(2500), processes: () => [], close: () => undefined };
