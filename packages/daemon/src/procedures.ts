@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*`, `disk.*` and `starts.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import { countedRequest } from "./floor-count.ts";
 import { countLimitStop } from "./limit-count.ts";
@@ -139,6 +139,15 @@ const LeaseInput = z.object({
     .regex(ITEM_ID)
     .optional()
     .describe("The work item of the job as <group>/<id>, with --item. The rank file of the items (config items-file) orders the waiting leases by it. A lease with no item is last."),
+  kind: z
+    .string()
+    .trim()
+    .min(1)
+    .max(KIND_MAX_LENGTH)
+    .optional()
+    .describe(
+      "The kind of the job, with --kind. Without it, the command of the key with no variable arguments gives the kind. A young lease of a kind with 5 or more past runs holds the 95th percentile of the own peaks of the kind times the margin, not its stated memory.",
+    ),
 });
 type LeaseInput = z.infer<typeof LeaseInput>;
 
@@ -638,6 +647,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           claim: input.claim,
           waitedMs: input.waitedMs,
           item: input.item,
+          kind: input.kind,
         }));
         span?.setAttributes({ ...decisionAttributes(decided), ...itemAttributes(decided, engine.itemClassOf(decided)) });
         // The job start is a child of the decision, because the decision admitted the job.

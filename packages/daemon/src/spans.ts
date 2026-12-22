@@ -54,6 +54,8 @@ export function leaseAttributes(lease: Lease): Attributes {
   if (memoryStopOf(lease) !== null) attributes["headroom.lease.memory_limit_stop"] = true;
   // The number of the last decision on the lease, for example 3.17: a box refuses a message with an older number.
   if (lease.number !== undefined) attributes[GRANT_NUMBER_ATTRIBUTE] = grantNumberText(lease.number);
+  // The lease has a kind, so its young hold can come from the peaks of its kind. The kind text is not an attribute.
+  attributes["headroom.lease.kind_known"] = lease.kind !== undefined;
   return attributes;
 }
 

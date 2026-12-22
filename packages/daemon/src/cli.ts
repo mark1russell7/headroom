@@ -176,7 +176,7 @@ import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOpti
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
 import { RELEASE_USAGE, releaseCommand } from "./release-cli.ts";
-import { claimOption, ITEM_ENV, itemOption, memOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption, turnOption, waitedOption } from "./run-options.ts";
+import { claimOption, ITEM_ENV, itemOption, kindOption, memOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption, turnOption, waitedOption } from "./run-options.ts";
 import { WAIT_USAGE, waitCommand } from "./outside-wait.ts";
 import { leftText, LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
@@ -230,7 +230,7 @@ const HELP = `headroom: the memory and job broker of this computer
                [--spawn-heavy | --no-spawn-heavy] [--when ac,battery>=50,usage<80] [--timing]
                [--battery-ok] [--during-drain] [--ignore-presence] [--any-network] [--below-peak reason]
                [--loan 60s] [--starts N] [--claim 3g] [--turn name]... [--waited 12m]
-               [--item <group>/<id>] [--key <json>] [--detach] -- <command> [args...]
+               [--item <group>/<id>] [--key <json>] [--kind name] [--detach] -- <command> [args...]
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
                With headroom config learned-limit on, --mem auto with a measured run of the job also gives the memory
                limit. --no-limit: not.
@@ -255,6 +255,9 @@ const HELP = `headroom: the memory and job broker of this computer
                --key '{"procedure":"pnpm.install","kind":"install","filter":["core"],"input":{"frozen":true}}':
                the typed call of the job. A layer of typed procedures sends it, so headroom reads no command line.
                The commands pnpm install, vitest run, tsc, playwright test and docker build map to the same calls.
+               --kind name: the kind of the job. Without it, the command with no numbers and no arguments after --
+               gives the kind. In its first 30 minutes, a job of a kind with 5 or more past runs holds the 95th
+               percentile of the peaks of the kind times the margin, not its --mem. A use above it gives back the --mem.
                --cpu auto: the peak cores of the last runs of the job, as --mem auto does for memory.
                --starts 200: the start budget of the job. Without it, the budget is 1.25 times the most starts of the
                past runs of the job, its key, its repository or its kind. A job over its budget gets a warning.
@@ -1146,6 +1149,12 @@ async function run(argv: string[]): Promise<number> {
     console.error(`headroom: ${item.error}`);
     return 2;
   }
+  // The stated kind of the job. A wrong value stops the run here.
+  const kind = kindOption(values.kind);
+  if (kind !== null && typeof kind === "object") {
+    console.error(`headroom: ${kind.error}`);
+    return 2;
+  }
   const loanMs = loan;
   if (loanMs !== null && !detachedClient) {
     const note = loanLimitNote(loanMs);
@@ -1292,6 +1301,8 @@ async function run(argv: string[]): Promise<number> {
     ...(waited === null ? {} : { waitedMs: waited }),
     // The rank file of the items orders the waiting leases by this item.
     ...(item === null ? {} : { item }),
+    // The young holds of the kind of the job come from the own peaks of its past runs.
+    ...(kind === null ? {} : { kind }),
     // H62: a container of a compose project in this folder can count for the lease.
     folder: process.cwd(),
   };

@@ -170,7 +170,7 @@ export { FIT_SHARE_LOW, FIT_SHARE_MIN_SAMPLES, FIT_SHARE_WINDOW_MS, fitShare, fi
 export type { FitShare } from "./fit-share.ts";
 export { CRASH_SAMPLE_MAX_AGE_MS, crashRanks, type CrashRank, type CrashRanks, type RateSample } from "./crash-rank.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
-export type { BrokerOptions, Capacity, CycleBreak, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
+export type { BrokerOptions, Capacity, CycleBreak, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, KindBreak, KindPeak, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
 export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber } from "./grant-number.ts";
 export type { GrantAdmission, GrantNumber, GrantVerdict } from "./grant-number.ts";
 export { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, leaseTreeOrder, liveTempIds, unusedOf } from "./lease-tree.ts";
@@ -190,6 +190,8 @@ export {
   uncappedHold,
 } from "./long-hold.ts";
 export type { LongHoldInput, LongHoldRule } from "./long-hold.ts";
+export { commandKind, KIND_MAX_LENGTH, KIND_PEAK_QUANTILE, KIND_PEAKS_KEPT, KIND_RUN_MIN_MS, KIND_RUNS_MIN, kindPeak, runKind, youngHold } from "./young-hold.ts";
+export type { YoungHoldInput } from "./young-hold.ts";
 export { addGrowth, EMPTY_POOL, grantPolicyOf, growthOf, HOLDS_POLICY, isGrantPolicy, parseGrantPolicy, POOL_MIN_RUNS, poolMargin, POOLED_LEVEL, POOLED_POLICY, policyText, ratioTable } from "./pool.ts";
 export type { GrantPolicy, Growth, HoldsPolicy, PooledPolicy, PoolSums, RatioTable } from "./pool.ts";
 export { comparePicks, recordedPicks, replayPicks } from "./pick-replay.ts";

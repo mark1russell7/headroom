@@ -60,7 +60,7 @@ const leases: PoolLease[] = fixture.leases.flatMap(([id, parent, amountMb, prior
 );
 const pushes = leases.filter((lease) => lease.id.startsWith("push-"));
 // The young worker asked at 07:26:20 and waited first in the queue, so the replay gives its request at the start (h308).
-const worker: PoolLease = { id: "worker-a", job: "worker", kind: null, amountMb: WORKER_MB, peakMb: 611, priority: 0, loanMs: null, requestedAt: START, grantedAt: at(570), endedAt: at(3 * 3600), parent: "driver", runMs: runs.workerMs };
+const worker: PoolLease = { id: "worker-a", job: "worker", kind: null, amountMb: WORKER_MB, peakMb: 611, priority: 0, loanMs: null, requestedAt: START, grantedAt: at(570), endedAt: at(3 * 3600), parent: "driver", runMs: runs.workerMs, runKind: "worker" };
 const endless = (id: string): number | null => (runs.endless.includes(id) ? Number.POSITIVE_INFINITY : null);
 const standing: StandingLease[] = [
   { id: "server", job: "server", amountMb: 1024, usedMb: 778, slots: [{ start: hour(5), peak: 695 }, { start: hour(6), peak: 1043 }, { start: hour(7), peak: 1803 }], since: hour(0), grantedAt: hour(0), endedAt: Infinity, runMs: endless("server") },
@@ -69,9 +69,10 @@ const standing: StandingLease[] = [
   { id: "worker-c", job: "worker", amountMb: WORKER_MB, usedMb: 435, slots: [{ start: hour(6), peak: 625 }, { start: hour(7), peak: 625 }], since: Date.UTC(2026, 11, 12, 6, 55, 29), grantedAt: Date.UTC(2026, 11, 12, 6, 55, 29), endedAt: Date.UTC(2026, 11, 12, 8, 13, 12), parent: "driver", runMs: runs.workerMs },
 ];
 
-/** This function runs the replay with a head wait. */
-function replay(headWaitMs: number): PoolReplayRun {
-  return poolReplay([worker, ...leases], memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb: 2048, folds: [START, STOP], standing, broker: { headWaitMs }, drainMs: 30 * MINUTE });
+/** This function runs the replay with a head wait, and with the peak of the kind of the young worker. `null` is no known kind. */
+function replay(headWaitMs: number, kindPeakMb: number | null = null): PoolReplayRun {
+  const kindPeakOf = (lease: { readonly kind?: string | undefined }): number | null => (lease.kind === "worker" ? kindPeakMb : null);
+  return poolReplay([worker, ...leases], memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb: 2048, folds: [START, STOP], standing, broker: { headWaitMs, kindPeakOf }, drainMs: 30 * MINUTE });
 }
 
 /** A wait in minutes, to 0.1 minute. */
@@ -119,5 +120,15 @@ describe("the head wait on the replay of the queued pushes of 2026-12-12 (h316)"
     // wait, the pushes wait 0.9 minutes more in sum (140.3 before). The 1-minute head wait gives the same measures.
     expect(measures(run)).toEqual({ pushSum: 141.2, largest: 12.7, longest: 40, notStarted: 0 });
     expect(gates(run)).toEqual({ replay: false, starvation: false });
+  });
+
+  it("cuts the waits more with the young hold of a known kind: 31.5 minutes in sum, and no wait above 15.6 minutes", () => {
+    // The own peaks of the workers were at most 800 MB, so the young worker of 2400 MB holds 1000 MB. The largest lease
+    // (3000 MB) waits 2.4 minutes longer, because a push of 2000 MB starts 26 minutes sooner and runs before it.
+    const run = replay(HEAD_WAIT_DEFAULT_MS, 800);
+    expect(measures(run)).toEqual({ pushSum: 31.5, largest: 15.4, longest: 15.6, notStarted: 0 });
+    const waits = pushes.map((push) => minutes(run.waits.find((wait) => wait.id === push.id)?.waitMs ?? Number.NaN));
+    expect(Math.max(...waits.slice(0, 6))).toBeLessThanOrEqual(2);
+    expect(run.leastAvailableMb).toBeGreaterThanOrEqual(2048);
   });
 });

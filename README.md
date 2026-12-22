@@ -58,6 +58,7 @@ headroom run --slot docker --mem 1g -- docker compose up -d mongo
 - When no end of a granted lease gives the first lease its room, other processes hold that room, and the start is not known. Then a later lease goes first when its expected run is at most 10 minutes. Thus the first lease starts at most 10 minutes after the room comes back.
 - In that case, a later lease with a longer run also goes first when the leases that went first stay in a cap (H187). The cap is the room that the first lease waits for from other processes. Thus the leases that go first at most double that room.
 - After 30 minutes of measures, a granted lease holds its measured memory, not its amount (H187). The measured memory is the peak of the job in the last 24 hours times 1.25, or its use at this time when that is more. Thus a server that asked for 1024 MB and uses 32 MB holds 40 MB. A burst older than 24 hours holds no room (H232). When each of the last 5 or more runs of a job ended before 24 hours, the peak comes from a shorter window. That window is a quarter of the longest run, and at least 30 minutes. Thus a run of 4 hours gives back the hold of its start burst after approximately 2 hours. A lease with no process keeps its amount, because the read does not measure it. A job that starts containers keeps its amount until a container counts for its lease (H62).
+- In its first 30 minutes, a lease of a known kind holds the peak of its kind times the margin, not its amount. See [The young hold of a kind](#the-young-hold-of-a-kind).
 - A later lease that waits for the first lease tells it in `headroom status`, for example `waits for the first request (pnpm build): its run of 25 min would delay that request`.
 
 See the memory, the free space of the drives, the free amounts, the leases and the memory of each owner:
@@ -936,6 +937,7 @@ On Windows, `headroom run` puts the job into a job object:
 - A stated `--mem` below the floor of its command gets a refusal, and the job does not start (H215). The floor is the peak of the last run of the same command times 1.1. `--below-peak "<reason>"` starts it below the floor. See [The floor of a command](#the-floor-of-a-command-h215).
 - `--loan 60s` lets a short job borrow the unused hold of a long lease for at most 60 seconds (H219). It needs `--mem`, and the job cannot use more memory than its lease. See [The loan of an unused hold](#the-loan-of-an-unused-hold-h219).
 - `--claim 3g` gives the most memory of the job and its inner `headroom run` jobs at one time (h305). An inner job in the claim does not wait for memory at any time. See [The claim of a lease](#the-claim-of-a-lease-h305).
+- `--kind name` gives the kind of the job. A young lease of a kind with past runs holds less than its amount. See [The young hold of a kind](#the-young-hold-of-a-kind).
 
 A pool with no capacity is a lock of 1. Set a capacity with `headroom pool docker 2`. The processors are different: their count is the capacity of `cpu`, and `headroom pool cpu 8` sets a lower cap.
 
@@ -1294,6 +1296,21 @@ The waiting leases start in this order:
 In one class, `--priority` and the wait give the order. A hold with `active` keeps each lease of `fromMb` or more back, unless its item is in `exceptions`. The lease shows the reason, and it has no place in the queue. The hold ends when `active` is not `true`, or at the time `until`. An inner lease of a granted large lease does not wait for the hold.
 
 The span `lease decision` has the attributes `headroom.lease.item` and `headroom.lease.item_class`.
+
+### The young hold of a kind
+
+A lease gets its long hold after 30 minutes of measures. Before that time, a lease holds its stated amount. Many jobs state far more than they use, so a group of young leases can block the next jobs.
+
+Thus headroom keeps the peaks of each kind of job. The kind is the command with its variable arguments removed. These arguments are the numbers and all text after ` -- `. `headroom run --kind name` gives the kind in its place.
+
+- A kind with 5 or more past runs is known. The run must be 1 minute or longer, and the store keeps the last 50 peaks of each kind.
+- A young lease of a known kind holds the 95th percentile of these peaks times the margin of the long holds. The hold is not below the floor of the command or the claim, and it is not above the stated amount.
+- The hold starts at the first measure, some seconds after the grant. The grant itself still needs the stated amount.
+- When the use goes above the hold, the lease holds its stated amount again at once, until its long hold starts. The log has a line for it.
+- A lease of a kind with fewer runs keeps its stated amount.
+- A peak has only the use of the job itself, without the jobs that have their own lease inside it.
+
+The metric `headroom.grant.young` gives the count of the young leases with such a hold. The metric `headroom.grant.kind_breaks` counts the leases that went above it. The attribute `headroom.lease.kind_known` of the lease span tells if the lease has a kind.
 
 ### The tree of the leases (h243, h321)
 

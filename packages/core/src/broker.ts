@@ -16,6 +16,7 @@ import type { JobKey } from "./predict.ts";
 import { addGrowth, EMPTY_POOL, growthOf, HOLDS_POLICY, POOLED_LEVEL, poolMargin, type GrantPolicy, type Growth, type PoolSums, type RatioTable } from "./pool.ts";
 import { growthRatio, HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, peakWindow, type LongHoldRule } from "./long-hold.ts";
 import { deadlockStep, drawnOf, drawOf as treeDraw, heldNodes, unusedOf, type Draw, type DrawSource, type TreeFacts, type Waiter, type WaitNode } from "./lease-tree.ts";
+import { KIND_MAX_LENGTH, KIND_RUN_MIN_MS, youngHold } from "./young-hold.ts";
 import { MEMORY, type Amounts } from "./types.ts";
 import { waitCycles, type WaitGraphNode } from "./wait-graph.ts";
 import { conditionCause, shortCause, WaitClocks, type LeaseWait, type WaitChanges } from "./wait-causes.ts";
@@ -114,6 +115,11 @@ export interface LeaseRequest {
    * the queue, so the job does not start again at the end of the queue.
    */
   readonly waitedMs?: number | undefined;
+  /**
+   * The kind of the job: the stated kind from `headroom run --kind`, or the kind that the engine gets from the key.
+   * A young lease of a kind with enough past runs holds the peak of its kind times the margin, not its stated amount.
+   */
+  readonly kind?: string | undefined;
 }
 
 /** The start of the id of a turn. A turn is one ordered slot, for example the merge queue of one repository. */
@@ -360,6 +366,8 @@ export interface Lease {
    * refuses a message about the lease with an older number. A lease of a version before the numbers has none.
    */
   readonly number?: GrantNumber | undefined;
+  /** The kind of the job, from its request. A lease with no key and no `--kind` has none. */
+  readonly kind?: string | undefined;
 }
 
 /** The fields of a lease that the engine measures while its job runs (H47, H23, H36), and the record of a condition that stops (H31). */
@@ -436,6 +444,12 @@ export interface BrokerOptions {
   readonly floorOf?: ((lease: Lease) => number | null) | undefined;
   /** The rule of the hold of a long lease (h308). The default is `longHold`. A replay gives `uncappedHold` for the rule of H187. */
   readonly holdRule?: LongHoldRule | undefined;
+  /**
+   * This function gives the peak of the kind of a lease for an id. It is the 95th percentile of the own peaks of the past
+   * runs of the kind. It gives `null` for a kind with too few runs. Then a young lease holds its stated amount. The engine
+   * reads the peaks from the store. The default gives `null`.
+   */
+  readonly kindPeakOf?: ((lease: Lease, id: ResourceId) => number | null) | undefined;
   /**
    * The peak of the hold of a long lease is the peak of this recent window, not the peak since the grant (h232). Thus an
    * old burst stops to hold room, and a job that peaks each day keeps its hold. The default is 24 hours.
@@ -645,6 +659,8 @@ export interface HoldView {
   readonly lowered: number;
   /** The count of the leases with a window of the peak below the full window, because their job always ends in a few hours. */
   readonly shortWindows: number;
+  /** The count of the young leases with a hold below their stated memory: the hold of their kind. */
+  readonly young: number;
   /** The margin of the long holds on their recent peaks. */
   readonly margin: number;
 }
@@ -666,6 +682,36 @@ export interface PeakChanges {
   readonly saved: readonly LeasePeak[];
   readonly dropped: readonly string[];
   readonly growths?: readonly HoldGrowth[] | undefined;
+  /** The own peaks of the ended leases of a known kind. The young holds of each kind come from them. */
+  readonly kindPeaks?: readonly KindPeak[] | undefined;
+  /** The young leases with a use above the hold of their kind. Each one holds its stated amount again. */
+  readonly kindBreaks?: readonly KindBreak[] | undefined;
+}
+
+/** A young lease with a use above the hold of its kind. From that measure, the lease holds its stated amount. */
+export interface KindBreak {
+  readonly leaseId: string;
+  readonly id: ResourceId;
+  readonly kind: string;
+  /** The use at the measure. */
+  readonly used: number;
+  /** The hold of the kind before the measure. */
+  readonly held: number;
+  /** The stated amount, with the claim. */
+  readonly amount: number;
+}
+
+/**
+ * The own peak of one id of an ended lease of a known kind. It is the peak of the measured use since the grant,
+ * with no inner lease. A lease that ran less than `KIND_RUN_MIN_MS` gives none.
+ */
+export interface KindPeak {
+  readonly leaseId: string;
+  readonly id: ResourceId;
+  readonly kind: string;
+  readonly peak: number;
+  /** The time from the grant to the end, in ms. */
+  readonly runMs: number;
 }
 
 /** The reason of a waiting lease from the store that no client called for in its heartbeat limit after a restart of the daemon. */
@@ -754,6 +800,7 @@ export class Broker {
   readonly #holdStepMb: number;
   readonly #floorOf: (lease: Lease) => number | null;
   readonly #holdRule: LongHoldRule;
+  readonly #kindPeakOf: (lease: Lease, id: ResourceId) => number | null;
   readonly #peakSlotMs: number;
   readonly #peakWindowMs: number;
   readonly #longestRunMs: (lease: Lease) => number | null;
@@ -788,6 +835,10 @@ export class Broker {
   readonly #droppedPeaks = new Set<string>();
   /** The growths of the leases that lost their records since the last `takePeaks()` (h308). */
   readonly #endedGrowths: HoldGrowth[] = [];
+  /** The own peaks of the ended leases of a known kind since the last `takePeaks()`. */
+  readonly #endedKindPeaks: KindPeak[] = [];
+  /** The young leases with a use above the hold of their kind since the last `takePeaks()`. */
+  readonly #kindBreaks: KindBreak[] = [];
   /** The options of this broker. A dry tick makes a copy of the broker with them (H220). */
   readonly #options: BrokerOptions;
   /** The first request that kept its place at the last tick (h316), or `null`. */
@@ -836,6 +887,7 @@ export class Broker {
     this.#holdStepMb = options.holdStepMb ?? HOLD_STEP_MB;
     this.#floorOf = options.floorOf ?? (() => null);
     this.#holdRule = options.holdRule ?? longHold;
+    this.#kindPeakOf = options.kindPeakOf ?? (() => null);
     this.#peakWindowMs = options.peakWindowMs ?? PEAK_WINDOW_DEFAULT_MS;
     this.#longestRunMs = options.longestRunMs ?? (() => null);
     this.#peakSlotMs = this.#peakWindowMs / PEAK_WINDOW_SLOTS;
@@ -926,7 +978,15 @@ export class Broker {
    */
   takePeaks(): PeakChanges {
     const growths = this.#endedGrowths.splice(0);
-    const changes = { saved: [...this.#savedPeaks.values()], dropped: [...this.#droppedPeaks], ...(growths.length === 0 ? {} : { growths }) };
+    const kindPeaks = this.#endedKindPeaks.splice(0);
+    const kindBreaks = this.#kindBreaks.splice(0);
+    const changes = {
+      saved: [...this.#savedPeaks.values()],
+      dropped: [...this.#droppedPeaks],
+      ...(growths.length === 0 ? {} : { growths }),
+      ...(kindPeaks.length === 0 ? {} : { kindPeaks }),
+      ...(kindBreaks.length === 0 ? {} : { kindBreaks }),
+    };
     this.#savedPeaks.clear();
     this.#droppedPeaks.clear();
     return changes;
@@ -946,6 +1006,7 @@ export class Broker {
     if (request.claim !== undefined && !(Number.isFinite(request.claim) && request.claim > 0)) throw new RangeError("The claim must be a number of MB above 0");
     if (request.waitedMs !== undefined && !(Number.isFinite(request.waitedMs) && request.waitedMs >= 0)) throw new RangeError("The time that the job waited must be a number of 0 or more");
     if (request.item !== undefined && !isItemId(request.item)) throw new RangeError("The item must have the form <group>/<id>");
+    if (request.kind !== undefined && !(request.kind.trim().length > 0 && request.kind.length <= KIND_MAX_LENGTH)) throw new RangeError(`The kind must be a text of 1 to ${KIND_MAX_LENGTH} characters`);
     const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence, request.download);
     const now = this.#now();
     const item = request.item ?? (request.parent === undefined ? undefined : this.#leases.get(request.parent)?.item);
@@ -977,6 +1038,7 @@ export class Broker {
       ...(item === undefined ? {} : { item }),
       ...(request.detached === true ? { detached: true } : {}),
       ...(request.waitedMs === undefined || request.waitedMs === 0 ? {} : { waitedMs: Math.min(request.waitedMs, WAITED_MAX_MS) }),
+      ...(request.kind === undefined ? {} : { kind: request.kind.trim() }),
     };
     return this.#set(lease);
   }
@@ -1230,6 +1292,7 @@ export class Broker {
     let heldMb = 0;
     let lowered = 0;
     let shortWindows = 0;
+    let young = 0;
     for (const lease of this.#leases.values()) {
       // The hold starts from the larger of the amount and the claim, so the stated sum takes the same base.
       const stated = lease.state === "granted" ? heldAmounts(lease)[MEMORY] : undefined;
@@ -1237,10 +1300,13 @@ export class Broker {
       const held = this.#holdOf(lease, MEMORY, now);
       statedMb += stated;
       heldMb += held;
-      if (held < stated) lowered += 1;
+      if (held < stated) {
+        lowered += 1;
+        if (!this.#measuredLong(lease, MEMORY, now)) young += 1;
+      }
       if (this.#windowOf(lease, now) < this.#peakWindowMs) shortWindows += 1;
     }
-    return { statedMb, heldMb, lowered, shortWindows, margin: this.#holdMargin(MEMORY) };
+    return { statedMb, heldMb, lowered, young, shortWindows, margin: this.#holdMargin(MEMORY) };
   }
 
   #free(capacity: Capacity, more: Iterable<ResourceId>, now = this.#now()): Record<string, number> {
@@ -1981,9 +2047,15 @@ export class Broker {
    */
   #measure(capacity: Capacity, now: number): void {
     for (const [id, records] of this.#peaks) {
-      if (this.#leases.get(id)?.state === "granted") continue;
+      const ended = this.#leases.get(id);
+      if (ended?.state === "granted") continue;
       // h308: the growth of each id after the long mark is a sample of the margin of the long holds.
       for (const [resource, record] of records) if (record.growth !== undefined) this.#endedGrowths.push({ leaseId: id, id: resource, growth: record.growth });
+      // The own peak of a lease of a known kind is a sample of the young holds of its kind.
+      const runMs = ended?.grantedAt === null || ended?.grantedAt === undefined ? null : (ended.endedAt ?? now) - ended.grantedAt;
+      if (ended?.kind !== undefined && runMs !== null && runMs >= KIND_RUN_MIN_MS) {
+        for (const [resource, record] of records) if (record.peak > 0) this.#endedKindPeaks.push({ leaseId: id, id: resource, kind: ended.kind, peak: record.peak, runMs });
+      }
       this.#peaks.delete(id);
       this.#droppedPeaks.add(id);
       for (const [key, record] of this.#savedPeaks) if (record.leaseId === id) this.#savedPeaks.delete(key);
@@ -1998,8 +2070,10 @@ export class Broker {
         const last = peaks.get(id);
         const long = last !== undefined && now - last.since >= this.#longRunMs;
         // h308: a use above the lowered hold of the last measure gives the lease its stated amount again, for a full `longRunMs`.
+        // The same holds for the hold of the kind of a young lease.
         const amount = heldAmounts(lease)[id] ?? 0;
-        const broke = long && last.held !== undefined && last.held < amount && used > last.held;
+        const broke = last?.held !== undefined && last.held < amount && used > last.held;
+        if (broke && !long && lease.kind !== undefined) this.#kindBreaks.push({ leaseId: lease.id, id, kind: lease.kind, used, held: last.held, amount });
         // h308: the growth of this measure over the peak of the recent window before it.
         const ratio = long ? growthRatio(used, this.#recentPeak(last.slots, now, this.#windowOf(lease, now))) : null;
         const growth = ratio === null ? last?.growth : Math.max(last?.growth ?? 0, ratio);
@@ -2048,7 +2122,7 @@ export class Broker {
 
   /**
    * This function gives the part of a measured id that a granted lease holds (H187). Before a full `longRunMs` of
-   * measures, it is the amount. After it, the rule `longHold` gives it (h308): the peak of the recent window times the
+   * measures, it is the amount, or the hold of the kind of the lease (`youngHold`). After it, the rule `longHold` gives it (h308): the peak of the recent window times the
    * margin, or the use plus the step. It is not above the amount, and not below the floor or the claim. Thus a server that
    * asked for 1024 MB and uses 32 MB holds 96 MB after 30 minutes. A burst older than the window holds no room (h232).
    * The window is shorter for a job that always ends in a few hours.
@@ -2063,7 +2137,7 @@ export class Broker {
   /** This function gives the hold of a measured id of a granted lease from its record and its use (h308). */
   #holdWith(lease: Lease, id: ResourceId, record: PeakRecord, used: number, now: number): number {
     const amount = heldAmounts(lease)[id] ?? 0;
-    if (now - record.since < this.#longRunMs) return amount;
+    if (now - record.since < this.#longRunMs) return this.#youngHoldOf(lease, id, record, amount, now);
     const memory = id === MEMORY;
     return this.#holdRule({
       amount,
@@ -2076,6 +2150,27 @@ export class Broker {
       // h305: a lease holds its claim for its full run, so an inner job in the claim never waits.
       claim: memory ? (lease.claim ?? 0) : 0,
     });
+  }
+
+  /**
+   * This function gives the hold of a measured id of a young lease. A lease of a kind with enough past runs holds the
+   * peak of its kind times the margin, from its first measure. A lease with a peak above that hold holds its amount. Its
+   * use rose above the hold of its kind once, so its kind does not fit it. A long lease can hold its amount again after a
+   * rise above its long hold. It gets no hold of its kind, because it is not young.
+   */
+  #youngHoldOf(lease: Lease, id: ResourceId, record: PeakRecord, amount: number, now: number): number {
+    if (lease.kind === undefined || lease.grantedAt === null || now - lease.grantedAt >= this.#longRunMs) return amount;
+    const kindPeak = this.#kindPeakOf(lease, id);
+    if (kindPeak === null || !Number.isFinite(kindPeak) || kindPeak <= 0) return amount;
+    const memory = id === MEMORY;
+    const hold = youngHold({
+      amount,
+      kindPeak,
+      margin: this.#holdMargin(id),
+      floor: memory ? this.#floorOf(lease) : null,
+      claim: memory ? (lease.claim ?? 0) : 0,
+    });
+    return record.peak > hold ? amount : hold;
   }
 
   /** This function tells if the broker measured an id of a granted lease for a full `longRunMs` (H187). */

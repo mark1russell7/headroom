@@ -125,7 +125,7 @@ describe("the trace of a call to the daemon", () => {
     const env = { TRACEPARENT: `00-${ids.traceId}-${ids.spanId}-01` };
     const connection = connectTo({ pid: process.pid, endpoint, token: TOKEN, startedAt: new Date(0).toISOString() }, env);
     const starts = countStarts();
-    const lease = await connection.call<AdmittedLease>(["resources", "lease"], { holder: "shop", job: "pnpm test", amounts: { memory: 512 }, ttlMs: 60_000 });
+    const lease = await connection.call<AdmittedLease>(["resources", "lease"], { holder: "shop", job: "pnpm test", amounts: { memory: 512 }, ttlMs: 60_000, kind: "test-run" });
     await connection.call<Lease>(["resources", "release"], { id: lease.id, reason: "the job ended" });
     // Each process start leaks kernel memory on Windows. The trace context of a call starts no process.
     expect(starts.count()).toBe(0);
@@ -141,8 +141,8 @@ describe("the trace of a call to the daemon", () => {
     expect(server?.parentSpanContext?.spanId).toBe(client?.spanContext().spanId);
     const decision = spans.find((span) => span.name === LEASE_DECISION_SPAN);
     expect(decision?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId);
-    // h316: the decision span has the head wait in force.
-    expect(decision?.attributes).toMatchObject({ "headroom.lease.id": lease.id, "headroom.lease.state": "granted", "headroom.queue.head_wait_ms": 60_000 });
+    // h316: the decision span has the head wait in force, and tells that the lease has a kind.
+    expect(decision?.attributes).toMatchObject({ "headroom.lease.id": lease.id, "headroom.lease.state": "granted", "headroom.queue.head_wait_ms": 60_000, "headroom.lease.kind_known": true });
     expect(parentOf(JOB_START_SPAN)).toBe(LEASE_DECISION_SPAN);
     expect(parentOf("upsert leases")).toBe(LEASE_DECISION_SPAN);
     expect(spans.find((span) => span.name === "upsert leases")?.attributes).toMatchObject({ "db.system.name": "sqlite", "db.collection.name": "leases" });

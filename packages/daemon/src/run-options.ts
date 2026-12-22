@@ -51,6 +51,8 @@ export const RUN_OPTIONS = {
   item: { type: "string" },
   // The typed call of the job as JSON: its procedure, its kind, its filter and its inputs.
   key: { type: "string" },
+  // The kind of the job. The young holds of a kind come from the own peaks of its past runs.
+  kind: { type: "string" },
 } as const;
 
 /** A `--mem` below this many MB is probably a wrong unit, for example `--mem 2` for 2 GB. */
@@ -81,6 +83,20 @@ export function itemOption(value: string | undefined, fromEnv: string | undefine
   if (value === undefined) return fromEnv !== undefined && isItemId(fromEnv) ? fromEnv : null;
   if (!isItemId(value)) return { error: `--item needs a work item as <group>/<id>, for example --item docs/12, not "${value}".` };
   return value;
+}
+
+/** The longest kind of `--kind` in characters. The daemon refuses a longer kind. */
+export const KIND_OPTION_MAX = 500;
+
+/**
+ * This function reads `--kind name`: a text of 1 to `KIND_OPTION_MAX` characters, with no space at its ends. It
+ * gives `null` without the option, and an error text for a wrong value.
+ */
+export function kindOption(value: string | undefined): string | null | { readonly error: string } {
+  if (value === undefined) return null;
+  const kind = value.trim();
+  if (kind.length === 0 || kind.length > KIND_OPTION_MAX) return { error: `--kind needs a name of 1 to ${KIND_OPTION_MAX} characters, for example --kind headless-worker.` };
+  return kind;
 }
 
 /**

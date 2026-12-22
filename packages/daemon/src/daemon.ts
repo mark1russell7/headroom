@@ -31,7 +31,7 @@ import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts"
 import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
-import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
+import { grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics } from "./grant-metrics.ts";
 import { conditionMetrics } from "./condition-metrics.ts";
 import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
@@ -402,6 +402,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // H39: the waiting leases of each condition, and the state of the network.
   const conditionsMetrics = conditionMetrics(engine);
   const trendsMetrics = trendMetrics(engine);
+  // Each young lease with a use above the hold of its kind is a count and a line of the log.
+  const breakMetrics = kindBreakMetrics();
+  const offKindBreak = engine.onKindBreak((event) => {
+    breakMetrics.broke(event);
+    log(kindBreakLine(event));
+  });
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   // h243: the counts of the lease trees go with the waits of the inner leases.
   // The count of the jobs whose client ended with no release.
@@ -550,6 +556,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     offAutoReap();
     reapMetrics.stop();
     offRemoval();
+    offKindBreak();
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();
