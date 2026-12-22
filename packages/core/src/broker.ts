@@ -23,6 +23,7 @@ import { waitCycles, type WaitGraphNode } from "./wait-graph.ts";
 import { conditionCause, shortCause, WaitClocks, type LeaseWait, type WaitChanges } from "./wait-causes.ts";
 import { isItemId } from "./item-ranks.ts";
 import { newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
+import type { StoreIdentity } from "./store.ts";
 import { applyRoomOrder, attachedRoom, roomReport, settleRoom, type RoomAnswer, type RoomOrder, type RoomReport, type RoomState } from "./room-grant.ts";
 
 /** The state of a lease. Only `waiting` and `granted` are active. */
@@ -399,6 +400,11 @@ export interface Lease {
   readonly placeAt?: number | undefined;
   /** The command that queues the job again, with a mark in place of each secret. Only a detached job has it. */
   readonly requeue?: string | undefined;
+  /**
+   * The memory of an inner lease that its outer leases gave at its start, in MB, by the id of the outer lease (H333). While
+   * the outer lease holds its memory, that part is no new memory of the box.
+   */
+  readonly chainMb?: Readonly<Record<string, number>> | undefined;
 }
 
 /** This function gives the time that sets the place of a lease in the queue: the time of its old place, or of its request. */
@@ -597,6 +603,10 @@ export interface GrantNumberView {
   readonly epoch: number;
   /** The number of the last decision, or `null` before the first decision and with no restored number. */
   readonly last: GrantNumber | null;
+  /** The id of the store that keeps the epoch (H332), from the engine. A new or a restored store has a new id. */
+  readonly store?: string | undefined;
+  /** What the start of the daemon found in the store: the id of the last start, no id, or the id of another file. */
+  readonly storeStart?: StoreIdentity["start"] | undefined;
 }
 
 /** The pooled count of the memory at one time (h296). The metrics and the procedure `resources.grant` read it. */
@@ -928,11 +938,6 @@ export class Broker {
   #lastNumber: GrantNumber | null = null;
   /** H333: the room that the parent of this broker gave it, or `null` for a broker with no parent. */
   #grantedRoom: RoomState | null = null;
-  /**
-   * H333: the part of the memory of each inner lease that its outer leases gave, by the outer lease. While the outer lease
-   * holds its memory, that part is no new memory of the box. After a restart, an inner lease has no parts, so it counts in full.
-   */
-  readonly #chainParts = new Map<string, ReadonlyMap<string, number>>();
   /** The granted inner leases that ended with their outer lease since the last `takeInnerEnds()`, each outer lease first. */
   readonly #innerEnds: string[] = [];
 
@@ -1032,7 +1037,7 @@ export class Broker {
   #ownRoomMb(lease: Lease): number {
     const amount = heldAmounts(lease)[MEMORY] ?? 0;
     let given = 0;
-    for (const [outer, part] of this.#chainParts.get(lease.id) ?? []) {
+    for (const [outer, part] of Object.entries(lease.chainMb ?? {})) {
       const holder = this.#leases.get(outer);
       if (holder?.state === "granted" && heldAmounts(holder)[MEMORY] !== undefined) given += part;
     }
@@ -1210,7 +1215,6 @@ export class Broker {
     // h243: the borrowed parts. The stuck times stay out of the copy, so a dry tick cancels no lease.
     for (const [borrower, lenders] of this.#borrowed) copy.#borrowed.set(borrower, new Map([...lenders].map(([lender, amounts]) => [lender, { ...amounts }])));
     copy.#grantedRoom = this.#grantedRoom;
-    for (const [id, parts] of this.#chainParts) copy.#chainParts.set(id, parts);
     copy.request(request, spawn);
     copy.tick(capacity);
     const lease = copy.#leases.get(DRY_TICK_ID);
@@ -1876,9 +1880,8 @@ export class Broker {
           const chainMb = memoryDraw.chain.reduce((sum, part) => sum + part.amount, 0);
           this.#draws.set(lease.id, { chainMb, freeMb: Math.max(0, (needs[MEMORY] ?? 0) - chainMb - lent), lentMb: lent });
         }
-        if (chainParts.size > 0) this.#chainParts.set(lease.id, chainParts);
         pool = grown;
-        const next = this.#set({ ...lease, state: "granted", grantedAt: now, reason: null, ...(loan === null ? {} : { loan }) });
+        const next = this.#set({ ...lease, state: "granted", grantedAt: now, reason: null, ...(loan === null ? {} : { loan }), ...(chainParts.size === 0 ? {} : { chainMb: Object.fromEntries(chainParts) }) });
         granted.push(next);
         changed.push(next);
         // h316: a later lease that starts while the first request keeps its place is a backfill start.
@@ -2549,7 +2552,6 @@ export class Broker {
       this.#rejoin.delete(lease.id);
       // h243: an ended borrower gives the lent room back to its lenders.
       this.#borrowed.delete(lease.id);
-      this.#chainParts.delete(lease.id);
       this.#stuckSince.delete(lease.id);
     }
     return lease;

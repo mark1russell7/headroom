@@ -110,6 +110,20 @@ describe("the engine that only reads", () => {
     engine.close();
   });
 
+  it("changes only the shares of its boxes with grantsRooms", () => {
+    const dir = mkdtempSync(join(tmpdir(), "headroom-read-only-"));
+    dirs.push(dir);
+    const sampler: Sampler = { memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 0, commitLimitMb: 80_000, kernelPagedMb: 0, kernelNonpagedMb: 0 }), processes: () => [], close: () => undefined };
+    const engine = new Engine({ sampler, store: new Store(join(dir, "headroom.db")), sessionsDir: "/nowhere", readOnly: true, grantsRooms: true, reserveMb: 1000 });
+    const shares = ["reportRoom", "setBox", "moveRoom", "cancelRoomMove"];
+    for (const [name, call] of Object.entries(CHANGES)) {
+      if (shares.includes(name)) expect(() => call(engine), name).not.toThrow();
+      else expect(() => call(engine), name).toThrow(ReadOnlyError);
+    }
+    expect(engine.rooms()).toMatchObject({ memoryMb: 27_000, countedMb: 1 });
+    engine.close();
+  });
+
   it("does not stop a process that the full engine stops on the same computer", () => {
     const full = engineOn(false);
     full.engine.setConfig({ startTrace: [] });

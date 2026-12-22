@@ -1,11 +1,15 @@
 /**
  * The canary (H336): each minute, a lease of 16 MB goes through each broker level. The rules are in `canary.ts` of the core.
  *
- * A level is a hop: a daemon that the canary calls over its own face, as a job does. Each hop gets the same calls: the
- * claim, the wait for the grant, the first heartbeat, the release and the read of the book.
+ * A level is a hop. A daemon hop is a daemon that the canary calls over its own face, as a job does. It gets the claim, the
+ * wait for the grant, the first heartbeat, the release and the read of the book.
+ *
+ * The level of the host above a box is a link hop. A box has no lease at its host: its room is the grant. Thus the canary
+ * makes one round of the link (`room-link.ts`). The report is the claim, and the last order is the grant.
  *
  * - A hop with no answer counts as held: its 16 MB are not free until the book of the hop shows no canary lease.
- * - Each round has a span, with one span for each hop. The calls carry the trace to the daemon of the hop.
+ * - Each round has a span, with one span for each hop. The calls carry the trace to the daemon of the hop. A round of the
+ *   link has a trace of its own.
  * - The metrics have the time of each step, the rounds by result, the held memory and the unheld leases.
  * - A held hop and an unheld lease each give an alert. Their start and their end give a log record in the span.
  */
@@ -28,7 +32,9 @@ import { errorMessage } from "@mark1russell7/text";
 import { logs, metrics, SeverityNumber, SpanStatusCode, trace, type Attributes, type BatchObservableResult, type Histogram, type Counter, type Meter } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
+import { callWithin } from "./call-limit.ts";
 import { isNetworkError, type Connection } from "./client.ts";
+import type { LinkReading } from "./room-link.ts";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The span of a round over all hops. */
@@ -57,8 +63,18 @@ export const CANARY_CALL_MS = 5000;
 /** The life of an alert of the canary, in ms. Each round starts the time again while the cause stays. */
 const ALERT_MS = 5 * 60_000;
 
-/** One level of the path: a daemon that grants leases. */
-export interface CanaryHop {
+/** The level of a host above this box. The room of the box is its grant. */
+export interface CanaryLinkHop {
+  readonly name: string;
+  /** This function makes one round of the link to the host, as `RoomLink.round`. */
+  readonly round: () => Promise<LinkReading>;
+}
+
+/** One level of the path. */
+export type CanaryHop = CanaryDaemonHop | CanaryLinkHop;
+
+/** The level of a daemon that grants leases. */
+export interface CanaryDaemonHop {
   /** The name of the level, for example `local` or `host`. It is an attribute of the metrics, so it is one of a few names. */
   readonly name: string;
   /** This function gives the connection to the daemon of the hop, or `null` when no daemon is there. */
@@ -105,6 +121,23 @@ export interface CanaryOptions {
   readonly meter?: Meter | undefined;
 }
 
+/** The result of one pass through a hop. `book` is null for a hop whose book the canary does not read. */
+interface CanaryPass {
+  readonly outcome: CanaryOutcome;
+  readonly problem: string | null;
+  readonly book: Status | null;
+}
+
+/** This function takes the canary through the link to the host: the time of the first answer, and the time until the last order. */
+async function passLink(hop: CanaryLinkHop, steps: Partial<Record<CanaryStep, number>>): Promise<CanaryPass> {
+  const reading = await hop.round();
+  if (reading.answerMs !== null) steps.claim = reading.answerMs;
+  if (reading.outcome === "silent" || reading.outcome === "refused") return { outcome: "held", problem: reading.problem ?? "the host gave no order", book: null };
+  if (reading.outcome !== "settled") return { outcome: "waiting", problem: null, book: null };
+  steps.grant = reading.roundMs;
+  return { outcome: "ok", problem: null, book: null };
+}
+
 /** The state of a hop between two rounds. */
 interface HopState {
   heldSince: number | null;
@@ -112,11 +145,6 @@ interface HopState {
   ended: ReadonlySet<string>;
   unheld: Map<string, FoundLease>;
   reading: CanaryReading | null;
-}
-
-/** A call that got no answer in its limit. */
-class NoAnswer extends Error {
-  override readonly name = "NoAnswer";
 }
 
 /** The canary over the hops of this daemon. */
@@ -190,7 +218,7 @@ export class Canary {
       try {
         const state = this.#stateOf(hop);
         const steps: Partial<Record<CanaryStep, number>> = {};
-        const result = await this.#pass(hop, steps);
+        const result = "round" in hop ? await passLink(hop, steps) : await this.#pass(hop, steps);
         const slow = slowSteps(steps, this.#targets);
         const outcome: CanaryOutcome = result.outcome === "ok" && slow.length > 0 ? "slow" : result.outcome;
         for (const [step, ms] of Object.entries(steps)) this.#durations.record(ms / 1000, { [CANARY_HOP_ATTRIBUTE]: hop.name, [CANARY_STEP_ATTRIBUTE]: step });
@@ -198,7 +226,7 @@ export class Canary {
         span.setAttribute(CANARY_OUTCOME_ATTRIBUTE, outcome);
         if (result.problem !== null) span.setStatus({ code: SpanStatusCode.ERROR, message: result.problem });
         this.#seeHeld(hop, state, result.problem);
-        if (result.book !== null) this.#seeUnheld(hop, state, result.book);
+        if (result.book !== null && !("round" in hop)) this.#seeUnheld(hop, state, result.book);
         const reading: CanaryReading = {
           hop: hop.name,
           at: this.#now(),
@@ -219,8 +247,8 @@ export class Canary {
   }
 
   /** This function takes a canary lease through a hop, and then reads the book. It writes the time of each step in `steps`. */
-  async #pass(hop: CanaryHop, steps: Partial<Record<CanaryStep, number>>): Promise<{ outcome: CanaryOutcome; problem: string | null; book: Status | null }> {
-    const held = (problem: string, book: Status | null = null): { outcome: CanaryOutcome; problem: string; book: Status | null } => ({ outcome: "held", problem, book });
+  async #pass(hop: CanaryDaemonHop, steps: Partial<Record<CanaryStep, number>>): Promise<CanaryPass> {
+    const held = (problem: string, book: Status | null = null): CanaryPass => ({ outcome: "held", problem, book });
     const connection = hop.connect();
     if (connection === null) return held("no daemon is there");
     const timed = async <T>(step: CanaryStep, work: () => Promise<T>): Promise<T> => {
@@ -259,16 +287,7 @@ export class Canary {
 
   /** This function calls a procedure of `resources` with a time limit. */
   async #call<T>(connection: Pick<Connection, "call">, name: string, input: unknown, moreMs = 0): Promise<T> {
-    const limitMs = (this.#options.callMs ?? CANARY_CALL_MS) + moreMs;
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new NoAnswer(`no answer to resources.${name} in ${limitMs} ms`)), limitMs);
-    });
-    try {
-      return await Promise.race([connection.call<T>(["resources", name], input), late]);
-    } finally {
-      clearTimeout(timer);
-    }
+    return callWithin<T>(connection, ["resources", name], input, (this.#options.callMs ?? CANARY_CALL_MS) + moreMs);
   }
 
   #stateOf(hop: CanaryHop): HopState {
@@ -295,7 +314,7 @@ export class Canary {
   }
 
   /** This function compares the book of a hop with the machine. A new unheld lease and the end of one give a record. */
-  #seeUnheld(hop: CanaryHop, state: HopState, book: Status): void {
+  #seeUnheld(hop: CanaryDaemonHop, state: HopState, book: Status): void {
     // The clock of another machine can differ, so the book of that machine gives the time.
     const now = hop.isAlive === undefined ? book.at : this.#now();
     const found = unheldLeases(book.leases, { now, isAlive: hop.isAlive }).filter((each) => each.holder !== CANARY_HOLDER);

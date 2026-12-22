@@ -124,7 +124,8 @@ describe("the walk-forward replay of the grant policy (h296)", () => {
     expect(run.minutes.length).toBe(memory.length);
     // With no table, the pooled policy is the rule of the holds: up to the start of the second fold, the grants are the same.
     // A lease of the first fold that waits into the second fold meets the leases with tables, so its wait can differ.
-    const holds = poolReplay(leases, memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb: 2048, folds });
+    // The comparison reads only the first fold, so the replay of the holds stops at the third boundary. A later lease changes no earlier grant.
+    const holds = poolReplay(leases, memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb: 2048, folds: folds.slice(0, 3) });
     const requested = new Map(leases.map((lease) => [lease.id, lease.requestedAt]));
     const second = folds[1] ?? 0;
     const first = (waits: typeof run.waits): string[] =>

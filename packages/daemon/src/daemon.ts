@@ -12,7 +12,7 @@ import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTR
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
 import { withConnection } from "./caller.ts";
-import { Canary, canaryProcedure } from "./canary.ts";
+import { Canary, canaryProcedure, type CanaryHop } from "./canary.ts";
 import { answers, connectTo } from "./client.ts";
 import { CLIENT_TITLE, DeferredStarts, launchClient } from "./deferred.ts";
 import { DeferredFiles } from "./deferred-files.ts";
@@ -28,7 +28,7 @@ import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { diskReportMetrics } from "./disk-change.ts";
 import { readSummary } from "./disk-report.ts";
-import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
+import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, parentPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
 import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
 import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from "./native-paths.ts";
@@ -37,8 +37,9 @@ import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics } from "./grant-metrics.ts";
 import { conditionMetrics } from "./condition-metrics.ts";
 import { trendMetrics } from "./trend-metrics.ts";
-import { grantNumberMetrics } from "./grant-numbers.ts";
+import { grantNumberMetrics, recordStoreStart } from "./grant-numbers.ts";
 import { githubMetrics, githubProcedures, githubReader, ghStartsOf } from "./github-quota.ts";
+import { loadParent, parentConnection, RoomLink, roomLinkProcedure } from "./room-link.ts";
 import { roomMetrics } from "./rooms.ts";
 import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
 import { headMetrics } from "./head-metrics.ts";
@@ -286,6 +287,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     checks: (from, to) => engine.nativeCheckCounts(from, to),
   };
   let canary: Canary | null = null;
+  let link: RoomLink | null = null;
+  const hostHops: CanaryHop[] = [];
   const registry = daemonRegistry([
     ...resourceProcedures(engine, () => idle.pending(), deferred),
     ...nativeProcedures(nativeImages, refusalLog),
@@ -303,6 +306,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     readingsProcedure(() => readingsOf(engine.status(), computer)),
     // H336: the last round of the canary lease. The canary starts after the start of the telemetry.
     canaryProcedure(() => canary?.readings() ?? []),
+    // H333: the last round of the link to the parent of this broker.
+    roomLinkProcedure(() => link?.reading() ?? null),
     // The count of the starts of a command line reads the start log in a worker thread.
     ...startsProcedures(startLogPath()),
     ...reportProcedures({ path: databasePath }),
@@ -441,6 +446,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const endMetrics = expiryMetrics(() => engine.expiries());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
+  // H332: a new or a restored store has a new id, so its first numbers are newer in each box.
+  recordStoreStart(engine.grantNumber());
   // H333: the room from the parent, and the memory of each box of this host.
   const roomGauges = roomMetrics(engine, undefined, undefined, gaugeReadFailed);
   // H72: the largest places of the last disk report, and what each drive lost since the report before it.
@@ -518,6 +525,19 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     capMetrics.hold(hold);
     if (hold.outcome === "passed") log(`The start cap gave a pass to the lease ${hold.leaseId} (${hold.job.slice(0, 120)} of ${hold.holder}) after ${Math.round(((hold.until ?? hold.since) - hold.since) / 1000)} s of wait (H294).`);
   });
+  // H333: the parent of this broker, from `parent.json`. The broker gets its room before a client finds this daemon. With a bad
+  // file, the broker keeps the room of its store.
+  const parent = loadParent(parentPath());
+  if (parent instanceof Error) log(`headroom sends no report to a parent: ${parent.message}.`);
+  else if (parent !== null) {
+    link = new RoomLink({ engine, settings: parent, connection: parentConnection(parent), log });
+    const started = link;
+    if (started.start()) {
+      log(`headroom reports to its parent ${parent.parent} at ${parent.endpoint} as the box ${parent.box}`);
+      // H336: the canary also goes through the level of the host.
+      hostHops.push({ name: "host", round: () => started.round() });
+    }
+  }
   announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);
   const seconds = (value: number): string => `${value.toFixed(1)} s`;
@@ -607,7 +627,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const canaryMs = options.canaryMs ?? CANARY_EVERY_MS;
   if (canaryMs > 0) {
     const own = connectTo({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: "" });
-    canary = new Canary({ hops: [{ name: "local", connect: () => own, isAlive: processIsAlive }], log, note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id) });
+    canary = new Canary({ hops: [{ name: "local", connect: () => own, isAlive: processIsAlive }, ...hostHops], log, note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id) });
     canary.start(canaryMs);
   }
 
@@ -616,6 +636,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     if (stopped) return;
     stopped = true;
     canary?.stop();
+    link?.stop();
     offCapHold();
     offCapChange();
     offPoolForecast();

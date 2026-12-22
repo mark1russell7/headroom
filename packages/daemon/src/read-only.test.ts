@@ -7,6 +7,7 @@ import { connectTo } from "./client.ts";
 import { daemonRegistry } from "./daemon.ts";
 import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
 import { BOOK_FORMAT } from "./node-watch.ts";
+import { ROOMS_FORMAT } from "./node-rooms.ts";
 import { readOnlyProcedures } from "./read-only.ts";
 import type { Readings } from "./readings.ts";
 
@@ -35,6 +36,21 @@ describe("headroom serve --read-only", () => {
       expect(effects?.destructive ?? false, each.path.join(".")).toBe(false);
     }
   });
+
+  it("grants the rooms of its boxes with rooms.json, on its local face, and still refuses a lease", async () => {
+    const home = mkdtempSync(join(tmpdir(), "headroom-read-only-"));
+    dirs.push(home);
+    const settings = join(home, "settings");
+    mkdirSync(settings);
+    writeFileSync(join(settings, "rooms.json"), JSON.stringify({ format: ROOMS_FORMAT, reserveMb: 1, boxes: [{ box: "a", memoryMb: 2 }] }));
+    daemon = await startTestDaemon({ cli, home, env: { ...process.env, HEADROOM_HOME: home, HEADROOM_SETTINGS: settings }, args: ["--read-only"] });
+    const client = connectTo(daemon.discovery);
+    expect(await client.call(["resources", "boxes"], {})).toMatchObject({ countedMb: 2, boxes: [{ box: "a", targetMb: 2, attach: null }] });
+    const answer = await client.call(["resources", "boxReport"], { box: "a", attach: "x", kind: "attach", number: null, limitMb: 0, heldMb: 0 });
+    expect(answer).toMatchObject({ verdict: "attached", order: { box: "a", attach: "x", limitMb: 2 } });
+    await expect(client.call(["resources", "lease"], { holder: "t", job: "t", amounts: {} })).rejects.toThrow();
+    expect(readFileSync(join(home, "daemon.log"), "utf8")).toContain("headroom grants the rooms of 1 boxes. It has no face on the tailnet, so no box can report.");
+  }, 60_000);
 
   it("refuses --reserve, because it grants nothing", () => {
     const home = mkdtempSync(join(tmpdir(), "headroom-read-only-"));

@@ -69,6 +69,53 @@ describe("the shares of a host", () => {
   });
 });
 
+describe("a restored store of the parent", () => {
+  /** A parent of store `s2` with the state of a copy that store `s1` wrote. `a` has 6000 MB and `b` has 1000 MB in it. */
+  function restored(): RoomShares {
+    const before = new RoomShares({ memoryMb: 10_000, epoch: 5, store: "s1", state: { ...settled().state(), store: "s1" } });
+    return new RoomShares({ memoryMb: 10_000, epoch: 2, store: "s2", state: before.state() });
+  }
+
+  it("counts each box at its full size, and grows no box before the other one told its limit", () => {
+    const shares = restored();
+    expect(shares.view()).toMatchObject({ countedMb: 10_000, freeMb: 0 });
+    // The box `b` got 4000 MB, and `a` went down to 1000 MB, after the copy. The parent does not know it.
+    const first = shares.report({ ...report("a", "a-1", null, 1000), number: { epoch: 5, seq: 90, store: "s1" } }, 10);
+    expect(first).toMatchObject({ verdict: "ahead", order: { kind: "shrink", limitMb: 0, number: { store: "s2" } } });
+    expect(shares.report(report("a", "a-1", first.order, 500), 11).verdict).toBe("shrinking");
+    // `a` told its limit. `b` still counts 4000 MB, so the 6000 MB of `a` fit.
+    expect(boxOf(shares, "a")).toMatchObject({ targetMb: 6000, countedMb: 6000 });
+    expect(boxOf(shares, "b")).toMatchObject({ targetMb: 0, countedMb: 4000, regainMb: 1000 });
+    const second = shares.report({ ...report("b", "b-1", null, 4000), number: { epoch: 5, seq: 91, store: "s1" } }, 12);
+    shares.report(report("b", "b-1", second.order, 3500), 13);
+    expect(boxOf(shares, "b")).toMatchObject({ targetMb: 1000, countedMb: 3500 });
+    expect(boxOf(shares, "b")?.regainMb).toBeUndefined();
+    shares.report(report("b", "b-1", shares.order("b"), 1000), 14);
+    expect(shares.view()).toMatchObject({ countedMb: 7000, freeMb: 3000 });
+  });
+
+  it("refuses a change of a box that did not get its limit back, and tells the cause", () => {
+    const shares = restored();
+    const reason = "the store of the host is a restored one, and a did not get its limit back yet";
+    expect(shares.limit("a", 100)).toEqual({ ok: false, reason });
+    expect(shares.move("a", "b", 100, 1)).toEqual({ ok: false, reason });
+  });
+
+  it("ends a move of the copy: the room goes to its second box", () => {
+    const before = new RoomShares({ memoryMb: 10_000, epoch: 5, store: "s1", state: { ...settled().state(), store: "s1" } });
+    expect(before.move("a", "b", 2000, 5)).toEqual({ ok: true });
+    const shares = new RoomShares({ memoryMb: 10_000, epoch: 2, store: "s2", state: before.state() });
+    expect(shares.state().moves).toEqual([]);
+    expect([boxOf(shares, "a")?.regainMb, boxOf(shares, "b")?.regainMb]).toEqual([4000, 3000]);
+  });
+
+  it("changes nothing for the same store, and for a state of a version before the ids", () => {
+    const state = settled().state();
+    expect(new RoomShares({ memoryMb: 10_000, epoch: 2, store: "s1", state }).state()).toEqual({ ...state, store: "s1" });
+    expect(new RoomShares({ memoryMb: 10_000, epoch: 2, store: "s1", state: { ...state, store: "s1" } }).state()).toEqual({ ...state, store: "s1" });
+  });
+});
+
 describe("a move of room between two boxes", () => {
   it("grows no share when the answer of the first box is lost", () => {
     const shares = settled();
@@ -424,6 +471,25 @@ describe("the room in the store", () => {
     second.detachRoom();
     expect(engineOn(store).room()).toBeNull();
     second.close();
+  });
+
+  it("counts an inner lease in the hold of its outer lease also after a restart", () => {
+    const store = new Store(":memory:");
+    let next = 0;
+    const box = (): Broker => new Broker({ now: () => 1000, newId: () => `l${++next}`, isAlive: () => true, reserveMb: 0, epoch: 1 });
+    const machine: Capacity = { totalMb: 64_000, availableMb: 64_000, pools: {} };
+    const first = box();
+    const outer = first.request({ holder: "h", job: "outer", amounts: { memory: 400 }, pid: 10 });
+    first.tick(machine);
+    first.request({ holder: "h", job: "inner", amounts: { memory: 300 }, pid: 10, parent: outer.id });
+    first.tick(machine);
+    expect(first.roomHeldMb()).toBe(400);
+    for (const lease of first.leases()) store.saveLease(lease);
+    const second = box();
+    second.restore(store.activeLeases());
+    expect(second.leases()).toEqual(first.leases());
+    expect(second.roomHeldMb()).toBe(400);
+    store.close();
   });
 
   it("applies nothing when the write to the store fails, so a second try applies the order", () => {

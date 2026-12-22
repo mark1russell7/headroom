@@ -24,6 +24,8 @@ interface Box {
   stored: { room: RoomState | null; leases: ReturnType<Broker["leases"]> };
   running: boolean;
   lives: number;
+  /** An older copy of the store. */
+  copy: Box["stored"];
 }
 
 interface World {
@@ -33,20 +35,24 @@ interface World {
   parent: RoomShares;
   /** The state that the store of the parent has. */
   stored: RoomSharesState;
+  /** An older copy of the store of the parent, and the count of its stores. */
+  copy: RoomSharesState;
+  stores: number;
   boxes: Record<BoxName, Box>;
   reports: RoomReport[];
   orders: RoomOrder[];
 }
 
-type Model = { grows: number };
+type Model = { grows: number; regained: number };
 
 /** The world with its boxes. The parent expects each box at its full size. */
 function world(): World {
-  const made = { now: 1_000_000, ids: 0, epoch: 1, reports: [], orders: [] } as unknown as World;
-  made.parent = new RoomShares({ memoryMb: MEMORY_MB, epoch: 1 });
+  const made = { now: 1_000_000, ids: 0, epoch: 1, stores: 1, reports: [], orders: [] } as unknown as World;
+  made.parent = new RoomShares({ memoryMb: MEMORY_MB, epoch: 1, store: "s1" });
   for (const name of NAMES) expect(made.parent.expect(name, SIZES[name])).toEqual({ ok: true });
   made.stored = made.parent.state();
-  made.boxes = Object.fromEntries(NAMES.map((name) => [name, { broker: broker(made), stored: { room: null, leases: [] }, running: true, lives: 0 }])) as unknown as World["boxes"];
+  made.copy = made.stored;
+  made.boxes = Object.fromEntries(NAMES.map((name) => [name, { broker: broker(made), stored: { room: null, leases: [] }, copy: { room: null, leases: [] }, running: true, lives: 0 }])) as unknown as World["boxes"];
   for (const name of NAMES) attach(made, name);
   return made;
 }
@@ -143,8 +149,11 @@ const steps = fc.oneof(
     const answer = box.broker.applyRoom(order);
     const after = box.broker.room() as RoomState;
     if (after.limitMb > before.limitMb) model.grows += 1;
-    // The number of a box goes up only.
-    if (before.number !== null && after.number !== null) expect(compareGrantNumbers(after.number, before.number)).toBeGreaterThanOrEqual(0);
+    // The number of a box goes up only, and no order of a replaced store applies.
+    if (before.number !== null && after.number !== null && before.number.store !== after.number.store) {
+      expect(before.pastStores ?? []).not.toContain(after.number.store);
+      model.regained += 1;
+    } else if (before.number !== null && after.number !== null) expect(compareGrantNumbers(after.number, before.number)).toBeGreaterThanOrEqual(0);
     keep(box);
     of.reports.push(answer.report);
   })) },
@@ -168,7 +177,22 @@ const steps = fc.oneof(
   })) },
   { weight: 1, arbitrary: fc.boolean().map((raise) => act("the parent restarts", (of) => {
     of.epoch += raise ? 1 : 0;
-    of.parent = new RoomShares({ memoryMb: MEMORY_MB, epoch: of.epoch, state: JSON.parse(JSON.stringify(of.stored)) as RoomSharesState });
+    of.parent = new RoomShares({ memoryMb: MEMORY_MB, epoch: of.epoch, store: `s${of.stores}`, state: JSON.parse(JSON.stringify(of.stored)) as RoomSharesState });
+  })) },
+  { weight: 1, arbitrary: boxName.map((name) => act(`${name} and the parent copy their stores`, (of) => {
+    of.copy = of.stored;
+    of.boxes[name].copy = of.boxes[name].stored;
+  })) },
+  { weight: 1, arbitrary: fc.constant(act("the parent restores its older copy", (of) => {
+    of.stores += 1;
+    of.parent = new RoomShares({ memoryMb: MEMORY_MB, epoch: 1, store: `s${of.stores}`, state: JSON.parse(JSON.stringify(of.copy)) as RoomSharesState });
+  })) },
+  { weight: 1, arbitrary: boxName.map((name) => act(`${name} restores its older copy and attaches again`, (of) => {
+    const box = of.boxes[name];
+    if (!box.running) return;
+    box.broker = broker(of);
+    box.broker.restore(box.copy.leases);
+    attach(of, name);
   })) },
   { weight: 1, arbitrary: boxName.map((name) => act(`the host stops ${name}`, (of) => {
     const box = of.boxes[name];
@@ -190,12 +214,14 @@ const steps = fc.oneof(
 describe("the room of a broker as a grant of its parent (model test)", () => {
   it("never has more limits than the memory, with lost, doubled, late and reordered messages", () => {
     let grows = 0;
+    let regained = 0;
     runModel<World, Model>({
-      create: () => ({ sut: world(), model: { grows: 0 } }),
+      create: () => ({ sut: world(), model: { grows: 0, regained: 0 } }),
       steps,
       check: (of, model) => {
         rule(of);
         grows += model.grows;
+        regained += model.regained;
       },
       maxSteps: 120,
       numRuns: 300,
@@ -203,5 +229,7 @@ describe("the room of a broker as a grant of its parent (model test)", () => {
     });
     // The model is not empty: boxes got larger limits in it.
     expect(grows).toBeGreaterThan(100);
+    // Boxes got orders of a restored parent in it.
+    expect(regained).toBeGreaterThan(20);
   });
 });

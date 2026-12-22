@@ -597,6 +597,12 @@ describe.skipIf(process.platform !== "win32")("the start trace of Windows (H188)
       const starts = cmdStarts();
       expect(starts).toHaveLength(named);
       expect(starts.every((each) => each.ppid === child.pid && each.key === key)).toBe(true);
+      // The book counts the real starts for the job record of the lease (H227): each cmd.exe is in the row of its program.
+      const lease = grantedLease(child.pid ?? 0);
+      const book = new TraceBook();
+      book.root(key ?? 0, { pid: child.pid ?? 0, name: "node.exe", owner: "session:client", kind: "session", lease: lease.id }, 0);
+      book.add(events, { leases: [lease], kindOf: kinds, processes: [] });
+      expect(book.takePrograms(lease.id).find((each) => each.program.toLowerCase() === "cmd.exe")?.starts).toBe(named);
       const exits = events.filter((each): each is Extract<TraceEvent, { type: "exit" }> => each.type === "exit" && starts.some((started) => started.pid === each.pid));
       expect(exits.map((each) => each.exitCode)).toEqual(starts.map(() => 3));
       expect(trace.failure()).toBeNull();

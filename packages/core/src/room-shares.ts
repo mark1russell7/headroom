@@ -19,10 +19,15 @@
  * second box grows. While the first box is silent, nothing moves. The exception is a box that the host itself stopped: it
  * holds no memory. Before the host starts it again, `started` must take its memory back.
  *
+ * A restored store of the parent has old counts (H332). The boxes can have larger limits, and an order of the lost time can
+ * still be on its way. So the parent counts each box at its full size again, and orders a limit of 0 first. The jobs of the
+ * box go on, and a box that has this order refuses each order of the lost time. After its answer, the box gets its limit
+ * back when the memory is free. A box that the old copy does not have is unknown, and `expect` adds it again.
+ *
  * This module has no clock and no input or output.
  */
 
-import { compareGrantNumbers, isGrantNumber, newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
+import { compareGrantNumbers, isGrantNumber, isOtherStore, newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
 import { isRoomMb, type RoomOrder, type RoomReport } from "./room-grant.ts";
 
 /** The attach names of the earlier lives of a box that the parent keeps. */
@@ -49,6 +54,8 @@ export interface BoxShare {
   readonly stoppedMb: number | null;
   /** The time of the last report of this life, or `null`. */
   readonly heardAt: number | null;
+  /** The limit that the box gets back after a restore of the store of the parent (H332), in MB. No value: the box has it. */
+  readonly regainMb?: number | undefined;
 }
 
 /** A move of room from one box to another one (H335). `shrink`: the parent waits for the first box. `grow`: it waits for the second one. */
@@ -62,6 +69,8 @@ export interface RoomMove {
 
 /** The state of the shares that a store keeps. */
 export interface RoomSharesState {
+  /** The id of the store of the parent that wrote the state (H332). */
+  readonly store?: string | undefined;
   readonly last: GrantNumber | null;
   readonly boxes: readonly BoxShare[];
   readonly moves: readonly RoomMove[];
@@ -110,6 +119,11 @@ function refused(reason: string): ShareChange {
   return { ok: false, reason };
 }
 
+/** This function gives the reason of a refusal for a box that did not get its limit back yet. */
+function waitsForRegain(box: string): string {
+  return `the store of the host is a restored one, and ${box} did not get its limit back yet`;
+}
+
 /** This function rounds an amount for a text: "4096 MB". */
 function mbText(mb: number): string {
   return `${Math.round(mb)} MB`;
@@ -121,6 +135,8 @@ export interface RoomSharesOptions {
   readonly memoryMb: number;
   /** The epoch of this start of the parent. */
   readonly epoch: number;
+  /** The id of the store of the parent (H332). Each order has it, so a box sees a new or a restored store. */
+  readonly store?: string | undefined;
   /** The state from the store, or nothing at the first start. */
   readonly state?: RoomSharesState | undefined;
 }
@@ -129,6 +145,7 @@ export interface RoomSharesOptions {
 export class RoomShares {
   readonly #memoryMb: number;
   readonly #epoch: number;
+  readonly #store: string | undefined;
   readonly #boxes = new Map<string, BoxShare>();
   #moves: RoomMove[] = [];
   #last: GrantNumber | null;
@@ -137,14 +154,28 @@ export class RoomShares {
     if (!isRoomMb(options.memoryMb)) throw new RangeError("The memory of the host must be a number of 0 or more");
     this.#memoryMb = options.memoryMb;
     this.#epoch = options.epoch;
+    this.#store = options.store;
     this.#last = options.state?.last ?? null;
     for (const box of options.state?.boxes ?? []) this.#boxes.set(box.box, box);
     this.#moves = [...(options.state?.moves ?? [])];
+    const wrote = options.state?.store;
+    if (wrote !== undefined && this.#store !== undefined && wrote !== this.#store) this.#restored();
+  }
+
+  /** This function starts the shares of a restored store: each box counts at its full size, and gets an order of 0 first. */
+  #restored(): void {
+    for (const share of this.#boxes.values()) {
+      // A move that waited for its first box gave nothing to its second box yet.
+      const comes = this.#moves.find((move) => move.to === share.box && move.phase === "shrink")?.mb ?? 0;
+      const regainMb = share.regainMb ?? Math.min(share.sizeMb, share.targetMb + comes);
+      this.#issue({ ...share, countedMb: Math.max(share.sizeMb, share.countedMb), stoppedMb: null, regainMb }, 0);
+    }
+    this.#moves = [];
   }
 
   /** This function gives the state for the store. */
   state(): RoomSharesState {
-    return { last: this.#last, boxes: [...this.#boxes.values()], moves: [...this.#moves] };
+    return { ...(this.#store === undefined ? {} : { store: this.#store }), last: this.#last, boxes: [...this.#boxes.values()], moves: [...this.#moves] };
   }
 
   /** This function gives the state with the sums. */
@@ -178,6 +209,7 @@ export class RoomShares {
     const share = this.#boxes.get(box);
     if (share === undefined) return refused(`no box has the name ${box}`);
     if (this.#moveOf(box) !== undefined) return refused(`a move of room changes ${box} at this time`);
+    if (share.regainMb !== undefined) return refused(waitsForRegain(box));
     return this.#set(share, limitMb);
   }
 
@@ -192,6 +224,8 @@ export class RoomShares {
     const target = this.#boxes.get(to);
     if (source === undefined || target === undefined) return refused(`no box has the name ${source === undefined ? from : to}`);
     if (this.#moveOf(from) !== undefined || this.#moveOf(to) !== undefined) return refused("one of the boxes is in a move at this time");
+    const regains = [source, target].find((each) => each.regainMb !== undefined);
+    if (regains !== undefined) return refused(waitsForRegain(regains.box));
     if (source.targetMb < mb) return refused(`the limit of ${from} is ${mbText(source.targetMb)}, less than the move`);
     if (target.targetMb + mb > target.sizeMb) return refused(`the size of ${to} is ${mbText(target.sizeMb)}, less than its limit after the move`);
     const shrunk = this.#set(source, source.targetMb - mb);
@@ -254,7 +288,9 @@ export class RoomShares {
       return answer("attached");
     }
     const heard = { ...share, heardAt: now };
-    const order = report.number === null ? -1 : share.number === null ? 1 : compareGrantNumbers(report.number, share.number);
+    // H332: an order of another store of this parent is an order that this parent lost, also with a smaller number.
+    const lost = report.number !== null && share.number !== null && isOtherStore(report.number, share.number);
+    const order = lost ? 1 : report.number === null ? -1 : share.number === null ? 1 : compareGrantNumbers(report.number, share.number);
     if (order < 0) {
       this.#boxes.set(share.box, heard);
       return answer("behind");
@@ -313,7 +349,7 @@ export class RoomShares {
 
   /** This function keeps a new order of a box, with the next number. */
   #issue(share: BoxShare, limitMb: number): void {
-    this.#last = nextGrantNumber(this.#last, this.#epoch);
+    this.#last = { ...nextGrantNumber(this.#last, this.#epoch), ...(this.#store === undefined ? {} : { store: this.#store }) };
     this.#boxes.set(share.box, { ...share, number: this.#last, kind: limitMb < share.targetMb || share.countedMb > limitMb ? "shrink" : "grow", targetMb: limitMb, answered: false });
   }
 
@@ -334,6 +370,12 @@ export class RoomShares {
       ended.push(move);
       return [];
     });
+    // H332: a box that has the first order of a restored parent gets its limit back, when the memory is free.
+    for (const share of this.#boxes.values()) {
+      if (share.regainMb === undefined || !share.answered) continue;
+      const { regainMb, ...rest } = share;
+      this.#set(rest, Math.min(regainMb, rest.sizeMb));
+    }
     return ended;
   }
 }

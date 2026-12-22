@@ -25,6 +25,32 @@ export const GRANT_BEFORE_ATTRIBUTE = "headroom.grant.before";
 /** The event name of the log record of a refused message. */
 export const GRANT_REFUSED_EVENT = "headroom.grant.refused";
 
+/** The attribute of the id of the store of a broker in a span and in a log record. It is not a metric attribute. */
+export const GRANT_STORE_ATTRIBUTE = "headroom.grant.store";
+/** The event name of the log record of the first message of a new or a restored store of a source. */
+export const GRANT_NEW_STORE_EVENT = "headroom.grant.new_store";
+/** The starts of the daemon, with the attribute `headroom.store.start`: `kept`, `new` or `restored`. */
+export const STORE_STARTS_METRIC = "headroom.store.starts";
+export const STORE_START_ATTRIBUTE = "headroom.store.start";
+/** The event name of the log record of a start with a new or a restored store. */
+export const STORE_START_EVENT = "headroom.store.started";
+
+/** This function records what the start of the daemon found in its store. A new or a restored store also gives a log record. */
+export function recordStoreStart(view: GrantNumberView, meter: Meter = metrics.getMeter(SERVICE_NAME), logger: Logger = logs.getLogger(SERVICE_NAME)): void {
+  const { store, storeStart } = view;
+  if (store === undefined || storeStart === undefined) return;
+  meter.createCounter(STORE_STARTS_METRIC, { description: "The starts of the daemon, by the state of its store", unit: "{start}" }).add(1, { [STORE_START_ATTRIBUTE]: storeStart });
+  if (storeStart === "kept") return;
+  const restored = storeStart === "restored";
+  logger.emit({
+    eventName: STORE_START_EVENT,
+    severityNumber: restored ? SeverityNumber.WARN : SeverityNumber.INFO,
+    severityText: restored ? "WARN" : "INFO",
+    body: restored ? `The store is a copy of an earlier file, so it has the new id ${store}. The boxes and the parent learn it from the next messages.` : `The store has the new id ${store}.`,
+    attributes: { [STORE_START_ATTRIBUTE]: storeStart, [GRANT_STORE_ATTRIBUTE]: store },
+  });
+}
+
 /** The metrics of the numbers: the stop of the observations. */
 export interface GrantNumberMetrics {
   stop(): void;
@@ -60,6 +86,8 @@ export function admissionAttributes(admission: GrantAdmission): Record<string, s
     [GRANT_NUMBER_ATTRIBUTE]: grantNumberText(admission.number),
     [GRANT_VERDICT_ATTRIBUTE]: admission.verdict,
     "headroom.grant.applied": admission.applied,
+    ...(admission.number.store === undefined ? {} : { [GRANT_STORE_ATTRIBUTE]: admission.number.store }),
+    ...(admission.newStore ? { "headroom.grant.new_store": true } : {}),
     ...(admission.before === null ? {} : { [GRANT_BEFORE_ATTRIBUTE]: grantNumberText(admission.before) }),
   };
 }
@@ -79,6 +107,15 @@ export function recordAdmission(
     counters.set(meter, counter);
   }
   counter.add(1, { [GRANT_VERDICT_ATTRIBUTE]: admission.verdict });
+  if (admission.newStore) {
+    logger.emit({
+      eventName: GRANT_NEW_STORE_EVENT,
+      severityNumber: SeverityNumber.INFO,
+      severityText: "INFO",
+      body: `${admission.source} has a new or a restored store. The box applied its first number ${grantNumberText(admission.number)}, and refuses each number of the store before it.`,
+      attributes: admissionAttributes(admission),
+    });
+  }
   if (admission.verdict !== "older") return;
   logger.emit({
     eventName: GRANT_REFUSED_EVENT,
