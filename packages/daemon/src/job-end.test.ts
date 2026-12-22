@@ -157,7 +157,8 @@ describe.skipIf(process.platform !== "win32")("the end of a job at its memory li
     const first = await run("first", "setTimeout(() => {}, 200)");
     expect(first.code).toBe(0);
     expect(first.err).not.toContain("the job cannot use more than");
-    const second = await run("second", command(true));
+    // A command that ran before has a floor of its own. Thus this text is not the text of the test above.
+    const second = await run("second", `void "learned";${command(true)}`);
     try {
       expect(second.err).toContain("at the rung job");
       expect(second.err).toMatch(/the job cannot use more than .*its past runs give its memory/);

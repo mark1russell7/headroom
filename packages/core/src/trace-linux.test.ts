@@ -24,8 +24,9 @@ describe.runIf(process.platform === "linux")("the start trace of Linux", () => {
       return;
     }
     expect(trace.failure()).toBeNull();
-    // The shell waits for a line, so its cover comes before its children.
-    const shell = spawn("/bin/sh", ["-c", "read line; /bin/sleep 0.05; (exit 3); /bin/sh -c 'kill -9 $$'; read line; exit 0"], { stdio: ["pipe", "ignore", "ignore"] });
+    // The shell waits for a line, so its cover comes before its children. The last child waits for a line too: a process
+    // that ends before the read of its name has the name null.
+    const shell = spawn("/bin/sh", ["-c", "read line; /bin/sleep 0.05; (exit 3); /bin/sh -c 'read line; kill -9 $$'; read line; exit 0"], { stdio: ["pipe", "ignore", "ignore"] });
     try {
       await new Promise((resolve) => shell.once("spawn", resolve));
       const pid = shell.pid ?? 0;
@@ -43,6 +44,8 @@ describe.runIf(process.platform === "linux")("the start trace of Linux", () => {
           events.push(...trace.drain());
         }
       };
+      await until(() => events.filter((event) => event.type === "start").length >= 3);
+      shell.stdin?.write("kill\n");
       await until(() => events.filter((event) => event.type === "exit").length >= 3);
       const starts = events.filter((event) => event.type === "start");
       const codeOf = (child: number): number | null | undefined => events.flatMap((event) => (event.type === "exit" && event.pid === child ? [event.exitCode] : []))[0];
