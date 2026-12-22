@@ -277,13 +277,58 @@ function ioOf(path: string): { readonly readBytes?: number | undefined; readonly
 }
 
 /**
- * This function makes the sampler of Linux. `root` is the folder of `/proc`, and `sys` is the folder of `/sys`.
+ * This function reads the fields of `/proc/<pid>/status`. A failed read of a process that runs gives no memory. The parent
+ * and the start of the process are in `/proc/<pid>/stat`, so its row stays. An ended process gives an error.
+ */
+function statusOf(path: string): Map<string, number> {
+  try {
+    return parseKb(readFileSync(path, "utf8"));
+  } catch (error) {
+    if (endedAtRead(error)) throw error;
+    return new Map();
+  }
+}
+
+/** This function tells if a failed read of a file in `/proc/<pid>` proves that the process ended. */
+function endedAtRead(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOENT" || code === "ESRCH";
+}
+
+/** This function gives the row of a process that runs and whose details the sampler cannot read. */
+function unreadRow(pid: number): ProcessLink & { readonly unread: true } {
+  return { pid, ppid: 0, name: "unknown", startedAt: undefined, unread: true };
+}
+
+/**
+ * This function tells if a process runs, by the signal 0. The error `EPERM` shows a process of another user. This test also
+ * finds a process that `hidepid=2` keeps out of the list of `/proc`.
+ */
+function runs(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code === "EPERM";
+  }
+}
+
+/** This function gives a row for each parent that is not in the list and that runs. Without it, its children look like orphans. */
+function hiddenParents(list: readonly ProcessLink[], alive: (pid: number) => boolean): (ProcessLink & { readonly unread: true })[] {
+  const known = new Set(list.map((info) => info.pid));
+  const absent = new Set(list.flatMap((info) => (info.ppid > 0 && !known.has(info.ppid) ? [info.ppid] : [])));
+  return [...absent].filter(alive).map(unreadRow);
+}
+
+/**
+ * This function makes the sampler of Linux. `root` is the folder of `/proc`, and `sys` is the folder of `/sys`. `alive`
+ * tells if a process runs. For a fixture of `/proc`, the default gives no process, because its process IDs are not real.
  *
  * The sampler gives no `processSequence`. The `processes` line of `/proc/stat` is `total_forks` of the kernel, and
  * `copy_process` adds 1 to it for each new thread too. Thus it is no count of process starts. With it, the churn rule
  * counts the threads of a busy program as starts. The count of starts on Linux is H285.
  */
-export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
+export function linuxSampler(root = "/proc", sys = "/sys", alive: (pid: number) => boolean = root === "/proc" ? runs : () => false): Sampler {
   function memory(): SystemMemory {
     const memory = parseMeminfo(readFileSync(`${root}/meminfo`, "utf8"));
     let pressure: MemoryPressure | undefined;
@@ -313,11 +358,12 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
           name: stat.name,
           startedAt: bootAt === undefined || stat.startTicks === undefined ? undefined : ticksToMs(stat.startTicks, bootAt),
         });
-      } catch {
-        // The process ended while its file was read.
+      } catch (error) {
+        // The process ended while its file was read. Another error does not prove an end, so its row stays.
+        if (!endedAtRead(error)) list.push(unreadRow(Number(dir)));
       }
     }
-    return list;
+    return [...list, ...hiddenParents(list, alive)];
   }
 
   function processes(): ProcessInfo[] {
@@ -328,7 +374,7 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
       try {
         const stat = parseStat(readFileSync(`${root}/${dir}/stat`, "utf8"));
         if (!stat) continue;
-        const status = parseKb(readFileSync(`${root}/${dir}/status`, "utf8"));
+        const status = statusOf(`${root}/${dir}/status`);
         list.push({
           pid: Number(dir),
           ppid: stat.ppid,
@@ -339,11 +385,12 @@ export function linuxSampler(root = "/proc", sys = "/sys"): Sampler {
           cpuMs: stat.cpuTicks === undefined ? undefined : (stat.cpuTicks * 1000) / CLOCK_TICKS,
           ...ioOf(`${root}/${dir}/io`),
         });
-      } catch {
-        // The process ended while its files were read.
+      } catch (error) {
+        // The process ended while its files were read. Another error does not prove an end, so its row stays.
+        if (!endedAtRead(error)) list.push({ ...unreadRow(Number(dir)), privateMb: 0, workingMb: 0 });
       }
     }
-    return list;
+    return [...list, ...hiddenParents(list, alive).map((row) => ({ ...row, privateMb: 0, workingMb: 0 }))];
   }
 
   /** This function reads the interfaces with a device: the physical adapters and the Wi-Fi adapters. A loopback, a bridge or a veth has no device. */

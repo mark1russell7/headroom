@@ -1606,7 +1606,7 @@ A read with no count of handles or with no commit limit gives a keep. The gain o
 
 H183 gives the sessions a tool and a record. It stops no process by a rule.
 
-**`headroom reap`.** The list has each process whose parent is proven gone by the rule of H182. A process with no record is not in the list, because no record proves its owner.
+**`headroom reap`.** The list has each process whose parent is proven gone by the rule of H182. A process with no record is not in the list, because no record proves its owner. On Linux, a read of a parent can fail while the parent runs, for example with `hidepid` or with too many open files. Then its child is not in the list. The metric `headroom.processes.unread` counts these parents.
 
 - Each row has the process ID, the private memory, the age, the session and the command line. The text shortens a long command line, and it keeps the start and the end.
 - By default, the list has only the processes of a session. `--all` also lists the orphans that no session started.

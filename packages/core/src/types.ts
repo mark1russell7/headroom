@@ -92,6 +92,11 @@ export interface ProcessInfo {
   readonly workingMb: number;
   /** The start of the process, in milliseconds since the epoch. A new process with the ID of an ended process has a different start. */
   readonly startedAt?: number | undefined;
+  /**
+   * True when the process runs, but the sampler cannot read its details: another user owns it (`hidepid`), or the daemon has
+   * too many open files. The row has only the process ID. Its children are not orphans, because their parent did not end.
+   */
+  readonly unread?: true | undefined;
   /** The processor time of the process since its start, in milliseconds: the user time and the kernel time. */
   readonly cpuMs?: number | undefined;
   /**
@@ -169,7 +174,7 @@ export interface SessionInfo {
 }
 
 /** The process ID, the parent, the name and the start of one process: the part of `ProcessInfo` that a walk up the tree uses (H46). */
-export type ProcessLink = Pick<ProcessInfo, "pid" | "ppid" | "name" | "startedAt">;
+export type ProcessLink = Pick<ProcessInfo, "pid" | "ppid" | "name" | "startedAt" | "unread">;
 
 /**
  * A Windows service that runs in a process, from the Service Control Manager (H266). Only an administrator can change

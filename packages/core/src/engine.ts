@@ -1486,6 +1486,11 @@ export class Engine {
     return this.#gate.entries();
   }
 
+  /** This function gives the count of the processes whose details the last read could not give. */
+  unreadProcesses(): number {
+    return this.#processes.filter((info) => info.unread === true).length;
+  }
+
   /** This function gives the head wait in force, the first request that keeps its place, and the backfill starts (h316). */
   headView(): HeadView {
     return this.#broker.head();

@@ -3,12 +3,14 @@
  * that fails. The engine tries the operation again, so no caller sees the error. Each fault adds 1 to a count with its
  * operation. The first fault of an operation in a row also gives a log record with the error.
  */
-import { logs, metrics, SeverityNumber, type Logger, type Meter } from "@opentelemetry/api";
+import { logs, metrics, SeverityNumber, type Logger, type Meter, type ObservableResult } from "@opentelemetry/api";
 import type { EngineFault } from "@headroom/core";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The faults of the engine, with the attribute `headroom.engine.operation`. */
 export const ENGINE_FAULTS_METRIC = "headroom.engine.faults";
+/** The processes that run and whose details the last read could not give, for example a process of another user with `hidepid`. */
+export const UNREAD_METRIC = "headroom.processes.unread";
 /** The attribute of the operation that failed, for example `reap.replay`. */
 export const ENGINE_OPERATION_ATTRIBUTE = "headroom.engine.operation";
 /** The event name of the log record of a fault. */
@@ -31,4 +33,12 @@ export function engineFaults(meter: Meter = metrics.getMeter(SERVICE_NAME), logg
       attributes: { ...attributes, "exception.type": type, "exception.message": message },
     });
   };
+}
+
+/** This function starts the gauge of the processes with no details. `read` gives the count. It gives the stop of the observations. */
+export function unreadMetric(read: () => number, meter: Meter = metrics.getMeter(SERVICE_NAME)): { stop(): void } {
+  const gauge = meter.createObservableGauge(UNREAD_METRIC, { description: "The processes that run and whose details headroom cannot read", unit: "{process}" });
+  const observe = (result: ObservableResult): void => result.observe(read());
+  gauge.addCallback(observe);
+  return { stop: () => gauge.removeCallback(observe) };
 }

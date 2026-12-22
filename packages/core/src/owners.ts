@@ -235,9 +235,13 @@ export function parentOf(info: ProcessInfo, byPid: ReadonlyMap<number, ProcessIn
  *   parent and a different start is a new process, so the parent is gone. A new parent ID (Linux) also shows it.
  * - When the read has no start of the process with the ID of the parent, the function cannot compare the starts. Then the
  *   parent is not proven gone.
+ * - When the sampler could not read the details of the parent, the parent runs, so it is not proven gone. A process whose own
+ *   details the sampler could not read has no known parent, so it is no orphan.
  */
 export function isOrphan(info: ProcessInfo, byPid: ReadonlyMap<number, ProcessInfo>, record?: ParentRecord): boolean {
+  if (info.unread === true) return false;
   if (parentMoved(info, record)) return true;
+  if (byPid.get(info.ppid)?.unread === true) return false;
   return info.ppid > 0 && parentOf(info, byPid, record) === undefined;
 }
 
