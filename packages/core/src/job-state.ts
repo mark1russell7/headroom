@@ -5,7 +5,7 @@
  * is queued, running or exited, with its exit code and its log.
  */
 
-import type { Lease } from "./broker.ts";
+import type { Lease, ProgramStarts } from "./broker.ts";
 import type { LeaseConditions, UnmetCondition } from "./conditions.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, type SpawnClass } from "./spawn.ts";
@@ -47,6 +47,11 @@ export interface JobState {
    * as 30 seconds. It is `null` for a job with no count or no start.
    */
   readonly averageStartsPerMin: number | null;
+  /**
+   * The starts of the job by program, from the start trace, the program with the most starts first. It has one row
+   * for each image, also `conhost.exe`. It is `null` for a job that is not over and for a job that the trace did not follow.
+   */
+  readonly programs: readonly ProgramStarts[] | null;
   /** The spawn class of the job (H47), or `null` for a lease of an older version. */
   readonly spawn: SpawnClass | null;
   /** The absolute path of the log file of the job (`headroom run --log`), or `null`. */
@@ -104,6 +109,7 @@ export function jobState(lease: Lease, now: number): JobState {
     peakStartsPerMin: lease.peakStartsPerMin ?? null,
     averageStartsPerMin:
       lease.processes === undefined || lease.grantedAt === null ? null : Math.round(averageRate(lease.processes, end - lease.grantedAt)),
+    programs: lease.programs ?? null,
     spawn: lease.spawn ?? null,
     log: lease.log ?? null,
     conditions: lease.conditions ?? null,

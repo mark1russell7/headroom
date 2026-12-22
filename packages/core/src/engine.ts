@@ -1681,8 +1681,10 @@ export class Engine {
   release(id: string, reason?: string, peakMb?: number | null, usage?: JobUsage, exit?: JobExit, processes?: number): Lease | undefined {
     this.#changes("release");
     this.#clock();
+    // The last starts of the job join the book before the lease ends. The book needs a granted lease to find them.
+    this.#readTrace(this.#now());
     const released = this.#broker.release(id, reason, peakMb ?? null, usage, exit, processes);
-    const lease = released === undefined ? undefined : this.#releasePeakCores(this.#measureStarts(released, processes));
+    const lease = released === undefined ? undefined : this.#releasePrograms(this.#releasePeakCores(this.#measureStarts(released, processes)));
     if (lease) this.#persist([lease]);
     this.#persist(this.#broker.tick(this.capacity()));
     return lease ? (this.#broker.get(id) ?? lease) : undefined;
@@ -3661,6 +3663,13 @@ export class Engine {
     return this.#broker.update(lease.id, { peakCores: cores }) ?? lease;
   }
 
+  /** This function keeps the starts of a job by program on its ended lease. The book gives them, from the start trace. */
+  #releasePrograms(lease: Lease): Lease {
+    const programs = this.#book.takePrograms(lease.id);
+    if (programs.length === 0) return lease;
+    return this.#broker.update(lease.id, { programs }) ?? lease;
+  }
+
   /** This function writes the processes with the most open files to the store, one time in 5 minutes. */
   #readOpenFiles(now: number, ownerOf: ReadonlyMap<number, string>): void {
     if (now - this.#openFilesAt < OPEN_FILES_EVERY_MS) return;
@@ -4567,6 +4576,7 @@ export class Engine {
     const owners = this.#book.add(trace.drain(), { leases, kindOf: this.#ownership.kindOf, processes: this.#processes, roots: this.#leaseRootsNow });
     if (owners.length > 0) trace.own?.(owners);
     this.#book.cpu(now, trace.cpuMs());
+    this.#book.keepPrograms((id) => this.#broker.get(id)?.state === "granted");
     this.#book.prune(this.#processes, now);
     // A cover before the reader runs loses the names of the processes that end before it reads them (H193).
     if (trace.failure() !== null || trace.ready?.() === false) return;
