@@ -8,6 +8,7 @@
  */
 
 import type { DatabaseSync } from "node:sqlite";
+import { parseNight } from "./night.ts";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
@@ -22,7 +23,7 @@ import { CPU_RESERVE_DEFAULT } from "./cpu.ts";
 import { AWAY_AFTER_DEFAULT_MS, BUSY_WAIT_DEFAULT_MS, PRESENT_RESERVE_DEFAULT } from "./presence.ts";
 import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.ts";
 import { safeStopImagesOf, type SafeStopOutcome, type SafeStopRecord } from "./safe-stop.ts";
-import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, StdoutKind } from "./reap.ts";
+import type { ReapAction, ReapEntry, ShadowMatch, ShadowRow, ShadowTally, ShadowVerdict, StdoutKind } from "./reap.ts";
 import { AUTO_DRAIN_DEFAULT_MB, parseDrain, type Drain } from "./reboot.ts";
 import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
@@ -30,6 +31,7 @@ import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
 import type { GrantNumber } from "./grant-number.ts";
+import type { FloorRefusal } from "./floor-week.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, type SpawnClass } from "./spawn.ts";
 import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
@@ -235,7 +237,28 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.exec(LEASE_WAITS_SCHEMA);
   },
+  // The count of the checks of the gate of long native paths, for a rate of the refusals of each session.
+  (db) => {
+    db.exec(NATIVE_CHECKS_SCHEMA);
+  },
+  // H218: the refusals of the floor of a command. A refused request has no lease, so this table is its only record.
+  (db) => {
+    db.exec(FLOOR_REFUSALS_SCHEMA);
+  },
+  // The verdict on each case of the shadow log, and the time of a stop by the automatic reap. The gate reads them.
+  (db) => {
+    addMissingColumns(db, "reap_shadow", { verdict: "TEXT", verdict_by: "TEXT", verdict_at: "INTEGER", auto_at: "INTEGER" });
+  },
 ];
+
+/** The table of the refusals of the floor of a command (H218), with the signature of the command. */
+const FLOOR_REFUSALS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS floor_refusals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, holder TEXT NOT NULL, job TEXT NOT NULL, kind TEXT NOT NULL, repo TEXT,
+  filter TEXT, warm INTEGER, command TEXT NOT NULL, stated_mb REAL NOT NULL, floor_mb REAL NOT NULL, peak_mb REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS floor_refusals_at ON floor_refusals (at);
+`;
 
 /**
  * The table of the measured use of each granted lease at each memory sample, in whole MB. The key is the table, with no
@@ -323,6 +346,51 @@ CREATE INDEX IF NOT EXISTS native_refusals_at ON native_refusals (at);
 `;
 
 /**
+ * The table of the checks of the gate of long native paths. Each row is one session, one source and one UTC day. It has the
+ * count of the checks and the count of the refusals among them. A session with no known name has the empty text.
+ */
+const NATIVE_CHECKS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS native_checks (
+  day INTEGER NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, checks INTEGER NOT NULL, refused INTEGER NOT NULL,
+  PRIMARY KEY (day, source, session)
+);
+`;
+
+/** The length of the day of `native_checks`, in ms. A day starts at 00:00 UTC. */
+const CHECK_DAY_MS = 86_400_000;
+
+/** One check of the gate of long native paths: a command that runs node in a known folder, and the result of the check. */
+export interface NativeCheckEntry {
+  readonly at: number;
+  readonly source: "hook" | "run";
+  /** The name of the session, or `null` when no session is known. */
+  readonly session: string | null;
+  /** `true`: the gate refused the command. `false`: the command passed. */
+  readonly refused: boolean;
+}
+
+/** The input of `Engine.recordNativeCheck`. A check with no session name gets the name of the session file with its session ID. */
+export interface NativeCheckInput {
+  readonly source: "hook" | "run";
+  readonly session?: string | null | undefined;
+  readonly sessionId: string | null;
+  readonly refused: boolean;
+}
+
+/** The checks and the refusals of one session from one source, over the days of a range. */
+export interface NativeCheckCount {
+  readonly session: string | null;
+  readonly source: "hook" | "run";
+  readonly checks: number;
+  readonly refused: number;
+  /** The refusals divided by the checks, from 0 to 1. The two counts start at the same time, so older refusals are not in it. */
+  readonly rate: number;
+  /** The start of the first day and the end of the last day with a check, in ms since the epoch. */
+  readonly from: number;
+  readonly to: number;
+}
+
+/**
  * One refusal of the gate of long native paths (H203). The command ran node in a folder with a native image path over the
  * limit, so it did not start. The row keeps no command line, because a command line can hold a secret.
  */
@@ -377,6 +445,8 @@ export const COMMAND_COLUMNS: readonly (readonly [table: string, column: string]
   ["peak_holders", "command"],
   // H294: the job of each hold of the start cap.
   ["start_cap_holds", "job"],
+  ["floor_refusals", "job"],
+  ["floor_refusals", "command"],
 ]);
 
 /**
@@ -460,12 +530,26 @@ export interface KeyedLease {
   /** The memory of the request in MB, or `null` for a request with no memory. */
   readonly memoryMb: number | null;
   readonly peakMb: number | null;
+  /** The lease limit in MB that stopped the run (H266), or `null`. */
+  readonly limitStopMb?: number | null | undefined;
   readonly requestedAt: number;
   readonly grantedAt: number | null;
   readonly endedAt: number | null;
   readonly exitCode: number | null;
+  /** The last reason of the lease, for example why its wait ended. */
+  readonly reason?: string | null | undefined;
+  /** This value is true when the run has a log file. A detached run always has one. */
+  readonly logged?: boolean | undefined;
   /** The key and the predictions, or `null` for a lease of an older client. */
   readonly keyed: LeaseKeyRow | null;
+}
+
+/** The column of the lease limit that stopped a run (H266), or 0. The release writes it in the usage. */
+const LIMIT_STOP = "COALESCE(json_extract(l.usage, '$.limitStopMb'), 0)";
+
+/** This function reads a row with the columns of a run with a measured peak (H215). */
+function toMeasuredRun(row: Record<string, unknown>): MeasuredRun {
+  return { id: String(row["id"]), job: String(row["job"]), holder: String(row["holder"]), peakMb: Number(row["peak_mb"]), endedAt: Number(row["ended_at"]) };
 }
 
 /** This function reads a row of `lease_keys`, or gives `null` for a row with a kind that this version does not know. */
@@ -506,8 +590,8 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
   const join = hasKeys ? "LEFT JOIN lease_keys k ON k.lease_id = l.id" : "";
   const rows = db
     .prepare(
-      `SELECT l.id, l.holder, l.job, l.state, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, l.requested_at, l.granted_at,
-         l.ended_at, l.exit_code, ${keys} FROM leases l ${join} WHERE l.requested_at >= ? ORDER BY l.requested_at, l.id`,
+      `SELECT l.id, l.holder, l.job, l.state, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, ${LIMIT_STOP} AS limit_stop_mb, l.requested_at, l.granted_at,
+         l.ended_at, l.exit_code, l.reason AS end_reason, l.log IS NOT NULL AS logged, ${keys} FROM leases l ${join} WHERE l.requested_at >= ? ORDER BY l.requested_at, l.id`,
     )
     .all(since);
   const number = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
@@ -518,10 +602,13 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
     state: String(row["state"]),
     memoryMb: number(row["memory_mb"]),
     peakMb: number(row["peak_mb"]),
+    limitStopMb: number(row["limit_stop_mb"]) || null,
     requestedAt: Number(row["requested_at"]),
     grantedAt: number(row["granted_at"]),
     endedAt: number(row["ended_at"]),
     exitCode: number(row["exit_code"]),
+    reason: row["end_reason"] === null || row["end_reason"] === undefined ? null : String(row["end_reason"]),
+    logged: Number(row["logged"]) === 1,
     keyed: row["kind"] === null || row["kind"] === undefined ? null : toKeyRow(row),
   }));
 }
@@ -541,6 +628,31 @@ export function leaseWaitCauses(db: DatabaseSync, since: number): Map<string, Pa
     waits.set(id, { ...waits.get(id), [cause]: Number(row["ms"]) });
   }
   return waits;
+}
+
+/**
+ * This function reads the refusals of the floor of a command at or after `since`, the oldest first (H218). It only reads.
+ * A database of an older version has no such table, so it gives an empty list.
+ */
+export function floorRefusals(db: DatabaseSync, since: number): FloorRefusal[] {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'floor_refusals'").get() === undefined) return [];
+  const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
+  return db
+    .prepare("SELECT * FROM floor_refusals WHERE at >= ? ORDER BY at, id")
+    .all(since)
+    .flatMap((row) => {
+      const kind = String(row["kind"]);
+      if (!isJobKind(kind)) return [];
+      return [{
+        at: Number(row["at"]),
+        holder: String(row["holder"]),
+        job: String(row["job"]),
+        signature: { kind, repo: text(row["repo"]), filter: text(row["filter"]), warm: row["warm"] === null ? null : Number(row["warm"]) === 1, command: String(row["command"]) },
+        statedMb: Number(row["stated_mb"]),
+        floorMb: Number(row["floor_mb"]),
+        peakMb: Number(row["peak_mb"]),
+      }];
+    });
 }
 
 /** The history of the leases and the memory that the replay of the grant policy reads (h296). */
@@ -703,6 +815,12 @@ export interface Config {
    * of the shadow log only after 7 days of shadow log with no wrong case.
    */
   readonly reapAuto: boolean;
+  /** The quiet hours in local time (H42), for example `22:00-07:00`. It has no default: `null` with no setting, and the condition `night` then waits. */
+  readonly night: string | null;
+  /** The cores that the leases get together in the quiet hours (H42), or `null` for no limit. */
+  readonly nightCores: number | null;
+  /** The file with the carbon intensity of the electric grid for `grid<N` (H43). It has no default: `null` with no setting, and `grid<N` then waits. */
+  readonly gridFile: string | null;
   /**
    * The images that the safe stop can stop (`safe-stop.ts`). The default has only `SystemSettings.exe`, and an empty list
    * turns the safe stop off. A new image is a decision of the owner of the computer.
@@ -756,6 +874,17 @@ export const AWAY_AFTER_MIN_MS = 30_000;
 function msOf(value: string | undefined, min: number, fallback: number): number {
   const ms = Number(value);
   return value !== undefined && Number.isInteger(ms) && ms >= min && ms <= PRESENCE_TIME_MAX_MS ? ms : fallback;
+}
+
+/** This function reads the setting `night` (H42). A text that is not two local times gives no hours. */
+function nightOf(value: string | undefined): string | null {
+  return value === undefined || parseNight(value) === null ? null : value;
+}
+
+/** This function reads the setting `nightCores` (H42). A value that is not above 0 gives no limit. */
+function nightCoresOf(value: string | undefined): number | null {
+  const cores = Number(value);
+  return value !== undefined && Number.isFinite(cores) && cores > 0 ? cores : null;
 }
 
 /** This function reads the setting `cpuReserve` or `presentReserve`. A negative value or a value that is not a number gives the default. */
@@ -1098,6 +1227,9 @@ export class Store {
       autoDrainMb: autoDrainOf(values.get("autoDrainMb")),
       worktreeAutoClean: values.get("worktreeAutoClean") === "on",
       reapAuto: values.get("reapAuto") === "on",
+      night: nightOf(values.get("night")),
+      nightCores: nightCoresOf(values.get("nightCores")),
+      gridFile: values.get("gridFile") ?? null,
       safeStopImages: safeStopImagesOf(values.get("safeStopImages")),
       safeStopDryRun: values.get("safeStopDryRun") === "on",
       startTrace: traceKindsOf(values.get("startTrace")),
@@ -1159,6 +1291,11 @@ export class Store {
     return this.#ofJob("l.peak_mb", "l.peak_mb IS NOT NULL", job, holder, limit, repo);
   }
 
+  /** This function reads the lease limits in MB that stopped the runs of `peaksOf` (H266). A run with no limit stop gives nothing. */
+  limitStopsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
+    return this.#ofJob(LIMIT_STOP, "l.peak_mb IS NOT NULL", job, holder, limit, repo).filter((mb) => mb > 0);
+  }
+
   /**
    * This function reads the process starts of the last runs of a job that ended, the newest first (H233). With a holder,
    * only the runs of that holder. With a repo, it leaves out the runs with a key of another repo.
@@ -1211,8 +1348,23 @@ export class Store {
          ORDER BY l.ended_at DESC LIMIT 1`,
       )
       .get(key.command, key.kind, key.repo ?? null, key.filter ?? null, warm);
-    if (row === undefined) return null;
-    return { id: String(row["id"]), job: String(row["job"]), holder: String(row["holder"]), peakMb: Number(row["peak_mb"]), endedAt: Number(row["ended_at"]) };
+    return row === undefined ? null : toMeasuredRun(row);
+  }
+
+  /**
+   * This function reads the last run with a measured peak of the same kind and repo whose command has the head (H217). The
+   * test of the head is the test of `hasHead`: the words of the head in one row. A key with no repo has no such run.
+   */
+  lastHeadRun(key: JobKey, head: string): MeasuredRun | null {
+    if (key.repo === null || key.repo === undefined) return null;
+    const row = this.#db
+      .prepare(
+        `SELECT l.id, l.job, l.holder, l.peak_mb, l.ended_at FROM lease_keys k JOIN leases l ON l.id = k.lease_id
+         WHERE k.kind = ? AND k.repo = ? AND instr(' ' || k.command || ' ', ?) > 0 AND l.peak_mb IS NOT NULL AND l.ended_at IS NOT NULL
+         ORDER BY l.ended_at DESC LIMIT 1`,
+      )
+      .get(key.kind, key.repo, ` ${head} `);
+    return row === undefined ? null : toMeasuredRun(row);
   }
 
   /** This function reads the key of a lease (H78), or gives `null` for a lease with no key. */
@@ -1233,6 +1385,11 @@ export class Store {
    */
   keyedPeaks(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS): number[] {
     return this.#keyed("l.peak_mb", "l.peak_mb IS NOT NULL", key, scope, limit);
+  }
+
+  /** This function reads the lease limits in MB that stopped the runs of `keyedPeaks` (H266). A run with no limit stop gives nothing. */
+  keyedLimitStops(key: JobKey, scope: KeyScope, limit: number = PEAK_RUNS): number[] {
+    return this.#keyed(LIMIT_STOP, "l.peak_mb IS NOT NULL", key, scope, limit).filter((mb) => mb > 0);
   }
 
   /** This function reads the process starts of the last runs of a scope of a key that ended, the newest first (H233). */
@@ -1660,26 +1817,44 @@ export class Store {
 
   /** This function reads the shadow log (H183), the newest last match first, at most `REAP_ROWS_MAX` rows. */
   reapShadow(): ShadowRow[] {
-    const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
-    return this.#db
-      .prepare("SELECT * FROM reap_shadow ORDER BY last_at DESC LIMIT ?")
-      .all(REAP_ROWS_MAX)
-      .map((row) => ({
-        pid: Number(row["pid"]),
-        created: Number(row["created"]),
-        name: String(row["name"]),
-        firstAt: Number(row["first_at"]),
-        lastAt: Number(row["last_at"]),
-        aboveSince: Number(row["above_since"]),
-        samples: Number(row["samples"]),
-        privateMb: Number(row["private_mb"]),
-        peakMb: Number(row["peak_mb"]),
-        owner: String(row["owner"]),
-        session: text(row["session"]),
-        sessionId: text(row["session_id"]),
-        command: text(row["command"]),
-        stdout: String(row["stdout"]) as StdoutKind,
-      }));
+    return this.#db.prepare("SELECT * FROM reap_shadow ORDER BY last_at DESC LIMIT ?").all(REAP_ROWS_MAX).map(shadowRow);
+  }
+
+  /** This function counts all the cases of the shadow log for the gate of the automatic reap, with no limit of rows. */
+  shadowTally(): ShadowTally {
+    const row = this.#db
+      .prepare(
+        `SELECT min(first_at) AS first_at, count(*) AS cases, count(*) FILTER (WHERE verdict = 'right') AS right_cases, count(*) FILTER (WHERE verdict = 'wrong') AS wrong,
+           count(*) FILTER (WHERE verdict IS NULL AND auto_at IS NULL) AS unread FROM reap_shadow`,
+      )
+      .get();
+    const first = row?.["first_at"];
+    return {
+      firstAt: first === null || first === undefined ? null : Number(first),
+      cases: Number(row?.["cases"] ?? 0),
+      right: Number(row?.["right_cases"] ?? 0),
+      wrong: Number(row?.["wrong"] ?? 0),
+      unread: Number(row?.["unread"] ?? 0),
+    };
+  }
+
+  /**
+   * This function gives the case of a process ID for a verdict: the newest case with no verdict, or else the newest case.
+   * Two processes in the log can have the same ID.
+   */
+  shadowCase(pid: number): ShadowRow | null {
+    const row = this.#db.prepare("SELECT * FROM reap_shadow WHERE pid = ? ORDER BY verdict IS NOT NULL, last_at DESC LIMIT 1").get(pid);
+    return row === undefined ? null : shadowRow(row);
+  }
+
+  /** This function writes the verdict on one case of the shadow log. The last verdict counts. */
+  saveVerdict(pid: number, created: number, verdict: ShadowVerdict, by: string | null, at: number): void {
+    this.#db.prepare("UPDATE reap_shadow SET verdict = ?, verdict_by = ?, verdict_at = ? WHERE pid = ? AND created = ?").run(verdict, by, at, pid, created);
+  }
+
+  /** This function writes the time at which the automatic reap stopped the process of one case. */
+  saveAutoReap(pid: number, created: number, at: number): void {
+    this.#db.prepare("UPDATE reap_shadow SET auto_at = ? WHERE pid = ? AND created = ?").run(at, pid, created);
   }
 
   /** This function writes one row of the reap log (H183). */
@@ -1765,6 +1940,19 @@ export class Store {
       }));
   }
 
+  /** This function writes one refusal of the floor of a command (H218). */
+  saveFloorRefusal(entry: FloorRefusal): void {
+    const { kind, repo, filter, warm, command } = entry.signature;
+    this.#db
+      .prepare("INSERT INTO floor_refusals (at, holder, job, kind, repo, filter, warm, command, stated_mb, floor_mb, peak_mb) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(entry.at, entry.holder, entry.job, kind, repo ?? null, filter ?? null, warm === null || warm === undefined ? null : warm ? 1 : 0, command, entry.statedMb, entry.floorMb, entry.peakMb);
+  }
+
+  /** This function gives the refusals of the floor of a command at or after a time, the oldest first (H218). */
+  floorRefusals(since: number): FloorRefusal[] {
+    return floorRefusals(this.#db, since);
+  }
+
   /** This function writes one row of the log of the refusals of long native paths (H203). */
   saveNativeRefusal(entry: NativeRefusalEntry): void {
     this.#db
@@ -1792,6 +1980,39 @@ export class Store {
         longest: Number(row["longest"]),
         firstAt: Number(row["first_at"]),
         lastAt: Number(row["last_at"]),
+      }));
+  }
+
+  /** This function adds one check of the gate of long native paths to the counter of its session, source and UTC day. */
+  countNativeCheck(entry: NativeCheckEntry): void {
+    this.#db
+      .prepare(
+        `INSERT INTO native_checks (day, source, session, checks, refused) VALUES (?, ?, ?, 1, ?) ON CONFLICT (day, source, session)
+         DO UPDATE SET checks = checks + 1, refused = refused + excluded.refused`,
+      )
+      .run(Math.floor(entry.at / CHECK_DAY_MS), entry.source, entry.session ?? "", entry.refused ? 1 : 0);
+  }
+
+  /**
+   * This function gives the checks and the refusals of each session and source, for each UTC day that the range from `from`
+   * to `to` touches. The largest rate comes first. The counter has one row for each day, so a range counts whole days.
+   */
+  nativeCheckCounts(from: number, to: number): NativeCheckCount[] {
+    return this.#db
+      .prepare(
+        `SELECT session, source, SUM(checks) AS checks, SUM(refused) AS refused, MIN(day) AS first_day, MAX(day) AS last_day
+         FROM native_checks WHERE day >= ? AND day < ? GROUP BY session, source
+         ORDER BY CAST(SUM(refused) AS REAL) / SUM(checks) DESC, SUM(checks) DESC, session, source`,
+      )
+      .all(Math.floor(from / CHECK_DAY_MS), Math.ceil(to / CHECK_DAY_MS))
+      .map((row) => ({
+        session: row["session"] === "" ? null : String(row["session"]),
+        source: row["source"] === "run" ? "run" : "hook",
+        checks: Number(row["checks"]),
+        refused: Number(row["refused"]),
+        rate: Number(row["refused"]) / Number(row["checks"]),
+        from: Number(row["first_day"]) * CHECK_DAY_MS,
+        to: (Number(row["last_day"]) + 1) * CHECK_DAY_MS,
       }));
   }
 
@@ -1888,8 +2109,8 @@ export class Store {
    * This function removes the samples older than a time, and the leases that ended before the second time. The closed
    * holds of the start cap (H294) go with the leases. The growths of the long leases also go with them, and each resource
    * keeps only its last `HOLD_GROWTHS_KEPT` growths. The second time is the first time by default. The rows of the
-   * shadow log, of the reap log (H183), of the safe stop and of the refusals (H203) go before the third time. The third
-   * time is the second time by default.
+   * shadow log, of the reap log (H183) and of the safe stop go before the third time. The refusals (H203) and their checks
+   * also go before it. The third time is the second time by default.
    */
   prune(before: number, leasesBefore: number = before, reapBefore: number = leasesBefore): void {
     this.#db.prepare("DELETE FROM sleeps WHERE to_at < ?").run(before);
@@ -1915,7 +2136,9 @@ export class Store {
     this.#db.prepare("DELETE FROM reap_log WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM safe_stops WHERE at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM native_refusals WHERE at < ?").run(reapBefore);
+    this.#db.prepare("DELETE FROM native_checks WHERE (day + 1) * ? <= ?").run(CHECK_DAY_MS, reapBefore);
     this.#db.prepare("DELETE FROM start_cap_holds WHERE until IS NOT NULL AND until < ?").run(leasesBefore);
+    this.#db.prepare("DELETE FROM floor_refusals WHERE at < ?").run(leasesBefore);
   }
 
   /** This function closes the database. */
@@ -1924,7 +2147,7 @@ export class Store {
   }
 }
 
-const CAP_HOLD_OUTCOMES: readonly StartCapHoldOutcome[] = ["granted", "passed", "ended", "restart"];
+const CAP_HOLD_OUTCOMES: readonly StartCapHoldOutcome[] = ["granted", "passed", "ended", "restart", "refused"];
 
 /** This function gives the hold of one row of the table of the holds of the start cap (H294). */
 function capHold(row: Record<string, unknown>): StartCapHold {
@@ -1947,6 +2170,32 @@ function peakOf(row: Record<string, unknown>): MemoryPeak {
     lease: text(row["lease"]),
     peakMb: Number(row["peak_mb"]),
     command: text(row["command"]),
+  };
+}
+
+/** This function gives the case of one row of the shadow log (H183). */
+function shadowRow(row: Record<string, unknown>): ShadowRow {
+  const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
+  const time = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+  return {
+    pid: Number(row["pid"]),
+    created: Number(row["created"]),
+    name: String(row["name"]),
+    firstAt: Number(row["first_at"]),
+    lastAt: Number(row["last_at"]),
+    aboveSince: Number(row["above_since"]),
+    samples: Number(row["samples"]),
+    privateMb: Number(row["private_mb"]),
+    peakMb: Number(row["peak_mb"]),
+    owner: String(row["owner"]),
+    session: text(row["session"]),
+    sessionId: text(row["session_id"]),
+    command: text(row["command"]),
+    stdout: String(row["stdout"]) as StdoutKind,
+    verdict: row["verdict"] === "right" || row["verdict"] === "wrong" ? row["verdict"] : null,
+    verdictBy: text(row["verdict_by"]),
+    verdictAt: time(row["verdict_at"]),
+    autoAt: time(row["auto_at"]),
   };
 }
 

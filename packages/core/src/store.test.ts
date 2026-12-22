@@ -105,11 +105,11 @@ describe("Store", () => {
 
   it("keeps the settings, and the usage of an ended lease", () => {
     const store = new Store(":memory:");
-    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
+    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
     store.setConfig("jobTemp", "D:\\headroom\\tmp");
-    expect(store.config()).toEqual({ jobTemp: "D:\\headroom\\tmp", health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
+    expect(store.config()).toEqual({ jobTemp: "D:\\headroom\\tmp", health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
     store.setConfig("jobTemp", null);
-    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
+    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
 
     // H27: the setting health. Without it, the list is empty, so the monitor checks no URL (H57).
     store.setConfig("health", JSON.stringify({ "local-site": "http://127.0.0.1:8090/", mongo: "http://127.0.0.1:8081/" }));
@@ -125,7 +125,7 @@ describe("Store", () => {
     store.setConfig("alerts", "not json");
     expect(store.config().alerts).toEqual({});
     store.setConfig("alerts", null);
-    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
+    expect(store.config()).toEqual({ jobTemp: null, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, night: null, nightCores: null, gridFile: null, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
     // H47: the limit of a spawn-heavy job. A value that is not a number above 0 gives the default.
     store.setConfig("spawnHeavy", "1200");
     expect(store.config().spawnHeavy).toBe(1200);
@@ -204,14 +204,14 @@ describe("Store", () => {
     store.close();
   });
 
-  it("adopts a file of a version before the migrations once: user_version 23, and a second open changes nothing", () => {
+  it("adopts a file of a version before the migrations once: user_version 26, and a second open changes nothing", () => {
     const path = join(mkdtempSync(join(tmpdir(), "headroom-adopt-")), "old.db");
     const old = new DatabaseSync(path);
     old.exec(`CREATE TABLE owners (at INTEGER NOT NULL, owner TEXT NOT NULL, kind TEXT NOT NULL, private_mb INTEGER, working_mb INTEGER, processes INTEGER, PRIMARY KEY (at, owner))`);
     old.close();
     new Store(path).close();
     const read = new DatabaseSync(path);
-    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 23 });
+    expect(read.prepare("PRAGMA user_version").get()).toEqual({ user_version: 26 });
     const owners = read.prepare("PRAGMA table_info(owners)").all().map((row) => String(row["name"]));
     expect(owners).toEqual(expect.arrayContaining(["write_mb", "read_mb"]));
     const leases = read.prepare("PRAGMA table_info(leases)").all().map((row) => String(row["name"]));
@@ -232,6 +232,8 @@ describe("Store", () => {
     expect(keys).toEqual(expect.arrayContaining(["floor_mb", "below_peak"]));
     // H203: step 6 makes the log of the refusals of long native paths and its index.
     expect(read.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'native_refusals%' ORDER BY name").all()).toEqual([{ name: "native_refusals" }, { name: "native_refusals_at" }]);
+    // Step 20 makes the counter of the checks of the gate of long native paths.
+    expect(read.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'native_checks'").get()).toEqual({ name: "native_checks" });
     // H62 part 5: step 8 makes the tables of the memory peaks and of their holders. h289: step 14 makes the table of the peaks of the leases.
     expect(read.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%peak%' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()).toEqual([
       { name: "lease_peaks" }, { name: "memory_peaks" }, { name: "memory_peaks_key" }, { name: "peak_holders" },
@@ -247,7 +249,7 @@ describe("Store", () => {
     read.close();
     new Store(path).close();
     const again = new DatabaseSync(path);
-    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 23 });
+    expect(again.prepare("PRAGMA user_version").get()).toEqual({ user_version: 26 });
     again.close();
   });
 
@@ -408,6 +410,31 @@ describe("Store log of the refusals of long native paths (H203)", () => {
     // The start of the range counts, the end does not.
     expect(store.nativeRefusalCounts(4000, 9001).map((row) => [row.session, row.refusals])).toEqual([["otter", 2], [null, 1]]);
     expect(store.nativeRefusalCounts(9001, 20_000)).toEqual([]);
+    store.close();
+  });
+
+  it("counts the checks and the refusals of each session, source and UTC day, and gives the rate", () => {
+    const DAY = 86_400_000;
+    const store = new Store(":memory:");
+    const check = (at: number, session: string | null, refused: boolean, source: "hook" | "run" = "hook"): void => store.countNativeCheck({ at, session, source, refused });
+    check(1000, "kestrel", false);
+    check(2000, "kestrel", true);
+    check(DAY + 5, "kestrel", false);
+    check(DAY + 6, "kestrel", false);
+    check(3000, "kestrel", true, "run");
+    check(4000, null, false);
+    expect(store.nativeCheckCounts(0, 2 * DAY)).toEqual([
+      { session: "kestrel", source: "run", checks: 1, refused: 1, rate: 1, from: 0, to: DAY },
+      { session: "kestrel", source: "hook", checks: 4, refused: 1, rate: 0.25, from: 0, to: 2 * DAY },
+      { session: null, source: "hook", checks: 1, refused: 0, rate: 0, from: 0, to: DAY },
+    ]);
+    // A range counts each UTC day that it touches, and a day outside it does not count.
+    expect(store.nativeCheckCounts(DAY + 500, DAY + 600)).toEqual([{ session: "kestrel", source: "hook", checks: 2, refused: 0, rate: 0, from: DAY, to: 2 * DAY }]);
+    // The prune removes a day only when all of it is before the third time.
+    store.prune(0, 0, DAY - 1);
+    expect(store.nativeCheckCounts(0, DAY)).toHaveLength(3);
+    store.prune(0, 0, DAY);
+    expect(store.nativeCheckCounts(0, 2 * DAY)).toMatchObject([{ session: "kestrel", checks: 2 }]);
     store.close();
   });
 

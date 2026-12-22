@@ -48,6 +48,7 @@ import {
   type EntryKind,
   type GitResult,
   type WorktreeRunner,
+  type WorktreeScan,
 } from "./worktrees.ts";
 
 const NOW = Date.UTC(2026, 10, 8, 12);
@@ -1728,5 +1729,44 @@ describe("the processes that use a tree (H262)", () => {
     ]);
     expect(treeProcessSteps([])[0]).toMatch(/No live process/);
     expect(treeProcessSteps(null)[0]).toMatch(/could not read the list of the processes/);
+  });
+});
+
+describe("the scan with a limit of candidates (H263)", () => {
+  const many = (count: number): Fake => new Fake().repo("app", Array.from({ length: count }, (_, index) => ({ path: `${ROOT}/app-wt/t${index}`, branch: `t${index}` })));
+  const run = async (fake: Fake, max?: number): Promise<{ scan: WorktreeScan; result: CleanResult; starts: number }> => {
+    const scan = await scanWorktrees({ ...options(fake), ...(max === undefined ? {} : { maxCandidates: max }) });
+    const result = await cleanWorktrees(scan, { runner: fake, dryRun: true, platform: "linux", ...(max === undefined ? {} : { max }) });
+    return { scan, result, starts: fake.gitCalls.length };
+  };
+
+  it("starts at most 5 times the git commands of one tree and the list call for 200 trees with a limit of 5", async () => {
+    const one = await run(many(1), 5);
+    const five = await run(many(200), 5);
+    expect(one.starts).toBeGreaterThan(0);
+    expect(five.starts).toBeLessThanOrEqual(5 * one.starts + 1);
+    expect(five.scan).toMatchObject({ unread: true, orphans: [] });
+    expect(five.scan.trees).toHaveLength(5);
+    expect(five.result).toMatchObject({ unread: true, stopped: "max" });
+    expect(five.result.actions.filter((action) => action.action === "remove")).toHaveLength(5);
+  });
+
+  it("reads each tree with no limit, and with a limit that the trees do not reach", async () => {
+    for (const max of [undefined, 9]) {
+      const { scan, result } = await run(many(8), max);
+      expect(scan.trees).toHaveLength(8);
+      expect(scan.unread).toBeUndefined();
+      expect(result).toMatchObject({ stopped: null, remaining: 0 });
+    }
+    // The limit is the count of the trees, so no tree stays unread.
+    expect((await run(many(8), 8)).scan.unread).toBeUndefined();
+  });
+
+  it("goes on past the active trees to the next main checkout, and counts no active tree as a candidate", async () => {
+    const fake = new Fake().repo("app", [{ path: `${ROOT}/app-wt/busy`, branch: "busy" }]).repo("lib", [{ path: `${ROOT}/lib-wt/a`, branch: "a" }, { path: `${ROOT}/lib-wt/b`, branch: "b" }]);
+    fake.add(`${ROOT}/app-wt/busy/notes.md`, "file", FRESH);
+    const { scan } = await run(fake, 1);
+    expect(scan.trees.map((tree) => [tree.repo, tree.state])).toEqual([["app", "active"], ["lib", "removable"]]);
+    expect(scan.unread).toBe(true);
   });
 });

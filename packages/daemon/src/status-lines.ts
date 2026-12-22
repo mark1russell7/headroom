@@ -3,18 +3,21 @@
  * file because `cli.ts` starts its command at each import, so a test cannot import it.
  */
 
-import { conditionsText, diskSize, NO_USAGE_FILE_WAIT, spreadText, unmetText, type DiskStatus, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
+import { conditionsText, diskSize, NO_GRID_WAIT, NO_NIGHT_WAIT, NO_USAGE_FILE_WAIT, spreadText, unmetText, type DiskStatus, type Lease, type LeaseDraw, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
 import { loanText } from "./loan.ts";
 
 /** The command that sets the registry of the roles, as an instruction. */
 export const SET_ROLES_FILE = "Set it with: headroom config roles-file <path>";
 
+/** The reasons of the leases that wait for a setting: the usage file, the quiet hours and the grid file. */
+const SETTING_WAITS: ReadonlySet<string | null> = new Set([NO_USAGE_FILE_WAIT, NO_NIGHT_WAIT, NO_GRID_WAIT]);
+
 /**
- * This function gives one `Problem:` line for each job that waits for the setting `usageFile`. No change of the computer
+ * This function gives one `Problem:` line for each job that waits for a setting with no value. No change of the computer
  * starts such a job. Only the setting starts it.
  */
 export function problemLines(leases: readonly Lease[]): string[] {
-  return leases.flatMap((lease) => (lease.state === "waiting" && lease.reason === NO_USAGE_FILE_WAIT ? [`Problem: ${lease.job} ${lease.reason}`] : []));
+  return leases.flatMap((lease) => (lease.state === "waiting" && SETTING_WAITS.has(lease.reason) ? [`Problem: ${lease.job} ${lease.reason}`] : []));
 }
 
 /** A smaller loss of a drive than this, in MB or in MB an hour, has no text in `headroom status`. */
@@ -114,4 +117,15 @@ export function kernelPoolsLine(memory: Pick<SystemMemory, "kernelNonpagedMb" | 
 /** This function gives the line of the setting `rolesFile` for `headroom config`. */
 export function rolesFileLine(file: string | null): string {
   return file === null ? `roles-file: not set. The roles are unknown. ${SET_ROLES_FILE}` : `roles-file: ${file}. The owners of Docker projects and of peers come from it.`;
+}
+
+/**
+ * This function gives the change of the free space of a drive for `headroom status`. A clear trend comes first, for example
+ * " (400 MB less each hour over 6 hours)". With no clear trend, the text comes from the last hour (`diskDropText()`). A
+ * difference is no rate, because one build can move it. A daemon of an older version gives no trend and no difference.
+ */
+export function driveChange(disk: Partial<Pick<DiskStatus, "trend" | "dropMbPerHour" | "dropSpread" | "droppedMb" | "windowMinutes">>): string {
+  const trend = disk.trend ?? null;
+  if (trend !== null && trend.clear) return ` (${diskSize(Math.abs(trend.perHour))} ${trend.perHour > 0 ? "less" : "more"} each hour over ${trend.hours} hours)`;
+  return diskDropText({ dropMbPerHour: 0, ...disk });
 }

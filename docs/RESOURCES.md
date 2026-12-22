@@ -1022,9 +1022,13 @@ export interface Condition {
 | `starts<N` | The computer starts fewer than N processes in one minute, over the last 2 minutes. N is 1 to 100,000. | `waits until the computer starts fewer than 700 processes a minute (now 1,108)` |
 | `away` | Mark is away from the laptop (H33). No read of the presence counts as away. | `waits until Mark is away from the laptop (now at the laptop)` |
 | `cool` | No throttle of the CPU in the last 2 minutes (H35). No read of the speed counters counts as cool. | `waits until the CPU runs at full speed (now 62%, a power or heat limit)` |
+| `unmetered` | The network is not metered (H39). No read of the cost counts as not metered. | `waits until the network is not metered` |
+| `online` | The network reaches the internet (H39). No read counts as online. | `waits until the network is online` |
+| `night` | The quiet hours of the setting `night` (H42). No setting fails closed. | `waits until the quiet hours start at 22:00 (22:00-07:00)` |
+| `grid<N` | Data of the electric grid for this time, and fewer than N% of the points around it are cleaner (H43). N is 1 to 100. | `waits until the electric grid is in its cleanest 30% (now 308 g/kWh, 50% of the hours are cleaner, next at 10:00)` |
 
 - `parseWhen()` reads `--when`. A value can have a list with commas, and the option can come more than one time. A condition that comes twice counts one time.
-- An unknown name gives a `ConditionError` with the list of the known conditions. A planned name also names its item: `unmetered` (H39) and `night` (H42).
+- An unknown name gives a `ConditionError` with the list of the known conditions. The list of the planned names is empty at this time.
 - `headroom run` reads the conditions before it connects, so a wrong name stops the run with exit code 2. The broker reads them again at the request.
 - A later item adds a condition with one entry in `CONDITIONS` and one field in `ConditionFacts`. It removes the name from `PLANNED_CONDITIONS`.
 
@@ -1035,10 +1039,32 @@ export interface Condition {
 1. The conditions of `--when`.
 2. The conditions of `--timing`: `ac` and `cool` (H35). The reason adds `(--timing): timing numbers on battery or on a throttled CPU are wrong, so run timing tests in CI`.
 3. The battery floor, for a heavy lease without `--battery-ok`: `battery>=<floor>`. The reason names why the lease is heavy and tells about `--battery-ok`.
+4. The network, for a job with a big download and no `--any-network`: `online` and `unmetered` (H39).
 
 The first check that does not hold gives the reason. Each reason starts with "waits until" or "waits for", but not with "waits for memory". Thus the hook of the plugin does not count it.
 
 **The power events.** A power event of H30 sets the state of the engine. The daemon then asks for a tick at once, and that tick reads the battery and runs the admission. Thus a lease that waits for `ac` starts within a second after the charger goes in. Without an event, the battery read comes with the read of the processes, every 10 seconds.
+
+**The network (H39).** `network-cost.ts` has the two parsers and the rule that finds a download.
+
+- Windows: `GetNetworkConnectivityHint` gives the level and the cost. A fixed cost, a variable cost, a roaming connection and data over the limit are metered. The levels "none" and "local access" are offline.
+- Linux: a default route of IPv4 or IPv6 in `/proc/net` means online. The kernel gives no cost.
+- The engine reads the network at each tick with a waiting lease that needs it. Thus a lease starts within one tick after the change, and headroom registers no callback of Windows.
+- The key of the job (H78) tells the download. The lease keeps it in the field `download` of its conditions. A request with no key has no such rule.
+- The gauge `headroom.lease.condition.waiting` counts the waiting leases of each condition. The gauges `headroom.network.online` and `headroom.network.metered` give the state.
+
+**The quiet hours (H42).** `night.ts` reads the hours with the time windows of `@mark1russell7/algebra/clock`, so a change of the clock in spring or autumn is right.
+
+- The settings are `night` (two local times, no default) and `nightCores` (no default). The time zone is the zone of the computer.
+- With `nightCores`, the CPU reserve in the hours is the count of processors less these cores. The reserve of the presence (H33) applies when it is larger.
+- With `nightCores`, `ecoOf()` gives efficiency mode to each job in the hours, with the reason `the quiet hours keep the fans quiet`.
+- The gauge `headroom.night.active` is 1 in the hours.
+
+**The electric grid (H43).** `grid.ts` reads the file of the setting `gridFile`, at most one time in a minute. The file has the time and the grams of CO2 for each kWh of each point.
+
+- The daemon makes no request to the internet for it. The owner of the computer picks the provider, and a separate program writes the file.
+- The condition fails closed: no file, a wrong file, old data and fewer than 12 points in the window of 48 hours stop the job.
+- The gauge `headroom.grid.carbon_intensity` gives the value of this time.
 
 **The process starts.** `starts<N` lets a job wait for a quiet computer. On 2026-10-25, the browsers of shop failed with `0xC0000142` again, at approximately 1,108 starts in one minute.
 
@@ -1104,7 +1130,19 @@ The processors, the network, the process starts, the services, the power, the de
 - The fit gives no trend with fewer than 10 points or with less than 30 minutes of points. A slope of 0 or a confidence below 0.5 also gives no trend.
 - The newer half of the window must move with the trend. Thus a single step, for example one download, or a trend that stopped gives no trend.
 
-**The spread of a rate.** The window has 3 equal parts, and the slope of each part is one sample of the rate. The low and the high of the spread are the smallest and the largest sample. The kind `disk` has the mark `steady`: a low of 0 or less gives no trend, so a drive then has no time to full. A drive often loses space that a build gives back in some minutes. `lossRate()` gives the same rate and spread to `Status.disks`. `headroom status` shows a rate only with a low above 0. Else it shows the lost amount and its time.
+**The spread of a rate.** The window has 3 equal parts, and the slope of each part is one sample of the rate. The low and the high of the spread are the smallest and the largest sample. With the option `steady`, a low of 0 or less gives no trend. A drive often loses space that a build gives back in some minutes. `lossRate()` gives the rate of the last hour and its spread to `Status.disks`. `headroom status` shows the clear trend of a drive first. With no clear trend, it shows the rate of the last hour, but only with a low above 0. Else it shows the lost amount and its time.
+
+**The fit of a drive.** The free space of a drive swings by GB in one minute, so `fitTrend()` is not for it. `robust-trend.ts` has the functions:
+
+- `hourLows()` gives the lowest use of each of the last 6 hours. An hour counts only when its readings cover 50 minutes. The points of the trend are thus one hour apart.
+- `robustTrend()` gives the Theil–Sen slope of 4 to 6 points, and the interval of Sen. The ranks of the interval come from the exact distribution of Kendall's S. With 6 points, the interval has a coverage of 98%. With 4 points, it is the full range of the slopes, with a coverage of 91%.
+- A trend is clear when its interval does not hold 0. One step, for example one download, gives no clear trend. Only a clear trend gives a forecast.
+- The forecast starts at the last lowest use, not at the measurement at this time.
+- `hourLow()` gives the lowest size of a kernel pool, or of a pool tag, and its growth against the hour before. The pool alerts and the reboot advice use it.
+
+The metric `headroom.drive.loss` gives the slope and the ends of the interval of each drive. The metric `headroom.pool.low` gives the lowest size of each kernel pool.
+
+The automatic drain keeps the fit of 60 minutes, because its horizon is 2 hours.
 
 `forecastFrom()` gives the time from a trend to a target, from the measurement at this time. It gives `null` in three cases:
 
@@ -1114,12 +1152,12 @@ The processors, the network, the process starts, the services, the power, the de
 
 `forecast()` does both steps on the points of one instance.
 
-**The engine.** The engine adds no timer. The store gets one sample each minute. At each sample, the engine adds the measurement of each instance with a fit to a cache of the last hour. Then it fits each instance again.
+**The engine.** The engine adds no timer. The store gets one sample each minute. At each sample, the engine adds the measurement of each instance with a fit to a cache of the last hour. The cache of a drive and a kernel pool has 6 hours. Then it fits each instance again.
 
-- A start of the daemon reads the points of the last hour from the table `resource_samples`. The points start after the start of the computer and after the last sleep.
+- A start of the daemon reads the points of the same windows from the table `resource_samples`. The points start after the start of the computer and after the last sleep.
 - A wake empties the cache, so a fit does not span a sleep.
 - `status()` and each check of the alerts give the forecasts from the fits of the last sample and the measurement at that time.
-- The cache has approximately 8 instances of 60 points each.
+- The cache has approximately 4 instances of 60 points, and 4 instances of 360 points.
 
 **Status.** Each entry of `Status.resources` with a forecast gets the field `forecast`: `{ minutes, at, target, rate, confidence, source }`. It is the forecast to the nearest target. `target` is `{ on, amount, name }`, and `rate` is the change of the part of the target in one hour. A loss of free space has a negative rate.
 
@@ -1490,6 +1528,7 @@ waits for the start cap: the computer starts 1,350 a minute and this job adds 60
 - The link comes from 5 cases. The start rate can be a symptom of the cause and not the cause.
 - **The test of H188.** When a system fails, it can stop new processes with `0xC0000142`, and the callers can start them again. No traced start failed with that code before 4 bugchecks (475 samples of `procs:failed` from 2026-11-17 00:44Z). The start log had none in 543,711 exits, also before the bugcheck of 22:48Z. Other NTSTATUS codes were in the log, so it can read such a code. The event logs of Windows had none too. Thus the high rate is not a retry storm of a system that fails. A decline that does not show as `0xC0000142` is not tested.
 - The values come from 5 hours of the start log. Derive them again when the log has 7 days.
+- `headroom report crashes --crash 2026-11-17T22:48:06Z` gives the rank of the start rate at a crash, and the chance of the ranks under a constant risk. Take each time from the dump of the crash. The time of the event log can name another sample. The store keeps its samples for a limited time, so `--db` reads a copy of an older store.
 - Only the leases wait. The starts of the sessions, the services and Docker go on. In the log, the leases made 14 % to 30 % of the starts. H294 tells the sessions with the most starts to slow down.
 - Without a read of the starts, no lease waits.
 
@@ -1510,7 +1549,16 @@ On 2026-12-12 at 01:25Z, 9 leases waited for the start cap. The computer started
 - The hook gives each source a notice at its next command, at most once in 5 minutes. The notice is the `additionalContext` of the answer of the hook, so the command goes on.
 - The alert `start-cap` names the sources in its text and in its field `sessions`, so a reader can route the alert to each session.
 
-**The records.** The table `start_cap_holds` keeps each hold. A row has the lease, its job and holder, the start and the end of the wait, the first reason and the outcome. The outcome is `passed`, `granted`, `ended` or `restart`. `history` gives the holds in the part `capHolds`. The daemon gives the metrics `headroom.start_cap.waiting`, `headroom.start_cap.oldest_wait`, `headroom.start_cap.passes`, `headroom.start_cap.notices` and `headroom.start_cap.hold.duration`, with the outcome as an attribute.
+**The records.** The table `start_cap_holds` keeps each hold. A row has the lease, its job and holder, the start and the end of the wait, the first reason and the outcome. The outcome is `passed`, `granted`, `ended`, `restart` or `refused`. `history` gives the holds in the part `capHolds`. The daemon gives the metrics `headroom.start_cap.waiting`, `headroom.start_cap.oldest_wait`, `headroom.start_cap.passes`, `headroom.start_cap.notices` and `headroom.start_cap.hold.duration`, with the outcome as an attribute.
+
+**The forecast of the wait.** On 2026-12-12, foreground runs waited their full `--wait` in this line and ended with exit 75. Thus the client asks `resources.startForecast` for its lease before it waits (`startCapForecast()` in `start-cap.ts`). The forecast is the shorter of two times:
+
+- The time of the pass of the lease: 5 minutes for the first place, and 2 minutes more for each later place.
+- The time until the new starts fit under the cap, when the measured rate alone is under it. Thus a short excess gives a short forecast.
+
+When the forecast is longer than `--wait`, the run gives up its place and ends with exit 75. The line gives the forecast, the place and the same command with `--detach`. A run waits as before when no forecast comes. The causes are no read of the starts, the kernel pools at the level of the drain, or a daemon of an older version. The hold of such a run has the outcome `refused` in the table and in the metric of the holds.
+
+`headroom report leases` counts, for each UTC day, the foreground runs that ended with exit 75 after a wait of 60 seconds or more. It also counts the runs that ended at once by the forecast. A run with a log file is not in the counts, because a detached run always has one. The days before the change are in the same table.
 
 **The gate.** `start-cap-pass.test.ts` is a model of the broker on the real engine. The sessions start 1,140 to 1,920 processes a minute, above the cap of 1,000, and 2 to 7 jobs arrive. Each job must start within 5 + 2 (k - 1) minutes plus one read. Without the pass, each job waits to the end of the model.
 
@@ -1639,7 +1687,7 @@ A read with no count of handles or with no commit limit gives a keep. The gain o
 
 **The incident.** On 2026-11-15, a `grep.exe` read the transcript of a session. Its parent shell ended, and the process stayed. It held 1.5 GB of private memory for 3.5 hours. No session knew that the process was its process, and no rule of headroom stopped it.
 
-H183 gives the sessions a tool and a record. It stops no process by a rule.
+H183 gives the sessions a tool and a record. The automatic rule is off by default, and a gate keeps it closed until people read its record.
 
 **`headroom reap`.** The list has each process whose parent is proven gone by the rule of H182. A process with no record is not in the list, because no record proves its owner.
 
@@ -1665,7 +1713,7 @@ The daemon finds the running session of the record. When the record and the sess
 - headroom has no path that sends a notice to one session. The CLI prints the text of the request, and the alert shows it in `headroom alerts` and on the dashboard.
 - The daemon trusts the session that the CLI sends. A local caller can stop its own processes with the tools of the system, so the check prevents a mistake, not an attack.
 
-**The shadow log.** At each read of the processes, the daemon records each process that the automatic rule stops in a later version. A process matches when all of these are true:
+**The shadow log.** At each read of the processes, the daemon records each process that the automatic rule matches. A process matches when all of these are true:
 
 - Its parent is proven gone (H182).
 - Its program is of the reader class: `grep`, `rg`, `sort`, `findstr` or `cat`.
@@ -1673,16 +1721,35 @@ The daemon finds the running session of the record. When the record and the sess
 - It held more than 500 MB of private memory for more than 30 minutes. A read below the line starts the time again. A restart of the daemon and a sleep of the computer also start it again. The row of a process keeps the start of its last period above the line.
 - It is not a writer. A process whose standard output is a file is a writer. `sort -o <file>` is also a writer.
 
-**The writer test on Windows.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file. On Windows, the kind of the standard output of another process needs its table of handles. The daemon has no such read yet, so the kind is `unknown`, and only `sort -o` shows a writer. On Linux, a failed read of the link also gives `unknown`, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. An automatic mode must not stop a process with the kind `unknown` until this read exists.
+**The writer test on Windows.** On Linux, the daemon reads the link `/proc/<pid>/fd/1`, and a path is a file. On Windows, the kind of the standard output of another process needs its table of handles. The daemon has no such read yet, so the kind is `unknown`, and only `sort -o` shows a writer. On Linux, a failed read of the link also gives `unknown`, for example for a process of another user. `headroom reap --shadow` then says that the writer test did not read the standard output of each process. The automatic rule does not stop a process with the kind `unknown`. Thus on Windows it stops nothing until this read exists.
 
-**The setting `reapAuto`.** `headroom config reap-auto on|off` sets it, and off is the default. In this version, on stops no process. The code of an automatic stop is not written. A later version turns the automatic mode on only after 7 days of shadow log with no wrong case. The setting can turn it off.
+**The verdicts.** `headroom reap --right <pid>` says that a stop of the process is correct. `headroom reap --wrong <pid>` says that a stop does harm, for example because a program still reads its output. The procedure is `resources.reapVerdict`.
 
-**The tables.** The step 3 of the store adds two tables. The store keeps their rows for 30 days, or for the history of the samples when it is longer.
+- A session gives a verdict only on the cases of its own processes. A caller with no session is a person, and a person reads each case.
+- The last verdict counts. A session does not replace the verdict of a person.
+- Two processes in the log can have the same ID. The newest case with no verdict comes first.
+- The daemon trusts the session that the CLI sends, as `headroom reap <pid>` does.
+
+**The gate.** `reapGate()` in `reap.ts` decides if the automatic rule can stop a process. Each part must be true:
+
+- The log has a case, and its first case is 7 days old. An empty log proves nothing. The store removes a case 30 days after its last match, so an old proof ends.
+- Each case has a verdict. A case that the rule stopped needs none, or the first stop closes the gate.
+- No case is wrong. A wrong verdict on a stop of the rule also closes the gate.
+
+**The automatic rule.** `headroom config reap-auto on|off` sets it, and off is the default. The daemon stops a match of the shadow log only when the setting is on and the gate is open. It reads the gate before it writes the new cases of the same read.
+
+- The guards are the guards of the safe stop. They keep a session, the daemon, a client of a lease and a process above one of them. They also keep a new process with the same ID. The start of the process must also be the start of its record.
+- A process with the standard output `unknown` stays, because it can be a writer.
+- A stop goes to the reap log with the action `auto-stopped`, and to `headroom alerts` for 24 hours. The case in the shadow log gets the time of the stop.
+- A process that a guard kept has no verdict, so it closes the gate until somebody reads the case. A failed stop does the same.
+- Each new result is a span `automatic reap` with the process, the outcome and the reason. The span has no command line. The metrics are `headroom.reap.auto`, `headroom.reap.cases` and `headroom.reap.gate`.
+
+**The tables.** The step 3 of the store adds two tables. The step 22 adds the verdict and the time of an automatic stop to `reap_shadow`. The store keeps their rows for 30 days, or for the history of the samples when it is longer.
 
 - `reap_shadow` has one row for each process of the shadow log, by its process ID and its start. A row has the first and the last match and the count of the matches. It also has the private memory at the last match, its peak, the session, the command line and the kind of the standard output.
 - `reap_log` has one row for each stop and each request: the time, the process, its session, the session that asked, the action and the result.
 
-**The views.** `headroom reap --shadow` gives the rule and the rows of the shadow log. `headroom reap --log` gives the stops and the requests. `--json` gives the data of each view.
+**The views.** `headroom reap --shadow` gives the rule, the gate and the rows of the shadow log. `headroom reap --log` gives the stops and the requests. `--json` gives the data of each view.
 
 ### H38: Docker inside
 

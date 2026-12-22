@@ -55,6 +55,10 @@ export interface LeaseRequest {
   readonly duringDrain?: boolean | undefined;
   /** `--ignore-presence` (H33): a heavy job does not wait while Mark is busy, and gets no efficiency mode for Mark. */
   readonly ignorePresence?: boolean | undefined;
+  /** The big download of the job (H39), for example "an install". Its start waits on a metered or offline network. */
+  readonly download?: string | undefined;
+  /** `--any-network` (H39): a job with a big download starts also on a metered or offline network. */
+  readonly anyNetwork?: boolean | undefined;
   /** The hard cap of the job in cores, with `--cpu N --limit` (H23). The client of `headroom run` sets it on the job object. */
   readonly cpuCap?: number | undefined;
   /** The full path of the folder of the job, from the client of `headroom run` (H62). The rules of the containers read it. */
@@ -657,6 +661,9 @@ export const NO_REJOIN_REASON = "no client came back after a restart of the daem
  */
 export const REJOIN_WAIT_REASON = "waits for its client to come back after a restart of the daemon";
 
+/** The reason of the end of a lease whose client waited for its full `--wait` with no grant. */
+export const WAIT_ENDED_REASON = "the wait ended";
+
 /** The reason of a lease whose process exited with no release. */
 const EXITED = "the process exited";
 
@@ -918,7 +925,7 @@ export class Broker {
     if (request.startBudget !== undefined && !(Number.isInteger(request.startBudget) && request.startBudget > 0)) throw new RangeError("The start budget must be a whole number above 0");
     if (request.claim !== undefined && !(Number.isFinite(request.claim) && request.claim > 0)) throw new RangeError("The claim must be a number of MB above 0");
     if (request.waitedMs !== undefined && !(Number.isFinite(request.waitedMs) && request.waitedMs >= 0)) throw new RangeError("The time that the job waited must be a number of 0 or more");
-    const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence);
+    const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence, request.download);
     const now = this.#now();
     const lease: Lease = {
       id: this.#newId(),

@@ -277,6 +277,7 @@ A lease also waits while the computer starts too many processes. All 5 bugchecks
 - **The expected rate.** The learned peak of the job (H47). A job with no runs counts as the 90th percentile of the last 200 first runs of other jobs.
 - **No wait.** A light job, at most 1 % of the cap, does not wait. After 10 minutes, a lease stops counting its own rate. Then it starts when the computer and the new leases are under the cap.
 - **A bound on the wait (H294).** The oldest lease that waited 5 minutes for the cap gets a pass and starts. The passes come one at a time, 2 minutes apart. With k leases in the line, each one starts at most 5 + 2 (k - 1) minutes after its wait started. No pass comes while the kernel pools are at the level of the automatic drain.
+- **A foreground run that cannot start in time.** The client asks the forecast of its wait for the cap. When the forecast is longer than `--wait`, the run ends at once with exit 75. Its line gives the forecast, the place in the line and the same command with `--detach`. A detached run keeps its place.
 - **The sources of the starts (H294).** After a lease waited 1 minute, the cap finds the sessions whose own commands start 10 % of the cap or more. Each one gets a notice at its next command, at most once in 5 minutes. The alert `start-cap` names these sessions in its field `sessions`.
 - A job that runs is not slowed or stopped. The cap changes no setting of the system.
 
@@ -324,15 +325,17 @@ On 2026-11-15, a `grep.exe` over the transcript of a session stayed after its sh
 headroom reap            # each process of a session whose parent is proven gone
 headroom reap --all      # also the orphans that no session started
 headroom reap 27308      # stop a process of your session
-headroom reap --shadow   # the processes that a later automatic rule stops
+headroom reap --shadow   # the processes that match the automatic rule, and its gate
+headroom reap --right 27308   # the verdict on a case: a stop is correct. --wrong: a stop does harm
 headroom reap --log      # the stops and the requests
 ```
 
 - A row has the process ID, the private memory, the age, the session and the command line. `(yours)` marks a process of your session.
 - For a process of another session, headroom does not stop it. It records a request and shows it in `headroom alerts`. headroom has no path that sends a notice to one session.
 - A process of a session that ended needs the owner of the machine. headroom records it in the same way.
-- The shadow log records each reader with no parent that reads the files of a session: grep, rg, sort, findstr or cat. It records the reader when it holds more than 500 MB for more than 30 minutes. No rule stops a process in this version.
-- `headroom config reap-auto on|off` is the setting of the later automatic mode. Off is the default, and in this version on stops no process.
+- The shadow log records each reader with no parent that reads the files of a session: grep, rg, sort, findstr or cat. It records the reader when it holds more than 500 MB for more than 30 minutes.
+- `headroom config reap-auto on|off` is the setting of the automatic mode, and off is the default. With on, the daemon stops a process of the shadow log only when the gate is open.
+- The gate needs 7 days of the shadow log, a verdict on each case and no wrong case. A session reads the cases of its own processes, and a person reads each case.
 
 The rule and the tables are in [docs/RESOURCES.md](docs/RESOURCES.md#h183-headroom-reap-and-the-shadow-log).
 
@@ -463,9 +466,9 @@ headroom tells the time until each resource reaches a limit, so the sessions act
 `headroom forecast` lists the forecast of each instance to its nearest limit, for example `Drive D: 20 GB free in 4 days (at 1.1 GB an hour, confidence 0.65).` `--json` gives the data. `headroom status` adds the line `Forecast (24 h)` with the forecasts under 24 hours. Each card of the dashboard shows its forecast in one line, and `Status.resources` gives the field `forecast`.
 
 - **Alerts** (kind `forecast`): a warning before a limit. A drive reaches its critical level within 24 hours, or the commit charge 90% within 30 minutes. The two kernel pools together reach the level of the automatic drain within 2 hours (H279). The forecast of one pool to its warning level gives no alert.
-- The message names the rate and the time, for example `Drive C: loses 4.1 GB an hour (3.9 GB to 4.4 GB an hour over the parts of the last hour). At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC.` A drive message ends with the hint of H21.
-- The forecast of a drive needs a loss in each third of the last hour. Thus space that comes back after some minutes gives no time to full.
-- The forecast alert of the non-paged pool names the owners with the most process starts. A pool alert names the pool tags that grow. A commit alert names the owners with the most private memory.
+- The message names the rate and the time, for example `Drive C: loses 4.1 GB an hour (interval: 3.9 GB to 4.4 GB an hour). At this rate, it has 5 GB free in 3 h 10 min, at 06:40 UTC.` A drive message ends with the hint of H21.
+- A drive swings with the temporary files of the builds. So its forecast does not use the last minutes. It uses the lowest use of each hour, over 3 to 6 hours, and it gives nothing before 4 hours of readings. Thus space that comes back after some minutes gives no time to full.
+- The forecast alert of the non-paged pool names the owners with the most process starts. A pool alert names the pool tags that grow and do not fall back. A commit alert names the owners with the most private memory.
 - An active forecast alert ends past 1.25 times its horizon, so a small change of the rate does not end it and start it again.
 
 ### The alert limits (H179)
@@ -540,7 +543,7 @@ headroom worktree remove <path>            # remove one tree after its merge
 
 A walk of all the worktrees reads many files, and Windows keeps them in its file cache. On 2026-11-08 and two times on 2026-12-01, a walk took the available memory under 1 GB. A run in `headroom run --slot files` did not prevent it, because the walk is in the command itself. Thus `list`, `clean` and `clean --orphans`, also with `--dry-run`, take a guard themselves (H245):
 
-1. While less memory than the hold line is available, the command waits before it reads a folder. The hold line is 2 GB. `--min-free-mem` sets a different line.
+1. While less memory than the hold line is available, the command waits before it reads a folder. The hold line is 2 GB. `--min-free-mem` sets a different line. It also waits while the non-paged kernel pool is above its alert level (H264). The level is `poolMb` of the alert limits, 3 GB by default. The text of the wait gives the pool, its size and its level. `--min-free-mem 0` turns the two waits off.
 2. Then it asks the daemon for a lease of 600 MB with the slot `files`, so one walk of many files runs at a time. In a job of `headroom run` whose lease has the slot, it uses that lease.
 3. During the walk, it waits again before each main checkout, each tree and each orphan while a hold is on.
 4. When a wait is longer than `--wait` (30 minutes by default), the command stops with exit code 75. A cleanup that stops records the trees that it changed, and the next run examines the rest.
@@ -619,7 +622,7 @@ A removal pushes a backup of the work that is on no remote. Then a removal loses
 
 A deletion fills the file cache of the system, and so it takes memory. Thus the cleanup works in batches:
 
-- One run changes at most 20 trees. `--max` sets a different count.
+- One run changes at most 20 trees. `--max` sets a different count. With `--max N`, the scan also stops when it has N trees that the cleanup can change (H263). Then the text says "more trees not read", and it gives no count of the rest. Such a run reads no orphans, and a dry run writes no plan. When the run changes no tree, start it with no `--max`.
 - It waits 5 seconds between two trees. `--pause` sets a different time.
 - Before each tree, it reads the available memory, as the daemon does. When less than 2 GB is available, the run stops. `--min-free-mem` sets a different level, and `0` turns the check off.
 - A refusal, and a tree with no work, do not count.
@@ -682,14 +685,49 @@ headroom run --when "starts<700" -- pnpm e2e
 | `starts<N` | The computer starts fewer than N processes in one minute, over the last 2 minutes. The daemon tests it at each read of the processes. |
 | `away` | Mark is away from the laptop (H33). A computer with no read of the presence counts as away. |
 | `cool` | The CPU was not throttled in the last 2 minutes (H35). A computer with no read of the speed counters counts as cool. |
+| `unmetered` | The network is not metered (H39). A phone hotspot is metered. A computer that does not tell the cost counts as not metered. |
+| `online` | The network reaches the internet (H39). A computer that does not tell it counts as online. |
+| `night` | The quiet hours of the setting `night` (H42). With no hours, the job waits, and its reason gives the command. |
+| `grid<N` | The electric grid is in the cleanest N% of the hours of its file (H43). With no file or old data, the job waits. |
 
 - **The wait.** The lease waits until each condition holds and its amounts fit. A lease that waits for a condition does not hold the queue: later leases go before it.
 - **A power event.** When the charger goes in or out, Windows tells the daemon. The daemon reads the battery and runs the admission at once. Thus a lease that waits for `ac` starts in less than a second.
-- **A wrong name.** `headroom run` refuses an unknown condition, with the list of the known conditions. A planned condition names its item: `unmetered` (H39) and `night` (H42).
+- **A wrong name.** `headroom run` refuses an unknown condition, with the list of the known conditions.
 - **A running job.** A job continues when a condition stops, for example when the charger goes out. The lease records it, and `headroom status` shows `runs without its condition: on battery since 01:20`.
 - **`--timing`.** A job that measures time waits for AC power and a cool CPU (`ac` and `cool`). Its reason tells you to run timing tests in CI.
 
 **The battery policy.** On battery below the floor, a new heavy lease waits. A lease is heavy when it asks for 2 GB of memory or more, holds the slot `browser`, or is spawn-heavy. `--battery-ok` starts it. `headroom config battery-floor 15` changes the floor, and `0` turns the rule off. The default is 25%.
+
+**The network (H39).** A job with a big download waits for a network that is online and not metered. Such a job is an install, a Docker pull, a git clone or `playwright install`. An install with `--offline` does not wait. The rule applies only to the start of a job.
+
+- `--any-network` starts the job at once.
+- `headroom status` has a line `Network:` only while the network is metered or offline.
+- Windows tells the cost and the reach. Linux tells only if a default route exists, so a metered network of Linux holds no job.
+- A state that the computer does not tell holds no job.
+
+**The quiet hours (H42).** You pick the hours, so there is no default. The hours are local times, and they can cross midnight.
+
+```sh
+headroom config night 22:00-07:00
+headroom run --when night,ac,away -- pnpm test:all   # a big suite waits for the night
+headroom config night-cpu 4                          # quiet fans: the jobs share 4 cores at night
+```
+
+- The two uses are apart. With only `night`, the night has the full speed. `night-cpu` also limits the cores of the leases and puts their jobs in efficiency mode.
+- `night-cpu` stops no job. A job that got more cores before the night keeps them, in efficiency mode. `--no-eco` keeps the full speed of one job.
+- `headroom status` has a line `Quiet hours:` while they are on. `--clear` removes each setting.
+
+**The clean hours of the electric grid (H43).** A job that can wait runs when the grid is cleanest, for example `--when "grid<30"`. The effect is small: a laptop uses approximately 20 W.
+
+headroom fetches no data of the grid. Your own program writes a file, and `headroom config grid-file <path>` sets it:
+
+```json
+{ "points": [{ "at": "2026-12-22T14:00:00Z", "gramsPerKwh": 251 }] }
+```
+
+- Each point counts until the next point. The last point counts for 90 minutes.
+- The rank compares this hour with the points of the last 24 hours and the next 24 hours. It needs 12 points or more.
+- The points of a forecast let the reason name the next clean time.
 
 **The usage data.** `usage<N` reads the usage file, at most one time in 30 seconds. The file has no default. `headroom config usage-file <path>` sets it, and `--clear` removes it. `headroom config roles-file <path>` sets the registry of the roles in the same way. The condition fails closed:
 
@@ -704,6 +742,7 @@ The reasons do not start with `waits for memory`, so the hook of the plugin does
 headroom: lease 3f2a9c1e for pnpm bench, queued until the laptop is plugged in.
 waits until the laptop is plugged in (--timing): timing numbers on battery are wrong, so run timing tests in CI
 waits until the battery is at 25% or more, or plugged in (now 18%): this job is heavy (it asks for 4.0 GB of memory). --battery-ok starts it on a low battery
+waits until the network is not metered: this job makes a big download (an install). --any-network starts it
 waits until the five-hour usage window is under 80% (now 91%, resets at 02:10)
 waits for fresh usage data: the file is 95 minutes old
 waits until the computer starts fewer than 700 processes a minute (now 1,108)
@@ -855,7 +894,7 @@ The alert `expiry` starts 14 days before an end. It is critical from 3 days befo
 On Windows, `headroom run` puts the job into a job object:
 
 - When the run ends, Windows stops each process that the job started and that still runs. Thus a test server or a search does not stay as an orphan. `--keep` turns this off, for a command that starts a service on purpose.
-- `--limit` makes the memory of the lease a hard limit: the job cannot commit more. An allocation above the limit fails, and the job stops with its own error.
+- `--limit` makes the memory of the lease a hard limit: the job cannot commit more. An allocation above the limit fails, and the job stops with its own error. The run then writes `the lease limit of 832 MB stopped the job` with a larger `--mem`. The record of the lease keeps the limit as the peak.
 - With `--cpu N`, `--limit` also puts a hard cap of N cores on the job (H23). Without `--limit`, the job object gets the default weight. The run writes the average cores of the job.
 - The run writes the peak memory of the job, for example `the job used at most 248 MB of its lease of 300 MB`. The ended lease keeps the peak.
 - The run also writes the count of processes that the job started (H29). The lease keeps the count.
@@ -994,8 +1033,8 @@ The alerts tell about a problem before the memory runs out. `headroom status` sh
 | `reader` | An owner of the kind `system` or `other`, for example Windows Search, read 50 GB or more in the last hour, and less than 2 GB of memory is available. The alert names its processes of the last minute and the next step (H192). |
 | `commit` | The commit charge is above 90% of its limit. |
 | `desktop` | More than 1000 processes run in the session. The desktop heap can run out, and new processes then fail at their start. |
-| `pool` | The kernel pools have an effect (H279): the two pools together are at the level of the automatic drain, or process starts fail with 0xC0000142 while the non-paged pool is above 3 GB or the paged pool above 4 GB. A pool level or a growth alone gives no alert. The alert names the size, the growth and the pool tags that grow. |
-| `disk` | A fixed drive has less than 20 GB free (a warning), or less than 5 GB free (critical). The alert gives the free space that the drive lost in the last hour. It names the 3 owners that wrote most in the last hour, each above 100 MB, for example `Most writes in the last hour: session:shop 31.2 GB, mcp:vex 2.1 GB.` The counters of a process have no drive. Thus on a computer with more than one fixed drive, the alert says `Most writes on all drives`. It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. A drive smaller than 100 GB uses 20% and 5% of its size. |
+| `pool` | The kernel pools have an effect (H279): the two pools together are at the level of the automatic drain, or process starts fail with 0xC0000142 while the non-paged pool is above 3 GB or the paged pool above 4 GB. A pool level or a growth alone gives no alert. The alert names the size and the lowest size of the last hour. It gives a growth only when the lowest size grows against the hour before. It names the pool tags that grow in the same way, so a tag that falls back is absent. |
+| `disk` | A fixed drive has less than 20 GB free (a warning), or less than 5 GB free (critical). The alert leads with the trend and its interval, for example `It loses 102 MB an hour over 6 hours (98% interval: 100 MB to 104 MB).` The trend comes from the lowest use of each hour, so one build does not move it. Then the alert gives the range of the free space, and the difference of two readings as context. It names the 3 owners that wrote most in the last hour, each above 100 MB. The counters of a process have no drive. Thus on a computer with more than one fixed drive, the alert says `Most writes on all drives`. It also names the 3 largest files above 1 GB of the last 2 hours in the home folder, the downloads, the temporary folders and the root of the drive. A drive smaller than 100 GB uses 20% and 5% of its size. |
 | `ports` | More than 80% of the dynamic TCP ports are in use (a warning), or more than 95% (critical). When no dynamic port is free, new connections fail. The alert names the 3 owners with the most connections, and the count in `TIME_WAIT`. |
 | `service` | A shared service does not answer for 2 checks in a row (one minute): critical for Docker and the MCP servers, a warning for a URL of the setting `health`. An answer after more than 1 second for 3 checks in a row is a warning. The id is `service:<name>`, for example `The Docker engine does not answer since 18:42 UTC (3 min). Containers such as Mongo and the test databases need it. headroom does not restart it.` An idle MCP server and an absent Docker engine give no alert. |
 | `expiry` | A certificate, a trust, a token or a key ends in less than 14 days (a warning), or in less than 3 days (critical). The alert stays after the end. It tells how to renew the record. The id is `expiry:<name>`. |
@@ -1028,9 +1067,11 @@ The daemon goes down a ladder, and takes the first rung with runs:
 3. `repo`: the same, with another lockfile.
 4. `fit`: the runs of the same kind and warm state in each repository. A least-squares line of the log of the peak on the log of the count of packages gives the amount. The amount adds the 90th percentile of the residuals. The fit needs 10 runs or more.
 5. `kind`: the last 50 runs of the same kind.
-6. `none`: no run. The client asks for 1 GB.
+6. `none`: no run. The client asks for 1 GB, or for 256 MB for a light kind.
 
-At each rung but `fit`, the amount is the 90th percentile of the peaks, 10% more and 128 MB more. The amount rounds up to 64 MB, and is at least 256 MB. The rungs `job`, `key` and `repo` read the last 20 runs. The line of the run names the rung and the count of runs:
+The light kinds are `git` and `read` (H222). `git` is a command of git or gh, and `read` is a text reader, for example `grep` or `cat`. The kind is a part of the rungs `key` and `repo`. Thus the test runs of a repository do not size its `git commit`. A light kind does not use the rung `fit`. A line is light only when each of its programs is light. `git push`, `git clone` and `git gc` are not light, because a hook or a large pack can use much memory.
+
+At each rung but `fit`, the amount is the 90th percentile of the peaks, 10% more and 128 MB more. The amount rounds up to 64 MB, and is at least 256 MB. The rungs `job`, `key` and `repo` read the last 20 runs. When the lease limit stopped one of these runs, the amount is at least 1.5 times that limit. The line of the run names the rung and the count of runs:
 
 ```text
 headroom: --mem auto gives 832 MB, at the rung key: the peaks of 2 runs of the same key (kind, repository, lockfile and package) (the highest 600 MB).
@@ -1068,16 +1109,33 @@ The signature of a command names one command in one place. It is the kind, the r
 
 - The floor is the peak of the last run of the signature times 1.1, rounded up to a whole MB.
 - A stated `--mem` below the floor gets a refusal. The job does not start, and `headroom run` exits with code 75. A detached job gets the same refusal.
+- The line of a refusal starts with `headroom: refused:`. It has no `lease <id>`, because the refused job has no lease (H261).
 - `--mem auto` gives at least the floor.
 - A request with no memory, a request with no key, and a command with no measured run have no floor.
 - `--below-peak "<reason>"` starts the job below the floor. The store keeps the floor and the reason in `lease_keys` (step 9 of the store).
 
 ```text
-headroom: The lease of 500 MB is below the floor of 884 MB for this command. The last run of the same command used 803 MB at its peak (job visuals bundle of visuals, lease abcdef01, ended 2026-11-19 02:41Z). The floor is that peak times 1.1. Start it with --mem auto, or with --mem 884m or more. To start it below the floor, give the reason: --below-peak "<reason>".
+headroom: refused: The lease of 500 MB is below the floor of 884 MB for this command. The same command used 803 MB at its peak in the previous run (job visuals bundle, id abcdef01), of visuals, which ended 2026-11-19 02:41Z. The floor is that peak times 1.1. Start it with --mem auto, or with --mem 884m or more. To start it below the floor, give the reason: --below-peak "<reason>".
 headroom: --mem auto gives 884 MB: the floor of this command, the peak of its last run (803 MB, job visuals bundle) times 1.1.
 ```
 
-`headroom report leases` replays the floor over its window, with the same rule as the daemon. It gives the leases that the rule refuses, with their peak over their amount. It also gives the leases of `--mem auto` that it raises, and the leases with a reason.
+**A request with no memory or no key (H217).** The floor of its nearest key gives the memory of the lease. The first of these sources with a run counts:
+
+1. The last run of the same command.
+2. The last run of the same kind and repository whose command has the same first words, for example `git commit` or `pnpm test`.
+3. The ladder of `--mem auto`, for a request with no memory only.
+
+A client that sends no key gets a key from its job text and its folder. A stated amount below that floor goes up to the floor, with no refusal. A run with no `--mem` prints the amount and its source. `--below-peak` keeps the stated amount. A request with no past run keeps its amount, for example a lease that only holds a slot.
+
+`headroom report leases` replays the floor over its window, with the same rule as the daemon. It gives the leases that the rule refuses, with their peak over their amount. It also gives the leases of `--mem auto` that it raises, and the leases with a reason. A second section replays the rule of the nearest key: the count of the leases that it changes, and their peak over their amount.
+
+**The record of the floor (H218).** The factor 1.1 is a number set by hand. The store keeps each refusal for as long as the leases, because a refused request has no lease. `headroom report leases` gives these counts of its window, 7 days by default:
+
+- The starts with `--below-peak`, with their reason and their peak over their amount.
+- The refusals, with the amount and the peak of the next run of the same command.
+- The factor from the data. It is the 90th percentile of the peak of a run over the peak of the run before it, with a 95% interval. The interval has no upper end while the pairs of runs are too few.
+
+The report proposes the factor and does not change it. The counter `headroom.lease.floor.refusals` gives the refusals as a metric.
 
 ### The loan of an unused hold (H219)
 
@@ -1216,7 +1274,7 @@ The plugin `headroom` has a hook for the Bash and PowerShell tools. When a sessi
 - The body of a here-document is text when its program only takes text (`cat > a.md <<'EOF'`, `gh pr create --body-file - <<'EOF'`, `git commit -F -`) and the shell runs no part of it (H181). A body that a shell reads stays in the rating: `bash <<'EOF'` and `cat <<'EOF' | bash` are heavy when the body is heavy.
 - A `headroom run` waits for its grant in the foreground of the tool call (H208). At the timeout of the call, Claude Code moves the call to the background. There, the stop of idle background shells ends the job with no exit code. Thus the hook can refuse runs with no `--detach` while a job waits for memory or for the start cap. It refuses them when their waits add up to the timeout or more. The guard reads a run behind a wrapper, for example `timeout 600 headroom run ...`, and it refuses a run whose `timeout` wrapper ends before its wait (H253).
 - The timeout is the field `timeout` of the call: 2 minutes by default, and 10 minutes at most. A call that starts in the background counts each wait. The refusal gives two safe forms. The first is `headroom run --detach --job tests ... -- <command>`, and then `headroom job tests` gives the state of the job. The second is a short wait, for example `--wait 8m` with a timeout of 600000.
-- The guard reads the options of a run with the table of `headroom run`, so a `--detach` after `--` is an argument of the command. The guard does not count the time of the job after its grant (H209).
+- The guard reads the options of a run with the table of `headroom run`, so a `--detach` after `--` is an argument of the command. The guard adds the time of the job after its grant to its wait (H209). The time is the 90th percentile of the past runs of the job or of its key. Thus the guard refuses `--wait 8m` with a timeout of 10 minutes for a job that takes 5 minutes, and it names a wait that fits. A job with no past run adds nothing.
 - The hook is an HTTP hook (H194). Claude Code sends each event to `POST http://127.0.0.1:4730/hooks/pre-tool-use` on the daemon, so a tool call starts no process for the hook. The daemon has the one copy of the rating (`packages/daemon/src/hook-rating.ts`).
 - The route answers only on 127.0.0.1 or localhost, and only a request with the header `x-headroom-client: hook`. A web page cannot send that header to another origin without a CORS preflight, and the daemon answers no preflight.
 - For a light command, the answer is `{}` and the command goes on. Without a daemon, the request fails, and Claude Code lets the tool call go on: the hook has a timeout of 1 second and no `onFailure`.

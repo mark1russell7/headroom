@@ -32,6 +32,7 @@ import { statfsSync } from "node:fs";
 import koffi from "koffi";
 import { DEFAULT_DYNAMIC_PORTS, parseDynamicPorts, parseIfTable, parseTcpEndpoints, parseTcpTable } from "./network.ts";
 import { fileTimeMs, programName, titleOf } from "./owners.ts";
+import { CONNECTIVITY_HINT_SIZE, parseConnectivityHint, type NetworkCost } from "./network-cost.ts";
 import type { KeyState } from "./reboot.ts";
 import { MB, type Sampler } from "./sampler.ts";
 import { parseResident, parseSystemProcesses, type ProcessTotals, type ResidentMemory } from "./system-information.ts";
@@ -393,6 +394,23 @@ function network(): NetAdapter[] {
   }
 }
 
+/** The function `GetNetworkConnectivityHint`, or `null` before Windows 10 version 2004. */
+let connectivityHint: ((hint: Buffer) => number) | null | undefined;
+
+/** This function reads the reach and the cost of the network with `GetNetworkConnectivityHint` (H39). A failed read gives `null`. */
+function networkCost(): NetworkCost | null {
+  if (connectivityHint === undefined) {
+    try {
+      connectivityHint = iphlpapi.func("uint32_t __stdcall GetNetworkConnectivityHint(_Out_ uint8_t *hint)");
+    } catch {
+      connectivityHint = null;
+    }
+  }
+  if (connectivityHint === null) return null;
+  const hint = Buffer.alloc(CONNECTIVITY_HINT_SIZE);
+  return connectivityHint(hint) === 0 ? parseConnectivityHint(hint) : null;
+}
+
 /**
  * This function reads one table of `GetExtendedTcpTable` into the shared buffer, or gives `null` when the read fails. A
  * table that grows between the calls makes the buffer larger. The caller parses the buffer before the next read.
@@ -530,6 +548,7 @@ export function windowsSampler(): Sampler {
     gui,
     disks,
     network,
+    networkCost,
     tcp,
     tcpEndpoints,
     processTree,

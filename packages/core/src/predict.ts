@@ -12,16 +12,20 @@
  * - `repo`: the same kind, repo, filter and warm state (the lockfile changed)
  * - `fit`: the same kind and warm state over each repo, a fit of the log of the peak on the log of the packages
  * - `kind`: the last runs of the same kind
- * - `none`: no run, so the client uses its default
+ * - `none`: no run, so the client uses its default (`autoDefaultMb`)
+ *
+ * The kind is a field of the rungs `key` and `repo`. A git command has the kind `git`, and a text reader has the kind
+ * `read` (H222). Thus the test runs of a repository do not size its git commands.
  *
  * Each function of this file is pure. The reads come from the store in the daemon, and from a replay of the store in
  * `headroom report leases`. Thus the backtest and the daemon use the same rule.
  */
 
+import { afterLimitStop } from "./limit-stop.ts";
 import { leastSquares, quantile, sd } from "@mark1russell7/rigor-statistics";
 
 /** The kinds of a job. The client finds the kind from the command. The core only compares it. */
-export const JOB_KINDS = ["install", "test", "typecheck", "build", "lint", "browser", "other"] as const;
+export const JOB_KINDS = ["install", "test", "typecheck", "build", "lint", "browser", "git", "read", "other"] as const;
 
 /** The kind of a job, for example `test`. */
 export type JobKind = (typeof JOB_KINDS)[number];
@@ -45,6 +49,19 @@ export interface JobKey {
   readonly packages: number | null;
   /** The command text without absolute paths, temp names and hex ids. */
   readonly command: string;
+}
+
+/**
+ * The light kinds (H222): the commands of git and gh that move no large pack, and the programs that read text. Their
+ * peak does not come from the packages of the repository. Thus they do not use the fit, and with no run they get a small default.
+ */
+export const LIGHT_KINDS: ReadonlySet<JobKind> = new Set<JobKind>(["git", "read"]);
+/** The default amount of a light kind with no run in MB. It is the lowest amount of `PEAK_RULE`. */
+export const LIGHT_DEFAULT_MB = 256;
+
+/** This function gives the default amount of `--mem auto` for a job with no run: the smaller one for a light kind (H222). */
+export function autoDefaultMb(kind: JobKind | null | undefined, defaultMb: number): number {
+  return kind !== null && kind !== undefined && LIGHT_KINDS.has(kind) ? Math.min(defaultMb, LIGHT_DEFAULT_MB) : defaultMb;
 }
 
 /** The rungs of the ladder, in their order. */
@@ -85,7 +102,12 @@ export interface PeakReads {
   sized(): readonly SizedPeak[];
   /** The runs of the same kind. */
   kind(): readonly number[];
+  /** The lease limits in MB that stopped a run of a rung (H266), from the same runs as the rung. A reader without them gives none. */
+  stops?(rung: StopRung): readonly number[];
 }
+
+/** The rungs that read the limit stops (H266): the runs of the job and of its key, not the runs of each repository. */
+export type StopRung = "own" | "job" | "key" | "repo";
 
 /**
  * The rule that gives an amount from the peaks of a rung:
@@ -132,6 +154,8 @@ export interface MemoryPrediction {
   readonly runs: number;
   /** The highest peak of those runs in MB, or `null` at the rung `none`. */
   readonly peakMb: number | null;
+  /** The highest lease limit that stopped one of those runs in MB (H266), only when it raised the amount. */
+  readonly limitStopMb?: number | undefined;
 }
 
 /** This function rounds an amount up to the step of a rule, and gives at least its floor. */
@@ -182,19 +206,26 @@ export function fitPackages(runs: readonly SizedPeak[], packages: number, rule: 
 /**
  * This function predicts the memory of a job (H78). It takes the first rung with runs. Without a key, only the rung
  * `job` can have runs, as before H78. The rungs `key` and `repo` need a repo, and the fit needs a count of packages.
+ *
+ * A limit stop in the runs of the rung raises the amount (H266). The job wanted more than its limit, and the peaks of
+ * the other runs do not tell it. `capMb` is the most memory that a lease can get. It holds only the raised amount.
  */
-export function predictMemory(reads: PeakReads, key: JobKey | null | undefined, rule: AmountRule = PEAK_RULE): MemoryPrediction {
-  const of = (rung: Rung, peaks: readonly number[]): MemoryPrediction | null => {
+export function predictMemory(reads: PeakReads, key: JobKey | null | undefined, rule: AmountRule = PEAK_RULE, capMb: number = Number.POSITIVE_INFINITY): MemoryPrediction {
+  const of = (rung: Rung, peaks: readonly number[], from?: StopRung): MemoryPrediction | null => {
     const mb = amountOf(peaks, rule);
-    return mb === null ? null : { mb, rung, runs: peaks.length, peakMb: Math.round(Math.max(...peaks)) };
+    if (mb === null) return null;
+    const found = { mb, rung, runs: peaks.length, peakMb: Math.round(Math.max(...peaks)) };
+    const limitStopMb = Math.max(0, ...(from === undefined ? [] : (reads.stops?.(from) ?? [])));
+    const raised = limitStopMb === 0 ? 0 : Math.min(afterLimitStop(limitStopMb), capMb);
+    return raised > mb ? { ...found, mb: raised, limitStopMb } : found;
   };
   const own = reads.own();
-  const found = of("job", own.length > 0 ? own : reads.job());
+  const found = own.length > 0 ? of("job", own, "own") : of("job", reads.job(), "job");
   if (found !== null) return found;
   if (key !== null && key !== undefined) {
-    const keyed = key.repo === null ? null : (of("key", reads.key()) ?? of("repo", reads.repo()));
+    const keyed = key.repo === null ? null : (of("key", reads.key(), "key") ?? of("repo", reads.repo(), "repo"));
     if (keyed !== null) return keyed;
-    if (key.packages !== null && key.packages > 0) {
+    if (key.packages !== null && key.packages > 0 && !LIGHT_KINDS.has(key.kind)) {
       const sized = reads.sized();
       const fit = fitPackages(sized, key.packages, rule);
       if (fit !== null) return { mb: fit.mb, rung: "fit", runs: fit.runs, peakMb: Math.round(Math.max(...sized.map((run) => run.peakMb))) };

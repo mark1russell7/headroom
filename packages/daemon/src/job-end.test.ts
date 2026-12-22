@@ -145,7 +145,7 @@ describe.skipIf(process.platform !== "win32")("the end of a job at its memory li
       expect(ended.afterLineMs).toBeLessThan(DRAIN_MS + MARGIN_MS);
       expect(await ends(ended.grandchild)).toBe(true);
       expect(ended.err).toMatch(/It stopped 1 process that the command left\./);
-      expect(ended.err).toContain("the job reached its memory limit");
+      expect(ended.err).toContain("the lease limit of 200 MB stopped the job");
     } finally {
       cleanUp(ended.grandchild);
     }

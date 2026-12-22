@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { uptime as systemUptime } from "node:os";
-import { createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, safeStopText, ServiceMonitor, userSeal, waitsForRoom, WORKTREE_IDLE_MS, type NativeRefusalInput } from "@headroom/core";
+import { autoReapText, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, safeStopText, ServiceMonitor, userSeal, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -18,16 +18,19 @@ import { dashboardFace } from "./dashboard.ts";
 import { openEarlyListener } from "./early-listener.ts";
 import { hookCheck } from "./hook-check.ts";
 import { hookFace } from "./hook-face.ts";
+import { hookRunTime } from "./hook-run-time.ts";
 import { McpGateway } from "./gateway.ts";
 import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { readSummary } from "./disk-report.ts";
 import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath } from "./paths.ts";
-import { HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages, nativeLongPath, refusalRow } from "./native-paths.ts";
+import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from "./native-paths.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics } from "./grant-metrics.ts";
+import { conditionMetrics } from "./condition-metrics.ts";
+import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics } from "./grant-numbers.ts";
 import { headMetrics } from "./head-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
@@ -36,11 +39,12 @@ import { traceMetrics } from "./trace-metrics.ts";
 import { cycleTelemetry } from "./cycle-telemetry.ts";
 import { restoreLine, restoreMetrics } from "./restore-metrics.ts";
 import { waitCauseMetrics } from "./wait-cause-metrics.ts";
+import { reapTelemetry } from "./reap-telemetry.ts";
 import { safeStopTelemetry } from "./safe-stop-telemetry.ts";
 import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
-import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures } from "./procedures.ts";
+import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures, type RefusalLog } from "./procedures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
@@ -239,7 +243,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // The gate of links between checkouts (H223) keeps its cache of links for the life of the daemon.
   const linkGate = new LinkGate();
   // H203: each refusal is a row of the store with its session, so the score of the gate tells a refusal from no command.
-  const refusalLog = { record: (entry: NativeRefusalInput) => engine.recordNativeRefusal(entry), counts: (from: number, to: number) => engine.nativeRefusalCounts(from, to) };
+  // Each check adds one to the count of its session, so the score is a rate and not only a count.
+  const refusalLog: RefusalLog = {
+    check: (entry) => engine.recordNativeCheck(entry),
+    record: (entry) => engine.recordNativeRefusal(entry),
+    counts: (from, to) => engine.nativeRefusalCounts(from, to),
+    checks: (from, to) => engine.nativeCheckCounts(from, to),
+  };
   const registry = daemonRegistry([
     ...resourceProcedures(engine, () => idle.pending(), deferred),
     ...nativeProcedures(nativeImages, refusalLog),
@@ -288,15 +298,11 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     host: withFaces(base, { mcp: gateway.face(), dashboard: dashboardFace(), hook: hookFace({
         status: () => engine.status(),
         native: async (command, cwd, sessionId) => {
-          const long = await nativeLongPath(nativeImages, { command, cwd, budgetMs: HOOK_MEASURE_BUDGET_MS });
+          let session = "a session that headroom does not know";
+          const record: RefusalLog["record"] = (entry) => (session = engine.recordNativeRefusal(entry).session ?? session);
+          const long = await gateCheck(nativeImages, { command, cwd, budgetMs: HOOK_MEASURE_BUDGET_MS }, "hook", { sessionId }, { ...refusalLog, record });
           if (long === null) return null;
           const refusal = longPathRefusal(long);
-          let session = "a session that headroom does not know";
-          try {
-            session = engine.recordNativeRefusal(refusalRow(long, "hook", { sessionId })).session ?? session;
-          } catch {
-            // The store is not writable. The refusal goes on, and the line of the log still counts it.
-          }
           log(`The hook refused a command of ${session} for a long native path (H203): ${refusal.slice(0, 400)}`);
           return refusal;
         },
@@ -305,6 +311,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
           if (refusal !== null) log(`The hook refused a command for a link between checkouts (H223): ${refusal.slice(0, 400)}`);
           return refusal;
         },
+        // H209: the guard of foreground runs adds the time that past runs of the job or of its key took.
+        runTime: hookRunTime(engine),
         // H294: a session with many starts outside its jobs gets a notice while leases wait for the start cap. A session
         // with a job over its lease gets a notice too.
         notice: (sessionId) => sessionNotice(engine, sessionId, log),
@@ -347,6 +355,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const endMetrics = expiryMetrics(() => engine.expiries());
   // The epoch of this start and the sequence of the last decision: a box refuses a message with an older number.
   const numberMetrics = grantNumberMetrics(() => engine.grantNumber());
+  // H39: the waiting leases of each condition, and the state of the network.
+  const conditionsMetrics = conditionMetrics(engine);
+  const trendsMetrics = trendMetrics(engine);
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   // h243: the counts of the lease trees go with the waits of the inner leases.
   const leaseInnerMetrics = innerMetrics(() => ({ ...engine.innerWaits(), ...engine.leaseTree() }));
@@ -366,6 +377,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   restoreMetrics()(restores);
   const restored = restoreLine(restores);
   if (restored !== null) log(restored);
+  // H183: a trace for each result of the automatic reap, the gate with its counts, and a line in the log for each result.
+  const reapMetrics = reapTelemetry(engine);
+  const offAutoReap = engine.onAutoReap((event) => {
+    reapMetrics.record(event);
+    log(autoReapText(event));
+  });
   const offCapHold = engine.onCapHold((hold) => {
     capMetrics.hold(hold);
     if (hold.outcome === "passed") log(`The start cap gave a pass to the lease ${hold.leaseId} (${hold.job.slice(0, 120)} of ${hold.holder}) after ${Math.round(((hold.until ?? hold.since) - hold.since) / 1000)} s of wait (H294).`);
@@ -463,6 +480,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     offSafeStop();
     offCycle();
     offWaitEnd();
+    offAutoReap();
+    reapMetrics.stop();
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();
@@ -473,6 +492,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ownMetrics.stop();
     ownStarts.stop();
     numberMetrics.stop();
+    conditionsMetrics.stop();
+    trendsMetrics.stop();
     offInnerChange();
     leaseInnerMetrics.stop();
     unwatch?.();

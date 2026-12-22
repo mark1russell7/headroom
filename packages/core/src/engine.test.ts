@@ -281,6 +281,7 @@ describe("Engine pool tags", () => {
     let tags: PoolTag[] = [
       { tag: "DAL3", nonPagedMb: 270, pagedMb: 0 },
       { tag: "File", nonPagedMb: 80, pagedMb: 0 },
+      { tag: "Swng", nonPagedMb: 10, pagedMb: 0 },
     ];
     // H279: the alert needs an effect. The two pools reach the default level of the automatic drain (6 GB) at the second tick.
     let nonPagedMb = 5000;
@@ -293,11 +294,18 @@ describe("Engine pool tags", () => {
     const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere" });
     engine.tick();
     expect(engine.alerts().active).toEqual([]);
+    // The hour before the growth. The tag `Swng` is at the top of its swing at each second read.
+    for (let i = 0; i < 9; i += 1) {
+      now += 6 * 60_000;
+      tags = [...tags.slice(0, 2), { tag: "Swng", nonPagedMb: i % 2 === 0 ? 400 : 10, pagedMb: 0 }];
+      engine.tick();
+    }
 
     now += 6 * 60_000;
     tags = [
       { tag: "DAL3", nonPagedMb: 570, pagedMb: 0 },
       { tag: "File", nonPagedMb: 82, pagedMb: 0 },
+      { tag: "Swng", nonPagedMb: 10, pagedMb: 0 },
     ];
     nonPagedMb = 5300;
     engine.tick();
@@ -309,7 +317,14 @@ describe("Engine pool tags", () => {
     const [alert] = engine.alerts().active;
     expect(alert?.kind).toBe("pool");
     expect(alert?.message).toContain("The kernel pools are at 6.1 GB, at or above the level of the automatic drain (6.0 GB).");
-    expect(alert?.message).toContain("The tags that grow: DAL3 +300 MB, File +2 MB.");
+    // One reading does not tell if a tag falls back. After one hour, the lowest sizes tell it.
+    expect(alert?.message).not.toContain("The tags that grow");
+    for (let i = 0; i < 10; i += 1) {
+      now += 6 * 60_000;
+      tags = [...tags.slice(0, 2), { tag: "Swng", nonPagedMb: i % 2 === 0 ? 10 : 400, pagedMb: 0 }];
+      engine.tick();
+    }
+    expect(engine.alerts().active[0]?.message).toContain("The tags that grow and do not fall back: DAL3 +300 MB an hour, File +2 MB an hour.");
     engine.close();
   });
 });
@@ -500,7 +515,7 @@ describe("Engine disks", () => {
     };
     const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere", largeFiles });
     engine.tick();
-    expect(engine.status().disks).toEqual([
+    expect(engine.status().disks).toMatchObject([
       { mount: "C:", freeMb: 300_000, totalMb: 974_848, dropMbPerHour: 0, dropSpread: null, droppedMb: 0, windowMinutes: 0 },
       { mount: "D:", freeMb: 125_000, totalMb: 200_000, dropMbPerHour: 0, dropSpread: null, droppedMb: 0, windowMinutes: 0 },
     ]);
@@ -519,7 +534,7 @@ describe("Engine disks", () => {
     expect(engine.status().disks[0]).toMatchObject({ dropMbPerHour: 0, dropSpread: null, droppedMb: 295_700, windowMinutes: 60 });
     const [alert] = engine.alerts().active;
     expect(alert).toMatchObject({ id: "disk:C:", kind: "disk", severity: "critical", mb: 4300 });
-    expect(alert?.message).toBe("Drive C: has 4.2 GB free of 952 GB, 289 GB less than one hour ago. New large files: C:\\Users\\<you>\\pool.etl (96 GB). Run `headroom disk report` to see what uses the space.");
+    expect(alert?.message).toBe("Drive C: has 4.2 GB free of 952 GB. Its trend is not known, because it needs 4 hours of readings. In the last 60 minutes, its free space was between 4.2 GB and 293 GB. It is 289 GB less than one hour ago. New large files: C:\\Users\\<you>\\pool.etl (96 GB). Run `headroom disk report` to see what uses the space.");
 
     // The search for large files runs at most one time in 5 minutes.
     now += 2 * 60_000;
@@ -558,11 +573,15 @@ describe("Engine disks", () => {
     const toFull = () => engine.status().resources.find((each) => each.id === "disk:D:")?.forecast;
     // 100 MB less each minute.
     minutes(45, (i) => 60_000 - 100 * (i + 1));
-    expect(drive()).toMatchObject({ dropMbPerHour: 6000, dropSpread: { low: 6000, high: 6000, samples: 3 } });
+    expect(drive()).toMatchObject({ dropMbPerHour: 6000, dropSpread: { low: 6000, high: 6000, samples: 3 }, trend: null });
+    // The rate of one hour gives no time to full. The time comes from the lowest use of each hour, after 4 hours.
+    expect(toFull()).toBeUndefined();
+    minutes(235, (i) => 55_500 - 100 * (i + 1));
+    expect(drive()).toMatchObject({ dropMbPerHour: 6000, trend: { clear: true } });
     expect(toFull()).toBeDefined();
     expect(engine.alerts().active.map((alert) => alert.id)).toContain("forecast:disk:D:");
-    // 65 quiet minutes, then 2600 MB less for 5 minutes.
-    minutes(65, () => 40_000);
+    // 7 quiet hours, then 2600 MB less for 5 minutes. The trend looks at the last 6 hours.
+    minutes(420, () => 40_000);
     minutes(5, () => 37_400);
     expect(drive()).toMatchObject({ dropMbPerHour: 0, droppedMb: 2600 });
     expect(toFull()).toBeUndefined();
@@ -594,14 +613,22 @@ describe("Engine paged pool tags", () => {
     };
     const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => now, sessionsDir: "/nowhere", alertRules: { ...DEFAULT_ALERT_RULES, pagedMb: 3500 } });
     engine.tick();
+    for (let i = 0; i < 9; i += 1) {
+      now += 6 * 60_000;
+      engine.tick();
+    }
     now += 6 * 60_000;
     tags = [{ tag: "FMfn", nonPagedMb: 0, pagedMb: 816 }];
     pagedMb = 3600;
     engine.tick();
     expect(engine.poolTags().pagedGrowing).toEqual([{ tag: "FMfn", pagedMb: 816, growthMb: 346 }]);
+    for (let i = 0; i < 10; i += 1) {
+      now += 6 * 60_000;
+      engine.tick();
+    }
     const [alert] = engine.alerts().active;
     expect(alert?.id).toBe("pool:paged");
-    expect(alert?.message).toContain("The tags that grow: FMfn +346 MB.");
+    expect(alert?.message).toContain("The tags that grow and do not fall back: FMfn +346 MB an hour.");
     engine.close();
   });
 });
@@ -791,7 +818,7 @@ describe("Engine disk leases and temp folders", () => {
       const engine = new Engine({ sampler, store: new Store(":memory:"), sessionsDir: "/nowhere" });
       expect(() => engine.setConfig({ jobTemp: "relative\\tmp" })).toThrow(/absolute path/);
       expect(engine.sweepJobTemp()).toEqual([]);
-      expect(engine.setConfig({ jobTemp: root })).toEqual({ jobTemp: root, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
+      expect(engine.setConfig({ jobTemp: root })).toEqual({ jobTemp: root, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, gridFile: null, night: null, nightCores: null, rolesFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY });
       const ended = engine.request({ holder: "a", job: "test", amounts: {}, ttlMs: 60_000 });
       const active = engine.request({ holder: "b", job: "test", amounts: {}, ttlMs: 60_000 });
       engine.release(ended.id, "the job ended", null, { tempMb: 0 });
@@ -848,7 +875,7 @@ describe("Engine writes and processor use of the owners", () => {
       ]);
       expect(status.resources.find((each) => each.id === "disk:C:")?.owners[0]).toEqual({ owner: "session:shop", kind: "session", value: 6144, unit: "MB/h" });
       expect(status.resources.find((each) => each.id === "memory")?.owners[0]).toMatchObject({ owner: "session:shop", unit: "MB", value: 200 });
-      expect(engine.alerts().active[0]?.message).toBe("Drive C: has 4.2 GB free of 952 GB. Most writes in the last hour: session:shop 6 GB, mcp:vex 300 MB. Run `headroom disk report` to see what uses the space.");
+      expect(engine.alerts().active[0]?.message).toBe("Drive C: has 4.2 GB free of 952 GB. Its trend is not known, because it needs 4 hours of readings. Most writes in the last hour: session:shop 6 GB, mcp:vex 300 MB. Run `headroom disk report` to see what uses the space.");
       expect(store.writesSince(0)).toEqual([
         { at: 1_060_000, owner: "mcp:vex", kind: "mcp", amount: 300 },
         { at: 1_060_000, owner: "session:shop", kind: "session", amount: 6144 },
@@ -1102,7 +1129,7 @@ describe("Engine battery, power and sleep (H30)", () => {
 describe("Engine forecasts (H32)", () => {
   function setup(path: string, start: number) {
     let now = start;
-    let free = 30_000;
+    let free = 49_900;
     const sampler: Sampler = {
       memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
       processes: () => [],
@@ -1123,7 +1150,7 @@ describe("Engine forecasts (H32)", () => {
     };
   }
 
-  it("fits the samples of the last hour, gives the nearest forecast, warns before the critical level, and starts again after a wake", () => {
+  it("fits the lowest use of each hour of a drive over 4 hours, gives the nearest forecast, warns before the critical level, and starts again after a wake", () => {
     const dir = mkdtempSync(join(tmpdir(), "headroom-forecast-"));
     try {
       const path = join(dir, "headroom.db");
@@ -1131,6 +1158,9 @@ describe("Engine forecasts (H32)", () => {
       first.minute();
       expect(first.engine.status().resources.find((each) => each.id === "disk:C:")?.forecast).toBeUndefined();
       for (let i = 0; i < 40; i += 1) first.minute();
+      // 40 minutes of readings give no trend of a drive.
+      expect(first.engine.status().resources.find((each) => each.id === "disk:C:")?.forecast).toBeUndefined();
+      for (let i = 0; i < 199; i += 1) first.minute();
       const status = first.engine.status();
       const drive = status.resources.find((each) => each.id === "disk:C:");
       // 25 900 MB free, 6000 MB less each hour: 20 GB free in 54 minutes.
@@ -1139,7 +1169,7 @@ describe("Engine forecasts (H32)", () => {
       expect(status.resources.filter((each) => each.forecast !== undefined).map((each) => each.id)).toEqual(["disk:C:"]);
       const alert = first.engine.alerts().active.find((each) => each.kind === "forecast");
       expect(alert).toMatchObject({ id: "forecast:disk:C:", severity: "warning" });
-      expect(alert?.message).toContain("Drive C: loses 5.9 GB an hour (5.9 GB to 5.9 GB an hour over the parts of the last hour). At this rate, it has 5 GB free in 3 h");
+      expect(alert?.message).toMatch(/Drive C: loses 5\.[89] GB an hour \(interval: 5\.[89] GB to 5\.[89] GB an hour\)\. At this rate, it has 5 GB free in 3 h/);
       first.engine.close();
 
       // A start of the daemon reads the points of the last hour from the store.
@@ -1298,6 +1328,14 @@ describe("Engine log of the refusals of long native paths (H203)", () => {
     expect(engine.recordNativeRefusal({ ...long, source: "hook", sessionId: "0b3c-unknown" })).toMatchObject({ session: null, sessionId: "0b3c-unknown" });
     // The holder of headroom run is the name.
     expect(engine.recordNativeRefusal({ ...long, source: "run", session: "otter", sessionId: null, at: now + 5 })).toMatchObject({ at: now + 5, session: "otter" });
+    // A check that passes and a check that refuses each add one to the count of the session.
+    engine.recordNativeCheck({ source: "hook", sessionId: "6f1c-kestrel", refused: false });
+    engine.recordNativeCheck({ source: "hook", sessionId: "6f1c-kestrel", refused: true });
+    engine.recordNativeCheck({ source: "run", session: "otter", sessionId: null, refused: false });
+    expect(engine.nativeCheckCounts(now, now + 10).map((row) => [row.session, row.source, row.checks, row.refused])).toEqual([
+      ["kestrel", "hook", 2, 1],
+      ["otter", "run", 1, 0],
+    ]);
     expect(engine.nativeRefusalCounts(now, now + 10).map((row) => [row.session, row.source, row.refusals])).toEqual([
       [null, "hook", 1],
       ["kestrel", "hook", 1],

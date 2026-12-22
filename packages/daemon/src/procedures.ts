@@ -2,12 +2,15 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, JOB_KINDS, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, JOB_KINDS, MIN_ID_PREFIX, PERSON_PRIORITY, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
+import { countedRequest } from "./floor-count.ts";
+import { countLimitStop } from "./limit-count.ts";
+import { nearRequest } from "./near-request.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
 import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts";
-import { longPathRefusal, nativeLongPath, refusalRow, type NativeImages } from "./native-paths.ts";
+import { gateCheck, longPathRefusal, nativeLongPath, type NativeGateLog, type NativeImages } from "./native-paths.ts";
 import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, type PendingRestart } from "./restart.ts";
 import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { recordLowShare } from "./fit-share-telemetry.ts";
@@ -28,7 +31,7 @@ const Amounts = z
  */
 const JobKeyInput = z
   .object({
-    kind: z.enum(JOB_KINDS).describe("The kind of the job: install, test, typecheck, build, lint, browser or other"),
+    kind: z.enum(JOB_KINDS).describe("The kind of the job: install, test, typecheck, build, lint, browser, git, read or other"),
     repo: z.string().min(1).max(200).nullable().describe("The name of the git repository of the job, or null outside a repository"),
     lock: z.string().regex(/^[0-9a-f]{16}$/).nullable().describe("The first 16 hex characters of the SHA-256 of the lockfile, or null with no lockfile"),
     filter: z.string().min(1).max(1000).nullable().describe("The sorted --filter values, else the package folder from the repository root, or null"),
@@ -62,6 +65,7 @@ const LeaseInput = z.object({
     .boolean()
     .optional()
     .describe("True: a heavy job does not wait while Mark is busy, and gets no efficiency mode while Mark is at the laptop (H33)"),
+  anyNetwork: z.boolean().optional().describe("True: a job with a big download starts also on a metered or offline network (H39)"),
   cpuCap: z
     .number()
     .positive()
@@ -172,6 +176,7 @@ const Usage = z
     writtenMb: z.number().min(0).optional().describe("The MB that the job wrote"),
     cpuMs: z.number().min(0).optional().describe("The processor time of the job in ms"),
     tempMb: z.number().min(0).optional().describe("The size of the temp folder of the job in MB, before its removal"),
+    limitStopMb: z.number().positive().optional().describe("The memory of the lease in MB, when its limit stopped the job"),
   })
   .strict();
 
@@ -255,6 +260,9 @@ const ConfigSetInput = z.object({
     .nullable()
     .optional()
     .describe("The battery floor in percent (H31): on battery below it, a new heavy lease waits. 0 turns it off. null gives the default: 25."),
+  night: z.string().min(3).max(20).nullable().optional().describe("The quiet hours in local time (H42), for example 22:00-07:00. null removes them, and the condition night then waits."),
+  nightCores: z.number().positive().max(1024).nullable().optional().describe("The cores that the leases get together in the quiet hours (H42). null gives no limit."),
+  gridFile: z.string().min(1).max(1000).nullable().optional().describe("The file with the carbon intensity of the electric grid for grid<N (H43): an absolute path. null removes it, and grid<N then waits."),
   usageFile: z
     .string()
     .min(1)
@@ -330,7 +338,7 @@ const ConfigSetInput = z.object({
     .boolean()
     .nullable()
     .optional()
-    .describe("The automatic reap (H183). In this version true stops no process: the daemon only writes the shadow log. null gives the default: false."),
+    .describe("The automatic reap (H183). true: the daemon stops a process of the shadow log, only when its gate is open. null gives the default: false."),
   safeStopImages: z
     .array(z.string().min(1).max(255))
     .max(SAFE_STOP_IMAGES_MAX)
@@ -395,6 +403,17 @@ const ReapInput = z.object({
     .describe("The session that asks: its name and the ID of its session file. A process of this session gets a stop. null: no session."),
 });
 type ReapInput = z.infer<typeof ReapInput>;
+
+const ReapVerdictInput = z.object({
+  pid: z.number().int().positive().describe("The process ID of a case of the shadow log. The newest case with no verdict comes first"),
+  verdict: z.enum(["right", "wrong"]).describe("right: a stop of the process is correct. wrong: a stop does harm, and the gate of the automatic reap stays closed"),
+  caller: z
+    .object({ name: z.string().min(1), id: z.string() })
+    .nullable()
+    .default(null)
+    .describe("The session that read the case: its name and the ID of its session file. null: a person with no session."),
+});
+type ReapVerdictInput = z.infer<typeof ReapVerdictInput>;
 
 const HistoryInput = z.object({
   minutes: z.number().int().positive().max(10_080).default(60).describe("The length of the history in minutes, up to the end (default: 60)"),
@@ -555,10 +574,12 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     })
     .handler(async (input: LeaseInput): Promise<AdmittedLease> =>
       inChildSpan(LEASE_DECISION_SPAN, {}, (span) => {
-        const decided = engine.request({
+        // H217: a request with no memory or no key gets the memory of its nearest key.
+        const near = nearRequest(engine, input);
+        const decided = countedRequest(false, () => engine.request({
           holder: input.holder,
           job: input.job,
-          amounts: input.amounts,
+          amounts: near === null ? input.amounts : { ...input.amounts, memory: near.memoryMb },
           priority: input.priority,
           pid: input.pid,
           ttlMs: input.ttlMs,
@@ -569,6 +590,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           batteryOk: input.batteryOk,
           duringDrain: input.duringDrain,
           ignorePresence: input.ignorePresence,
+          anyNetwork: input.anyNetwork,
           cpuCap: input.cpuCap,
           key: input.key,
           folder: input.folder,
@@ -578,10 +600,10 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           parent: input.parent,
           claim: input.claim,
           waitedMs: input.waitedMs,
-        });
+        }));
         span?.setAttributes(decisionAttributes(decided));
         // The job start is a child of the decision, because the decision admitted the job.
-        return admitted(decided);
+        return near === null ? admitted(decided) : { ...admitted(decided), near };
       }),
     )
     .build() as AnyProcedure;
@@ -633,7 +655,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       // The queue keeps the context of the decision. The daemon starts the client at the grant, in a job start span below it.
       return decide(() => {
         // h321: the client of a detached job runs outside the job of its outer lease, so the end of the outer lease does not end it.
-        const lease = engine.request({ ...request, detached: true });
+        const near = nearRequest(engine, request);
+        const lease = countedRequest(true, () => engine.request({ ...request, ...(near === null ? {} : { amounts: { ...request.amounts, memory: near.memoryMb } }), detached: true }));
         deferred.add(lease.id, { ...start, log: input.log });
         return engine.get(lease.id) ?? lease;
       });
@@ -696,6 +719,20 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (input: WaitInput, ctx?: ProcedureContext): Promise<Lease> => engine.takeBack(input.id, { signal: ctx?.signal, timeoutMs: input.timeoutMs }))
     .build() as AnyProcedure;
 
+  const startForecast = createProcedure()
+    .path(["resources", "startForecast"])
+    .input(zodAdapter<IdInput>(IdInput))
+    .output(anything<StartCapForecast | null>())
+    .meta({
+      description:
+        "Give the forecast of the wait of a lease for the start cap (H197): the wait in ms, the place in the line and the count of the leases in the line. It gives null for a lease that does not wait for the cap, and with no forecast.",
+      args: ["id"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: IdInput): Promise<StartCapForecast | null> => engine.startCapForecast(input.id))
+    .build() as AnyProcedure;
+
   const release = createProcedure()
     .path(["resources", "release"])
     .input(zodAdapter<ReleaseInput>(ReleaseInput))
@@ -708,7 +745,10 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     })
     .handler(async (input: ReleaseInput): Promise<Lease> => {
       const exit = input.exitCode === undefined && input.signal === undefined ? undefined : { code: input.exitCode ?? null, signal: input.signal ?? null };
-      return found(engine.release(input.id, input.reason, input.peakMb, usageOf(input.usage), exit, input.processes), input.id);
+      const usage = usageOf(input.usage);
+      const lease = found(engine.release(input.id, input.reason, input.peakMb, usage, exit, input.processes), input.id);
+      countLimitStop(usage);
+      return lease;
     })
     .build() as AnyProcedure;
 
@@ -982,7 +1022,12 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
     })
-    .handler(async (input: SuggestInput): Promise<Suggestion> => engine.suggest(input.job, input.holder, input.key ?? null))
+    .handler(async (input: SuggestInput): Promise<Suggestion> => {
+      const suggestion = engine.suggest(input.job, input.holder, input.key ?? null);
+      // H222: the kind and the rung on the span of the call tell which runs gave the amount.
+      trace.getActiveSpan()?.setAttributes({ "headroom.job.kind": input.key?.kind ?? "none", "headroom.memory.rung": suggestion.rung ?? "none" });
+      return suggestion;
+    })
     .build() as AnyProcedure;
 
   const configGet = createProcedure()
@@ -1004,7 +1049,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Config>())
     .meta({
       description:
-        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops no process in this version (H183). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
+        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. night, nightCores: the quiet hours and their cores (H42). gridFile: the file of the electric grid for grid<N (H43). cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops a process only when its gate is open (H183). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). alerts: the alert limits that differ from the defaults (H179).",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
@@ -1019,6 +1064,9 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           spawnHeavy: input.spawnHeavy,
           batteryFloor: input.batteryFloor,
           usageFile: input.usageFile,
+          night: input.night,
+          nightCores: input.nightCores,
+          gridFile: input.gridFile,
           rolesFile: input.rolesFile,
           memoryReserveMb: input.memoryReserveMb,
           cpuReserve: input.cpuReserve,
@@ -1097,12 +1145,30 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<ShadowView>())
     .meta({
       description:
-        "Give the shadow log of the automatic reap rule (H183): each process that the rule stops in a later version, with the rule and the setting reapAuto. No rule stops a process in this version.",
+        "Give the shadow log of the automatic reap rule (H183): each process that matches the rule, with its verdict, the setting reapAuto and the gate. The rule stops a process only when the setting is on and the gate is open.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
     })
     .handler(async (): Promise<ShadowView> => engine.reapShadow())
+    .build() as AnyProcedure;
+
+  const reapVerdict = createProcedure()
+    .path(["resources", "reapVerdict"])
+    .input(zodAdapter<ReapVerdictInput>(ReapVerdictInput))
+    .output(anything<VerdictResult>())
+    .meta({
+      description:
+        "Give the verdict on one case of the shadow log (H183): right or wrong. A session reads only the cases of its own processes, and a person reads each case. The gate of the automatic reap needs 7 days of the log, a verdict on each case and no wrong case.",
+      args: ["pid", "verdict"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
+    })
+    .handler(async (input: ReapVerdictInput): Promise<VerdictResult> => {
+      const result = engine.reapVerdict(input.pid, input.verdict, input.caller);
+      trace.getActiveSpan()?.setAttributes({ "process.pid": input.pid, "headroom.reap.verdict": input.verdict, "headroom.reap.verdict_outcome": result.outcome, "headroom.reap.gate_open": result.gate.open });
+      return result;
+    })
     .build() as AnyProcedure;
 
   const reapLog = createProcedure()
@@ -1132,7 +1198,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, giveBack, takeBack, release, cancel, raise, job, renew, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
+  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, cancel, raise, job, renew, history, peaks, openFiles, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapVerdict, reapLog, safeStops];
 }
 
 const RestartWhenIdleInput = z.object({
@@ -1250,12 +1316,14 @@ export interface RefusalsAnswer {
   readonly from: number;
   readonly to: number;
   readonly counts: readonly NativeRefusalCount[];
+  /** The checks, the refusals and the rate of each session and source. The counts are for the UTC days that the range touches. */
+  readonly checks: readonly NativeCheckCount[];
 }
 
-/** The log of the refusals of long native paths (H203): the engine writes and counts the rows. */
-export interface RefusalLog {
-  record(entry: NativeRefusalInput): unknown;
+/** The log of the gate of long native paths (H203): the engine writes and counts the checks and the refusals. */
+export interface RefusalLog extends NativeGateLog {
   counts(from: number, to: number): readonly NativeRefusalCount[];
+  checks(from: number, to: number): readonly NativeCheckCount[];
 }
 
 /** The default range of `resources refusals`: 7 days, the range of the score of the gate. */
@@ -1263,7 +1331,8 @@ export const REFUSALS_RANGE_MS: number = 7 * 86_400_000;
 
 /**
  * This function gives the procedures of the gate of long native paths (H203). The daemon keeps the cache of the walks.
- * With a log, each refusal of `headroom run` (a call with a holder) is a row of the log, and `resources refusals` counts them.
+ * With a log, each check of `headroom run` (a call with a holder) adds one to its count, and each refusal is a row of the
+ * log. `resources refusals` gives the counts and the rate.
  */
 export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: () => number = Date.now): AnyProcedure[] {
   const native = createProcedure()
@@ -1278,15 +1347,8 @@ export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: ()
       effects: { reads: ["files"], writes: log === undefined ? [] : ["headroom"], destructive: false },
     })
     .handler(async (input: NativeInput): Promise<NativeAnswer> => {
-      const long = await nativeLongPath(images, input);
-      if (long !== null && input.holder !== undefined && log !== undefined) {
-        // A failed write of the log does not change the answer: the command still gets its refusal.
-        try {
-          log.record(refusalRow(long, "run", { session: input.holder }));
-        } catch {
-          // The store is not writable. The refusal goes on.
-        }
-      }
+      const counted = input.holder !== undefined && log !== undefined;
+      const long = await (counted ? gateCheck(images, input, "run", { session: input.holder }, log) : nativeLongPath(images, input));
       return { refusal: long === null ? null : longPathRefusal(long), limit: images.limit };
     })
     .build() as AnyProcedure;
@@ -1298,7 +1360,7 @@ export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: ()
     .output(anything<RefusalsAnswer>())
     .meta({
       description:
-        "Count the refusals of the gate of long native paths (H203) for each session and source (hook or run) in a range. Default: the last 7 days.",
+        "Count the refusals of the gate of long native paths (H203) for each session and source (hook or run) in a range, with the count of the checks and the rate of the refusals. Default: the last 7 days.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
@@ -1306,7 +1368,7 @@ export function nativeProcedures(images: NativeImages, log?: RefusalLog, now: ()
     .handler(async (input: RefusalsInput): Promise<RefusalsAnswer> => {
       const to = input.to ?? now();
       const from = input.from ?? to - REFUSALS_RANGE_MS;
-      return { from, to, counts: log.counts(from, to) };
+      return { from, to, counts: log.counts(from, to), checks: log.checks(from, to) };
     })
     .build() as AnyProcedure;
 

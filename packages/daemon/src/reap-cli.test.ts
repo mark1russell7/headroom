@@ -22,11 +22,12 @@ const GREP: ReapCandidate = {
 
 const SHADOW: ShadowView = {
   auto: false,
+  gate: { open: false, firstAt: T0, cases: 1, right: 0, wrong: 0, unread: 1, spanMs: 600_000, needMs: 604_800_000, reason: "1 case has no verdict" },
   minMb: 500,
   minMs: 1_800_000,
   readers: ["grep", "rg", "sort", "findstr", "cat"],
   stdoutKnown: false,
-  rows: [{ ...GREP, firstAt: T0, lastAt: T0 + 600_000, aboveSince: T0 - 1_900_000, samples: 61, peakMb: 1600, stdout: "unknown" }],
+  rows: [{ ...GREP, firstAt: T0, lastAt: T0 + 600_000, aboveSince: T0 - 1_900_000, samples: 61, peakMb: 1600, stdout: "unknown", verdict: null, verdictBy: null, verdictAt: null, autoAt: null }],
 };
 
 const ASKED: ReapResult = {
@@ -118,17 +119,53 @@ describe("headroom reap (H183)", () => {
     answer = SHADOW;
     expect(await reapCommand(["--shadow"], connection, KESTREL, io())).toBe(0);
     expect(calls).toEqual([{ path: ["resources", "reapShadow"], input: {} }]);
-    expect(lines[0]).toContain("Automatic reap: off. In this version no rule stops a process.");
+    expect(lines[0]).toBe("Automatic reap: off. Its gate is closed: 1 case has no verdict. The rule stops no process.");
     expect(lines.join("\n")).toContain("a reader (grep, rg, sort, findstr, cat)");
     expect(lines.join("\n")).toContain("more than 500 MB of private memory for more than 30 min");
     expect(lines.join("\n")).toContain("the writer test reads only the arguments");
-    expect(lines.join("\n")).toContain("27308    peak   1.6 GB  61 samples, 2027-01-15 08:00Z to 2027-01-15 08:10Z  kestrel  stdout unknown");
+    expect(lines.join("\n")).toContain("27308    peak   1.6 GB  61 samples, 2027-01-15 08:00Z to 2027-01-15 08:10Z  kestrel  stdout unknown  no verdict");
     expect(shadowLines({ ...SHADOW, stdoutKnown: true, rows: [] }).at(-1)).toBe("The shadow log is empty.");
+  });
+
+  it("shows an open gate, each verdict and a stop of the rule, and reads the view of an older daemon", () => {
+    const [row] = SHADOW.rows;
+    if (row === undefined) throw new Error("no row");
+    const text = shadowLines({
+      ...SHADOW,
+      auto: true,
+      gate: { ...SHADOW.gate, open: true, reason: "the log covers 8 d" },
+      rows: [{ ...row, verdict: "right", verdictBy: "kestrel" }, { ...row, verdict: "wrong", autoAt: T0 }, { ...row, autoAt: T0 }],
+    }).join("\n");
+    expect(text).toContain("Automatic reap: on. Its gate is open: the log covers 8 d. The rule stops each process that matches.");
+    expect(text).toContain("right, by kestrel\n");
+    expect(text).toContain("wrong, by a person, stopped by the rule at 2027-01-15 08:00Z");
+    expect(text).toContain("no verdict, stopped by the rule at 2027-01-15 08:00Z");
+    const { gate: _gate, ...older } = SHADOW;
+    expect(shadowLines(older as ShadowView)[0]).toContain("an older version");
+  });
+
+  it("sends a verdict with the session of the caller, and gives the exit code of each result", async () => {
+    answer = { pid: 27308, outcome: "saved", message: "saved", row: null, gate: SHADOW.gate };
+    expect(await reapCommand(["--right", "27308"], connection, KESTREL, io())).toBe(0);
+    expect(await reapCommand(["--wrong", "27308"], connection, null, io())).toBe(0);
+    expect(calls).toEqual([
+      { path: ["resources", "reapVerdict"], input: { pid: 27308, verdict: "right", caller: KESTREL } },
+      { path: ["resources", "reapVerdict"], input: { pid: 27308, verdict: "wrong", caller: null } },
+    ]);
+    answer = { pid: 27308, outcome: "not-yours", message: "refused", row: null, gate: SHADOW.gate };
+    expect(await reapCommand(["--right", "27308"], connection, OTTER, io())).toBe(1);
+    expect(errors).toEqual(["refused"]);
+    answer = { pid: 27308, outcome: "not-found", message: "no case", row: null, gate: SHADOW.gate };
+    expect(await reapCommand(["--right", "27308"], connection, OTTER, io())).toBe(NO_PROCESS);
+    for (const wrong of [["--right", "x"], ["--right", "1", "--wrong", "2"], ["--right", "1", "2"], ["--right", "1", "--shadow"], ["--right", "1", "--all"]]) {
+      expect(await reapCommand(wrong, connection, KESTREL, io())).toBe(2);
+    }
   });
 
   it("shows the reap log, and the JSON of each view", async () => {
     const entry: ReapEntry = { at: T0, pid: 27308, created: GREP.created, name: "grep.exe", session: "kestrel", sessionId: "6f1c-kestrel", by: "otter", byId: "9a2d-otter", action: "asked", privateMb: 1536, command: COMMAND, result: "the text" };
-    expect(reapLogLines([entry])).toEqual(["  2027-01-15 08:00Z  asked       grep.exe (27308)         1.5 GB  session kestrel, by otter: the text"]);
+    expect(reapLogLines([entry])).toEqual(["  2027-01-15 08:00Z  asked        grep.exe (27308)         1.5 GB  session kestrel, by otter: the text"]);
+    expect(reapLogLines([{ ...entry, by: null, byId: null, action: "auto-stopped", result: "ok" }])[0]).toContain("auto-stopped grep.exe (27308)         1.5 GB  session kestrel, by the automatic rule: ok");
     expect(reapLogLines([])).toEqual(["The reap log is empty."]);
     answer = [entry];
     expect(await reapCommand(["--log", "--json"], connection, KESTREL, io())).toBe(0);

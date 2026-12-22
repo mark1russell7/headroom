@@ -3,6 +3,7 @@
  */
 
 import { platformOf } from "./platform.ts";
+import type { NetworkCost } from "./network-cost.ts";
 import type { GpuSample } from "./gpu.ts";
 import type { PowerEvent } from "./power.ts";
 import type { CallRead, PresenceRead } from "./presence.ts";
@@ -66,6 +67,11 @@ export interface Sampler {
   disks?(): DiskSpace[];
   /** This function reads the byte counters of the physical adapters and the Wi-Fi adapters (H24). */
   network?(): NetAdapter[];
+  /**
+   * This function tells if the network reaches the internet and if it is metered (H39). The engine calls it at a tick that
+   * needs it. Windows gives both. Linux gives only the reach, from its default route. A failed read gives `null`.
+   */
+  networkCost?(): NetworkCost | null;
   /** This function reads the TCP connections of IPv4 and IPv6 with their processes, and the dynamic port range (H24). */
   tcp?(): TcpTable;
   /**

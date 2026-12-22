@@ -13,7 +13,7 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import type { JobKey, JobKind, Suggestion } from "@headroom/core";
+import { LIGHT_KINDS, type JobKey, type JobKind, type Suggestion } from "@headroom/core";
 import { findUp, isInside, toPosix } from "@mark1russell7/files";
 import { sha256Hex } from "@mark1russell7/rigor-generators";
 import { ASSIGNMENT, autoSlots, PART_END, programName, VALUE_OPTIONS } from "./slots.ts";
@@ -40,7 +40,7 @@ export const NO_FACTS: FolderFacts = { repo: null, lock: null, packages: null, w
  * order. The order goes from the kind with the highest median peak to the kind with the lowest. The medians come from
  * the 7316 leases with a peak in the 7 days before 2026-11-16, with the kind from the job text. They are: browser
  * 2707 MB, build 530 MB, test 460 MB, typecheck 414 MB, install 380 MB, lint 236 MB. `other` comes last, because it is no kind: a line
- * with a part of a known kind takes that kind.
+ * with a part of a known kind takes that kind. The light kinds are not in this order: `lightKind` finds them.
  */
 const KIND_ORDER: readonly JobKind[] = ["browser", "build", "test", "typecheck", "install", "lint", "other"];
 
@@ -61,6 +61,15 @@ const WRAPPERS: ReadonlySet<string> = new Set(["time", "timeout", "nice", "cross
 
 /** The options of Node.js that take the next word as their value. */
 const NODE_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--input-type"]);
+
+/** The options of git before its command that take the next word as their value. */
+const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
+/** The commands of git that can use much memory: a large pack, or the checks of a push hook. They are not light. */
+const GIT_HEAVY: ReadonlySet<string> = new Set(["push", "clone", "gc", "repack", "fsck", "maintenance", "pack-objects", "index-pack", "filter-branch", "submodule", "bisect", "lfs"]);
+/** The programs that read text (H222). */
+const READERS: ReadonlySet<string> = new Set(["cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "findstr", "sed", "awk", "gawk", "wc", "sort", "uniq", "cut", "tr", "jq", "diff", "ls", "less"]);
+/** The shell words that do no work. They do not change the kind of a line. */
+const SHELL_WORDS: ReadonlySet<string> = new Set(["cd", "echo", "printf", "export", "set", "true", "pwd", "exit", ":"]);
 
 /** The kind of each program by its name. */
 const PROGRAM_KINDS: ReadonlyMap<string, JobKind> = new Map<string, JobKind>([
@@ -204,11 +213,13 @@ function programKind(words: readonly string[], depth = 0): JobKind {
   if (RUNNERS.has(name)) return programKind(skipOptions(rest), depth + 1);
   if (SCRIPT_HOSTS.has(name)) return scriptHostKind(rest, depth);
   if (BUILD_WITH_WORD.has(name)) return rest.includes("build") ? "build" : "other";
-  return PROGRAM_KINDS.get(name) ?? "other";
+  if (name === "gh") return "git";
+  if (name === "git") return GIT_HEAVY.has(skipOptions(rest, GIT_VALUE_OPTIONS)[0] ?? "") ? "other" : "git";
+  return PROGRAM_KINDS.get(name) ?? (READERS.has(name) ? "read" : "other");
 }
 
-/** This function gives the kind of one part of a line, after its variables and its wrappers (`timeout 280`, `cross-env`). */
-function partKind(part: string): JobKind {
+/** This function gives the words of one part of a line, after its variables and its wrappers (`timeout 280`, `cross-env`). */
+function programWords(part: string): readonly string[] {
   const words = part.trim().split(/\s+/).filter((word) => word.length > 0).map(unquote);
   let at = 0;
   while (at < words.length) {
@@ -221,7 +232,34 @@ function partKind(part: string): JobKind {
     at++;
     while (at < words.length && /^(?:-\S*|\d+(?:\.\d+)?[smhd]?|[A-Za-z_][A-Za-z0-9_]*=\S*)$/.test(words[at] ?? "")) at++;
   }
-  return programKind(words.slice(at));
+  return words.slice(at);
+}
+
+/** This function gives the kind of one part of a line, after its variables and its wrappers. */
+function partKind(part: string): JobKind {
+  return programKind(programWords(part));
+}
+
+/** A quoted text with no command in it. A message of a commit can have a `;` or a `|`. */
+const QUOTED = /"[^"$`]*"|'[^']*'/g;
+/** The end of a part of a line for the light kinds. A new line and a single `&` end a part too. */
+const LIGHT_PART_END = /&&|\|\||[;|&\n]/;
+
+/**
+ * This function gives the light kind of a line (H222), or `null`. Each part must be light: a line with one unknown
+ * program is not light, because nothing tells the memory of that program. A line with a git part is `git`.
+ */
+function lightKind(script: string): JobKind | null {
+  const kinds = script
+    .replace(QUOTED, "text")
+    // 2>&1 and &>file are redirections, not the end of a part.
+    .replace(/\d*>&\d*|&>+/g, " ")
+    .split(LIGHT_PART_END)
+    .map(programWords)
+    .filter((words) => words.length > 0 && !SHELL_WORDS.has(words[0] ?? ""))
+    .map((words) => programKind(words));
+  if (kinds.length === 0 || /`|\$\(/.test(script) || !kinds.every((kind) => LIGHT_KINDS.has(kind))) return null;
+  return kinds.includes("git") ? "git" : "read";
 }
 
 /** This function gives the kind of a job name of one word from its words, for example `alerts-sources-test`. */
@@ -242,6 +280,8 @@ function nameKind(name: string): JobKind {
 export function kindOf(text: string): JobKind {
   const script = scriptOf(text);
   if (autoSlots(script).length > 0) return "browser";
+  const light = lightKind(script);
+  if (light !== null) return light;
   const kinds = script.split(PART_END).map(partKind);
   const kind = KIND_ORDER.find((each) => kinds.includes(each)) ?? "other";
   const trimmed = script.trim();
@@ -290,6 +330,45 @@ export function normalizeCommand(text: string): string {
     .slice(0, 500);
 }
 
+/** The programs of other programs. A head of one of these words alone says nothing about the job. */
+const HOSTS: ReadonlySet<string> = new Set([...MANAGERS, ...RUNNERS, ...SCRIPT_HOSTS, "python", "python3"]);
+
+/** The most words of a head. */
+const HEAD_WORDS = 3;
+
+/**
+ * This function gives the head of a command (H217): the program and its first words, up to the first option and at most 3
+ * words. The part of the line that gives the kind counts, for example `pnpm test` in `cd app && pnpm test --run`. A head
+ * has 2 words or more, or it is a program with a known kind, for example `vitest`. Else the function gives `null`.
+ */
+export function headOf(text: string): string | null {
+  const script = scriptOf(text);
+  const kind = kindOf(script);
+  const parts = script.split(PART_END).filter((each) => each.trim().length > 0 && !/^\s*(?:cd|export|set)\s/.test(each));
+  const part = parts.find((each) => partKind(each) === kind) ?? parts[0];
+  if (part === undefined) return null;
+  const words = programWords(part);
+  const stop = words.findIndex((word, at) => at > 0 && word.startsWith("-"));
+  const head = words.slice(0, Math.min(HEAD_WORDS, stop < 0 ? words.length : stop));
+  const [program] = head;
+  if (program === undefined || (head.length === 1 && (HOSTS.has(program) || !PROGRAM_KINDS.has(programOf(program))))) return null;
+  return head.join(" ");
+}
+
+/**
+ * This function gives the nearest key of a request with no key (H217): the key of its job text in its folder. A request
+ * with no folder has no facts, so its key has no repo.
+ */
+export function keyOfJob(job: string, folder: string | undefined): JobKey {
+  return (folder === undefined ? null : keyOfRun([job], folder)) ?? jobKey([job], NO_FACTS);
+}
+
+/** This function gives the folder of a leading `cd` of a line, or `cwd` for a line with no leading `cd`. */
+export function leadingFolder(line: string, cwd: string): string {
+  const cd = LEADING_CD.exec(scriptOf(line));
+  return cd?.[1] === undefined ? cwd : resolve(cwd, unquote(cd[1]));
+}
+
 /**
  * This function gives the folder of a command. It is the folder of a leading `cd`, then the folder of `-C`, `--dir`
  * or `--prefix` in the first part. Else the current folder.
@@ -297,7 +376,7 @@ export function normalizeCommand(text: string): string {
 export function jobFolder(argv: readonly string[], cwd: string): string {
   const script = scriptOf(argv.join(" "));
   const cd = LEADING_CD.exec(script);
-  const folder = cd?.[1] === undefined ? cwd : resolve(cwd, unquote(cd[1]));
+  const folder = leadingFolder(script, cwd);
   const first = (cd === null ? script : script.slice(cd[0].length)).split(PART_END)[0] ?? "";
   const words = first.trim().split(/\s+/);
   for (let at = 0; at < words.length; at++) {
@@ -379,11 +458,24 @@ export function readFacts(folder: string): FolderFacts {
   };
 }
 
+/**
+ * This function gives the kind of the words of a command. A command of two words or more has no shell, so its first word
+ * is the program. Thus a commit message with a `;` or with the text of another command does not change the kind (H222).
+ */
+export function kindOfWords(argv: readonly string[]): JobKind {
+  const [first] = argv;
+  if (argv.length > 1 && first !== undefined && !/\s/.test(first)) {
+    const kind = programKind(argv);
+    if (LIGHT_KINDS.has(kind)) return kind;
+  }
+  return kindOf(argv.join(" "));
+}
+
 /** This function gives the key of a command from the facts of its folder (H78). It is pure. */
 export function jobKey(argv: readonly string[], facts: FolderFacts): JobKey {
   const text = argv.join(" ");
   return {
-    kind: kindOf(text),
+    kind: kindOfWords(argv),
     repo: facts.repo === null ? null : facts.repo.slice(0, 200),
     lock: facts.lock,
     filter: filterOf(text) ?? facts.folder,
@@ -418,7 +510,7 @@ const RUNG_WORDS = {
  * This function gives the line of `--mem auto` (H78). It names the rung and the count of runs. At the rung `none`, the
  * line says "no read", because the amount is the default and no run measured it. A daemon before H78 gives no rung.
  */
-export function memoryAutoLine(suggestion: Pick<Suggestion, "memoryMb" | "runs" | "peakMb" | "rung" | "floor"> | null, key: JobKey | null, defaultMb: number, mb: (value: number) => string): string {
+export function memoryAutoLine(suggestion: Pick<Suggestion, "memoryMb" | "runs" | "peakMb" | "rung" | "floor" | "limitStopMb"> | null, key: JobKey | null, defaultMb: number, mb: (value: number) => string): string {
   const runs = (count: number): string => `${count} ${count === 1 ? "run" : "runs"}`;
   if (suggestion === null || suggestion.memoryMb === null || suggestion.memoryMb === undefined) {
     const what = key === null ? "this job" : `this job, its key or its kind (${key.kind})`;
@@ -429,7 +521,9 @@ export function memoryAutoLine(suggestion: Pick<Suggestion, "memoryMb" | "runs" 
   if (floor !== undefined && suggestion.memoryMb === floor.floorMb) {
     return `headroom: --mem auto gives ${mb(floor.floorMb)}: the floor of this command, the peak of its last run (${mb(floor.run.peakMb)}, job ${floor.run.job}) times 1.1.`;
   }
+  // H266: a run that its limit stopped wanted more than the limit.
+  const stopped = suggestion.limitStopMb === undefined ? "" : ` The lease limit of ${mb(suggestion.limitStopMb)} stopped one of them, so the amount is larger than that limit.`;
   const rung = suggestion.rung ?? "job";
   const words = rung === "none" ? RUNG_WORDS.job : rung === "kind" && key !== null ? `of the kind ${key.kind}` : RUNG_WORDS[rung];
-  return `headroom: --mem auto gives ${mb(suggestion.memoryMb)}, at the rung ${rung}: the peaks of ${runs(suggestion.runs)} ${words} (the highest ${mb(suggestion.peakMb ?? 0)}).`;
+  return `headroom: --mem auto gives ${mb(suggestion.memoryMb)}, at the rung ${rung}: the peaks of ${runs(suggestion.runs)} ${words} (the highest ${mb(suggestion.peakMb ?? 0)}).${stopped}`;
 }

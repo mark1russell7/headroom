@@ -157,9 +157,10 @@ export { userSeal, type Seal } from "./seal.ts";
 export { WAIT_CAUSES } from "./wait-causes.ts";
 export type { EndedWait, LeaseWait, WaitCause } from "./wait-causes.ts";
 export type { WaitCycle, WaitGraphNode } from "./wait-graph.ts";
-export { Broker, cycleText, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, PERSON_PRIORITY, processIsAlive, LOCK_CYCLE_REASON_START, RECORDED_END_NOTE, REJOIN_WAIT_REASON, TURN_PREFIX, turnId, WAITED_MAX_MS, waitsSince } from "./broker.ts";
+export { Broker, cycleText, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, PERSON_PRIORITY, processIsAlive, LOCK_CYCLE_REASON_START, RECORDED_END_NOTE, REJOIN_WAIT_REASON, TURN_PREFIX, turnId, WAIT_ENDED_REASON, WAITED_MAX_MS, waitsSince } from "./broker.ts";
 export { FIT_SHARE_LOW, FIT_SHARE_MIN_SAMPLES, FIT_SHARE_WINDOW_MS, fitShare, fitShareText, isLowShare } from "./fit-share.ts";
 export type { FitShare } from "./fit-share.ts";
+export { CRASH_SAMPLE_MAX_AGE_MS, crashRanks, type CrashRank, type CrashRanks, type RateSample } from "./crash-rank.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
 export type { BrokerOptions, Capacity, CycleBreak, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView } from "./broker.ts";
 export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber } from "./grant-number.ts";
@@ -220,12 +221,14 @@ export {
   START_CAP_NOTICE_EVERY_MS,
   START_CAP_PASS_GAP_MS,
   START_CAP_PROGRESS_MS,
+  START_CAP_SHORT_WAIT_REASON,
   START_CAP_SOURCE_SHARE,
   START_CAP_SOURCES_MAX,
   START_CAP_STEPS_MAX,
   START_CAP_WAIT_START,
   startCapAlertText,
   startCapConflict,
+  startCapForecast,
   startCapLine,
   startCapNoticeText,
   startCapOf,
@@ -238,6 +241,8 @@ export {
 export type {
   StartCap,
   StartCapFacts,
+  StartCapForecast,
+  StartCapForecastFacts,
   StartCapHold,
   StartCapHoldOutcome,
   StartCapPassFacts,
@@ -258,6 +263,10 @@ export {
   CONDITIONS,
   conditionsText,
   conditionWait,
+  conditionWaits,
+  DOWNLOAD_CONDITIONS,
+  FactsReader,
+  firstUnmet,
   HEAVY_MEMORY_MB,
   heavyWhy,
   isConditionWait,
@@ -294,6 +303,12 @@ export type {
   UnmetCondition,
   UsageFacts,
 } from "./conditions.ts";
+export { GRID_CACHE_MS, GRID_LAST_MS, GRID_POINTS_MIN, GRID_UNSET, GRID_WINDOW_MS, gridAt, gridProblem, nextClean, NO_GRID_WAIT, parseGrid, readGrid } from "./grid.ts";
+export type { GridFacts, GridNow, GridPoint } from "./grid.ts";
+export { checkNight, NO_NIGHT, NO_NIGHT_WAIT, nightLine, nightReserve, nightState, parseNight } from "./night.ts";
+export type { NightState, NightStatus } from "./night.ts";
+export { CONNECTIVITY_HINT_SIZE, downloadOf, networkLine, parseConnectivityHint, parseRoutes } from "./network-cost.ts";
+export type { NetworkCost } from "./network-cost.ts";
 export { ALL_JOBS_MS, findJobs, jobState, MIN_ID_PREFIX } from "./job-state.ts";
 export type { JobPhase, JobQuery, JobState } from "./job-state.ts";
 export {
@@ -301,8 +316,11 @@ export {
   fitPackages,
   FIT_MIN_RUNS,
   FIT_RUNS,
+  autoDefaultMb,
   isJobKind,
   JOB_KINDS,
+  LIGHT_DEFAULT_MB,
+  LIGHT_KINDS,
   KIND_RUNS,
   LEGACY_RULE,
   PEAK_RULE,
@@ -313,16 +331,21 @@ export {
   RUN_SOURCES,
   RUNGS,
 } from "./predict.ts";
-export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak } from "./predict.ts";
+export { afterLimitStop, LIMIT_STOP_FACTOR, limitStopOf, type LimitedEnd } from "./limit-stop.ts";
+export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak, StopRung } from "./predict.ts";
 export { noteOwnStart, OWN_STARTS_BUDGET, OwnStartCounter, ownStartPath, ownStartsLine, overOwnBudget, type HelperStarts, type OwnPathStarts, type OwnStarts } from "./own-starts.ts";
 export { certificateAddress, checkExpiry, EXPIRY_MAX, expiries, expiryText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
-export { keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
+export { floorRefusals, keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readPoolHistory, readResourceSamples } from "./store.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
+export { FLOOR_MARGIN_LEVEL, FLOOR_MARGIN_QUANTILE, floorGrowths, floorMargin, floorWeek } from "./floor-week.ts";
+export type { BelowPeakStart, FloorMargin, FloorRefusal, FloorWeek, RefusalOutcome } from "./floor-week.ts";
+export { hasHead, nearAmount, nearFloor } from "./near-amount.ts";
+export type { NearAmount, NearReads, NearRequest, NearSource } from "./near-amount.ts";
 export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
-export { replayFloor } from "./replay.ts";
-export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
+export { replayFloor, replayNear } from "./replay.ts";
+export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, NearReplay, NearRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
 export { Engine, HISTORY_PARTS } from "./engine.ts";
 export { isChildOf, stopTree, TREE_STOP_READS, treeOrder } from "./stop-tree.ts";
 export type { TreeStop, TreeStopMiss, TreeStopParts } from "./stop-tree.ts";
@@ -389,21 +412,25 @@ export {
   liveSession,
   namesSessionFiles,
   ownSession,
+  autoReapText,
   READER_PROGRAMS,
   REAP_COMMAND_MAX,
+  REAP_GATE_MS,
   REAP_KEEP_MS,
   REAP_NOTICE_MS,
   reapCandidate,
   reapCandidates,
+  reapGate,
   reapNotice,
   reapStep,
   SHADOW_MIN_MB,
   SHADOW_MIN_MS,
   ShadowTracker,
   stdoutKindOf,
+  verdictRefusal,
   writesFile,
 } from "./reap.ts";
-export type { ReapAction, ReapCandidate, ReapEntry, ReapOutcome, ReapResult, ReapStep, ShadowMatch, ShadowRow, ShadowView, StdoutKind } from "./reap.ts";
+export type { AutoReapEvent, ReapAction, ReapCandidate, ReapEntry, ReapGate, ReapOutcome, ReapResult, ReapStep, ShadowMatch, ShadowRow, ShadowTally, ShadowVerdict, ShadowView, StdoutKind, VerdictResult } from "./reap.ts";
 export type { Peer, PeerErrorCode, PeerInput, PeerSources, Role, RolesState } from "./peer.ts";
 export {
   DEFAULT_DYNAMIC_PORTS,
@@ -881,7 +908,7 @@ export { commandProgram, imageName, KNOWN_WASTE_PAIRS, PairCounter } from "./sta
 export type { PairStart, RankedPair, WasteCaller, WasteFinding, WastePair } from "./start-pairs.ts";
 export {
   MEMORY_RESERVE_DEFAULT_MB, AWAY_AFTER_MIN_MS, PRESENCE_TIME_MAX_MS, Store, STORE_NAMESPACE } from "./store.ts";
-export type { Config, MemoryRow, NativeRefusalCount, NativeRefusalEntry, NativeRefusalInput, OwnerRow, PoolTagSnapshot, ReaderRow, ResourceRow, Sleep, StoreSyncs } from "./store.ts";
+export type { Config, MemoryRow, NativeCheckCount, NativeCheckEntry, NativeCheckInput, NativeRefusalCount, NativeRefusalEntry, NativeRefusalInput, OwnerRow, PoolTagSnapshot, ReaderRow, ResourceRow, Sleep, StoreSyncs } from "./store.ts";
 export {
   checkJobTemp,
   folderSizeMb,
@@ -919,3 +946,6 @@ export type {
   TcpState,
   TcpTable,
 } from "./types.ts";
+export { driveTrend } from "./forecast.ts";
+export { hourLow, hourLows, robustTrend, swingOf } from "./robust-trend.ts";
+export type { HourLow, Reading, RobustTrend, Swing } from "./robust-trend.ts";

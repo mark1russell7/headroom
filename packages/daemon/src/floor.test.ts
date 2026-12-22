@@ -3,10 +3,13 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, PEAK_FLOOR_CODE, PeakFloorError, Store, type JobKey, type Lease, type Sampler } from "@headroom/core";
+import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
+import { metrics } from "@opentelemetry/api";
 import { afterEach, describe, expect, it } from "vitest";
 import { isPeakFloorRefusal } from "./client.ts";
 import { DeferredStarts } from "./deferred.ts";
 import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
+import { FLOOR_REFUSALS_METRIC } from "./floor-count.ts";
 import { keyOfRun } from "./job-key.ts";
 import { resourceProcedures } from "./procedures.ts";
 
@@ -72,11 +75,17 @@ describe("The floor through the procedures (H215)", () => {
       return (await (procedure.handler as unknown as (value: unknown, context: unknown) => Promise<Lease>)(parsed, {})) as Lease;
     };
     const base = { holder: "visuals", job: "visuals bundle retry", amounts: { memory: 500 }, key };
+    const capture = captureTelemetry();
+    metrics.setGlobalMeterProvider(capture.meterProvider);
     await expect(call("resources.lease", base)).rejects.toBeInstanceOf(PeakFloorError);
+    expect((await capture.metricPoints()).map((point) => [point.name, point.attributes])).toContainEqual([FLOOR_REFUSALS_METRIC, { "headroom.floor.detached": false }]);
+    metrics.disable();
     await expect(call("resources.lease", base)).rejects.toMatchObject({ code: PEAK_FLOOR_CODE, floor: { floorMb: 884 } });
     const start = { args: ["--job", "visuals bundle retry"], cwd: dir, env: {}, waitMs: 60_000 };
     await expect(call("resources.defer", { ...base, log: join(dir, "job.log"), start })).rejects.toBeInstanceOf(PeakFloorError);
     expect(store.activeLeases()).toHaveLength(0);
+    // H218: each refusal has its row, also the one of the deferred lease.
+    expect(store.floorRefusals(0).map((row) => [row.statedMb, row.floorMb])).toEqual([[500, 884], [500, 884], [500, 884]]);
     const below = await call("resources.lease", { ...base, belowPeak: "a half input" });
     expect(below.state).toBe("granted");
     expect(store.leaseKeyRow(below.id)).toMatchObject({ floorMb: 884, belowPeak: "a half input" });
@@ -109,12 +118,16 @@ describe("headroom run against the floor (H215)", () => {
       step = "a foreground job below the floor";
       const foreground = headroom("run", "--mem", "500m", "--job", "retry", "--holder", "visuals", "--", ...argv);
       expect(foreground.status).toBe(75);
+      // H261: the line starts with the refusal, and no text has the form of a lease id.
+      expect(foreground.stderr).toMatch(/^headroom: refused: /m);
+      expect(foreground.stderr).not.toMatch(/lease [0-9a-f]{8}/);
       expect(foreground.stderr).toContain("The lease of 500 MB is below the floor of 884 MB for this command.");
       expect(foreground.stderr).toContain("used 803 MB at its peak");
       step = "a detached job below the floor";
       const detached = headroom("run", "--detach", "--mem", "500m", "--job", "retry detached", "--holder", "visuals", "--", ...argv);
       expect(detached.status).toBe(75);
-      expect(detached.stderr).toContain("below the floor of 884 MB");
+      expect(detached.stderr).toMatch(/^headroom: refused: .*below the floor of 884 MB/m);
+      expect(detached.stderr).not.toMatch(/lease [0-9a-f]{8}/);
       const status = JSON.parse(headroom("status", "--json").stdout) as { leases: unknown[] };
       expect(status.leases).toHaveLength(0);
       expect(existsSync(proof)).toBe(false);

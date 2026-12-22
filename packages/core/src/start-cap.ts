@@ -331,8 +331,61 @@ export function startCapPassLine(pass: StartCapPassStatus): string | null {
   return `Start cap pass:${oldest}${rule}${passes}${sources}`;
 }
 
-/** How a hold of the cap ended (H294). */
-export type StartCapHoldOutcome = "granted" | "passed" | "ended" | "restart";
+/** The facts of the forecast of the wait for the cap. */
+export interface StartCapForecastFacts extends StartCapPassFacts {
+  /** The id of the lease that asks for the forecast. */
+  readonly id: string;
+  /** The parts of the sum of the lease at this time, or `null` when the cap does not apply. */
+  readonly sum: Pick<StartCapSum, "cap" | "machine" | "unseen" | "own"> | null;
+  /** The expected rate of each waiting lease, by its id. */
+  readonly rates: ReadonlyMap<string, number>;
+  /** The window of the measured rate. */
+  readonly windowMs: number;
+}
+
+/** The forecast of the wait of one lease for the cap. */
+export interface StartCapForecast {
+  /** The time until the start of the lease, in ms. */
+  readonly waitMs: number;
+  /** The place of the lease in the line for the cap. The first place is 1. */
+  readonly place: number;
+  /** The leases that wait for the cap, with this one. */
+  readonly waiting: number;
+}
+
+/**
+ * This function gives the forecast of the wait of a lease for the cap. It is the shorter of two times:
+ *
+ * - The time of the pass (H294). The leases get their passes in the order of their waits, each one after the bound and
+ *   after the gap to the pass before it.
+ * - The time until the new starts fit under the cap, when the measured rate alone is under it. The measured rate gets the
+ *   starts of the new leases, of the leases ahead and of this lease, one window at a time. Thus a short excess does not
+ *   give a long forecast.
+ *
+ * The function gives `null` with no forecast: the lease does not wait for the cap, or the computer has no read of its
+ * starts. It also gives `null` when the kernel pools are at the level of the automatic drain, because no pass comes then.
+ */
+export function startCapForecast(facts: StartCapForecastFacts): StartCapForecast | null {
+  if (facts.sum === null || (facts.forecast !== null && facts.forecast <= 0)) return null;
+  const line = [...facts.waits].sort((a, b) => a.since - b.since || a.requestedAt - b.requestedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const at = line.findIndex((each) => each.id === facts.id);
+  if (at < 0) return null;
+  // A clock that went back before the last pass does not stop a pass.
+  let last = facts.lastPassAt !== null && facts.lastPassAt <= facts.now ? facts.lastPassAt : null;
+  for (const wait of line.slice(0, at + 1)) last = Math.max(facts.now, wait.since + facts.boundMs, last === null ? 0 : last + facts.gapMs);
+  const passMs = (last ?? facts.now) - facts.now;
+  const { cap, machine, unseen, own } = facts.sum;
+  const room = cap - machine;
+  const ahead = line.slice(0, at).reduce((sum, each) => sum + Math.min(cap, facts.rates.get(each.id) ?? 0), 0);
+  const quietMs = room > 0 ? facts.windowMs * Math.ceil((unseen + ahead + own) / room) : Number.POSITIVE_INFINITY;
+  return { waitMs: Math.min(passMs, quietMs), place: at + 1, waiting: line.length };
+}
+
+/** The reason of the release of a foreground run whose forecast wait for the cap is longer than its `--wait`. */
+export const START_CAP_SHORT_WAIT_REASON = "the forecast wait for the start cap is longer than the wait of the run";
+
+/** How a hold of the cap ended (H294). `refused`: the run did not wait, because its forecast wait was longer than its `--wait`. */
+export type StartCapHoldOutcome = "granted" | "passed" | "ended" | "restart" | "refused";
 
 /**
  * The record of one hold of the cap (H294): a lease waited for the cap from `since` to `until`. The hold starts at the first

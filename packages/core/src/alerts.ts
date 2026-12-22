@@ -16,7 +16,8 @@
  *   names the size, the growth and the tags that grow, so a driver leak shows here.
  * - `desktop`: many processes in the session. The desktop heap can run out, and new processes then fail at their start.
  * - `disk`: little free space on a fixed drive. A full drive stops the builds, the tests and git of all the sessions.
- *   The message names the owners that wrote most in the last hour (H20).
+ *   The message leads with the trend of the drive and its interval, from the lowest use of each hour. It also gives the range
+ *   of the free space, and the owners that wrote most on all the drives in the last hour (H20).
  * - `ports`: few free dynamic TCP ports (H24). When none is free, new connections fail. The message names the owners
  *   with the most connections, and the count in TIME_WAIT.
  * - `service`: a shared service that does not answer for 2 checks in a row, or answers slowly for 3 checks (H27).
@@ -61,6 +62,7 @@ import type { StartBudget } from "./start-budget.ts";
 import type { StartCapReading } from "./start-cap.ts";
 import type { TrailPoint, TreeUse } from "./cpu.ts";
 import type { Forecast } from "./forecast.ts";
+import type { HourLow, RobustTrend, Swing } from "./robust-trend.ts";
 import { dockerAlerts, type DockerStatus } from "./docker.ts";
 import type { GpuRead } from "./gpu.ts";
 import type { LeaseContainers } from "./lease-containers.ts";
@@ -373,6 +375,10 @@ export interface DiskInput extends DiskSpace {
   readonly droppedMb?: number | undefined;
   /** The length of the window, in minutes. */
   readonly windowMinutes?: number | undefined;
+  /** The trend of the use from its hourly lowest values, or `null` with less than 4 hours of readings. */
+  readonly trend?: RobustTrend | null | undefined;
+  /** The range of the free space over the window of the trend. */
+  readonly swing?: Swing | null | undefined;
 }
 
 /**
@@ -394,10 +400,10 @@ export interface AlertInput {
   readonly ownerOf: ReadonlyMap<number, string>;
   readonly kindOf: ReadonlyMap<string, OwnerKind>;
   readonly leases: readonly Lease[];
-  /** The non-paged pool one hour ago, in MB, when the history has it. */
-  readonly poolHourAgoMb?: number | undefined;
-  /** The paged pool one hour ago, in MB, when the history has it. */
-  readonly pagedHourAgoMb?: number | undefined;
+  /** The lowest non-paged pool of the last hour and its growth, when the history has them. */
+  readonly nonpagedLow?: HourLow | null | undefined;
+  /** The lowest paged pool of the last hour and its growth, when the history has them. */
+  readonly pagedLow?: HourLow | null | undefined;
   /** The load of the session. */
   readonly load?: SessionLoad | undefined;
   /** The fixed drives. */
@@ -486,14 +492,17 @@ function readingsOf(
 }
 
 /**
- * This function gives the change of each instance from the history of a check. A kernel pool gets its growth over
- * one hour. A drive gets the loss of its free space over its window.
+ * This function gives the change of each instance from the history of a check. A kernel pool gets its
+ * lowest size of the last hour. A drive gets its trend, its range and the loss of its free space over its window.
  */
 function changesOf(input: AlertInput): Map<ResourceId, Change> {
   const changes = new Map<ResourceId, Change>();
-  if (input.poolHourAgoMb !== undefined) changes.set("pool:nonpaged", { windowMs: HOUR_MS, usedGain: input.memory.kernelNonpagedMb - input.poolHourAgoMb });
-  if (input.pagedHourAgoMb !== undefined) changes.set("pool:paged", { windowMs: HOUR_MS, usedGain: input.memory.kernelPagedMb - input.pagedHourAgoMb });
-  for (const disk of input.disks ?? []) changes.set(`disk:${disk.mount}`, { windowMs: (disk.windowMinutes ?? 0) * 60_000, freeLoss: disk.droppedMb ?? 0 });
+  for (const [id, low] of [["pool:nonpaged", input.nonpagedLow], ["pool:paged", input.pagedLow]] as const) {
+    if (low !== undefined && low !== null) changes.set(id, { windowMs: HOUR_MS, usedGain: low.growthMb ?? undefined, low });
+  }
+  for (const disk of input.disks ?? []) {
+    changes.set(`disk:${disk.mount}`, { windowMs: (disk.windowMinutes ?? 0) * 60_000, freeLoss: disk.droppedMb ?? 0, trend: disk.trend, swing: disk.swing });
+  }
   // The rate of the process starts is an average over the time that the reads cover (H29).
   if (input.starts !== undefined) changes.set("procs", { windowMs: input.starts.spanMs });
   return changes;

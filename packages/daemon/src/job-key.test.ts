@@ -36,7 +36,7 @@ describe("kindOf (H78)", () => {
     ["tsup", "build"],
     ["eslint .", "lint"],
     ["prettier --check .", "lint"],
-    ["git status", "other"],
+    ["git status", "git"],
     // Node.js
     ["node --test src/", "test"],
     ["node --experimental-strip-types --test", "test"],
@@ -243,5 +243,36 @@ describe("memoryAutoLine (H78)", () => {
     expect(memoryAutoLine({ memoryMb: 1152, runs: 1, peakMb: 900 } as never, null, 1024, mb)).toBe(
       "headroom: --mem auto gives 1152 MB, at the rung job: the peaks of 1 run of this job (the highest 900 MB).",
     );
+  });
+});
+
+describe("the light kinds (H222)", () => {
+  it.each([
+    ["git commit -m a", "git"],
+    ["git -C /srv/app log --oneline", "git"],
+    ["gh pr view 12 --json state", "git"],
+    ['cd app && git add . && git commit -m "a; b | pnpm test"', "git"],
+    ["git log | head -5", "git"],
+    ["grep -r x src | wc -l", "read"],
+    ["rg --json x 2>&1", "read"],
+    ["cat a.txt", "read"],
+    // A push can start the checks of its hook, and these commands of git move a large pack.
+    ["git push origin main", "other"],
+    ["git gc", "other"],
+    // One program that is not light makes the line not light.
+    ["git pull && node tool.mjs", "other"],
+    ["git add .\npnpm test", "other"],
+    ["cat list | xargs node", "other"],
+    ["git commit -m $(make text)", "other"],
+    ["git pull && pnpm test", "test"],
+    ["echo done", "other"],
+  ])("gives %j the kind %s", (text, kind) => {
+    expect(kindOf(text)).toBe(kind);
+  });
+
+  it("reads the words of a command with no shell, so the text of a message does not count", () => {
+    expect(jobKey(["git", "commit", "-m", "run pnpm test; then build"], NO_FACTS).kind).toBe("git");
+    expect(jobKey(["pnpm", "test"], NO_FACTS).kind).toBe("test");
+    expect(jobKey(["git log | head"], NO_FACTS).kind).toBe("git");
   });
 });
