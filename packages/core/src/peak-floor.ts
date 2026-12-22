@@ -103,13 +103,16 @@ function minuteText(at: number): string {
 /**
  * This function gives the text of a refusal (H215). It names the stated amount, the floor, the peak and the run that
  * measured the peak. It also names the two ways to start: `--mem auto`, or a reason with `--below-peak`.
+ *
+ * The text has no `lease <id>`, because the refused job has no lease (H261). On 2026-12-05, a caller searched the output
+ * for that form, and waited on the lease of the previous run.
  */
 export function floorRefusalText(statedMb: number, floor: PeakFloor): string {
   const run = floor.run;
   const peak = Math.round(run.peakMb);
   return [
     `The lease of ${statedMb} MB is below the floor of ${floor.floorMb} MB for this command.`,
-    `The last run of the same command used ${peak} MB at its peak (job ${run.job} of ${run.holder}, lease ${run.id.slice(0, 8)}, ended ${minuteText(run.endedAt)}).`,
+    `The same command used ${peak} MB at its peak in the previous run (job ${run.job}, id ${run.id.slice(0, 8)}), of ${run.holder}, which ended ${minuteText(run.endedAt)}.`,
     `The floor is that peak times ${PEAK_FLOOR_FACTOR}.`,
     `Start it with --mem auto, or with --mem ${floor.floorMb}m or more.`,
     `To start it below the floor, give the reason: --below-peak "<reason>".`,

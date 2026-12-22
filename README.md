@@ -1035,12 +1035,13 @@ The signature of a command names one command in one place. It is the kind, the r
 
 - The floor is the peak of the last run of the signature times 1.1, rounded up to a whole MB.
 - A stated `--mem` below the floor gets a refusal. The job does not start, and `headroom run` exits with code 75. A detached job gets the same refusal.
+- The line of a refusal starts with `headroom: refused:`. It has no `lease <id>`, because the refused job has no lease (H261).
 - `--mem auto` gives at least the floor.
 - A request with no memory, a request with no key, and a command with no measured run have no floor.
 - `--below-peak "<reason>"` starts the job below the floor. The store keeps the floor and the reason in `lease_keys` (step 9 of the store).
 
 ```text
-headroom: The lease of 500 MB is below the floor of 884 MB for this command. The last run of the same command used 803 MB at its peak (job visuals bundle of visuals, lease abcdef01, ended 2026-11-19 02:41Z). The floor is that peak times 1.1. Start it with --mem auto, or with --mem 884m or more. To start it below the floor, give the reason: --below-peak "<reason>".
+headroom: refused: The lease of 500 MB is below the floor of 884 MB for this command. The same command used 803 MB at its peak in the previous run (job visuals bundle, id abcdef01), of visuals, which ended 2026-11-19 02:41Z. The floor is that peak times 1.1. Start it with --mem auto, or with --mem 884m or more. To start it below the floor, give the reason: --below-peak "<reason>".
 headroom: --mem auto gives 884 MB: the floor of this command, the peak of its last run (803 MB, job visuals bundle) times 1.1.
 ```
 

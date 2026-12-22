@@ -118,12 +118,16 @@ describe("headroom run against the floor (H215)", () => {
       step = "a foreground job below the floor";
       const foreground = headroom("run", "--mem", "500m", "--job", "retry", "--holder", "visuals", "--", ...argv);
       expect(foreground.status).toBe(75);
+      // H261: the line starts with the refusal, and no text has the form of a lease id.
+      expect(foreground.stderr).toMatch(/^headroom: refused: /m);
+      expect(foreground.stderr).not.toMatch(/lease [0-9a-f]{8}/);
       expect(foreground.stderr).toContain("The lease of 500 MB is below the floor of 884 MB for this command.");
       expect(foreground.stderr).toContain("used 803 MB at its peak");
       step = "a detached job below the floor";
       const detached = headroom("run", "--detach", "--mem", "500m", "--job", "retry detached", "--holder", "visuals", "--", ...argv);
       expect(detached.status).toBe(75);
-      expect(detached.stderr).toContain("below the floor of 884 MB");
+      expect(detached.stderr).toMatch(/^headroom: refused: .*below the floor of 884 MB/m);
+      expect(detached.stderr).not.toMatch(/lease [0-9a-f]{8}/);
       const status = JSON.parse(headroom("status", "--json").stdout) as { leases: unknown[] };
       expect(status.leases).toHaveLength(0);
       expect(existsSync(proof)).toBe(false);

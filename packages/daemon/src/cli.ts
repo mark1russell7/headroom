@@ -955,7 +955,8 @@ async function run(argv: string[]): Promise<number> {
   }
   // H215: a refusal of the floor names the peak of the last run of the command. The job does not start.
   const floorRefused = (error: Error): number => {
-    const line = `headroom: ${error.message}`;
+    // H261: the line starts with the refusal, so a caller that reads the output does not take it for a lease.
+    const line = `headroom: refused: ${error.message}`;
     console.error(line);
     if (sink !== null) appendFileSync(sink, `${line}
 `);
