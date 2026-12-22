@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { random } from "@mark1russell7/rigor-generators";
 import { describe, expect, it } from "vitest";
 import { Broker, type BrokerOptions, type Capacity, type Lease } from "./broker.ts";
-import { growthRatio, HOLD_STEP_MB, holdMargin, LONG_HOLD_MARGIN, longHold, uncappedHold, type LongHoldInput } from "./long-hold.ts";
+import { growthRatio, HOLD_GROWTHS_KEPT, HOLD_STEP_MB, holdMargin, LONG_HOLD_MARGIN, longHold, uncappedHold, type LongHoldInput } from "./long-hold.ts";
 import { Store } from "./store.ts";
 
 const MIN = 60_000;
@@ -201,6 +201,28 @@ describe("the growths in the store (h308)", () => {
       store.saveLeasePeaks({ saved: [], dropped: [], growths: [{ leaseId: "c", id: "memory", growth: 1.1 }] }, 20);
       expect(store.holdGrowths("memory")).toEqual([1.1, 1.4]);
       expect(store.holdGrowths("disk")).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("keeps at most the last 500 growths of each resource after a prune, and none before the time of the leases", () => {
+    const store = new Store(":memory:");
+    try {
+      const end = (id: string, resource: string, at: number): void =>
+        store.saveLeasePeaks({ saved: [], dropped: [], growths: [{ leaseId: id, id: resource, growth: 1 + at / 10_000 }] }, at);
+      for (let at = 1; at <= HOLD_GROWTHS_KEPT + 40; at += 1) end(`m${at}`, "memory", at);
+      for (let at = 1; at <= 30; at += 1) end(`d${at}`, "disk:C:", at);
+      const all = Number.MAX_SAFE_INTEGER;
+      // The prune time is before each row, so only the count of each resource removes rows.
+      store.prune(0);
+      expect(store.holdGrowths("memory", all)).toHaveLength(HOLD_GROWTHS_KEPT);
+      expect(store.holdGrowths("memory", all).at(-1)).toBeCloseTo(1 + 41 / 10_000);
+      expect(store.holdGrowths("disk:C:", all)).toHaveLength(30);
+      // The second time is the time of the leases. The samples of the memory go before the first time, the growths do not.
+      store.prune(1000, 21);
+      expect(store.holdGrowths("memory", all)).toHaveLength(HOLD_GROWTHS_KEPT);
+      expect(store.holdGrowths("disk:C:", all)).toHaveLength(10);
     } finally {
       store.close();
     }

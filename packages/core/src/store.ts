@@ -1752,7 +1752,8 @@ export class Store {
 
   /**
    * This function removes the samples older than a time, and the leases that ended before the second time. The closed
-   * holds of the start cap (H294) go with the leases. The second time is the first time by default. The rows of the
+   * holds of the start cap (H294) go with the leases. The growths of the long leases also go with them, and each resource
+   * keeps only its last `HOLD_GROWTHS_KEPT` growths. The second time is the first time by default. The rows of the
    * shadow log, of the reap log (H183), of the safe stop and of the refusals (H203) go before the third time. The third
    * time is the second time by default.
    */
@@ -1767,6 +1768,11 @@ export class Store {
     this.#db.prepare("DELETE FROM peak_holders WHERE last_at < ?").run(before);
     this.#db.prepare("DELETE FROM leases WHERE ended_at IS NOT NULL AND ended_at < ?").run(leasesBefore);
     this.#db.prepare("DELETE FROM lease_keys WHERE lease_id NOT IN (SELECT id FROM leases)").run();
+    // The margin of the long holds reads only the last `HOLD_GROWTHS_KEPT` growths of each resource.
+    this.#db.prepare("DELETE FROM hold_growths WHERE ended_at < ?").run(leasesBefore);
+    this.#db
+      .prepare("DELETE FROM hold_growths WHERE rowid IN (SELECT id FROM (SELECT rowid AS id, ROW_NUMBER() OVER (PARTITION BY resource ORDER BY ended_at DESC, rowid DESC) AS place FROM hold_growths) WHERE place > ?)")
+      .run(HOLD_GROWTHS_KEPT);
     this.#db.prepare("DELETE FROM lease_peaks WHERE lease_id NOT IN (SELECT id FROM leases WHERE state = 'granted')").run();
     this.#db.prepare("DELETE FROM reap_shadow WHERE last_at < ?").run(reapBefore);
     this.#db.prepare("DELETE FROM reap_log WHERE at < ?").run(reapBefore);
