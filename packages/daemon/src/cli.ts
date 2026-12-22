@@ -34,7 +34,7 @@
  * - `headroom config safe-stop-images <images>|off` and `safe-stop-dry-run on|off`: the programs of the safe stop, and its dry run.
  * - `headroom config start-cap <steps>|off`: the cap on the process starts at the grant of a lease (H197).
  * - `headroom report leases [--days 7] [--json]`: how well the leases ask for the memory of their jobs, with a walk-forward replay of the rule (H78).
- * - `headroom report pool [--days 7] [--level 0.99] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
+ * - `headroom report pool [--days 7] [--level 0.99] [--zone Europe/Zurich] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
  * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
  * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <id>`, `headroom resume-plan`.
@@ -131,6 +131,7 @@ import {
   type Suggestion,
   type TcpPorts,
 } from "@headroom/core";
+import { localTime } from "@mark1russell7/algebra/clock";
 import { createPrinter } from "@mark1russell7/text/print";
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
@@ -2088,17 +2089,19 @@ async function main(argv: string[]): Promise<number> {
       return showThermal(values.json === true);
     }
     case "report": {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { days: { type: "string" }, level: { type: "string" }, json: { type: "boolean" } } });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { days: { type: "string" }, level: { type: "string" }, zone: { type: "string" }, json: { type: "boolean" } } });
       const days = Number(values.days ?? 7);
       // h296: the walk-forward replay of the grant policy of the memory.
       if (positionals[0] === "pool" && positionals.length === 1) {
         const level = Number(values.level ?? POOLED_LEVEL);
         if (!(Number.isInteger(days) && days >= 2) || !isGrantPolicy({ mode: "pooled", level })) return (console.error(`Usage: ${POOL_REPORT_USAGE}`), 2);
-        const pool = readPoolReport(databasePath(), days, Date.now(), level);
+        const zone = values.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (localTime(0, zone) === undefined) return (console.error(`${zone} is not a time zone.\nUsage: ${POOL_REPORT_USAGE}`), 2);
+        const pool = readPoolReport(databasePath(), days, Date.now(), zone, level);
         console.log(values.json === true ? JSON.stringify(pool, null, 2) : poolReportLines(pool).join("\n"));
         return 0;
       }
-      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined) return (console.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}`), 2);
+      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined) return (console.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}`), 2);
       const report = readLeaseReport(databasePath(), days, Date.now());
       console.log(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
       return 0;

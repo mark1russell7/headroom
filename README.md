@@ -1106,7 +1106,7 @@ The pooled policy counts each granted lease at its measured use and its peak so 
 - `headroom config grant-policy pooled:0.99` sets the pooled policy at a level. `holds` and `--clear` set the default again.
 - The procedure `resources.grant` gives the same view. The gauges `headroom.grant.pooled_margin`, `headroom.grant.holds`, `headroom.grant.dips` and `headroom.grant.members` give it to the telemetry, with the policy as an attribute.
 
-`headroom report pool [--days 7] [--level 0.99] [--json]` is the gate. It opens the store read-only and replays the leases of each day on the real broker, under the holds and under the pooled policy. Each day learns its tables only from the leases that ended before it.
+`headroom report pool [--days 7] [--level 0.99] [--zone <name>] [--json]` is the gate. It opens the store read-only and replays the leases of each day on the real broker, under the holds and under the pooled policy. Each day learns its tables only from the leases that ended before it. The days are civil days of the time zone `--zone`, an IANA name. The default is the zone of the computer.
 
 The store keeps the peak of each lease, not its use at each minute. Thus the replay has two models of the use. Ramp 0 is the peak from the grant. Ramp 1 is a straight line to the peak at the end. The gate passes when the p90 of the waits goes down and the risk does not go up beyond its noise floor. The risk is the share of the minutes with a use above the memory less the reserve. The floor is the noise of an A/A run (the holds again, on a second grid of ticks), and at least 0.1 points. The flip replays the pooled policy with each peak ratio at half its value. The risk goes up, so the gate fails.
 
