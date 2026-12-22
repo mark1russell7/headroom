@@ -106,7 +106,8 @@ import {
 } from "./safe-stop.ts";
 import { stopTree, type TreeStopMiss } from "./stop-tree.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
-import { DISK_TREND_WINDOW_MS, diskTrend, lossTrend, type DiskTrend, type FreeReading } from "./disk-trend.ts";
+import { DISK_TREND_WINDOW_MS, diskTrend, driveLoss, lossTrend, type DiskTrend, type DriveLoss, type FreeReading } from "./disk-trend.ts";
+import type { Step } from "./step.ts";
 import { fitTrend, forecastFrom, FORECAST_WINDOW_MS, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
 import {
   DISK_HINT,
@@ -270,10 +271,12 @@ export interface EngineOptions {
 
 /** One fixed drive, with the speed at which its free space decreases. */
 export interface DiskStatus extends DiskSpace {
-  /** The free space that the drive loses in one hour, in MB, over the last hour. It is 0 when the free space grew. */
+  /** The free space that the drive loses in one hour, in MB, over the last hour and without the step. It is 0 when the free space grew. */
   readonly dropMbPerHour: number;
   /** The trend of the last 6 hours with its bursts. It is absent with less than 2 hours of readings. */
   readonly trend?: DiskTrend | undefined;
+  /** The step of the free space in the last hour: more than half of the change in one minute. It is absent with none. */
+  readonly step?: Step | undefined;
 }
 
 /** A row of the tree of the active leases in the status (h321). */
@@ -632,8 +635,6 @@ const GRANT_TABLES_WINDOW_MS = 7 * 24 * 3_600_000;
 
 /** The most keys of leases that the engine keeps for the expected run time (H78). The store keeps each key. */
 const KEYS_KEPT = 2000;
-/** A window shorter than this counts as this long, so one short write does not give a large speed. */
-const DISK_MIN_SPAN_MS = 10 * 60_000;
 /** The time between two searches for large files while a disk alert is active. */
 const FILES_EVERY_MS = 5 * 60_000;
 const FILES_SINCE_MS = 2 * 3_600_000;
@@ -2386,7 +2387,10 @@ export class Engine {
       sessions: this.#sessions,
       alerts: [...this.#alerts.values()],
       session: this.#load,
-      disks: this.#disks.map((disk) => ({ mount: disk.mount, freeMb: disk.freeMb, totalMb: disk.totalMb, dropMbPerHour: this.#diskWindow(disk.mount).dropMbPerHour, trend: this.#diskTrends.get(`disk:${disk.mount}`) })),
+      disks: this.#disks.map((disk) => {
+        const { dropMbPerHour, step } = this.#diskWindow(disk.mount);
+        return { mount: disk.mount, freeMb: disk.freeMb, totalMb: disk.totalMb, dropMbPerHour, trend: this.#diskTrends.get(`disk:${disk.mount}`), step: step ?? undefined };
+      }),
       resources: withKinds(this.#measurements, attribution, forecasts),
       writes: this.#writes,
       reads: this.#reads,
@@ -2677,8 +2681,8 @@ export class Engine {
       if (starts !== null) this.#startCost = startCost((now - first.at) / 60_000, growthMb, starts);
     }
     const disks: DiskInput[] = this.#disks.map((disk) => {
-      const { droppedMb, windowMinutes } = this.#diskWindow(disk.mount);
-      return { ...disk, droppedMb, windowMinutes, trend: this.#diskTrends.get(`disk:${disk.mount}`) };
+      const { droppedMb, windowMinutes, step } = this.#diskWindow(disk.mount);
+      return { ...disk, droppedMb, windowMinutes, step: step ?? undefined, trend: this.#diskTrends.get(`disk:${disk.mount}`) };
     });
     const found = detect(
       {
@@ -2909,18 +2913,9 @@ export class Engine {
     }
   }
 
-  /**
-   * This function gives the free space that a drive lost over the window, from the oldest to the newest reading.
-   * It also gives the length of the window and the loss in one hour. A loss is 0 when the free space grew.
-   */
-  #diskWindow(mount: string): { droppedMb: number; windowMinutes: number; dropMbPerHour: number } {
-    const readings = this.#diskReadings.get(mount) ?? [];
-    const oldest = readings[0];
-    const newest = readings.at(-1);
-    if (!oldest || !newest || newest.at <= oldest.at) return { droppedMb: 0, windowMinutes: 0, dropMbPerHour: 0 };
-    const spanMs = newest.at - oldest.at;
-    const droppedMb = Math.max(0, oldest.freeMb - newest.freeMb);
-    return { droppedMb, windowMinutes: spanMs / 60_000, dropMbPerHour: Math.round((droppedMb * 3_600_000) / Math.max(spanMs, DISK_MIN_SPAN_MS)) };
+  /** This function gives the free space that a drive lost over the last hour, with the step apart. */
+  #diskWindow(mount: string): DriveLoss {
+    return driveLoss((this.#diskReadings.get(mount) ?? []).map((each): FreeReading => [each.at, each.freeMb]));
   }
 
   /**

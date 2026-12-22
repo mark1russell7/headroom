@@ -12,6 +12,8 @@
  * - A slope of 0, or a confidence below 0.5 (a noisy line).
  * - A newer half of the window that is flat or moves against the trend (a single step, or a trend that stopped).
  *
+ * A step does not change the rate: the fit moves the values before the step to the level after it. `step.ts` has the rule.
+ *
  * A forecast to a target also gives nothing in these cases:
  *
  * - The trend moves away from the target.
@@ -21,6 +23,7 @@
 
 import { minutesText } from "./power.ts";
 import type { ResourceKind, ResourceStatus, Unit } from "./resources.ts";
+import { findStep, stepText, withoutStep, type Step } from "./step.ts";
 import { diskSize, gb } from "./units.ts";
 
 /** One point of the history of a resource instance: the time, the used part and the free part, in the unit of its kind. */
@@ -52,6 +55,8 @@ export interface Forecast {
   readonly confidence: number;
   /** `fit`: a fit of the history. `windows`: the time left of the battery that Windows estimates, with no fit. */
   readonly source: "fit" | "windows";
+  /** The step in the window of the fit. The rate does not hold it. */
+  readonly step?: Step | undefined;
 }
 
 /** The trend of one part of an instance: the result of a fit. */
@@ -67,6 +72,8 @@ export interface Trend {
   /** The count of points and the time between the first point and the last point. */
   readonly points: number;
   readonly spanMs: number;
+  /** The step in the window. The rate does not hold it. */
+  readonly step?: Step | undefined;
 }
 
 /** The options of a fit. Each field has a default. */
@@ -157,7 +164,9 @@ function theilSen(values: readonly Value[]): { readonly slope: number; readonly 
  * The comment of this module gives the rules.
  */
 export function fitTrend(points: readonly ResourcePoint[], on: Part, options: FitOptions = {}): Trend | null {
-  const values = segment(points, on, options);
+  const measured = segment(points, on, options);
+  const step = findStep(measured);
+  const values = withoutStep(measured, step);
   const first = values[0];
   const last = values.at(-1);
   if (first === undefined || last === undefined) return null;
@@ -171,7 +180,7 @@ export function fitTrend(points: readonly ResourcePoint[], on: Part, options: Fi
   const middle = first.t + spanMs / 2;
   const newer = theilSen(values.filter((each) => each.t >= middle)).slope;
   if (Math.sign(newer) !== Math.sign(slope)) return null;
-  return { on, rate: slope * HOUR_MS, confidence: round2(confidence), at: last.t, value: last.v, points: values.length, spanMs };
+  return { on, rate: slope * HOUR_MS, confidence: round2(confidence), at: last.t, value: last.v, points: values.length, spanMs, ...(step === null ? {} : { step }) };
 }
 
 /**
@@ -189,7 +198,7 @@ export function forecastFrom(trend: Trend, target: ForecastTarget, now: number, 
   if (!(distance > 0)) return null;
   const at = Math.round(from + (distance / Math.abs(trend.rate)) * HOUR_MS);
   if (at - now > FORECAST_MAX_MS) return null;
-  return { minutes: Math.max(0, Math.round((at - now) / 60_000)), at, target, rate: round2(trend.rate), confidence: trend.confidence, source: "fit" };
+  return { minutes: Math.max(0, Math.round((at - now) / 60_000)), at, target, rate: round2(trend.rate), confidence: trend.confidence, source: "fit", ...(trend.step === undefined ? {} : { step: trend.step }) };
 }
 
 /**
@@ -217,6 +226,12 @@ export function rateText(rate: number, unit: Unit, size: (mb: number) => string 
   // A charge in Wh that changes in one hour is a power in W.
   if (unit === "Wh") return `${perHour.toFixed(1)} W`;
   return `${round2(perHour)} ${unit} an hour`;
+}
+
+/** This function gives an amount above 0 in a unit for a person. */
+function amountText(amount: number, unit: Unit): string {
+  if (unit === "MB") return diskSize(amount);
+  return unit === "count" ? String(Math.round(amount)) : `${round2(amount)} ${unit}`;
 }
 
 /** The fields of a resource status that the text of a forecast reads. */
@@ -267,7 +282,8 @@ export function forecastText(entry: ForecastEntry): string | null {
   const forecast = entry.forecast;
   if (phrase === null || forecast === undefined) return null;
   const why = forecast.source === "windows" ? "the estimate of Windows" : `at ${rateText(forecast.rate, entry.unit)}, confidence ${forecast.confidence.toFixed(2)}`;
-  return `${phrase} (${why}).`;
+  const step = forecast.step === undefined ? "" : `, without ${stepText(forecast.step, (amount) => amountText(amount, entry.unit))}`;
+  return `${phrase} (${why}${step}).`;
 }
 
 /**

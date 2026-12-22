@@ -7,6 +7,7 @@
  *
  * - A drive has a time to full only when the whole interval of the slope is below 0.
  * - A burst is a drop of 1 GiB or more that comes back in 2 hours or less. The trend gives the bursts apart.
+ * - One step, for example a page file that grew, is no rate. The trend names it, and the slope is the slope of the rest.
  * - With less than 2 hours of readings there is no trend, because the bootstrap has less than 4 blocks.
  *
  * The functions are pure. They have no clock, and the draws of the bootstrap have a fixed seed.
@@ -14,6 +15,7 @@
 
 import { bootstrapMovingBlockLeastSquares } from "@mark1russell7/rigor-statistics";
 import { FORECAST_MAX_MS, spanText, type Trend } from "./forecast.ts";
+import { findStep, stepText, withoutStep, type Step } from "./step.ts";
 import { driveSize } from "./units.ts";
 
 /** One reading of a drive: the time in milliseconds since the epoch, and the free space in MiB. */
@@ -70,9 +72,11 @@ export interface DiskTrend {
   readonly readings: number;
   /** The bursts, or `null` with none. */
   readonly bursts: DiskBursts | null;
+  /** The step in the window. The slope and its interval do not hold it. */
+  readonly step?: Step | undefined;
 }
 
-/** One burst: the index of the first reading below the level, the index of the reading where the space is back, the drop and the time. */
+/** One burst: its drop and its time. `start` is the index of the first reading below the level, and `end` has the space back. */
 interface Burst {
   readonly start: number;
   readonly end: number;
@@ -135,12 +139,14 @@ export function diskTrend(all: readonly FreeReading[]): DiskTrend | null {
   if (readings.length < MIN_READINGS || spanMs < DISK_TREND_MIN_SPAN_MS) return null;
   // The space of a burst came back, so its readings tell nothing about the trend.
   const bursts = findBursts(readings);
-  const quiet = readings.filter((_, index) => !bursts.some((burst) => index >= burst.start && index < burst.end));
+  const kept = readings.flatMap(([t, v], index) => (bursts.some((burst) => index >= burst.start && index < burst.end) ? [] : [{ t, v }]));
+  const step = findStep(kept);
+  const quiet = withoutStep(kept, step);
   if (quiet.length < MIN_READINGS) return null;
   const block = Math.max(1, Math.round((readings.length * DISK_TREND_BLOCK_MS) / spanMs));
   const slope = bootstrapMovingBlockLeastSquares(
-    quiet.map(([at]) => [(at - last[0]) / HOUR_MS]),
-    quiet.map(([, freeMb]) => freeMb - last[1]),
+    quiet.map(({ t }) => [(t - last[0]) / HOUR_MS]),
+    quiet.map(({ v }) => v - last[1]),
     { block: Math.min(block, quiet.length), runs: RUNS, level: DISK_TREND_LEVEL, seed: "disk-trend" },
   )[1];
   if (slope === undefined || !Number.isFinite(slope.estimate)) return null;
@@ -152,7 +158,7 @@ export function diskTrend(all: readonly FreeReading[]): DiskTrend | null {
   return {
     mbPerHour, lowPerHour, highPerHour, spanMinutes: Math.round(spanMs / MINUTE_MS), at: last[0], freeMb: last[1],
     minutesToFull: minutes === null || minutes * MINUTE_MS > FORECAST_MAX_MS ? null : minutes,
-    readings: readings.length, bursts: burstsOf(bursts),
+    readings: readings.length, bursts: burstsOf(bursts), ...(step === null ? {} : { step }),
   };
 }
 
@@ -161,9 +167,12 @@ export function lossTrend(trend: DiskTrend): Trend | null {
   if (!(trend.highPerHour < 0 && trend.mbPerHour < 0)) return null;
   return {
     on: "free", rate: trend.mbPerHour, confidence: DISK_TREND_LEVEL, at: trend.at, value: trend.freeMb,
-    points: trend.readings, spanMs: trend.spanMinutes * MINUTE_MS,
+    points: trend.readings, spanMs: trend.spanMinutes * MINUTE_MS, ...(trend.step === undefined ? {} : { step: trend.step }),
   };
 }
+
+/** This function tells if the text of a drive names a step. A small step stays in the data only. */
+const isShown = (step: Step | null | undefined): step is Step => step !== null && step !== undefined && Math.abs(step.amount) >= BURST_MIN_MB;
 
 /** This function gives the bursts for a person: "3 bursts, the largest 3 GiB, back in 12 min". */
 function burstsText(bursts: DiskBursts): string {
@@ -179,7 +188,8 @@ export function diskTrendText(trend: DiskTrend): string {
     ? `${driveSize(-trend.mbPerHour)} less each hour over ${window} (95%: ${driveSize(-trend.highPerHour)} to ${driveSize(-trend.lowPerHour)})`
     : `no clear loss over ${window}`;
   const full = falls && trend.minutesToFull !== null ? `, full in ${spanText(trend.minutesToFull)}` : "";
-  return `${rate}${full}${trend.bursts === null ? "" : `, ${burstsText(trend.bursts)}`}`;
+  const step = isShown(trend.step) ? `${stepText(trend.step, driveSize)}, then ` : "";
+  return `${step}${rate}${full}${trend.bursts === null ? "" : `, ${burstsText(trend.bursts)}`}`;
 }
 
 /** The fields of a drive that its text reads. */
@@ -190,6 +200,33 @@ export interface DriveFacts {
   /** The loss in one hour from two readings of the last hour. The text uses it only with no trend. */
   readonly dropMbPerHour: number;
   readonly trend?: DiskTrend | null | undefined;
+  /** The step in the last hour. `dropMbPerHour` does not hold it. */
+  readonly step?: Step | null | undefined;
+}
+
+/** The loss of a drive over the last hour. */
+export interface DriveLoss {
+  /** The free space that the drive lost from the first reading to the last reading, in MiB. It is 0 when the free space grew. */
+  readonly droppedMb: number;
+  readonly windowMinutes: number;
+  /** The loss in one hour, without the step. */
+  readonly dropMbPerHour: number;
+  readonly step: Step | null;
+}
+
+/** A shorter window counts as 10 minutes, so two readings with some seconds between them give no large rate. */
+const LOSS_MIN_SPAN_MS = 10 * MINUTE_MS;
+
+/** This function gives the loss of a drive from the readings of the last hour, the oldest first. */
+export function driveLoss(readings: readonly FreeReading[]): DriveLoss {
+  const oldest = readings[0];
+  const newest = readings.at(-1);
+  if (oldest === undefined || newest === undefined || newest[0] <= oldest[0]) return { droppedMb: 0, windowMinutes: 0, dropMbPerHour: 0, step: null };
+  const spanMs = newest[0] - oldest[0];
+  const step = findStep(readings.map(([t, v]) => ({ t, v })));
+  const lost = oldest[1] - newest[1];
+  const rest = Math.max(0, lost + (step?.amount ?? 0));
+  return { droppedMb: Math.max(0, lost), windowMinutes: spanMs / MINUTE_MS, dropMbPerHour: Math.round((rest * HOUR_MS) / Math.max(spanMs, LOSS_MIN_SPAN_MS)), step };
 }
 
 /** This function gives one drive of the disk line of `headroom status`. Each amount has its unit, and 1 GiB is 1024 MiB. */
@@ -197,8 +234,12 @@ export function driveText(disk: DriveFacts): string {
   const space = `${disk.mount} ${driveSize(disk.freeMb)} free of ${driveSize(disk.totalMb)}`;
   if (disk.trend !== undefined && disk.trend !== null) {
     // A quiet drive has no loss and no bursts, so its text stays short.
-    const quiet = disk.trend.bursts === null && !(disk.trend.highPerHour < 0 && disk.trend.mbPerHour <= -TEXT_MIN_MB);
+    const quiet = disk.trend.bursts === null && !isShown(disk.trend.step) && !(disk.trend.highPerHour < 0 && disk.trend.mbPerHour <= -TEXT_MIN_MB);
     return quiet ? space : `${space} (${diskTrendText(disk.trend)})`;
+  }
+  if (isShown(disk.step)) {
+    const rest = disk.dropMbPerHour >= TEXT_MIN_MB ? `${driveSize(disk.dropMbPerHour)} less each hour` : "no loss";
+    return `${space} (${stepText(disk.step, driveSize)}, then ${rest})`;
   }
   return disk.dropMbPerHour >= 1024 ? `${space} (${driveSize(disk.dropMbPerHour)} less each hour, from 2 readings)` : space;
 }

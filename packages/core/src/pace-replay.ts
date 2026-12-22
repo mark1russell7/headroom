@@ -5,8 +5,8 @@
  *
  * - A lease with a high start rate is a storm. The level is the level of the alert `churn`. A pause of a storm is correct.
  * - A pause of each other lease is a false pause: the rule holds a job that did no harm.
- * - The added time of a pause is a model: the starts of the lease have an equal rate over its run, and the job then waits for
- *   the allowance of `START_PACE_PER_MINUTE`.
+ * - The added time of a pause is a model: the starts of the lease have an equal rate over its run. The job then waits for the
+ *   allowance of `START_PACE_PER_MINUTE`.
  *
  * The replay is pure. The client gives the key of each lease, as for `replayLeases`.
  */

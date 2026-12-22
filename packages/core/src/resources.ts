@@ -18,6 +18,7 @@ import type { OwnerCores, OwnerReads, OwnerWrites, ProcessReads } from "./counte
 import { coresText, cpuRateOf, CPU_RESERVE_DEFAULT, heldMs, type TrailPoint, type TreeUse } from "./cpu.ts";
 import { splitUses, type DockerStatus } from "./docker.ts";
 import { diskTrendText, type DiskTrend } from "./disk-trend.ts";
+import { stepText, type Step } from "./step.ts";
 import { forecastFrom, rateText, spanText, type Forecast, type ForecastTarget, type Part, type TargetName, type Trend } from "./forecast.ts";
 import { dynamicUse, netFlows, tcpByOwner } from "./network.ts";
 import { gpuOwners, gpuOwnersText, type GpuAdapter, type GpuRead } from "./gpu.ts";
@@ -261,6 +262,8 @@ export interface Change {
   readonly freeLoss?: number | undefined;
   /** The trend of a drive over the last 6 hours. */
   readonly trend?: DiskTrend | undefined;
+  /** The step in the window: more than half of the change in one minute. */
+  readonly step?: Step | undefined;
 }
 
 /** The text of one alert: its subject, its message and its size in MB. */
@@ -1083,7 +1086,7 @@ const DISK: Resource = {
           const dropped = change?.freeLoss ?? 0;
           const minutes = (change?.windowMs ?? 0) / 60_000;
           const window = minutes >= 55 ? "one hour ago" : `${Math.round(minutes)} minutes ago`;
-          const drop = dropped >= 100 && minutes >= 1 ? `, ${driveSize(dropped)} less than ${window}` : "";
+          const drop = dropped >= 100 && minutes >= 1 ? `, ${driveSize(dropped)} less than ${window}${change?.step === undefined ? "" : ` with ${stepText(change.step, driveSize)}`}` : "";
           const trend = change?.trend === undefined ? drop : `, ${diskTrendText(change.trend)}`;
           // The write counters do not name the drive, so each disk alert names the same owners (H20).
           const writers = writersText(readings.writes);
