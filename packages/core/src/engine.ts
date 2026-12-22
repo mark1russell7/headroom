@@ -521,6 +521,24 @@ export interface CancelResult {
   readonly stopped?: readonly StoppedJob[] | undefined;
 }
 
+/** The input of `releaseByHand()`: a job reference, as `headroom job` takes it, and the filter of a holder. */
+export interface HandReleaseQuery {
+  readonly query: string;
+  readonly holder?: string | undefined;
+  /** Who releases: the holder of the caller, or "cli". */
+  readonly by: string;
+}
+
+/** The result of `releaseByHand()`. */
+export interface HandReleaseResult {
+  /** The lease that ended, or `null` when none ended. */
+  readonly released: Lease | null;
+  /** The running leases that stay, because the client of each one runs. `headroom cancel` stops such a job. */
+  readonly running: readonly Lease[];
+  /** The leases that match: the active ones. Without an active match, an id gives its ended lease. */
+  readonly matches: readonly Lease[];
+}
+
 /** One running job that `headroom cancel` stopped (H238). */
 export interface StoppedJob {
   /** The lease, which ended as cancelled. */
@@ -1637,6 +1655,27 @@ export class Engine {
     return { cancelled: [], matches, stopped };
   }
 
+  /**
+   * This function ends a lease by hand (`headroom release`). A granted lease whose client runs stays: the end of the lease
+   * alone leaves the processes of its job alive with no lease, so the broker counts their memory as free. `cancel()` stops
+   * such a job. A lease that a session holds itself has the process of the session, and it ends. More than one match
+   * ends none.
+   */
+  releaseByHand(query: HandReleaseQuery): HandReleaseResult {
+    this.#clock();
+    const reference = query.query.trim();
+    if (reference === "") throw new RangeError("Give the id of a lease or the name of a job");
+    const matches = matchLeases(leaseSource(this.#broker.leases().filter(isActive)), reference, { holder: query.holder });
+    if (matches.length === 0) {
+      return { released: null, running: [], matches: matchLeases(this.#store, reference, { holder: query.holder, limit: 1 }).filter((lease) => lease.id.startsWith(reference)) };
+    }
+    const sessions = this.#sessionPids();
+    const running = matches.filter((lease) => lease.state === "granted" && this.#broker.clientRuns(lease) && !(lease.pid !== null && sessions.has(lease.pid)));
+    const [only] = matches;
+    if (matches.length > 1 || running.length > 0 || only === undefined) return { released: null, running, matches };
+    return { released: this.release(only.id, `released by hand by ${query.by} (headroom release)`) ?? null, running: [], matches };
+  }
+
   /** This function gives a lease its process, when the daemon started its client (H64). */
   adopt(id: string, pid: number): Lease | undefined {
     this.#clock();
@@ -1699,7 +1738,7 @@ export class Engine {
   /**
    * This function gives the process IDs that belong to headroom (H183): the daemon, and the client of each active lease.
    * `headroom reap` does not stop them. The parent of a client of `headroom run --detach` can end while the job
-   * runs, so the client can look like an orphan. `headroom release <id>` ends a lease.
+   * runs, so the client can look like an orphan. `headroom cancel <id>` stops the job and ends its lease.
    */
   #headroomPids(): ReadonlySet<number> {
     const pids = new Set([process.pid]);
@@ -1753,7 +1792,7 @@ export class Engine {
       return { pid, outcome: "session", process: null, message: `${info.name} (pid ${pid}) is a Claude Code program or the process of a session. headroom reap does not stop a session.`, notice: null };
     }
     if (this.#headroomPids().has(pid)) {
-      const what = pid === process.pid ? "the headroom daemon" : "the client of an active lease of headroom run. headroom release <id> ends the lease";
+      const what = pid === process.pid ? "the headroom daemon" : "the client of an active lease of headroom run. headroom cancel <id> stops the job and ends the lease";
       return { pid, outcome: "headroom", process: null, message: `${info.name} (pid ${pid}) is ${what}. headroom reap does not stop it.`, notice: null };
     }
     // A stop of a process can end the processes below it, for example a terminal and the sessions in its consoles.

@@ -918,6 +918,7 @@ headroom cancel --job "pnpm test" --all        # each waiting match
 - A running job of another holder does not change. `headroom cancel` tells it and gives exit code 1. A holder is a label, so this rule stops a mistake, not an attack.
 - The exit code is 0 after a cancel, or when the match ended already. It is 3 with no match, 1 for more than one match, and 2 for a wrong use.
 - `--json` gives `{ cancelled, matches, stopped }`. The procedure is `resources.cancel`.
+- `headroom release <name|id>` ends a lease with no stop of a process, so it is only for a lease whose client does not run. For a job that runs, it changes nothing, names `headroom cancel` and gives exit code 1.
 - A waiting lease also ends by itself when its client stops. A lease with a process ends at the next tick after its process exits. A lease with no process ends after its heartbeat limit (5 minutes by default) with no call.
 
 A gate can ask if a lease starts at the next tick, before it starts a job, with `headroom fits` (H220):

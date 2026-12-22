@@ -37,7 +37,7 @@
  * - `headroom report pool [--days 7] [--level 0.99] [--zone Europe/Zurich] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
  * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
- * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <id>`, `headroom resume-plan`.
+ * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <name|id>`, `headroom resume-plan`.
  */
 
 import { spawn, type StdioOptions } from "node:child_process";
@@ -155,6 +155,7 @@ import { printSafeStop, printSafeStopConfig, safeStopChange, safeStopUsage } fro
 import { diskAmounts, finishTemp, jobEnv, jobLimits, prepareTemp, type LimitOptions } from "./job.ts";
 import { JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
+import { RELEASE_USAGE, releaseCommand } from "./release-cli.ts";
 import { claimOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption } from "./run-options.ts";
 import { leftText, LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
 import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
@@ -345,7 +346,8 @@ const HELP = `headroom: the memory and job broker of this computer
                the request sum over the peak sum, the share over the request, and the wait of the installs.
                A walk-forward replay compares the rule of before H78 with the ladder. It reads the store only.
   headroom pool <name> <capacity>
-  headroom release <id>
+  ${RELEASE_USAGE}
+               Ends a lease whose client does not run. A running job keeps its lease: headroom cancel stops the job.
   ${FITS_USAGE}
                Tell if a lease of these amounts starts at the next tick: a dry tick of the broker (H220), so no lease is made.
                It counts the free room, the waiting leases of a higher rank, the conflicts and the hold of a long first request.
@@ -2150,13 +2152,8 @@ Usage: ${HISTORY_USAGE}`), 2);
     case "reap":
       // H183: only the session of the caller, with the ID of its session file, can stop a process.
       return reapCommand(rest, connect(), await callerSession());
-    case "release": {
-      const connection = connect();
-      if (!connection || !rest[0]) return (console.error("Usage: headroom release <id>, with the daemon running"), 1);
-      const lease = await connection.call<Lease>(["resources", "release"], { id: rest[0], reason: "released by hand" });
-      console.log(`${lease.id}: ${lease.state}`);
-      return 0;
-    }
+    case "release":
+      return releaseCommand(rest, connect(), (await sessionHolder()) ?? "cli");
     case "ports": {
       const { values } = parseArgs({ args: rest, options: { json: { type: "boolean" } } });
       return showPorts(values.json === true);

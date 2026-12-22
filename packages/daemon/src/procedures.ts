@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*` and `disk.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, HISTORY_PARTS, JOB_KINDS, SAFE_STOP_IMAGES_MAX, type AlertRules, type Alerts, type CancelResult, type Config, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type Engine, type Fits, type History, type JobState, type JobUsage, type Lease, type NativeRefusalCount, type NativeRefusalInput, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type ReapCandidate, type ReapEntry, type ReapResult, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import type { ReportSummary } from "./disk-report.ts";
@@ -183,6 +183,13 @@ const CancelInput = z.object({
   by: z.string().min(1).max(200).default("cli").describe("Who cancels: the holder of the caller (default: cli)"),
 });
 type CancelInput = z.infer<typeof CancelInput>;
+
+const ReleaseByHandInput = z.object({
+  query: z.string().min(1).max(500).describe("The id of a lease, a prefix of 8 or more characters of it, or the name of a job"),
+  holder: z.string().min(1).max(200).optional().describe("Only the leases of this holder"),
+  by: z.string().min(1).max(200).default("cli").describe("Who releases: the holder of the caller (default: cli)"),
+});
+type ReleaseByHandInput = z.infer<typeof ReleaseByHandInput>;
 
 const JobInput = z.object({
   query: z.string().min(1).max(500).describe("The id of a lease, a prefix of 8 or more characters of it, or the name of a job"),
@@ -643,6 +650,29 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     })
     .build() as AnyProcedure;
 
+  const releaseByHand = createProcedure()
+    .path(["resources", "releaseByHand"])
+    .input(zodAdapter<ReleaseByHandInput>(ReleaseByHandInput))
+    .output(anything<HandReleaseResult>())
+    .meta({
+      description:
+        "End a lease by hand, by its id, a prefix of its id or the name of its job. A lease whose client runs does not change, because the end of the lease alone leaves the processes of the job alive: resources.cancel stops such a job. More than one match ends none.",
+      args: ["query"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: ["headroom"], destructive: false },
+    })
+    .handler(async (input: ReleaseByHandInput): Promise<HandReleaseResult> =>
+      inChildSpan("headroom.release.by_hand", {}, (span) => {
+        const result = engine.releaseByHand(input);
+        span?.setAttributes({
+          "headroom.release.outcome": result.released !== null ? "released" : result.running.length > 0 ? "refused-running" : "none",
+          "headroom.release.matches": result.matches.length,
+        });
+        return result;
+      }),
+    )
+    .build() as AnyProcedure;
+
   const cancel = createProcedure()
     .path(["resources", "cancel"])
     .input(zodAdapter<CancelInput>(CancelInput))
@@ -1013,7 +1043,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .handler(async (): Promise<SafeStopRecord[]> => engine.safeStops())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, release, cancel, job, renew, history, peaks, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
+  return [status, lease, fits, defer, adopt, wait, release, releaseByHand, cancel, job, renew, history, peaks, pool, grant, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, suggest, configGet, configSet, drain, reapList, reap, reapShadow, reapLog, safeStops];
 }
 
 const RestartWhenIdleInput = z.object({

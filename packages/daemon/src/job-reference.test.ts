@@ -3,11 +3,12 @@
  * of it, and the name of the job. A new command goes into the table of this test.
  */
 
-import { Engine, Store, type CancelQuery, type JobQuery, type Lease, type Sampler } from "@headroom/core";
+import { Engine, Store, type CancelQuery, type HandReleaseQuery, type JobQuery, type Lease, type Sampler } from "@headroom/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cancelCommand } from "./cancel-cli.ts";
 import type { Connection } from "./client.ts";
 import { jobCommand, NO_JOB } from "./job-cli.ts";
+import { releaseCommand } from "./release-cli.ts";
 
 const sampler: Sampler = {
   memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
@@ -21,7 +22,11 @@ const io = { out: () => undefined, err: () => undefined, now: () => 0 };
 const COMMANDS: Readonly<Record<string, (reference: string, connection: Connection) => Promise<number>>> = {
   job: (reference, connection) => jobCommand([reference], connection, io),
   cancel: (reference, connection) => cancelCommand([reference], connection, "shop", io),
+  release: (reference, connection) => releaseCommand([reference], connection, "shop", io),
 };
+
+/** The state of the waiting lease after each command. */
+const AFTER: Readonly<Record<string, string>> = { job: "waiting", cancel: "cancelled", release: "cancelled" };
 
 const FORMS: Readonly<Record<string, (lease: Lease) => string>> = {
   "the id": (lease) => lease.id,
@@ -37,7 +42,7 @@ describe("a job reference", () => {
     engine = new Engine({ sampler, store: new Store(":memory:"), now: () => 1_000_000, sessionsDir: "/nowhere" });
     connection = {
       endpoint: "http://127.0.0.1:0",
-      call: async <T>(path: readonly string[], input: unknown): Promise<T> => (path[1] === "job" ? engine.jobs(input as JobQuery) : engine.cancel(input as CancelQuery)) as T,
+      call: async <T>(path: readonly string[], input: unknown): Promise<T> => (path[1] === "job" ? engine.jobs(input as JobQuery) : path[1] === "cancel" ? engine.cancel(input as CancelQuery) : engine.releaseByHand(input as HandReleaseQuery)) as T,
     };
   });
   afterEach(() => engine.close());
@@ -51,7 +56,7 @@ describe("a job reference", () => {
         const lease = queued();
         expect(lease.state).toBe("waiting");
         expect(await run(reference(lease), connection)).toBe(0);
-        expect(engine.get(lease.id)?.state).toBe(command === "job" ? "waiting" : "cancelled");
+        expect(engine.get(lease.id)?.state).toBe(AFTER[command]);
       });
     }
 

@@ -1558,6 +1558,11 @@ export class Broker {
     return lease.pid === null ? "no heartbeat" : null;
   }
 
+  /** This function tells if the process of a lease runs. A lease without a process gives false. */
+  clientRuns(lease: Lease): boolean {
+    return lease.pid !== null && this.#isAlive(lease.pid);
+  }
+
   #rank(lease: Lease, now: number): number {
     return lease.priority + Math.floor((now - lease.requestedAt) / this.#agingMs);
   }

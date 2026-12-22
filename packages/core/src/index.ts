@@ -323,6 +323,8 @@ export type {
   Alerts,
   CancelQuery,
   CancelResult,
+  HandReleaseQuery,
+  HandReleaseResult,
   StoppedJob,
   ConfigChange,
   DiskStatus,
