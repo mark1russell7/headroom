@@ -28,8 +28,8 @@ jobs:
   ci:
     uses: mark1russell7/template/.github/workflows/reusable-ci.yml@7f9cc26fd0c61c13c0ab4d70aedb963a176d8d41 # main
 
-  # The tests of the Windows code: job objects, the relay of a detached client, and a restart of the daemon with jobs that
-  # run (H202). The job ci runs on Linux only, and there these tests skip. The script test:windows names the files.
+  # The full test set on Windows (H271): the job ci runs it on Linux. Here the tests of the Windows code run too: job
+  # objects, the relay of a detached client, and a restart of the daemon with jobs that run (H202).
   windows:
     uses: mark1russell7/template/.github/workflows/reusable-ci.yml@7f9cc26fd0c61c13c0ab4d70aedb963a176d8d41 # main
     with:
@@ -40,7 +40,7 @@ jobs:
       release-check: false
       release-window: false
       coverage-on-main: false
-      timeout-minutes: 20
+      timeout-minutes: 40
 
   # The links test of a worktree removal (H260) with an older git for Windows: 2.52.0, the version of the host that lost
   # the files of a junction target on 12-05. git 2.56.1 of the runner did not lose them with the old code, so the job
@@ -74,7 +74,7 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/portable-git.exe" | sha256sum -c -
           "$RUNNER_TEMP/portable-git.exe" -o"$RUNNER_TEMP/git-252" -y
           echo "$RUNNER_TEMP/git-252/cmd" >> "$GITHUB_PATH"
-      - run: pnpm install --frozen-lockfile
+      - uses: mark1russell7/template/.github/actions/pnpm-install@7f9cc26fd0c61c13c0ab4d70aedb963a176d8d41 # main
       # PowerShell, not bash: Git Bash puts its own git (the git of the runner) first in PATH.
       - name: The links test with git 2.52.0
         working-directory: packages/core
@@ -105,7 +105,7 @@ jobs:
           node-version: "26"
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
+      - uses: mark1russell7/template/.github/actions/pnpm-install@7f9cc26fd0c61c13c0ab4d70aedb963a176d8d41 # main
       - name: The user manager of systemd
         run: |
           uid="$(id -u)"
@@ -120,7 +120,7 @@ jobs:
         working-directory: packages/core
         env:
           HEADROOM_CGROUP_TEST: "1"
-        run: pnpm exec vitest run src/cgroup.linux.test.ts
+        run: pnpm exec vitest run src/cgroup.linux.test.ts src/trace-linux.test.ts --reporter=default
 
   # The site of .github/site.json: the build, the site check and the probe, with no deploy (CI.md of the
   # template, "The site config"). The Pages workflow deploys the same site from main.
