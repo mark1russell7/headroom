@@ -122,6 +122,13 @@ describe("the walk-forward replay of the grant policy (h296)", () => {
     // Each lease of the window gets a wait, and each memory sample of the window a row.
     expect(run.waits.length).toBe(leases.length);
     expect(run.minutes.length).toBe(memory.length);
+  });
+
+  it("grants as the rule of the holds in the first fold, because the fold has no table", () => {
+    const { leases, memory, folds: all } = history("h296-replay-folds", 0);
+    // Two folds are enough: the comparison ends at the start of the second fold.
+    const folds = all.slice(0, 2);
+    const run = poolReplay(leases, memory, { policy: POOLED_POLICY, ramp: 0, reserveMb: 2048, folds });
     // With no table, the pooled policy is the rule of the holds: up to the start of the second fold, the grants are the same.
     // A lease of the first fold that waits into the second fold meets the leases with tables, so its wait can differ.
     const holds = poolReplay(leases, memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb: 2048, folds });
