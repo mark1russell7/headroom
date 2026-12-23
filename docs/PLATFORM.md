@@ -114,4 +114,5 @@ After a change to the data, write the output of `platformTable()` between the tw
 | daemon | `listProcesses` | a PowerShell CIM query | `daemon/src/disk-clean.ts` | ps -eo | done | - |
 | daemon | `relayPipePath` | a named pipe | `daemon/src/detach.ts` | a Unix socket in the temp folder | done | - |
 | daemon | `links` | junctions | `core/src/worktrees.ts` | symlinks | done | - |
+| daemon | `releaseLink` | DeviceIoControl (FSCTL_SET_REPARSE_POINT) on the junction of the release | `core/src/windows-junction.ts` | a move of the new symlink on the old one | done | - |
 <!-- platform-table:end -->
