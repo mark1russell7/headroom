@@ -521,8 +521,8 @@ describe("the search of the exits of a batch (H206)", () => {
     writer.close();
   }
 
-  it("gives the exits of the search of one start, for 20 seeds", () => {
-    for (let seed = 1; seed <= 20; seed++) {
+  it.each([1, 6, 11, 16])("gives the exits of the search of one start, for the 5 seeds from %i", (first) => {
+    for (let seed = first; seed < first + 5; seed++) {
       randomLog(`h206-${seed}`);
       const db = openStartLog(path);
       const draw = random(`h206-window-${seed}`);
@@ -542,7 +542,8 @@ describe("the search of the exits of a batch (H206)", () => {
       rmSync(`${path}-wal`, { force: true });
       rmSync(`${path}-shm`, { force: true });
     }
-    // 20 logs of 40 minutes: more than the default limit of 5 seconds on a busy computer.
+    // 5 logs of 40 minutes: more than the default limit of 5 seconds on a busy computer. The 20 seeds are in 4 tests,
+    // because one test of 20 logs went over 60 seconds on a Windows runner.
   }, 60_000);
 
   it("reads no row after `until`: an exit of the next boot is not the exit of an old process with its pid", () => {
