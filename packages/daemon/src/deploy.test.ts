@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   copySchema,
@@ -391,7 +392,49 @@ describe("the checks with the code of this repository", () => {
   }, 60_000);
 });
 
+/** The thread that reads one file again and again until the stop. It counts the reads, and at its end it gives the count of each fault. */
+const READER = `
+const { readFileSync } = require("node:fs");
+const { parentPort, workerData } = require("node:worker_threads");
+const faults = {};
+const [STOP, READS] = [0, 1];
+while (Atomics.load(workerData.state, STOP) === 0) {
+  let seen;
+  try {
+    seen = readFileSync(workerData.file, "utf8");
+  } catch (error) {
+    seen = error.code;
+  }
+  if (seen !== "one" && seen !== "two") faults[seen] = (faults[seen] ?? 0) + 1;
+  if (Atomics.add(workerData.state, READS, 1) === 0) parentPort.postMessage("ready");
+}
+parentPort.postMessage(faults);
+`;
+
 describe("pointLink", () => {
+  it("has a target for each read while the link changes 300 times or more", async () => {
+    const folders = ["one", "two"].map((name) => join(root, name));
+    for (const [index, folder] of folders.entries()) {
+      mkdirSync(folder);
+      writeFileSync(join(folder, "mark.txt"), ["one", "two"][index] ?? "");
+    }
+    const link = join(root, "current");
+    pointLink(link, folders[0] ?? "");
+    const [STOP, READS] = [0, 1];
+    const state = new Int32Array(new SharedArrayBuffer(8));
+    const reader = new Worker(READER, { eval: true, workerData: { file: join(link, "mark.txt"), state } });
+    let changes = 0;
+    try {
+      await once(reader, "message");
+      // The changes continue until the thread did 300 reads too, so a gap has many reads that can fall in it.
+      while (changes < 300 || Atomics.load(state, READS) < 300) pointLink(link, folders[(changes += 1) % 2] ?? "");
+    } finally {
+      Atomics.store(state, STOP, 1);
+    }
+    expect(await once(reader, "message")).toEqual([{}]);
+    expect(readFileSync(join(link, "mark.txt"), "utf8")).toBe(["one", "two"][changes % 2]);
+  }, 60_000);
+
   it("points a link to a new folder, and refuses a real folder", () => {
     const one = join(root, "one");
     const two = join(root, "two");
