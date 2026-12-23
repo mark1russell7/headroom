@@ -231,6 +231,7 @@ import { heatOwners, ThermalTracker, type ThermalRead, type ThermalStatus } from
 import { TraceBook, traceCovers, traceKindsText, withTrace, type StartTrace } from "./trace.ts";
 import { LEASE_ROOT_SLACK_MS, LeaseRoots, type LeaseRoot } from "./lease-roots.ts";
 import { LeaselessProcesses, NO_LEASELESS, type Leaseless } from "./leaseless.ts";
+import { startLoop } from "./loops.ts";
 import { diskSize } from "./units.ts";
 import { OVER_NOTICE_EVERY_MS, overNoticeText, type LeaseUse } from "./lease-use.ts";
 import {
@@ -3672,7 +3673,7 @@ export class Engine {
       const done = (): void => {
         off();
         clearTimeout(timer);
-        clearInterval(beat);
+        beat.stop();
         options.signal?.removeEventListener("abort", aborted);
         resolve(this.#broker.get(id) ?? lease);
       };
@@ -3681,14 +3682,8 @@ export class Engine {
         if (changed.some((each) => each.id === id && ready(each))) done();
       });
       const timer = setTimeout(done, options.timeoutMs ?? 600_000);
-      const beat = setInterval(() => {
-        try {
-          this.renew(id);
-        } catch {
-          // An error in a timer stops the daemon. A failed write of the store costs only one heartbeat, and the next one writes again.
-        }
-      }, Math.max(1, Math.min(WAIT_BEAT_MS, Math.floor(lease.ttlMs / 3))));
-      beat.unref();
+      // A failed write of the store costs only one heartbeat: the loop counts the failure, and the next beat writes again.
+      const beat = startLoop({ name: "wait-heartbeat", everyMs: Math.max(1, Math.min(WAIT_BEAT_MS, Math.floor(lease.ttlMs / 3))) }, () => void this.renew(id));
       options.signal?.addEventListener("abort", aborted, { once: true });
     });
   }

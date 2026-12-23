@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { conditionsText, coresText, countText, diskSize, spawnClassText, unmetText, utcNear, type JobState } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { memoryStopOf } from "./memory-stop.ts";
+import { printerOutput } from "./print.ts";
 
 /** The exit code of `headroom job` when no job matches the query. */
 export const NO_JOB = 3;
@@ -22,7 +23,7 @@ export interface JobOutput {
   readonly now: () => number;
 }
 
-const CONSOLE: JobOutput = { out: (text) => console.log(text), err: (text) => console.error(text), now: Date.now };
+const CONSOLE: JobOutput = { ...printerOutput, now: Date.now };
 
 /** This function writes a time span: "40 s", "12 min" or "2 h 5 min". */
 export function span(ms: number): string {

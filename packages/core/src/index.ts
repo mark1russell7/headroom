@@ -33,6 +33,8 @@ export {
   TREE_GROUP,
 } from "./cpu.ts";
 export type { CpuControl, CpuRateBinding, TrailPoint, TreeUse } from "./cpu.ts";
+export { startLoop } from "./loops.ts";
+export type { BackgroundLoop, BackgroundLoopOptions } from "./loops.ts";
 export { largeFileDirs, largeFiles } from "./disks.ts";
 export type { LargeFile } from "./disks.ts";
 export {
@@ -168,6 +170,7 @@ export { placeLease, unfitReason } from "./place.ts";
 export type { MachineOffer, Place, PlaceNeeds, PlaceRow } from "./place.ts";
 export { stuckNodes, waitCycles } from "./wait-graph.ts";
 export { userSeal, type Seal } from "./seal.ts";
+export { retargetJunction } from "./windows-junction.ts";
 export { changeJournals, folderAt, JournalGapError, journalWrites, parseJournalRecords, WRITES_DEPTH, type ChangeJournal, type FolderWrites, type JournalPosition, type JournalWrites, type OpenJournal } from "./change-journal.ts";
 export { WAIT_CAUSES } from "./wait-causes.ts";
 export type { EndedWait, LeaseWait, WaitCause } from "./wait-causes.ts";
@@ -562,7 +565,7 @@ export type { Flow, Flows, ListeningPort, OwnerConnections, ProcTcpEndpoints, Tc
 export { createJob, environmentBlock, startOutsideJob, startUnderShell } from "./enforce.ts";
 export type { DiskCap, Job, JobLimits, ShellStart, StartedProcess } from "./enforce.ts";
 export { DISK_CAP_STATES, SCOPE_OPERATIONS, SCOPE_REFUSALS } from "./cgroup.ts";
-export type { DiskCapState, ScopeOperation, ScopeRefusal, ScopeStep } from "./cgroup.ts";
+export type { ClientStop, DiskCapState, ScopeOperation, ScopeRefusal, ScopeStep } from "./cgroup.ts";
 export { platformOf } from "./platform.ts";
 export type { Platform, PlatformName } from "./platform.ts";
 export { PLATFORM_PARTS, platformTable } from "./platform-survey.ts";

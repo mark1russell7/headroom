@@ -4,6 +4,7 @@
  *
  * The exit code is 0 for a split, also when the split names no cause, and 1 for a file that it cannot read.
  */
+import { printerOutput } from "./print.ts";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { CACHE_SPLIT_WINDOW_MS, parseTypeperf, splitCacheRises, type CacheSplit, type CacheSplitCounter } from "@headroom/core";
@@ -12,7 +13,7 @@ import type { StartsOutput } from "./starts-cli.ts";
 
 export const CACHE_SPLIT_USAGE = "headroom cache-split <file.csv> [--json]";
 
-const CONSOLE: StartsOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: StartsOutput = printerOutput;
 
 const percent = (part: number): string => `${Math.round(part * 100)}%`;
 const amount = (value: number): string => value.toLocaleString("en-US", { maximumFractionDigits: 1 });

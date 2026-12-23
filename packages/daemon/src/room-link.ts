@@ -18,7 +18,7 @@
  * each call and the time with no answer. The start and the end of a silence or of a refusal give a log record.
  */
 import { errorMessage } from "@mark1russell7/text";
-import type { Alert, Engine, ReportAnswer, ReportVerdict } from "@headroom/core";
+import { startLoop, type BackgroundLoop, type Alert, type Engine, type ReportAnswer, type ReportVerdict } from "@headroom/core";
 import { logs, metrics, SeverityNumber, SpanStatusCode, trace, type BatchObservableResult, type Counter, type Histogram, type Meter } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { readFileSync } from "node:fs";
@@ -165,7 +165,7 @@ export class RoomLink {
   /** The outcome that the log has: only a change of it gives a record. */
   #lost: "refused" | "silent" | null = null;
   #running: Promise<LinkReading> | null = null;
-  #timer: NodeJS.Timeout | null = null;
+  #loop: BackgroundLoop | null = null;
 
   constructor(options: RoomLinkOptions) {
     this.#options = options;
@@ -194,15 +194,14 @@ export class RoomLink {
       this.#note(message);
       return false;
     }
-    void this.round();
-    this.#timer ??= setInterval(() => void this.round(), everyMs);
+    this.#loop ??= startLoop({ name: "room-link", everyMs, firstMs: 0 }, async () => void (await this.round()));
     return true;
   }
 
   /** This function stops the rounds and the gauge. The box keeps its room. */
   stop(): void {
-    if (this.#timer !== null) clearInterval(this.#timer);
-    this.#timer = null;
+    this.#loop?.stop();
+    this.#loop = null;
     this.#stopGauge();
   }
 

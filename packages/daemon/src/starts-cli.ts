@@ -27,6 +27,7 @@
  * thread after it binds its port (`starts-before-stop.ts`).
  */
 
+import { printerOutput } from "./print.ts";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -91,7 +92,7 @@ export const SLOW_SAMPLE_IDS: readonly string[] = ["memory", "commit", "cpu", "p
 /** The farthest sample from a slow step that tells its state: the samples come each minute. */
 const SAMPLE_NEAR_MS = 90_000;
 
-const CONSOLE: StartsOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: StartsOutput = printerOutput;
 const HOUR_MS = 3_600_000;
 /** The time around `--at` in which a start of the pid counts. */
 const NEAR_MS = 600_000;

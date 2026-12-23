@@ -76,6 +76,7 @@ describe("headroom serve --read-only", () => {
     expect(readings.guestsAt).toBeNull();
     expect(readings.memory.totalMb).toBeGreaterThan(1);
     expect(readings.leases).toEqual({ granted: 0, waiting: 0, waitingForCondition: 0 });
+    expect(readings.tree).toEqual([]);
     expect(readings.book?.differences).toContainEqual(expect.objectContaining({ kind: "memory", book: 1, actual: readings.memory.totalMb }));
     for (const [path, input] of [
       [["resources", "request"], { holder: "t", job: "t", amounts: {} }],

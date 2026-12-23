@@ -26,6 +26,7 @@ import { mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "
 import { availableParallelism } from "node:os";
 import type { CpuControl } from "./cpu.ts";
 import type { DiskCap, Job, JobLimits } from "./jobs.ts";
+import { startLoop } from "./loops.ts";
 
 const MB = 1024 * 1024;
 
@@ -346,6 +347,7 @@ async function startLease(limits: JobLimits, host: CgroupHost, name: string): Pr
     const refusal = /failed to connect/i.test(started.err) ? "no-user-manager" : "scope-refused";
     throw new ScopeError(refusal, `the user manager of systemd refused the scope (${firstLine(started.err) || `busctl exit code ${started.code}`})`);
   }
+  // no-raw-loop: one start waits for the move of its own process (ends after MOVE_READS reads)
   for (let read = 0; read < MOVE_READS; read += 1) {
     const path = cgroupPathOf(host.read(ownPath) ?? "");
     if (path?.endsWith(`/${unit}`)) return linuxJob(limits, host, `${CGROUP_ROOT}${path}`, scopeControl(host, unit), false);
@@ -391,6 +393,7 @@ async function shareControllers(host: CgroupHost, dir: string): Promise<void> {
   if (missing.length === 0) return;
   host.mkdir(`${dir}/${OWN_GROUP}`);
   let error: string | null = null;
+  // no-raw-loop: one start tries a write of the kernel again (ends after EMPTY_TRIES tries)
   for (let tries = 0; tries < EMPTY_TRIES; tries += 1) {
     for (const pid of pidsOf(host.read(`${dir}/cgroup.procs`) ?? "")) tryWrite(host, `${dir}/${OWN_GROUP}/cgroup.procs`, String(pid));
     error = tryWrite(host, `${dir}/cgroup.subtree_control`, missing.map((controller) => `+${controller}`).join(" "));
@@ -406,9 +409,9 @@ async function shareControllers(host: CgroupHost, dir: string): Promise<void> {
  */
 function removeEnded(host: CgroupHost, dir: string): void {
   for (const name of host.folders(dir)) {
-    const holder = /^headroom-job-(\d+)-/.exec(name)?.[1];
+    const holder = clientOf(name);
     // A holder that lives can be between the start of its cgroup and its own move.
-    if (holder === undefined || host.read(`/proc/${holder}/cgroup`) !== null) continue;
+    if (holder === null || host.read(`/proc/${holder}/cgroup`) !== null) continue;
     removeTree(host, `${dir}/${name}`);
   }
 }
@@ -465,6 +468,84 @@ function diskCapError(cap: DiskCap, host: CgroupHost, dir: string, controllers: 
 /** This function gives the process IDs of a cgroup and of each cgroup below it: an inner lease is a cgroup below (H286). */
 function pidsUnder(host: CgroupHost, dir: string): number[] {
   return [...pidsOf(host.read(`${dir}/cgroup.procs`) ?? ""), ...host.folders(dir).flatMap((name) => pidsUnder(host, `${dir}/${name}`))];
+}
+
+/** The process ID of the client in the name of the cgroup of a lease, or `null` for the name of another cgroup. */
+function clientOf(name: string): number | null {
+  const pid = /^headroom-job-(\d+)-/.exec(name)?.[1];
+  return pid === undefined ? null : Number(pid);
+}
+
+/** The stop of the processes in the cgroup of a client that ended. */
+export interface ClientStop {
+  /** The name of the cgroup, for example `headroom-job-4242-lfls.scope`. */
+  readonly unit: string;
+  /** The processes that got the stop. */
+  readonly pids: readonly number[];
+}
+
+/** The most reads of a cgroup in one stop, because a process can start a child between the read and the signal. */
+const STOP_READS = 5;
+
+/**
+ * This function stops the processes that a client of `headroom run` left. Another process stopped the client, so the client
+ * did not stop them. A scope of systemd lives until its last process ends. Thus the processes keep running with no lease. On Windows, the job
+ * object does this stop at the exit of the client.
+ *
+ * The cgroup has the process ID of its client in its name. The function reads the cgroups of the leases in the user manager
+ * of `uid`, and in each of them the cgroups of the inner leases. It stops nothing in these cgroups:
+ *
+ * - a cgroup whose client is in it, because that client is alive. It can have the process ID of an older client.
+ * - the cgroup of an inner lease whose client is alive, for example a detached job.
+ *
+ * The process of the host, which is the daemon, also stays.
+ */
+export function stopEndedClient(client: number, uid: number, host: CgroupHost): ClientStop[] {
+  const stops: ClientStop[] = [];
+  const look = (dir: string): void => {
+    for (const name of host.folders(dir)) {
+      const holder = clientOf(name);
+      // The child for the own processes of a lease can have inner leases below it.
+      if (holder === null && name !== OWN_GROUP) continue;
+      const path = `${dir}/${name}`;
+      if (holder !== client) {
+        look(path);
+        continue;
+      }
+      if (pidsUnder(host, path).includes(client)) continue;
+      const pids = stopGroup(host, path);
+      if (pids.length > 0) stops.push({ unit: name, pids });
+    }
+  };
+  look(`${CGROUP_ROOT}/user.slice/user-${uid}.slice/user@${uid}.service/app.slice`);
+  return stops;
+}
+
+/** This function stops the processes of a cgroup, except the processes of an inner lease whose client is alive. It gives the processes. */
+function stopGroup(host: CgroupHost, dir: string): number[] {
+  const kept = (path: string): boolean => host.folders(path).some((name) => livesIn(path, name) || kept(`${path}/${name}`));
+  const livesIn = (path: string, name: string): boolean => {
+    const holder = clientOf(name);
+    return holder !== null && pidsUnder(host, `${path}/${name}`).includes(holder);
+  };
+  const others = (path: string): number[] => [
+    ...pidsOf(host.read(`${path}/cgroup.procs`) ?? "").filter((pid) => pid !== host.pid),
+    ...host.folders(path).flatMap((name) => (livesIn(path, name) ? [] : others(`${path}/${name}`))),
+  ];
+  const first = others(dir);
+  if (first.length === 0) return [];
+  // The kernel stops the full cgroup in one step, so no new child gets away.
+  if (!kept(dir) && !pidsUnder(host, dir).includes(host.pid) && tryWrite(host, `${dir}/cgroup.kill`, "1") === null) return first;
+  const stopped = new Set<number>();
+  for (let read = 0; read < STOP_READS; read += 1) {
+    const fresh = others(dir).filter((pid) => !stopped.has(pid));
+    if (fresh.length === 0) break;
+    for (const pid of fresh) {
+      host.signal(pid, "SIGKILL");
+      stopped.add(pid);
+    }
+  }
+  return [...stopped];
 }
 
 /** This function gives the job of a lease with the cgroup folder `dir`. `inner` is true for a lease in a lease. */
@@ -594,9 +675,8 @@ export function linuxCgroupHost(): CgroupHost {
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
     every(ms, step) {
-      const timer = setInterval(step, ms);
-      timer.unref();
-      return () => clearInterval(timer);
+      const counts = startLoop({ name: "scope-processes", everyMs: ms }, () => step());
+      return () => counts.stop();
     },
   };
 }

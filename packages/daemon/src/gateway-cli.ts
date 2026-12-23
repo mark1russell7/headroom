@@ -15,6 +15,7 @@ import { DEFAULT_PORT } from "./daemon.ts";
 import { GATEWAY_PATH } from "./gateway.ts";
 import { parseTime } from "./parse.ts";
 import { readDiscovery } from "./paths.ts";
+import { printer } from "./print.ts";
 import type { McpServerRow } from "./procedures.ts";
 
 const USAGE = `headroom mcp list
@@ -35,16 +36,16 @@ function age(at: number | null): string {
 
 function printRows(rows: readonly McpServerRow[]): void {
   if (rows.length === 0) {
-    console.log("The gateway has no MCP server. Add one with: headroom mcp add <name> -- <command> [args...]");
+    printer.line("The gateway has no MCP server. Add one with: headroom mcp add <name> -- <command> [args...]");
     return;
   }
-  console.log(`${"name".padEnd(16)} ${"state".padEnd(9)} ${"pid".padStart(7)} ${"memory".padStart(8)} ${"sessions".padStart(8)} ${"requests".padStart(8)}  used`);
+  printer.line(`${"name".padEnd(16)} ${"state".padEnd(9)} ${"pid".padStart(7)} ${"memory".padStart(8)} ${"sessions".padStart(8)} ${"requests".padStart(8)}  used`);
   for (const row of rows) {
-    console.log(
+    printer.line(
       `${row.name.padEnd(16)} ${row.state.padEnd(9)} ${String(row.pid ?? "-").padStart(7)} ${`${row.memoryMb} MB`.padStart(8)} ${String(row.sessions).padStart(8)} ${String(row.requests).padStart(8)}  ${age(row.usedAt)}`,
     );
-    if (row.error) console.log(`  error: ${row.error}`);
-    for (const line of row.error ? row.stderr.slice(-5) : []) console.log(`  stderr: ${line}`);
+    if (row.error) printer.line(`  error: ${row.error}`);
+    for (const line of row.error ? row.stderr.slice(-5) : []) printer.line(`  stderr: ${line}`);
   }
 }
 
@@ -59,6 +60,7 @@ export function claudeConfig(name: string): { readonly type: "http"; readonly ur
 
 /** This function waits until the daemon answers, and tries one time each second. The daemon can still start, for example at logon. */
 async function waitForDaemon(deadline: number): Promise<Connection | null> {
+  // no-raw-loop: one command waits for the daemon (ends at its answer or at the deadline)
   for (;;) {
     const discovery = readDiscovery();
     if (discovery && (await answers(discovery, Math.min(3000, Math.max(1000, deadline - Date.now()))))) return connectTo(discovery);
@@ -78,7 +80,7 @@ async function warmCommand(args: readonly string[]): Promise<number> {
   const seconds = (): string => ((Date.now() - started) / 1000).toFixed(1);
   const connection = await waitForDaemon(deadline);
   if (!connection) {
-    console.error(`headroom did not answer in ${seconds()} s. Start it with: headroom service start`);
+    printer.error(`headroom did not answer in ${seconds()} s. Start it with: headroom service start`);
     return 1;
   }
   const timeoutMs = Math.min(MAX_WARM_MS, Math.max(1000, deadline - Date.now()));
@@ -88,14 +90,14 @@ async function warmCommand(args: readonly string[]): Promise<number> {
   const missing = wanted.filter((name) => !rows.some((row) => row.name === name));
   const stopped = rows.filter((row) => wanted.includes(row.name) && row.state !== "running");
   if (missing.length > 0) {
-    console.error(`The gateway has no MCP server ${missing.join(", ")} (${seconds()} s).`);
+    printer.error(`The gateway has no MCP server ${missing.join(", ")} (${seconds()} s).`);
     return 1;
   }
   if (stopped.length > 0) {
-    console.error(`Not running after ${seconds()} s: ${stopped.map((row) => `${row.name} (${row.state})`).join(", ")}.`);
+    printer.error(`Not running after ${seconds()} s: ${stopped.map((row) => `${row.name} (${row.state})`).join(", ")}.`);
     return 1;
   }
-  console.log(`\nEach MCP server runs (${seconds()} s).`);
+  printer.line(`\nEach MCP server runs (${seconds()} s).`);
   return 0;
 }
 
@@ -106,17 +108,17 @@ export async function mcpCommand(argv: readonly string[], connection: Connection
   if (action === "warm") return warmCommand(rest);
   if (action === "config") {
     const name = rest[0];
-    if (!name) return (console.error(USAGE), 2);
+    if (!name) return (printer.error(USAGE), 2);
     const config = claudeConfig(name);
-    console.log(JSON.stringify(config, null, 2));
-    console.log(`\nTo add it for each session of this user:\n  claude mcp add-json ${name} '${JSON.stringify(config)}' --scope user`);
+    printer.json(config);
+    printer.line(`\nTo add it for each session of this user:\n  claude mcp add-json ${name} '${JSON.stringify(config)}' --scope user`);
     const bridge = join(import.meta.dirname, "bridge.ts").replace(/\\/g, "/");
-    console.log(`\nFor a program that starts only stdio servers, for example the launcher of a plugin:\n  node ${bridge} ${name} -- <the usual command of the server>`);
-    console.log("The bridge uses the gateway when it serves the server. Otherwise it starts the usual command.");
+    printer.line(`\nFor a program that starts only stdio servers, for example the launcher of a plugin:\n  node ${bridge} ${name} -- <the usual command of the server>`);
+    printer.line("The bridge uses the gateway when it serves the server. Otherwise it starts the usual command.");
     return 0;
   }
   if (!connection) {
-    console.error("headroom does not run. Start it with: headroom service install");
+    printer.error("headroom does not run. Start it with: headroom service install");
     return 1;
   }
   switch (action) {
@@ -130,11 +132,11 @@ export async function mcpCommand(argv: readonly string[], connection: Connection
         options: { cwd: { type: "string" }, env: { type: "string", multiple: true }, idle: { type: "string" } },
       });
       const [name, command, ...args] = positionals;
-      if (!name || !command) return (console.error(USAGE), 2);
+      if (!name || !command) return (printer.error(USAGE), 2);
       const env: Record<string, string> = {};
       for (const pair of values.env ?? []) {
         const at = pair.indexOf("=");
-        if (at <= 0) return (console.error(`--env needs KEY=VALUE, not ${pair}`), 2);
+        if (at <= 0) return (printer.error(`--env needs KEY=VALUE, not ${pair}`), 2);
         env[pair.slice(0, at)] = pair.slice(at + 1);
       }
       printRows(
@@ -147,18 +149,18 @@ export async function mcpCommand(argv: readonly string[], connection: Connection
           ...(values.idle ? { idleMinutes: Number(values.idle) } : {}),
         }),
       );
-      console.log(`\nThe sessions reach it with: headroom mcp config ${name}`);
+      printer.line(`\nThe sessions reach it with: headroom mcp config ${name}`);
       return 0;
     }
     case "remove":
     case "restart": {
       const name = rest[0];
-      if (!name) return (console.error(USAGE), 2);
+      if (!name) return (printer.error(USAGE), 2);
       printRows(await connection.call<McpServerRow[]>(["mcp", action], { name }));
       return 0;
     }
     default:
-      console.error(USAGE);
+      printer.error(USAGE);
       return 2;
   }
 }

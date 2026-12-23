@@ -13,6 +13,7 @@ import { parseArgs } from "node:util";
 import { certificateAddress, errorText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "@headroom/core";
 import { metrics, SpanKind, SpanStatusCode, trace, type Meter, type ObservableResult } from "@opentelemetry/api";
 import type { Connection } from "./client.ts";
+import { printerOutput } from "./print.ts";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The time between two good reads of a certificate. */
@@ -154,7 +155,7 @@ export interface ExpiryOutput {
   readonly err: (text: string) => void;
 }
 
-const CONSOLE: ExpiryOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: ExpiryOutput = printerOutput;
 
 /** This function gives the end of a thing as text: its day, or why it is unknown. */
 function endText(expiry: Expiry): string {

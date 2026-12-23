@@ -37,6 +37,10 @@
   },
   "conventions": {
     "rules": {
+      "no-console": {
+        "baseline": 0,
+        "reason": "All output goes through the printer of @mark1russell7/text/print, so a new console call fails at once, not from the date of the rule."
+      },
       "no-local-paths": {
         "ignore": [
           "packages/daemon/src/job.test.ts",
@@ -44,6 +48,13 @@
           "packages/daemon/src/disk-report.test.ts"
         ],
         "reason": "These tests give a Linux home folder (/home/<name>) as a mount point, to test how a path finds its mount and its drive. The fixture is a usual Linux layout, not a path of a real computer."
+      },
+      "no-raw-loop": {
+        "packages": [
+          "@headroom/core",
+          "@headroom/daemon"
+        ],
+        "reason": "Both packages run in the daemon, and neither has the entry src/main.ts that the rule looks for. Each background loop goes through packages/core/src/loops.ts."
       }
     }
   }

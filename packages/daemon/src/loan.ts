@@ -5,7 +5,7 @@
  * cannot import it.
  */
 
-import { diskSize, LOAN_MAX_DEFAULT_MS, type Lease, type Loan } from "@headroom/core";
+import { diskSize, LOAN_MAX_DEFAULT_MS, startLoop, type Lease, type Loan } from "@headroom/core";
 import { isNetworkError, isRestartError } from "./client.ts";
 import { parseTime } from "./parse.ts";
 
@@ -77,8 +77,8 @@ export function loanText(lease: Lease, now: number): string | null {
 }
 
 /**
- * This function stops the processes of a job at the end of its loan (H219), and after the end of its command (H262). It
- * stops each process except `self`, the client. A process that already ended gives an error, and the function continues
+ * This function stops the processes of a job at the end of its loan (H219). `endLeftProcesses()` of `job-left.ts` stops
+ * them after the end of the command. The function stops each process except `self`, the client. A process that already ended gives an error, and the function continues
  * with the next one. It gives the count of processes that it stopped.
  */
 export function stopJobProcesses(pids: readonly number[], self: number, kill: (pid: number) => void): number {
@@ -95,12 +95,21 @@ export function stopJobProcesses(pids: readonly number[], self: number, kill: (p
   return count;
 }
 
+/** This function gives a count of processes with its noun, for example "2 processes". */
+export function processesText(count: number): string {
+  return `${count} ${count === 1 ? "process" : "processes"}`;
+}
+
 /**
  * This function gives the part of the end line for the processes that the client stopped after the end of the command
- * (H262). An example is " It stopped 1 process that the command left.". With no such process, the text is empty.
+ * (H262). An example is " It stopped 1 process that the command left.". With no such process, the text is empty. `forced` is
+ * the count of the processes that needed SIGKILL, and `alive` is the count of the processes that did not end.
  */
-export function leftText(count: number): string {
-  return count <= 0 ? "" : ` It stopped ${count} ${count === 1 ? "process" : "processes"} that the command left.`;
+export function leftText(count: number, forced = 0, alive = 0): string {
+  if (count <= 0) return "";
+  const kill = forced === 0 ? "" : ` SIGKILL was necessary for ${processesText(forced)}.`;
+  const rest = alive === 0 ? "" : ` ${processesText(alive)} did not end.`;
+  return ` It stopped ${processesText(count)} that the command left.${kill}${rest}`;
 }
 
 /** The options of `watchLoan()` (H219). */
@@ -126,11 +135,10 @@ export function watchLoan(lease: Lease, options: LoanWatchOptions): () => void {
   const loan = lease.loan;
   if (loan === undefined) return () => undefined;
   const now = options.now ?? Date.now;
-  let busy = false;
   let over = false;
   const stop = (): void => {
     over = true;
-    clearInterval(timer);
+    watch.stop();
   };
   const end = (reason: string): void => {
     if (over) return;
@@ -154,14 +162,7 @@ export function watchLoan(lease: Lease, options: LoanWatchOptions): () => void {
       end(`the daemon does not know the lease: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
-  const timer = setInterval(() => {
-    if (busy || over) return;
-    busy = true;
-    void check().finally(() => {
-      busy = false;
-    });
-  }, options.everyMs ?? LOAN_RENEW_MS);
-  // The watch does not keep the client alive: the job does.
-  timer.unref();
+  // The watch does not keep the client alive: the job does. A renewal that is due while the last one is open does not occur.
+  const watch = startLoop({ name: "loan-watch", everyMs: options.everyMs ?? LOAN_RENEW_MS }, check);
   return stop;
 }

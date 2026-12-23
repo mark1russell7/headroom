@@ -23,6 +23,22 @@ Each record loads the code of its platform only at the first use. Thus a Linux c
 
 The reasons of a refusal are `no-cgroup-v2`, `no-user-manager`, `scope-refused`, `not-moved`, `no-delegate`, `no-controllers` and `inner-refused`. A run with no daemon records nothing.
 
+## The processes that a job leaves at its end
+
+A command can end while a process that it started continues, for example a browser of a test run that failed.
+
+- **After the end of the command**, the client of `headroom run` sends SIGTERM to each process of the job. After 3 seconds, a process that is still alive gets SIGKILL. The end line gives the counts. With `--keep`, no process gets a stop.
+- **When another process stops the client**, Windows closes the job object, and this stops the processes. On Linux, a scope lives until its last process ends. Thus the daemon stops the processes of the scope when it sees the end of the client. It keeps an inner lease whose client is alive.
+
+The client gives its counts to the daemon in the field `left` of `resources.release`.
+
+| Signal | Name | Attributes |
+| --- | --- | --- |
+| Counter | `headroom.lease.left.processes` | `headroom.left.by` (`client` or `daemon`), `headroom.left.end` (`term`, `kill` or `alive`) |
+| Attributes of the span of `resources.release` | - | `headroom.left.stopped`, `headroom.left.forced`, `headroom.left.alive` |
+| Span | `ended client stop` | `headroom.lease.id`, `process.pid`, `headroom.scope.unit`, `headroom.left.forced` |
+| Log record | `headroom.lease.left` | the attributes of the span |
+
 ## The survey
 
 The table gives each part that differs by operating system: the Windows call and its file, the Linux form, and the state on Linux. The states:
@@ -98,4 +114,5 @@ After a change to the data, write the output of `platformTable()` between the tw
 | daemon | `listProcesses` | a PowerShell CIM query | `daemon/src/disk-clean.ts` | ps -eo | done | - |
 | daemon | `relayPipePath` | a named pipe | `daemon/src/detach.ts` | a Unix socket in the temp folder | done | - |
 | daemon | `links` | junctions | `core/src/worktrees.ts` | symlinks | done | - |
+| daemon | `releaseLink` | DeviceIoControl (FSCTL_SET_REPARSE_POINT) on the junction of the release | `core/src/windows-junction.ts` | a move of the new symlink on the old one | done | - |
 <!-- platform-table:end -->

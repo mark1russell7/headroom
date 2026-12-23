@@ -24,6 +24,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathS
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { retargetJunction } from "@headroom/core";
 
 /** The count of the newest releases that a deploy keeps, together with the current and the previous release. */
 export const RELEASES_KEPT = 3;
@@ -187,21 +188,17 @@ function isLink(path: string): boolean {
 }
 
 /**
- * This function points a link to a folder. It makes the new link beside the old one, then moves it on the old one. On
- * Linux the move is atomic. Windows refuses a move on a junction, so there the function removes the old link first, and
- * the gap is one call.
+ * This function points a link to a folder, and the link has a target at each time. A command that starts through the link
+ * during a deploy gets the old release or the new one. On Linux, the function makes the new link beside the old one and
+ * moves it on the old one. Windows refuses a move on a junction, so there the function writes the new target in it.
  */
 export function pointLink(link: string, target: string): void {
   if (existsSync(link) && !isLink(link)) throw new Error(`${link} is a folder, not a link. Move it, then deploy again.`);
+  if (process.platform === "win32" && isLink(link)) return retargetJunction(link, resolve(target));
   const next = `${link}.${process.pid}.next`;
   if (isLink(next)) removeLink(next);
   symlinkSync(resolve(target), next, "junction");
-  try {
-    renameSync(next, link);
-  } catch {
-    if (isLink(link)) removeLink(link);
-    renameSync(next, link);
-  }
+  renameSync(next, link);
 }
 
 /** This function gives the folder that a link points to, or `null` when there is no link. */
@@ -522,7 +519,7 @@ for (const { kind, path } of JSON.parse(list)) {
   out[kind] = Number(db.prepare("PRAGMA user_version").get().user_version);
   db.close();
 }
-console.log(JSON.stringify(out));
+process.stdout.write(JSON.stringify(out) + "\\n");
 `;
 
 /** This function gives the store check of a release with this Node. */

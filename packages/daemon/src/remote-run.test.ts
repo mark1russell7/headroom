@@ -295,6 +295,26 @@ describe.skipIf(process.platform === "win32")("a run on a worker", () => {
     expect(lost.said).toContain("is not known");
   });
 
+  it("tries again after a slow call that lost its answer, because the time starts at the first lost answer", async () => {
+    const { root, app } = repo();
+    const { pool } = await serve(root);
+    const real = pool.workers[0]?.connection as Connection;
+    let lost = 0;
+    // The first read takes longer than `lostMs`, and then its answer is lost.
+    const slow = {
+      call: async <T>(path: readonly string[], input: unknown): Promise<T> => {
+        const answer = await real.call<T>(path, input);
+        if (path[1] !== "read" || lost > 0) return answer;
+        lost += 1;
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        throw new NoAnswer("lost");
+      },
+    };
+    const ran = await runFrom(app, { ...pool, workers: [{ name: "w1", mbps: 100, connection: slow }] }, "console.log(1)");
+    expect(lost).toBe(1);
+    expect(ran).toMatchObject({ code: 0, output: "1\n" });
+  });
+
   it("refuses a caller with no token, a path out of the tree, a wrong chunk and a pack over its limit", async () => {
     const { root, app } = repo();
     const { endpoint, pool, folder } = await serve(root);

@@ -5,6 +5,7 @@
 import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import { countedRequest } from "./floor-count.ts";
+import { countLeft } from "./job-left.ts";
 import { countLimitStop } from "./limit-count.ts";
 import { nearRequest } from "./near-request.ts";
 import { connectionOf } from "./caller.ts";
@@ -225,6 +226,12 @@ const Usage = z
   })
   .strict();
 
+const Left = z.object({
+  stopped: z.number().int().min(0).describe("The processes that the command left, and that the client stopped"),
+  forced: z.number().int().min(0).describe("The processes of them that ignored the first signal, so that they got SIGKILL"),
+  alive: z.number().int().min(0).describe("The processes of them that were alive at the end of the client"),
+});
+
 const ReleaseInput = IdInput.extend({
   reason: z.string().max(200).optional().describe("Why the lease ends"),
   peakMb: z.number().min(0).optional().describe("The peak memory of the job in MB, from its job object"),
@@ -233,6 +240,7 @@ const ReleaseInput = IdInput.extend({
   signal: z.string().min(1).max(32).optional().describe("The signal that stopped the job, for example SIGTERM"),
   processes: z.number().int().min(0).optional().describe("The processes that the job started, from its job object"),
   memoryLimit: MemoryLimitInput.optional().describe("The memory limit of the job: its source (--limit, --loan or the past runs), its amount in MB, and if the job reached it (H177)"),
+  left: Left.optional().describe("The processes that the command left at its end, and how they ended"),
   scope: ScopeStepsInput.optional().describe("The steps of the cgroup of the lease on Linux since the last call: the start and each run of busctl and systemctl (H287)"),
 });
 type ReleaseInput = z.infer<typeof ReleaseInput>;
@@ -839,6 +847,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
       const usage = usageOf(input.usage);
       const lease = found(engine.release(input.id, input.reason, input.peakMb, usage, exit, input.processes), input.id);
       countLimitStop(usage);
+      if (input.left !== undefined) countLeft(input.id, input.left);
       if (input.scope !== undefined) recordScope(input.id, input.scope);
       if (input.memoryLimit !== undefined) recordMemoryLimit(input.id, input.memoryLimit);
       return lease;

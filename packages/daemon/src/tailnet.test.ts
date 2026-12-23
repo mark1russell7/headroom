@@ -39,6 +39,7 @@ const READINGS: Readings = {
   starts: { perMinute: 0, exact: false },
   disks: [],
   leases: { granted: 0, waiting: 0, waitingForCondition: 0 },
+  tree: [],
   waits: { oldestMs: 0 },
   guests: null,
   guestsAt: null,

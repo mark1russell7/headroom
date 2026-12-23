@@ -84,6 +84,7 @@ import { gitRootOf } from "./disk-report.ts";
 import { walk } from "./disk-walk.ts";
 import { parseMemory, parseTime } from "./parse.ts";
 import { headroomHome, worktreeChangesPath, worktreeLogPath, worktreePlanPath, worktreeRemovalsPath, worktreeSummaryPath } from "./paths.ts";
+import { printerOutput } from "./print.ts";
 import { registeredRepositories, repositoryRoots } from "./worktree-roots.ts";
 import { takeWalkGuard, WALK_WAIT_MS, WalkHeldError } from "./walk-guard.ts";
 
@@ -96,7 +97,7 @@ export interface WorktreeOutput {
   readonly err: (text: string) => void;
 }
 
-const CONSOLE: WorktreeOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: WorktreeOutput = printerOutput;
 
 /** The time limit of the size of one folder: 2 minutes. A folder that takes longer gets a lower limit. */
 const MEASURE_MS = 120_000;

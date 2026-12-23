@@ -39,8 +39,8 @@ const RULES: readonly { readonly name: string; readonly test: (line: string) => 
 
 const ALLOWED: readonly Allowed[] = [
   { file: "packages/daemon/src/test-ports.test.ts", reason: "The probe itself: its cases keep the old lines as text." },
-  { file: "packages/daemon/src/service-manager.test.ts", text: '"--port", "7071"', reason: "The arguments of a service definition as data. No process binds the port." },
-  { file: "packages/daemon/src/service.test.ts", text: '"--port", "7777"', reason: "A parse of a Windows command line. No process binds the port." },
+  { file: "packages/daemon/src/service-manager.test.ts", text: '"--port", "7071"', reason: "The arguments of a service definition as data. No process binds the port." }, // test-ports: text for the probe, no bind
+  { file: "packages/daemon/src/service.test.ts", text: '"--port", "7777"', reason: "A parse of a Windows command line. No process binds the port." }, // test-ports: text for the probe, no bind
 ];
 
 const ROOT = join(import.meta.dirname, "..", "..", "..");
@@ -64,11 +64,11 @@ function testFiles(): string[] {
 describe("the ports of the tests", () => {
   it("flags the old lines of the class, and not a port from the system", () => {
     const old = [
-      "    const port = String(47_000 + (process.pid % 1000));",
-      '    const daemon = spawn(process.execPath, [cli, "serve", "--port", "4730", "--reserve", "1"]);',
-      '    start([cli, "serve", "--port", String(4730)]);',
-      '    server.listen(4731, "127.0.0.1", resolve);',
-      "    server.listen({ port: 4732 });",
+      "    const port = String(47_000 + (process.pid % 1000));", // test-ports: text for the probe, no bind
+      '    const daemon = spawn(process.execPath, [cli, "serve", "--port", "4730", "--reserve", "1"]);', // test-ports: text for the probe, no bind
+      '    start([cli, "serve", "--port", String(4730)]);', // test-ports: text for the probe, no bind
+      '    server.listen(4731, "127.0.0.1", resolve);', // test-ports: text for the probe, no bind
+      "    server.listen({ port: 4732 });", // test-ports: text for the probe, no bind
     ];
     expect(old.map((line) => hitsOf("a.test.ts", line).map((hit) => hit.rule))).toEqual([
       ["a port from the process ID"],

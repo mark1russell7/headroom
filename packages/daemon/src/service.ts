@@ -177,6 +177,7 @@ async function readRunningJobs(): Promise<RunningJob[]> {
 /** This function waits until a process exits. It gives false when the process is still alive at the end of the time. */
 async function exited(pid: number, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
+  // no-raw-loop: one command waits for the exit of a process (ends at its time limit)
   while (processIsAlive(pid)) {
     if (Date.now() > deadline) return false;
     await sleep(250);
@@ -231,6 +232,7 @@ export async function restart(options: RestartOptions = {}): Promise<number> {
   const service = manager({ say, fail });
   if (service === null) return unsupported();
   const deadline = Date.now() + (options.waitMs ?? 3_600_000);
+  // no-raw-loop: one restart waits for the jobs in the queue (ends at the deadline of the command)
   while (!options.now && options.after === undefined) {
     const connection = connect();
     if (!connection) break;
@@ -267,6 +269,7 @@ export async function restart(options: RestartOptions = {}): Promise<number> {
   }
   const code = service.restart(oldPid, options.after !== undefined);
   if (code !== 0) return code;
+  // no-raw-loop: one restart waits for the new daemon (ends after 60 looks)
   for (let attempt = 1; attempt <= 60; attempt++) {
     await sleep(1000);
     const fresh = readDiscovery();

@@ -12,7 +12,7 @@
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { BOOK_DIFFERENCE_KINDS, MB, waitsForRoom, type MemoryPressure, type Status } from "@headroom/core";
+import { BOOK_DIFFERENCE_KINDS, leaseTreeOrder, MB, waitsForRoom, type MemoryPressure, type Status } from "@headroom/core";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
 import { NO_NODE, type NodeReadings } from "./node-watch.ts";
@@ -60,6 +60,23 @@ export interface ReadingsOptions {
 /** The value of `format` in the readings. A change that an old reader cannot read gets a new number. */
 export const READINGS_FORMAT = "headroom-readings/1";
 
+/**
+ * One active lease in the tree of the readings (h329). It has no job, no holder and no reason, because these texts can hold a
+ * command or a name. A reader joins the leases with `parent`.
+ */
+export interface ReadingLease {
+  readonly id: string;
+  /** The lease of the outer job, or `null` for a root lease. A parent comes before its inner leases. */
+  readonly parent: string | null;
+  /** `granted`, `waiting` (for room) or `condition` (for a condition, for example AC power). The words are those of the metric `headroom.leases`. */
+  readonly state: "granted" | "waiting" | "condition";
+  /** The stated memory of the lease in MiB. It is 0 for a lease that asks for no memory. */
+  readonly memoryMb: number;
+  readonly requestedAt: number;
+  /** The time of the grant, or `null` for a lease that waits. */
+  readonly grantedAt: number | null;
+}
+
 /** The readings of one computer at one time. */
 export interface Readings extends NodeReadings {
   /** The format of the readings: `headroom-readings/1`. */
@@ -90,6 +107,8 @@ export interface Readings extends NodeReadings {
     /** The leases that wait for a condition, for example AC power. */
     readonly waitingForCondition: number;
   };
+  /** Each active lease, in the order of the lease tree. A daemon from before this field gives no `tree`, so a reader accepts its absence. */
+  readonly tree: readonly ReadingLease[];
   readonly waits: {
     /** The longest wait of a lease that waits for room, in ms. It is 0 when no lease waits for room. */
     readonly oldestMs: number;
@@ -115,6 +134,21 @@ export function readingsOf(
       oldestMs = Math.max(oldestMs, status.at - lease.requestedAt);
     } else if (lease.state === "waiting") waitingForCondition++;
   }
+  const active = status.leases.filter((lease) => lease.state === "granted" || lease.state === "waiting");
+  const seen = new Set<string>();
+  const tree = leaseTreeOrder(active).map(({ lease }): ReadingLease => {
+    // An ended outer lease is not in the tree, so its inner lease is a root.
+    const parent = lease.parent !== undefined && seen.has(lease.parent) ? lease.parent : null;
+    seen.add(lease.id);
+    return {
+      id: lease.id,
+      parent,
+      state: lease.state === "granted" ? "granted" : waitsForRoom(lease) ? "waiting" : "condition",
+      memoryMb: lease.amounts["memory"] ?? 0,
+      requestedAt: lease.requestedAt,
+      grantedAt: lease.grantedAt,
+    };
+  });
   const { memory } = status;
   return {
     format: READINGS_FORMAT,
@@ -125,6 +159,7 @@ export function readingsOf(
     starts: { perMinute: status.starts.perMinute, exact: status.starts.exact },
     disks: status.disks.map((disk) => ({ mount: resolve(disk.mount) === home ? HOME_LABEL : disk.mount, freeMb: disk.freeMb, totalMb: disk.totalMb, dropMbPerHour: disk.dropMbPerHour })),
     leases: { granted, waiting, waitingForCondition },
+    tree,
     waits: { oldestMs },
     guests: node.guests,
     guestsAt: node.guestsAt,
@@ -190,6 +225,16 @@ export function readingMetrics(read: () => Readings, meter: Meter = metrics.getM
 }
 
 const count: z.ZodNumber = z.number().finite().nonnegative();
+const leaseSchema = z
+  .object({
+    id: z.string().min(1),
+    parent: z.string().min(1).nullable(),
+    state: z.enum(["granted", "waiting", "condition"]),
+    memoryMb: count,
+    requestedAt: z.number().finite(),
+    grantedAt: z.number().finite().nullable(),
+  })
+  .strict();
 const guestSchema = z
   .object({
     id: z.number().int(),
@@ -222,6 +267,7 @@ export const readingsSchema: z.ZodType<Readings> = z
     starts: z.object({ perMinute: count, exact: z.boolean() }).strict(),
     disks: z.array(z.object({ mount: z.string(), freeMb: count, totalMb: count, dropMbPerHour: z.number().finite() }).strict()),
     leases: z.object({ granted: count, waiting: count, waitingForCondition: count }).strict(),
+    tree: z.array(leaseSchema),
     waits: z.object({ oldestMs: count }).strict(),
     guests: z.array(guestSchema).nullable(),
     guestsAt: z.number().finite().nullable(),
@@ -239,7 +285,7 @@ export function readingsProcedure(read: () => Readings | Promise<Readings>): Any
     .input(zodAdapter<Record<string, never>>(z.object({}).strict()))
     .output(zodAdapter<Readings>(readingsSchema))
     .meta({
-      description: "Give the memory, the memory stalls, the process starts, the drives, the leases, the waits and the guests of this computer",
+      description: "Give the memory, the memory stalls, the process starts, the drives, the lease tree, the waits and the guests of this computer",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },

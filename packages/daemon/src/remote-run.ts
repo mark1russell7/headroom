@@ -231,13 +231,16 @@ export async function runRemote(options: RemoteRunOptions): Promise<number | nul
 
 /** This function calls a worker, and it tries again while the worker gives no answer. Each call of a job can come two times. */
 async function patient<T>(options: RemoteRunOptions, worker: WorkerEntry, name: string, input: unknown): Promise<T> {
-  const until = Date.now() + (options.lostMs ?? LOST_MS);
+  const lostMs = options.lostMs ?? LOST_MS;
+  // The time starts at the first lost answer. A read waits seconds for new output, so its own time does not count.
+  let until: number | undefined;
   for (;;) {
     try {
       return await callWithin<T>(worker.connection, ["remote", name], input, CALL_LIMIT_MS);
     } catch (error) {
+      until ??= Date.now() + lostMs;
       if (!isSilence(error) || Date.now() >= until || options.stop?.aborted === true) throw error;
-      await new Promise((resolve) => setTimeout(resolve, Math.min(1000, (options.lostMs ?? LOST_MS) / 10)));
+      await new Promise((resolve) => setTimeout(resolve, Math.min(1000, lostMs / 10)));
     }
   }
 }

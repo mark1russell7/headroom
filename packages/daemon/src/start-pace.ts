@@ -13,7 +13,7 @@
  * made 5,082 starts in 82 seconds, and got only a warning. `JobPacer` holds the two ways.
  */
 
-import { START_PACE_CHECK_MS, START_PACE_PER_MINUTE, StartPacer, type StartPaceRule } from "@headroom/core";
+import { START_PACE_CHECK_MS, START_PACE_PER_MINUTE, StartPacer, startLoop, type StartPaceRule } from "@headroom/core";
 
 /** The parts of a job object that the pacer uses. */
 export interface PacedJob {
@@ -93,15 +93,14 @@ export function paceStarts(job: PacedJob, options: StartPaceOptions): StartPace 
     }
   };
   const everyMs = options.everyMs ?? START_PACE_CHECK_MS;
-  const timer = everyMs > 0 ? setInterval(check, everyMs) : null;
-  // The timer does not keep this process alive: the command of the job does.
-  timer?.unref();
+  // The loop does not keep this process alive: the command of the job does.
+  const checks = everyMs > 0 ? startLoop({ name: "start-pace", everyMs }, check) : null;
   return {
     check,
     stop: () => {
       if (stopped) return;
       stopped = true;
-      if (timer !== null) clearInterval(timer);
+      checks?.stop();
       resume(now());
     },
     get paused() {

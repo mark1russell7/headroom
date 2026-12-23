@@ -12,6 +12,7 @@ import { parseArgs } from "node:util";
 import type { CancelResult, Lease, StoppedJob } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { NO_JOB } from "./job-cli.ts";
+import { printerOutput } from "./print.ts";
 
 export const CANCEL_USAGE = "headroom cancel <name|id> | --job <name> [--holder <h>] [--all] [--json]";
 
@@ -24,7 +25,7 @@ export interface CancelOutput {
   readonly err: (text: string) => void;
 }
 
-const CONSOLE: CancelOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: CancelOutput = printerOutput;
 
 /** This function writes a lease in one line: "pnpm test (3f2a9c1e) of shop". */
 function leaseText(lease: Lease): string {

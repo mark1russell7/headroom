@@ -332,7 +332,15 @@ describe("Engine reap (H183)", () => {
     engine = start(sampler, stopProcess, store);
   };
 
+  /**
+   * The engine keeps its own process, by its ID. Windows gave a test process the ID of a process of the fixtures (1832,
+   * 1900 or 2200), and then the engine kept that one too. Thus these tests have an ID that no fixture has.
+   */
+  const setOwnId = (id: number): void => void Object.defineProperty(process, "pid", { value: id, configurable: true });
+  const realId = process.pid;
+
   beforeEach(() => {
+    setOwnId(900_001);
     dir = mkdtempSync(join(tmpdir(), "headroom-reap-"));
     sessions = join(dir, "sessions");
     mkdirSync(sessions);
@@ -354,6 +362,7 @@ describe("Engine reap (H183)", () => {
   afterEach(() => {
     engine.close();
     rmSync(dir, { recursive: true, force: true });
+    setOwnId(realId);
   });
 
   it("lists the real case and puts it in the shadow log, with the automatic reap off", () => {
