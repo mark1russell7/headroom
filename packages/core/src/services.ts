@@ -7,6 +7,7 @@
  *
  * The monitor only reports. headroom does not restart a service for its health.
  */
+import { startLoop, type BackgroundLoop } from "./loops.ts";
 
 /** The state of a service at its last check. An MCP server that the gateway stopped on purpose is `idle`. No Docker engine is `absent`. */
 export type ServiceState = "ok" | "slow" | "down" | "idle" | "absent";
@@ -158,7 +159,7 @@ export class ServiceMonitor {
   /** The names of the checks that have not ended. */
   readonly #running = new Set<string>();
   #round: Promise<ServiceHealth[]> | null = null;
-  #timer: ReturnType<typeof setInterval> | null = null;
+  #loop: BackgroundLoop | null = null;
 
   constructor(options: ServiceMonitorOptions) {
     this.#checks = options.checks;
@@ -182,19 +183,13 @@ export class ServiceMonitor {
 
   /** This function starts a round at once, and then one round each `everyMs`. */
   start(everyMs: number = CHECK_EVERY_MS): void {
-    if (this.#timer !== null) return;
-    const round = (): void => {
-      this.check().catch(() => undefined);
-    };
-    round();
-    this.#timer = setInterval(round, everyMs);
-    this.#timer.unref?.();
+    this.#loop ??= startLoop({ name: "services", everyMs, firstMs: 0 }, async () => void (await this.check()));
   }
 
   /** This function stops the rounds. A check that runs continues until its time limit. */
   stop(): void {
-    if (this.#timer !== null) clearInterval(this.#timer);
-    this.#timer = null;
+    this.#loop?.stop();
+    this.#loop = null;
   }
 
   async #check(): Promise<ServiceHealth[]> {

@@ -27,6 +27,8 @@ import {
   type Lease,
   type Status,
   type UnheldLease,
+  startLoop,
+  type BackgroundLoop,
 } from "@headroom/core";
 import { errorMessage } from "@mark1russell7/text";
 import { logs, metrics, SeverityNumber, SpanStatusCode, trace, type Attributes, type BatchObservableResult, type Histogram, type Counter, type Meter } from "@opentelemetry/api";
@@ -157,7 +159,7 @@ export class Canary {
   readonly #rounds: Counter;
   readonly #stopGauges: () => void;
   #running: Promise<readonly CanaryReading[]> | null = null;
-  #timer: NodeJS.Timeout | null = null;
+  #loop: BackgroundLoop | null = null;
 
   constructor(options: CanaryOptions) {
     this.#options = options;
@@ -182,13 +184,13 @@ export class Canary {
 
   /** This function starts a round at each interval. The first round comes after one interval, so the start of the daemon is over. */
   start(everyMs: number): void {
-    this.#timer ??= setInterval(() => void this.round(), everyMs);
+    this.#loop ??= startLoop({ name: "canary", everyMs }, async () => void (await this.round()));
   }
 
   /** This function stops the rounds and the gauges. */
   stop(): void {
-    if (this.#timer !== null) clearInterval(this.#timer);
-    this.#timer = null;
+    this.#loop?.stop();
+    this.#loop = null;
     this.#stopGauges();
   }
 

@@ -1664,6 +1664,7 @@ export async function removeEmptyFolder(path: string, options: Omit<RemoveOption
     return { path, ok: true, refused: null, steps, nodeModules: [] };
   }
   const end = (ok: boolean): RemoveResult => ({ path, ok, refused: null, steps, nodeModules: [], rest: { before: 1, after: ok ? 0 : 1 } });
+  // no-raw-loop: one delete tries again after a lock (ends at the last wait of DELETE_RETRY_MS)
   for (let tries = 1; ; tries += 1) {
     let error: unknown = null;
     try {
@@ -1872,6 +1873,7 @@ async function deleteRest(path: string, options: RemoveOptions, steps: string[],
   let left = start;
   let misses = 0;
   let tries = 0;
+  // no-raw-loop: one delete tries again after a lock (ends after three waits that free nothing)
   for (;;) {
     tries += 1;
     let error: unknown = null;

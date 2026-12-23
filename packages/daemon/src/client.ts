@@ -180,6 +180,7 @@ export async function waitForGrant(
   let current = lease;
   let said = "";
   let latelyAt = Number.NEGATIVE_INFINITY;
+  // no-raw-loop: one job waits for its lease, and the timer is only for a restart of the daemon (ends at the grant or at the deadline)
   while (current.state === "waiting" && Date.now() < deadline && !stop()) {
     if (current.reason && current.reason !== said) {
       say(`headroom: ${current.job} ${current.reason}`);

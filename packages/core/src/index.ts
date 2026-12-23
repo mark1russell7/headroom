@@ -33,6 +33,8 @@ export {
   TREE_GROUP,
 } from "./cpu.ts";
 export type { CpuControl, CpuRateBinding, TrailPoint, TreeUse } from "./cpu.ts";
+export { startLoop } from "./loops.ts";
+export type { BackgroundLoop, BackgroundLoopOptions } from "./loops.ts";
 export { largeFileDirs, largeFiles } from "./disks.ts";
 export type { LargeFile } from "./disks.ts";
 export {

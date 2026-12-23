@@ -26,6 +26,7 @@ import { mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "
 import { availableParallelism } from "node:os";
 import type { CpuControl } from "./cpu.ts";
 import type { DiskCap, Job, JobLimits } from "./jobs.ts";
+import { startLoop } from "./loops.ts";
 
 const MB = 1024 * 1024;
 
@@ -346,6 +347,7 @@ async function startLease(limits: JobLimits, host: CgroupHost, name: string): Pr
     const refusal = /failed to connect/i.test(started.err) ? "no-user-manager" : "scope-refused";
     throw new ScopeError(refusal, `the user manager of systemd refused the scope (${firstLine(started.err) || `busctl exit code ${started.code}`})`);
   }
+  // no-raw-loop: one start waits for the move of its own process (ends after MOVE_READS reads)
   for (let read = 0; read < MOVE_READS; read += 1) {
     const path = cgroupPathOf(host.read(ownPath) ?? "");
     if (path?.endsWith(`/${unit}`)) return linuxJob(limits, host, `${CGROUP_ROOT}${path}`, scopeControl(host, unit), false);
@@ -391,6 +393,7 @@ async function shareControllers(host: CgroupHost, dir: string): Promise<void> {
   if (missing.length === 0) return;
   host.mkdir(`${dir}/${OWN_GROUP}`);
   let error: string | null = null;
+  // no-raw-loop: one start tries a write of the kernel again (ends after EMPTY_TRIES tries)
   for (let tries = 0; tries < EMPTY_TRIES; tries += 1) {
     for (const pid of pidsOf(host.read(`${dir}/cgroup.procs`) ?? "")) tryWrite(host, `${dir}/${OWN_GROUP}/cgroup.procs`, String(pid));
     error = tryWrite(host, `${dir}/cgroup.subtree_control`, missing.map((controller) => `+${controller}`).join(" "));
@@ -672,9 +675,8 @@ export function linuxCgroupHost(): CgroupHost {
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
     every(ms, step) {
-      const timer = setInterval(step, ms);
-      timer.unref();
-      return () => clearInterval(timer);
+      const counts = startLoop({ name: "scope-processes", everyMs: ms }, () => step());
+      return () => counts.stop();
     },
   };
 }

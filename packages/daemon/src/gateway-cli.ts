@@ -60,6 +60,7 @@ export function claudeConfig(name: string): { readonly type: "http"; readonly ur
 
 /** This function waits until the daemon answers, and tries one time each second. The daemon can still start, for example at logon. */
 async function waitForDaemon(deadline: number): Promise<Connection | null> {
+  // no-raw-loop: one command waits for the daemon (ends at its answer or at the deadline)
   for (;;) {
     const discovery = readDiscovery();
     if (discovery && (await answers(discovery, Math.min(3000, Math.max(1000, deadline - Date.now()))))) return connectTo(discovery);

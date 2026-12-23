@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { noteOwnStart, ownStartPath, type McpServerSpec } from "@headroom/core";
+import { noteOwnStart, ownStartPath, startLoop, type McpServerSpec } from "@headroom/core";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -540,10 +540,10 @@ export class McpGateway {
   face(): HostFaceFactory {
     return (context) => {
       let open = true;
-      const timer = setInterval(() => {
-        this.sweep().catch((error: unknown) => this.#log(`The sweep of the MCP gateway failed: ${message(error)}`));
-      }, 60_000);
-      timer.unref();
+      const sweeps = startLoop(
+        { name: "mcp-gateway-sweep", everyMs: 60_000, onError: (error) => this.#log(`The sweep of the MCP gateway failed: ${message(error)}`) },
+        async () => void (await this.sweep()),
+      );
       const handler = (req: IncomingMessage, res: ServerResponse): boolean => {
         const path = new URL(req.url ?? "/", "http://localhost").pathname;
         if (!path.startsWith(GATEWAY_PATH)) return false;
@@ -572,7 +572,7 @@ export class McpGateway {
           drain: async () => undefined,
           inFlight: () => 0,
           close: async () => {
-            clearInterval(timer);
+            sweeps.stop();
             await this.close();
           },
         },

@@ -74,6 +74,7 @@ export async function waitCommand(argv: readonly string[], connection: Connectio
 /** This function waits until the lease holds its amounts again. A restart of the daemon does not end the wait. It gives false at the deadline. */
 async function takeBack(start: Connection, id: string, deadline: number, options: WaitCommandOptions): Promise<boolean> {
   let connection = start;
+  // no-raw-loop: one command waits for its amounts, and the timer is only for a restart of the daemon (ends at the deadline)
   for (;;) {
     try {
       const lease = await connection.call<Lease>(["resources", "takeBack"], { id, timeoutMs: Math.max(1000, Math.min(SHELL_WATCH_MS, deadline - Date.now())) });
