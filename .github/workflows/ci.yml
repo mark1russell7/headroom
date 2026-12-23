@@ -121,6 +121,11 @@ jobs:
         env:
           HEADROOM_CGROUP_TEST: "1"
         run: pnpm exec vitest run src/cgroup.linux.test.ts src/trace-linux.test.ts --reporter=default
+      - name: The processes that a job leaves, in real cgroups
+        working-directory: packages/daemon
+        env:
+          HEADROOM_CGROUP_TEST: "1"
+        run: pnpm exec vitest run src/job-left.linux.test.ts --reporter=default
 
   # The site of .github/site.json: the build, the site check and the probe, with no deploy (CI.md of the
   # template, "The site config"). The Pages workflow deploys the same site from main.

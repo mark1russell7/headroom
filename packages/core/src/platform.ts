@@ -13,7 +13,7 @@
  */
 
 import { environmentBlock } from "./environment-block.ts";
-import type { ScopeStep } from "./cgroup.ts";
+import type { ClientStop, ScopeStep } from "./cgroup.ts";
 import type { Job, JobLimits, ShellStart, StartedProcess } from "./jobs.ts";
 import type { Sampler } from "./sampler.ts";
 
@@ -28,6 +28,11 @@ export interface Platform {
   createSampler(): Promise<Sampler>;
   /** This function puts the current process and its future children under the limits of a lease. On Linux, `onStep` gets each step of the scope (H287). */
   createJob(limits: JobLimits, onStep?: (step: ScopeStep) => void): Promise<Job | null>;
+  /**
+   * This function stops the processes that a client of `headroom run` left when another process stopped it. On Windows, the
+   * job object of the client did so, and the function finds nothing.
+   */
+  stopEndedClient(client: number): Promise<readonly ClientStop[]>;
   /** This function starts a command line outside the limits of the current process. It throws on a platform that has no such start. */
   startOutsideJob(commandLine: string, cwd: string | null): Promise<StartedProcess>;
   /** This function starts a command line with the shell of the desktop as its parent process (H190), or tells why it cannot. */
@@ -44,6 +49,7 @@ const windowsPlatform: Platform = {
     const { createWindowsJob } = await import("./jobs.ts");
     return createWindowsJob(limits);
   },
+  stopEndedClient: async () => [],
   async startOutsideJob(commandLine, cwd) {
     const { startWindowsProcess } = await import("./jobs.ts");
     return startWindowsProcess(commandLine, cwd);
@@ -63,6 +69,10 @@ const linuxPlatform: Platform = {
   async createJob(limits, onStep) {
     const { createLinuxJob, linuxCgroupHost } = await import("./cgroup.ts");
     return createLinuxJob(limits, linuxCgroupHost(), onStep);
+  },
+  async stopEndedClient(client) {
+    const { linuxCgroupHost, stopEndedClient } = await import("./cgroup.ts");
+    return stopEndedClient(client, process.getuid?.() ?? 0, linuxCgroupHost());
   },
   startOutsideJob: async () => {
     throw new Error("startOutsideJob is for Windows, not linux");

@@ -78,7 +78,7 @@ export function fakeHost(options: FakeOptions = {}): FakeComputer {
     },
     mkdir: () => {},
     rmdir: () => true,
-    folders: () => [],
+    folders: (path) => [...new Set([...files.keys()].filter((file) => file.startsWith(`${path}/`)).map((file) => file.slice(path.length + 1).split("/")).filter((parts) => parts.length > 1).map((parts) => parts[0] ?? ""))],
     signal(pid, signal: JobSignal) {
       steps.push(`${signal} ${pid}`);
       return alive.has(pid);

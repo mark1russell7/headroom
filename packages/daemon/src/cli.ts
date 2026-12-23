@@ -202,6 +202,7 @@ import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
 import { autoSlots, BROWSER_SLOT } from "./slots.ts";
 import { callText, parseCall } from "./job-call.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
+import { endLeftProcesses, type LeftEnd } from "./job-left.ts";
 import { limitStopText, sendRelease } from "./limit-count.ts";
 import { runRefusal } from "./native-paths.ts";
 import { CRASH_REPORT_USAGE, crashReportLines, crashTime, readCrashRanks } from "./crash-report.ts";
@@ -792,6 +793,8 @@ interface EnforcedEnd extends CommandEnd {
   readonly memoryStop: string | null;
   /** The memory limit of the job and its result (H177), or `null` for a job with no limit. */
   readonly limit: MemoryLimitEnd | null;
+  /** The processes that the command left, and how they ended. A job with no such process has none. */
+  readonly left?: LeftEnd | undefined;
 }
 
 /** This function gives the name of the system that holds the limits of a job: Windows, or the Linux user manager of systemd (H7). */
@@ -816,6 +819,8 @@ function systemName(): string {
  * After the command exits and its output drains, the function stops each process of the job that is still alive, but not
  * this process (H262). The end line gives their count. Without this stop, such a process can hold the pipes of this
  * process. Then this process does not exit, its job object stays open, and the process keeps files of the job open.
+ * A process that ignores the stop gets SIGKILL after 3 seconds. A browser of a test can be such a process. It has a
+ * process group of its own, so a stop of the group of the command does not reach it.
  *
  * On Windows, the memory limit holds the command, not this process. At once after the start of the command, and at each
  * report, the function puts the processes of the job under the limit. Thus a command that fills its limit cannot stop
@@ -928,16 +933,17 @@ async function runEnforced(
   const { code, exit } = end;
   if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null, memoryStop: null, limit: null };
   // H262: a process that the command left, for example a child of a git hook, can hold files of the job. The job object
-  // stops it only at the exit of this process. Thus the client stops each such process after the drain, as the stop of H219 does.
-  const left = stopJobProcesses(job.pids(), process.pid, (pid) => process.kill(pid));
+  // stops it only at the exit of this process. Thus the client stops each such process after the drain.
+  const ranMs = Math.max(1, Date.now() - startedAt);
+  const leftEnd = await endLeftProcesses(() => job.pids(), process.pid);
+  const left = leftEnd.stopped === 0 ? {} : { left: leftEnd };
   const peakMb = Math.max(0, job.peakMb() - base);
   const processes = started();
   // H23: the processor time of the job object, also of the processes that ended. The daemon keeps the average as a peak.
   const cpuMs = Math.max(0, Math.round(job.cpuMs() - baseCpuMs));
-  const ranMs = Math.max(1, Date.now() - startedAt);
   const of = enforcement.leaseMb === null ? "" : ` of its lease of ${mb(enforcement.leaseMb)}`;
   printer.error(
-    `headroom: the job used at most ${mb(peakMb)}${of}. It started ${processes} ${processes === 1 ? "process" : "processes"}, and used ${coresText(cpuMs / ranMs)} on average.${leftText(left)}`,
+    `headroom: the job used at most ${mb(peakMb)}${of}. It started ${processes} ${processes === 1 ? "process" : "processes"}, and used ${coresText(cpuMs / ranMs)} on average.${leftText(leftEnd.stopped, leftEnd.forced, leftEnd.alive)}`,
   );
   if (budget !== null && processes > budget) {
     printer.error(`headroom: the job started more processes than its start budget of ${budget} (--starts). Each start leaks kernel memory.`);
@@ -952,7 +958,7 @@ async function runEnforced(
   const reached = limitStopMb !== null || (job.limitMb !== null && job.peakMb() >= job.limitMb * 0.97);
   const limit = source === null || job.limitMb === null ? null : { source, limitMb: leaseMb ?? 0, reached };
   if (limitStopMb !== null) {
-    const used = { exit, peakMb: Math.max(peakMb, limitStopMb), processes, cpuMs, limitStopMb, limit };
+    const used = { exit, peakMb: Math.max(peakMb, limitStopMb), processes, cpuMs, limitStopMb, limit, ...left };
     // The kernel can stop one process of a job that then ends with code 0. The record gets the limit, and the job did not fail.
     if (exit.code === 0) {
       printer.error(limitStopText(limitStopMb));
@@ -968,7 +974,7 @@ async function runEnforced(
     return { code: MEMORY_LIMIT_CODE, ...used, memoryStop };
   }
   if (limit?.reached === true) printer.error(limitReachedLine(limit.source, limit.limitMb));
-  return { code, exit, peakMb, processes, cpuMs, memoryStop: null, limit };
+  return { code, exit, peakMb, processes, cpuMs, memoryStop: null, limit, ...left };
 }
 
 /** This function opens a log file of `headroom run --log` to append, with its folder. It gives the absolute path, or an error text. */
@@ -1521,7 +1527,7 @@ async function run(argv: string[]): Promise<number> {
   // H202: the end record keeps the exit when no daemon answers the release, for example during a restart of the daemon.
   const recorded = writeLeaseEnd(leaseEndsDir(), { ...release, at: Date.now() });
   try {
-    await scope.send((steps) => sendRelease(connect() ?? latest, { ...release, ...(result.limit === null ? {} : { memoryLimit: result.limit }), ...steps }));
+    await scope.send((steps) => sendRelease(connect() ?? latest, { ...release, ...(result.limit === null ? {} : { memoryLimit: result.limit }), ...(result.left === undefined ? {} : { left: result.left }), ...steps }));
     if (recorded) removeLeaseEnd(leaseEndsDir(), lease.id);
   } catch {
     // The daemon ends the lease anyway when this process exits. It reads the end record first.
