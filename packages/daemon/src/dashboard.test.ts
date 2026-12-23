@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { dashboardFace } from "./dashboard.ts";
 
 const KEY = "a".repeat(64);
-const TOKEN = "the-daemon-token";
+// The token has a pattern of String.replace. The page must hold it as literal text.
+const TOKEN = "the-daemon-$&-token";
 
 interface Answer {
   readonly status: number;

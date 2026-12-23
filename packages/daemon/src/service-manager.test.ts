@@ -9,6 +9,7 @@ const command: ServiceCommand = {
   node: "/usr/bin/node",
   nodeOptions: ["--title=headroom-daemon"],
   cli: "/opt/headroom/current/packages/daemon/src/cli.ts",
+  // test-ports: arguments of a definition, no bind
   args: ["serve", "--background", "--log", "/home/a/.headroom/daemon.log", "--port", "7071"],
 };
 

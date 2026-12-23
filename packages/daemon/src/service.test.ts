@@ -133,7 +133,9 @@ describe("the arguments of a service definition (H234)", () => {
   });
 
   it("gives the arguments after the CLI, so a new CLI keeps the options of the install", () => {
+    // test-ports: a parse of a command line, no bind
     const line = ["--headless", command.node, ...command.nodeOptions, command.cli, ...command.args, "--port", "7777"].map(windowsArg).join(" ");
+    // test-ports: a parse of a command line, no bind
     expect(argsAfterCli(windowsArgs(line))).toEqual([...command.args, "--port", "7777"]);
     expect(argsAfterCli(["node", "other.js"])).toBeNull();
   });
