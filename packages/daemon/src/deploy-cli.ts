@@ -33,6 +33,7 @@ import {
 } from "./deploy.ts";
 import { parseTime } from "./parse.ts";
 import { databasePath, headroomHome, startLogPath } from "./paths.ts";
+import { printer } from "./print.ts";
 import * as service from "./service.ts";
 import { writeCommandFiles } from "./shell-gone.ts";
 
@@ -91,14 +92,14 @@ function liveOps(): RollbackOps {
     stopService: () => ({ code: service.stopAtOnce(), out: "" }),
     startService: () => ({ code: service.start(), out: "" }),
     now: () => Date.now(),
-    log: (line) => console.log(line),
+    log: (line) => printer.line(line),
   };
 }
 
 /** This function prints the result of a deploy and gives its exit code. */
 function report(result: DeployResult): number {
   if (result.ok) return 0;
-  console.error(`headroom deploy: the step "${result.step}" failed. ${result.message}`);
+  printer.error(`headroom deploy: the step "${result.step}" failed. ${result.message}`);
   return 1;
 }
 
@@ -118,9 +119,9 @@ export async function deployCommand(args: readonly string[]): Promise<number> {
       json: { type: "boolean" },
     },
   });
-  if (positionals.length > 1) return (console.error(`Usage: ${DEPLOY_USAGE}`), 2);
+  if (positionals.length > 1) return (printer.error(`Usage: ${DEPLOY_USAGE}`), 2);
   const checkout = values.checkout ?? checkoutOf(import.meta.dirname);
-  if (checkout === null) return (console.error("headroom deploy: the CLI is not in a git checkout. Give --checkout <dir>."), 2);
+  if (checkout === null) return (printer.error("headroom deploy: the CLI is not in a git checkout. Give --checkout <dir>."), 2);
   const releases = values.releases ?? defaultReleases(checkout);
   const paths: DeployPaths = {
     checkout,
@@ -134,13 +135,13 @@ export async function deployCommand(args: readonly string[]): Promise<number> {
   if (values.status === true) {
     const state = readDeployState(releases);
     const running = linkTarget(currentLink(releases));
-    if (values.json === true) console.log(JSON.stringify({ ...state, link: currentLink(releases), running, cli: currentCli(releases) }, null, 2));
-    else for (const line of deployStatusLines(state, currentLink(releases), running)) console.log(line);
+    if (values.json === true) printer.json({ ...state, link: currentLink(releases), running, cli: currentCli(releases) });
+    else for (const line of deployStatusLines(state, currentLink(releases), running)) printer.line(line);
     return 0;
   }
   mkdirSync(releases, { recursive: true });
   const unlock = takeDeployLock(releases);
-  if (unlock === null) return (console.error(`headroom deploy: another deploy runs (the lock ${join(releases, ".deploy.lock")}).`), 1);
+  if (unlock === null) return (printer.error(`headroom deploy: another deploy runs (the lock ${join(releases, ".deploy.lock")}).`), 1);
   try {
     const ops = liveOps();
     const result = values.rollback === true ? rollback(paths, ops) : deploy(paths, ops, { ref: positionals[0], fetch: values["no-fetch"] !== true });
@@ -148,7 +149,7 @@ export async function deployCommand(args: readonly string[]): Promise<number> {
     if (code !== 0 || !result.ok || !result.changed) return code;
     // A rollback across a migration started the daemon again already.
     if (values["no-restart"] === true || (values.rollback === true && result.migrated)) {
-      if (values["no-restart"] === true) console.log("headroom: no restart. The daemon runs the old code until: headroom service restart --when-idle");
+      if (values["no-restart"] === true) printer.line("headroom: no restart. The daemon runs the old code until: headroom service restart --when-idle");
       return 0;
     }
     return service.restartWhenIdle({ boundMs: values.bound === undefined ? undefined : parseTime(values.bound) });

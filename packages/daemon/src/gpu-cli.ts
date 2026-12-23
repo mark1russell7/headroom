@@ -9,6 +9,7 @@
 import { parseArgs } from "node:util";
 import { diskSize, leaseGpuText, type EngineUse, type GpuAdapterStatus, type GpuStatus, type Lease } from "@headroom/core";
 import type { Connection } from "./client.ts";
+import { printerOutput } from "./print.ts";
 import type { DaemonStatus } from "./procedures.ts";
 
 export const GPU_USAGE = "headroom gpu [--json]";
@@ -19,7 +20,7 @@ export interface GpuOutput {
   readonly err: (text: string) => void;
 }
 
-const CONSOLE: GpuOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: GpuOutput = printerOutput;
 
 /** This function writes an amount in MB as GB with one decimal: "17.8 GB". */
 const gb = (mb: number): string => `${(mb / 1024).toFixed(1)} GB`;

@@ -8,6 +8,7 @@
 import { parseArgs } from "node:util";
 import { CHECK_EVERY_MS, utcClock, utcMinutes, type ServiceHealth } from "@headroom/core";
 import type { Connection } from "./client.ts";
+import { printerOutput } from "./print.ts";
 
 export const SERVICES_USAGE = "headroom services [--json]";
 
@@ -18,7 +19,7 @@ export interface ServicesOutput {
   readonly now: () => number;
 }
 
-const CONSOLE: ServicesOutput = { out: (text) => console.log(text), err: (text) => console.error(text), now: Date.now };
+const CONSOLE: ServicesOutput = { ...printerOutput, now: Date.now };
 
 /** This function writes a time span: "30 s", "3 min" or "1.5 h". */
 function span(ms: number): string {

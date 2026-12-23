@@ -15,6 +15,7 @@ import { callWithKey, type Connection } from "./client.ts";
 import { keyOfRun } from "./job-key.ts";
 import { loanOption } from "./loan.ts";
 import { AUTO_DEFAULT_MB } from "./lease-report.ts";
+import { printerOutput } from "./print.ts";
 import { claimOption, ITEM_ENV, itemOption, memOption } from "./run-options.ts";
 
 export const FITS_USAGE = "headroom fits --mem <amount|auto> [--cpu <n|auto>] [--priority <n>] [--job <name>] [--holder <h>] [--loan 60s] [--claim 3g] [--item <group>/<id>] [--force] [--json] [-- <command>]";
@@ -36,7 +37,7 @@ export interface FitsOutput {
   readonly item?: string | undefined;
 }
 
-const CONSOLE: FitsOutput = { out: (text) => console.log(text), err: (text) => console.error(text), parent: process.env["HEADROOM_LEASE"] || undefined, item: process.env[ITEM_ENV] };
+const CONSOLE: FitsOutput = { ...printerOutput, parent: process.env["HEADROOM_LEASE"] || undefined, item: process.env[ITEM_ENV] };
 
 /** This function writes the amounts in one line: "memory 750 MB, cpu 1". */
 export function amountsText(amounts: Readonly<Record<string, number>>): string {

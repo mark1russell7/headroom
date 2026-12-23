@@ -7,6 +7,7 @@ import { mkdirSync, realpathSync } from "node:fs";
 import { CPU_WEIGHT_DEFAULT, cpuRateOf, diskSize, folderSizeMb, jobTempSetup, keepJobTemp, removeJobTemp, type Config, type DiskCap, type Job, type JobLimits } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { mountOf, parseDisk } from "./parse.ts";
+import { printer } from "./print.ts";
 
 /**
  * This function gives the environment of a job: the environment of this process with more variables. On Windows, the
@@ -112,7 +113,7 @@ export async function prepareTemp(connection: Pick<Connection, "call">, leaseId:
     for (const folder of setup.folders) mkdirSync(folder, { recursive: true });
     return { root, folder: setup.folders[0] ?? root, env: setup.env };
   } catch (error) {
-    console.error(`headroom: the job gets no temp folder of its own (${error instanceof Error ? error.message : String(error)}). It uses the TEMP of its parent.`);
+    printer.error(`headroom: the job gets no temp folder of its own (${error instanceof Error ? error.message : String(error)}). It uses the TEMP of its parent.`);
     return null;
   }
 }
@@ -123,16 +124,16 @@ export async function prepareTemp(connection: Pick<Connection, "call">, leaseId:
  */
 export function finishTemp(temp: JobTemp, keep: boolean): number {
   const sizeMb = Math.round(folderSizeMb(temp.folder) * 10) / 10;
-  if (sizeMb >= 100) console.error(`headroom: the temp folder of the job holds ${diskSize(sizeMb)} at its end.`);
+  if (sizeMb >= 100) printer.error(`headroom: the temp folder of the job holds ${diskSize(sizeMb)} at its end.`);
   if (keep) {
     try {
       keepJobTemp(temp.folder);
     } catch {
       // The folder is gone, or the job made it read-only. Without the mark, the daemon removes the folder.
     }
-    console.error(`headroom: --keep-temp keeps the temp folder ${temp.folder}. Remove it by hand when you are done.`);
+    printer.error(`headroom: --keep-temp keeps the temp folder ${temp.folder}. Remove it by hand when you are done.`);
   } else if (!removeJobTemp(temp.root, temp.folder)) {
-    console.error(`headroom: a process holds files in the temp folder ${temp.folder}. The daemon removes it later.`);
+    printer.error(`headroom: a process holds files in the temp folder ${temp.folder}. The daemon removes it later.`);
   }
   return sizeMb;
 }

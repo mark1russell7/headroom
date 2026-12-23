@@ -10,6 +10,7 @@ import { parseArgs } from "node:util";
 import { errorMessage } from "@mark1russell7/text";
 import { gb, type History, type HistoryPart, type MemoryRow, type Sleep } from "@headroom/core";
 import type { Connection } from "./client.ts";
+import { printerOutput } from "./print.ts";
 
 const WINDOW_USAGE = "[--minutes <n> | --since <time>] [--until <time>] [--step <minutes>] [--json]";
 export const HISTORY_USAGE: string = `headroom history ${WINDOW_USAGE}`;
@@ -78,7 +79,7 @@ export interface HistoryOutput {
   readonly err: (text: string) => void;
 }
 
-const CONSOLE: HistoryOutput = { out: (text) => console.log(text), err: (text) => console.error(text) };
+const CONSOLE: HistoryOutput = printerOutput;
 
 /** The JSON of `headroom memory --json`. */
 export interface MemorySamples {

@@ -225,8 +225,6 @@ import { SELF_MEMORY_USAGE, selfMemoryCommand } from "./self-memory.ts";
 import { drawText, driveChange, kernelPoolsLine, itemsFileLine, leaselessLine, leaseRow, leaseUseText, memoryLimitText, memoryStallsText, problemLines, rolesFileLine, treeRow, usageFileLine } from "./status-lines.ts";
 import * as service from "./service.ts";
 
-/** The printer of the output for a person. The new output of the CLI goes through it, not through `console`. */
-
 const HELP = `headroom: the memory and job broker of this computer
 
   headroom serve [--port ${DEFAULT_PORT}] [--reserve 1024] [--background] [--log file] [--canary 60s | --canary off]
@@ -545,49 +543,49 @@ function printStatus(status: DaemonStatus): void {
   for (const alert of status.alerts ?? []) printer.line(`ALERT since ${utcClock(alert.since)}: ${alert.message}`);
   // H57: a job that only a setting can start.
   const problems = problemLines(status.leases);
-  for (const line of problems) console.log(line);
-  if (status.restart) console.log(service.pendingLine(status.restart));
+  for (const line of problems) printer.line(line);
+  if (status.restart) printer.line(service.pendingLine(status.restart));
   // H34: the planned drain, and a recommendation to reboot. A daemon of an older version gives no reboot budget.
   const drain = status.reboot === undefined ? null : drainLine(status.reboot.drain);
-  if (drain !== null) console.log(drain);
+  if (drain !== null) printer.line(drain);
   const advice = status.reboot?.advice;
-  if (advice !== undefined && advice.level !== "none") console.log(`Reboot: ${advice.text}`);
-  if ((status.alerts ?? []).length > 0 || problems.length > 0 || status.restart || drain !== null || (advice !== undefined && advice.level !== "none")) console.log("");
+  if (advice !== undefined && advice.level !== "none") printer.line(`Reboot: ${advice.text}`);
+  if ((status.alerts ?? []).length > 0 || problems.length > 0 || status.restart || drain !== null || (advice !== undefined && advice.level !== "none")) printer.line();
   // H33: Mark at the laptop. A daemon of an older version and a computer with no read of the presence give no line.
   const you = presenceLine(status.presence, status.leases);
-  if (you !== null) console.log(you);
-  console.log(`Memory: ${mb(memory.availableMb)} available of ${mb(memory.totalMb)}. Committed ${mb(memory.commitMb)} of ${mb(memory.commitLimitMb)}.${memoryLimitText(memory.limitedBy)}${memoryStallsText(memory.pressure)}`);
-  console.log(kernelPoolsLine(memory, mb));
+  if (you !== null) printer.line(you);
+  printer.line(`Memory: ${mb(memory.availableMb)} available of ${mb(memory.totalMb)}. Committed ${mb(memory.commitMb)} of ${mb(memory.commitLimitMb)}.${memoryLimitText(memory.limitedBy)}${memoryStallsText(memory.pressure)}`);
+  printer.line(kernelPoolsLine(memory, mb));
   // H233, H278: the start rate that keeps the pools under the level of the automatic drain, and the jobs over their start budget.
-  if (status.reboot !== undefined) for (const line of startBudgetLines(status.reboot)) console.log(line);
+  if (status.reboot !== undefined) for (const line of startBudgetLines(status.reboot)) printer.line(line);
   const load = status.session;
-  if (load) console.log(`Session: ${load.processes} processes${load.userObjects === null ? "" : `, ${load.userObjects} USER and ${load.gdiObjects ?? 0} GDI objects`}.`);
+  if (load) printer.line(`Session: ${load.processes} processes${load.userObjects === null ? "" : `, ${load.userObjects} USER and ${load.gdiObjects ?? 0} GDI objects`}.`);
   // H48: the handles of all the processes, and the top 3 processes only when one is above the warning line.
-  for (const line of handlesLines(status.handles)) console.log(line);
+  for (const line of handlesLines(status.handles)) printer.line(line);
   printSafeStop(printer, status.safeStop);
   const disks = status.disks ?? [];
   if (disks.length > 0) {
     const each = disks.map((disk) => {
       return `${disk.mount} ${driveSize(disk.freeMb)} free of ${driveSize(disk.totalMb)}${driveChange(disk)}`;
     });
-    console.log(`Disks: ${each.join(", ")}.`);
+    printer.line(`Disks: ${each.join(", ")}.`);
   }
   // A daemon of an older version gives no writes and no owners of the resources.
   if (status.writes !== undefined) {
     const writers = status.writes.filter((each) => each.mbLastHour >= 10).slice(0, 5);
-    console.log(`Writes (last hour): ${writers.length === 0 ? "none above 10 MB" : writers.map((each) => `${each.owner} ${diskSize(each.mbLastHour)}`).join(", ")}.${unownedText(status.unownedIo?.write)}`);
+    printer.line(`Writes (last hour): ${writers.length === 0 ? "none above 10 MB" : writers.map((each) => `${each.owner} ${diskSize(each.mbLastHour)}`).join(", ")}.${unownedText(status.unownedIo?.write)}`);
   }
   // H66: the owners that read most. A daemon of an older version gives no reads.
   if (status.reads !== undefined) {
     const readers = status.reads.filter((each) => each.mbLastHour >= 10).slice(0, 5);
-    console.log(`Reads (last hour): ${readers.length === 0 ? "none above 10 MB" : readers.map((each) => `${each.owner} ${diskSize(each.mbLastHour)}`).join(", ")}.${unownedText(status.unownedIo?.read)}`);
+    printer.line(`Reads (last hour): ${readers.length === 0 ? "none above 10 MB" : readers.map((each) => `${each.owner} ${diskSize(each.mbLastHour)}`).join(", ")}.${unownedText(status.unownedIo?.read)}`);
   }
   // H23: the reserve for Mark and the capped jobs. A daemon of an older version gives no reserve.
   const cpu = cpuLine((status.resources ?? []).find((each) => each.id === "cpu"), status.cpuReserve, status.leases);
-  if (cpu !== null) console.log(cpu);
+  if (cpu !== null) printer.line(cpu);
   // H30: the battery and the power. A computer with no battery and no Energy Meter has no line.
   const power = powerLine(status.resources ?? [], status.power);
-  if (power !== null) console.log(power);
+  if (power !== null) printer.line(power);
   // H39: a line only while the network is metered or offline. A daemon of an older version gives no state.
   const network = networkLine(status.network);
   if (network !== null) printer.line(network);
@@ -596,28 +594,28 @@ function printStatus(status: DaemonStatus): void {
   if (night !== null) printer.line(night);
   // H35: a line only while the CPU is throttled or hot. A daemon of an older version gives no state.
   const heat = thermalLine(status.thermal);
-  if (heat !== null) console.log(heat);
+  if (heat !== null) printer.line(heat);
   // H36: the GPU memory and use of each adapter. A daemon of an older version and a computer with no GPU counters give none.
-  for (const line of gpuLines(status.gpu)) console.log(line);
+  for (const line of gpuLines(status.gpu)) printer.line(line);
   // H38: the containers of Docker and the disk use. No Docker engine and a daemon of an older version give none.
   const docker = dockerLine(status.docker);
-  if (docker !== null) console.log(docker);
+  if (docker !== null) printer.line(docker);
   // H32: the forecasts under 24 hours, the nearest first. A daemon of an older version gives none.
   const forecasts = forecastLine(status.resources ?? []);
-  if (forecasts !== null) console.log(forecasts);
+  if (forecasts !== null) printer.line(forecasts);
   // H29: the process starts. A daemon of an older version gives none.
   const starts = status.starts === undefined ? null : startsLine(status.starts);
-  if (starts !== null) console.log(starts);
+  if (starts !== null) printer.line(starts);
   // The starts of the daemon itself against its budget. A daemon of an older version gives none.
-  if (status.ownStarts !== undefined) console.log(ownStartsLine(status.ownStarts));
+  if (status.ownStarts !== undefined) printer.line(ownStartsLine(status.ownStarts));
   // H188: the traced starts with their sources. A daemon of an older version gives none.
-  for (const line of traceLines(status.starts?.traced)) console.log(line);
+  for (const line of traceLines(status.starts?.traced)) printer.line(line);
   // H47: the spawn-heavy jobs that run. A browser test waits until they end.
   const heavy = spawnLine(status.leases);
-  if (heavy !== null) console.log(heavy);
+  if (heavy !== null) printer.line(heavy);
   // H197: the start cap. A daemon of an older version gives none.
   const cap = status.startCap === undefined ? null : startCapLine(status.startCap.steps, status.startCap.sinceBootMs, status.startCap.machine, status.startCap.waiting, status.startCap.forecast ?? null);
-  if (cap !== null) console.log(cap);
+  if (cap !== null) printer.line(cap);
   // H294: the pass of the start cap and the sources of the starts. A daemon of an older version gives none.
   const pass = status.startCap?.pass === undefined ? null : startCapPassLine(status.startCap.pass);
   if (pass !== null) printer.line(pass);
@@ -625,20 +623,20 @@ function printStatus(status: DaemonStatus): void {
   const usedOf = (id: string): number | null => (status.resources ?? []).find((each) => each.id === id)?.used ?? null;
   const received = usedOf("net:in");
   const sent = usedOf("net:out");
-  if (received !== null && sent !== null) console.log(`Network: ${rate(received)} in, ${rate(sent)} out.`);
+  if (received !== null && sent !== null) printer.line(`Network: ${rate(received)} in, ${rate(sent)} out.`);
   const ports = (status.resources ?? []).find((each) => each.id === "ports:tcp");
   if (status.tcp && ports !== undefined && ports.used !== null && ports.capacity) {
     const part = Math.round((ports.used / ports.capacity) * 100);
-    console.log(`TCP: ${status.tcp.connections} connections (${status.tcp.timeWait} waiting to close), ${part}% of the dynamic ports.`);
+    printer.line(`TCP: ${status.tcp.connections} connections (${status.tcp.timeWait} waiting to close), ${part}% of the dynamic ports.`);
   }
   // H27: the health of the shared services. A daemon of an older version gives none.
   const services = servicesLine((status.resources ?? []).flatMap((each) => (each.health === undefined ? [] : [each.health])));
-  if (services !== null) console.log(services);
+  if (services !== null) printer.line(services);
   const end = expiryLine((status.resources ?? []).flatMap((each) => (each.expiry === undefined ? [] : [each.expiry])));
-  if (end !== null) console.log(end);
+  if (end !== null) printer.line(end);
   const free = Object.entries(status.free).map(([name, amount]) => `${name} ${amountText(name, amount)}`);
-  console.log(`Free for a new lease: ${free.join(", ")} (reserve ${mb(status.reserveMb)}).`);
-  console.log(status.leases.length === 0 ? "\nNo active leases." : "\nActive leases:");
+  printer.line(`Free for a new lease: ${free.join(", ")} (reserve ${mb(status.reserveMb)}).`);
+  printer.line(status.leases.length === 0 ? "\nNo active leases." : "\nActive leases:");
   // h321: the tree of the leases. Each inner lease is under its outer lease, with the parts of its grant. A daemon of an
   // older version gives no parts.
   for (const { lease, depth } of leaseTreeOrder(status.leases)) {
@@ -647,17 +645,17 @@ function printStatus(status: DaemonStatus): void {
     // H62: the memory use of a granted lease against its stated memory.
     const parts = [leaseUseText(status.leaseUse?.find((each) => each.id === lease.id)), drawText(status.leaseTree?.find((each) => each.id === lease.id)?.draw ?? null)];
     const use = parts.filter((part) => part !== null).join("  ");
-    console.log(treeRow(leaseRow(lease, amounts, leaseGpuText(lease, status.gpu), use === "" ? null : use), depth));
+    printer.line(treeRow(leaseRow(lease, amounts, leaseGpuText(lease, status.gpu), use === "" ? null : use), depth));
   }
   const leaseless = leaselessLine(status.leaseless);
   if (leaseless !== null) printer.line(`\n${leaseless}`);
-  console.log("\nMemory by owner (private, then in RAM now):");
+  printer.line("\nMemory by owner (private, then in RAM now):");
   for (const owner of status.owners.slice(0, 14)) {
-    console.log(`  ${owner.owner.slice(0, 32).padEnd(32)} ${mb(owner.privateMb).padStart(9)} ${mb(owner.workingMb).padStart(9)}  ${owner.processes} processes`);
+    printer.line(`  ${owner.owner.slice(0, 32).padEnd(32)} ${mb(owner.privateMb).padStart(9)} ${mb(owner.workingMb).padStart(9)}  ${owner.processes} processes`);
   }
   // H49: the memory in use that no owner holds. A daemon of an older version gives none.
   const gap = unattributedRow(status.unattributedMb, mb);
-  if (gap !== null) console.log(gap);
+  if (gap !== null) printer.line(gap);
 }
 
 /** The end of a command: the exit code that `headroom run` gives, and the exit of the command itself. */
@@ -693,7 +691,7 @@ function runCommand(
     const [file, ...args] = command;
     if (!file) return resolve({ code: 2, exit: { code: null, signal: null } });
     const sink = log === null ? null : createWriteStream(log, { flags: "a" });
-    sink?.on("error", (error) => console.error(`headroom: the log file ${log ?? ""} failed: ${error.message}`));
+    sink?.on("error", (error) => printer.error(`headroom: the log file ${log ?? ""} failed: ${error.message}`));
     const relay = sink !== null || hidden;
     const stdio: StdioOptions = relay ? ["inherit", "pipe", "pipe"] : "inherit";
     const options = { stdio, env: jobEnv(env), windowsHide: hidden };
@@ -729,7 +727,7 @@ function runCommand(
       }
     }
     child.on("error", (error) => {
-      console.error(`headroom: the command did not start: ${error.message}`);
+      printer.error(`headroom: the command did not start: ${error.message}`);
       finish({ code: 127, exit: { code: 127, signal: null } });
     });
     child.on("exit", (code, signal) => {
@@ -839,11 +837,11 @@ async function runEnforced(
     try {
       held = await createJob(limits, process.platform, onScope);
     } catch (error) {
-      console.error(`headroom: no job object (${error instanceof Error ? error.message : String(error)}). The job runs without one.`);
+      printer.error(`headroom: no job object (${error instanceof Error ? error.message : String(error)}). The job runs without one.`);
     }
     // H23: a refused CPU rate does not stop the job. Only a refused cap needs a word.
     if (held !== null && limits.cpuRate !== undefined) {
-      console.error(
+      printer.error(
         held.cpu === null
           ? `headroom: ${systemName()} refused the CPU cap (${held.cpuError ?? "no reason"}). The job runs without it.`
           : `headroom: the job cannot use more than ${coresText(enforcement.leaseCores ?? 0)} (--limit).`,
@@ -861,7 +859,7 @@ async function runEnforced(
   // h245: past the stated start budget, the client suspends the processes of the job between starts. A job with no
   // --starts gets the pace rule of the daemon from its first heartbeat answer (tracker related-tests-start-storm).
   const budget = enforcement.startBudget ?? null;
-  const pacer = job === null ? null : new JobPacer(job, baseProcesses, budget, (line) => console.error(line));
+  const pacer = job === null ? null : new JobPacer(job, baseProcesses, budget, (line) => printer.error(line));
   let eco = false;
   let slowed = false;
   // The processes of the command go under the memory limit of the job. Windows can refuse a move: then the limit holds
@@ -889,7 +887,7 @@ async function runEnforced(
         const rate = cpuRateOf(slow.cores, processors);
         const lower = job.cpu?.mode === "cap" && job.cpu.rate <= rate;
         const capped = lower || job.capCpu(rate);
-        if (!lower) console.error(
+        if (!lower) printer.error(
           capped
             ? `headroom: ${slow.reason}. The job slows to ${coresText(slow.cores)} until it ends.`
             : `headroom: ${slow.reason}. ${systemName()} refused the CPU cap.`,
@@ -902,7 +900,7 @@ async function runEnforced(
       } catch {
         return;
       }
-      if (on !== eco) console.error(ecoText(answer));
+      if (on !== eco) printer.error(ecoText(answer));
       eco = on;
     });
   };
@@ -938,14 +936,14 @@ async function runEnforced(
   const cpuMs = Math.max(0, Math.round(job.cpuMs() - baseCpuMs));
   const ranMs = Math.max(1, Date.now() - startedAt);
   const of = enforcement.leaseMb === null ? "" : ` of its lease of ${mb(enforcement.leaseMb)}`;
-  console.error(
+  printer.error(
     `headroom: the job used at most ${mb(peakMb)}${of}. It started ${processes} ${processes === 1 ? "process" : "processes"}, and used ${coresText(cpuMs / ranMs)} on average.${leftText(left)}`,
   );
   if (budget !== null && processes > budget) {
-    console.error(`headroom: the job started more processes than its start budget of ${budget} (--starts). Each start leaks kernel memory.`);
+    printer.error(`headroom: the job started more processes than its start budget of ${budget} (--starts). Each start leaks kernel memory.`);
   }
   const paced = pacer?.endLine() ?? null;
-  if (paced !== null) console.error(paced);
+  if (paced !== null) printer.error(paced);
   // H177: the source of the limit and its result go to the daemon. A refused limit gives no `limitMb` of the job.
   const source = enforcement.limitSource ?? null;
   const leaseMb = source === "learned" ? (enforcement.learnedMb ?? null) : enforcement.leaseMb;
@@ -1013,7 +1011,7 @@ const RESTART_GRACE_MS = 150_000;
 async function afterPlannedRestart(): Promise<Connection | null> {
   const planned = readPlannedStop();
   if (planned === null || Date.now() - planned.at > RESTART_GRACE_MS) return null;
-  console.error("headroom: the daemon restarts. The job waits for the new daemon.");
+  printer.error("headroom: the daemon restarts. The job waits for the new daemon.");
   while (Date.now() < planned.at + RESTART_GRACE_MS) {
     const discovery = readDiscovery();
     if (discovery && discovery.pid !== planned.pid && (await answers(discovery))) return connectTo(discovery);
@@ -1035,7 +1033,7 @@ function holderOfClientRuns(holder: string | undefined): boolean | null {
 
 /** The wait of an adopted job for a daemon: the time of `--wait`. Without it, the job waits while its holder runs. */
 async function adoptedDaemon(wait: string | undefined, limit: WaitLimit | null): Promise<Connection | null> {
-  console.error("headroom: the daemon does not answer. The job of the queue waits for a daemon, and it does not run without its lease.");
+  printer.error("headroom: the daemon does not answer. The job of the queue waits for a daemon, and it does not run without its lease.");
   const deadline = limit === null ? Date.now() + parseTime(wait ?? RUN_WAIT_DEFAULT) : Number.POSITIVE_INFINITY;
   const find = async (): Promise<Connection | null> => {
     const discovery = readDiscovery();
@@ -1054,10 +1052,10 @@ function checkDisks(status: Status | null, force: boolean): number | null {
     if (level === null) continue;
     const free = `headroom: drive ${disk.mount} has only ${diskSize(disk.freeMb)} free.`;
     if (level === "critical" && !force) {
-      console.error(`${free} The job does not start, because a full drive stops each job on this computer. Free space, or start it with --force-disk.`);
+      printer.error(`${free} The job does not start, because a full drive stops each job on this computer. Free space, or start it with --force-disk.`);
       return 75;
     }
-    console.error(`${free} Free space soon, because a full drive stops each job on this computer.${level === "critical" ? " The job starts because of --force-disk." : ""}`);
+    printer.error(`${free} Free space soon, because a full drive stops each job on this computer.${level === "critical" ? " The job starts because of --force-disk." : ""}`);
   }
   return null;
 }
@@ -1071,13 +1069,13 @@ async function run(argv: string[]): Promise<number> {
     options: RUN_OPTIONS,
   });
   if (positionals.length === 0) {
-    console.error("headroom run needs a command after --. Example: headroom run --mem 2g -- pnpm test");
+    printer.error("headroom run needs a command after --. Example: headroom run --mem 2g -- pnpm test");
     return 2;
   }
   // H56: the wait of a session needs a name, because the run returns before the job ends.
   const detach = values.detach === true;
   if (detach && values.job === undefined) {
-    console.error("headroom run --detach needs --job <name>, for the wait with headroom job <name>. Example: headroom run --detach --job tests --mem 2g -- pnpm test");
+    printer.error("headroom run --detach needs --job <name>, for the wait with headroom job <name>. Example: headroom run --detach --job tests --mem 2g -- pnpm test");
     return 2;
   }
   // H56: the output of a detached client is already the log file. The job writes through pipes to the client, which copies them to that output, so a line does not come two times.
@@ -1088,7 +1086,7 @@ async function run(argv: string[]): Promise<number> {
   try {
     when = parseWhen(values.when ?? []).map((spec) => spec.text);
   } catch (error) {
-    console.error(`headroom: ${error instanceof Error ? error.message : String(error)}`);
+    printer.error(`headroom: ${error instanceof Error ? error.message : String(error)}`);
     return 2;
   }
   const timing = values.timing === true;
@@ -1097,7 +1095,7 @@ async function run(argv: string[]): Promise<number> {
   const ignorePresence = values["ignore-presence"] === true;
   const anyNetwork = values["any-network"] === true;
   if (values["spawn-heavy"] === true && values["no-spawn-heavy"] === true) {
-    console.error("headroom run takes --spawn-heavy or --no-spawn-heavy, not both.");
+    printer.error("headroom run takes --spawn-heavy or --no-spawn-heavy, not both.");
     return 2;
   }
   // H47: the option of the run. Without it, the past runs of the job decide.
@@ -1105,7 +1103,7 @@ async function run(argv: string[]): Promise<number> {
   const logFile = values.log ?? (detach ? detachedLogPath() : undefined);
   const opened = logFile === undefined ? null : openLog(logFile);
   if (opened !== null && "error" in opened) {
-    console.error(`headroom: ${opened.error}`);
+    printer.error(`headroom: ${opened.error}`);
     return 2;
   }
   const log = opened?.path ?? null;
@@ -1113,14 +1111,14 @@ async function run(argv: string[]): Promise<number> {
   // H215: the reason to start below the floor of the command. An option with no text is a mistake, so the run stops here.
   const belowPeak = belowPeakReason(values["below-peak"]);
   if (values["below-peak"] !== undefined && belowPeak === null) {
-    console.error('headroom: --below-peak needs a reason, for example --below-peak "a smaller input than the last run".');
+    printer.error('headroom: --below-peak needs a reason, for example --below-peak "a smaller input than the last run".');
     return 2;
   }
   // H215: a refusal of the floor names the peak of the last run of the command. The job does not start.
   const floorRefused = (error: Error): number => {
     // H261: the line starts with the refusal, so a caller that reads the output does not take it for a lease.
     const line = `headroom: refused: ${error.message}`;
-    console.error(line);
+    printer.error(line);
     if (sink !== null) appendFileSync(sink, `${line}
 `);
     return NOT_STARTED;
@@ -1130,14 +1128,14 @@ async function run(argv: string[]): Promise<number> {
     try {
       amounts["memory"] = memOption(values.mem);
     } catch (error) {
-      console.error(`headroom: ${error instanceof Error ? error.message : String(error)}`);
+      printer.error(`headroom: ${error instanceof Error ? error.message : String(error)}`);
       return 2;
     }
   }
   if (values.cpu && values.cpu !== "auto") {
     const cores = Number(values.cpu);
     if (!(Number.isFinite(cores) && cores > 0)) {
-      console.error(`headroom: --cpu needs a count of cores above 0, or auto, not ${values.cpu}.`);
+      printer.error(`headroom: --cpu needs a count of cores above 0, or auto, not ${values.cpu}.`);
       return 2;
     }
     amounts["cpu"] = cores;
@@ -1148,7 +1146,7 @@ async function run(argv: string[]): Promise<number> {
   for (const slot of values["no-auto-slot"] === true ? [] : autoSlots(positionals.join(" "))) {
     if (amounts[slot] !== undefined) continue;
     amounts[slot] = 1;
-    if (slot === BROWSER_SLOT && !detach) console.error(`headroom: this job runs browser tests, so it takes the slot "${BROWSER_SLOT}": one browser test job at a time.`);
+    if (slot === BROWSER_SLOT && !detach) printer.error(`headroom: this job runs browser tests, so it takes the slot "${BROWSER_SLOT}": one browser test job at a time.`);
   }
   // A layer of typed procedures sends the call of the job. Then the name and the key come from the call, not from the command.
   const call = parseCall(values.key);
@@ -1158,7 +1156,7 @@ async function run(argv: string[]): Promise<number> {
   }
   const job = values.job ?? (call === null ? positionals.join(" ") : callText(call)).slice(0, 500);
   if (values.limit && !values.mem && !values.cpu) {
-    console.error("headroom run --limit needs --mem or --cpu: the limit is the memory or the cores of the lease.");
+    printer.error("headroom run --limit needs --mem or --cpu: the limit is the memory or the cores of the lease.");
     return 2;
   }
   if (values.limit && values["no-limit"]) {
@@ -1169,13 +1167,13 @@ async function run(argv: string[]): Promise<number> {
   // H219: the time limit of a loan. A wrong value stops the run here.
   const loan = loanOption(values.loan, { mem: values.mem, keep });
   if (loan !== null && typeof loan === "object") {
-    console.error(`headroom: ${loan.error}`);
+    printer.error(`headroom: ${loan.error}`);
     return 2;
   }
   // H233: the stated start budget. A wrong value stops the run here.
   const starts = startsOption(values.starts);
   if (starts !== null && typeof starts === "object") {
-    console.error(`headroom: ${starts.error}`);
+    printer.error(`headroom: ${starts.error}`);
     return 2;
   }
   // H37: the cap of the disk rate. A wrong value stops the run here.
@@ -1217,13 +1215,13 @@ async function run(argv: string[]): Promise<number> {
   const loanMs = loan;
   if (loanMs !== null && !detachedClient) {
     const note = loanLimitNote(loanMs);
-    if (note !== null) console.error(note);
+    if (note !== null) printer.error(note);
   }
   for (const value of values.disk ?? []) {
     try {
       parseDisk(value);
     } catch (error) {
-      console.error(`headroom: ${error instanceof Error ? error.message : String(error)}`);
+      printer.error(`headroom: ${error instanceof Error ? error.message : String(error)}`);
       return 2;
     }
   }
@@ -1240,11 +1238,11 @@ async function run(argv: string[]): Promise<number> {
     const where = routeLine(job, route);
     if (where !== null) {
       appendFileSync(client, `${where}\n`);
-      if (route.kind === "caller") console.error(where);
+      if (route.kind === "caller") printer.error(where);
     }
     const { line, code } = detachedLine(job, client, start);
-    if (code === 0) console.log(line);
-    else console.error(line);
+    if (code === 0) printer.line(line);
+    else printer.error(line);
     return code;
   };
   // H64: the daemon starts this path at the grant. Then this process exits. The relay keeps the client out of the jobs of the daemon (H202).
@@ -1265,18 +1263,18 @@ async function run(argv: string[]): Promise<number> {
     asked === null ? null : async (input) => asked.call<NativeAnswer>(["resources", "native"], { ...input, holder: await holderNow() }),
   );
   if (refusal !== null) {
-    console.error(refusal);
+    printer.error(refusal);
     return NOT_STARTED;
   }
   if (detach && log !== null && !connection) return startDetached(log);
   // A job of the daemon queue never runs without its lease (deferred.ts handOff).
   if (!connection && adopt !== undefined) {
-    console.error(noDaemonLine(job));
+    printer.error(noDaemonLine(job));
     return NOT_STARTED;
   }
   if (!connection) {
     const conditions = when.length > 0 || timing ? " and without its conditions" : "";
-    console.error(`headroom: the daemon does not run, so the job runs without a lease${conditions}.`);
+    printer.error(`headroom: the daemon does not run, so the job runs without a lease${conditions}.`);
     started(null);
     return (await runEnforced(positionals, { keep, limit: false, leaseMb: null, hidden: detachedClient }, {}, sink)).code;
   }
@@ -1286,7 +1284,7 @@ async function run(argv: string[]): Promise<number> {
   if (stopped !== null) return stopped;
   const disks = diskAmounts(values.disk ?? [], (status?.disks ?? []).map((disk) => disk.mount));
   if (typeof disks === "string") {
-    console.error(`headroom: ${disks}`);
+    printer.error(`headroom: ${disks}`);
     return 2;
   }
   Object.assign(amounts, disks);
@@ -1309,7 +1307,7 @@ async function run(argv: string[]): Promise<number> {
   if (values.cpu === "auto") {
     const cores = typeof suggestion?.cores === "number" ? suggestion.cores : null;
     amounts["cpu"] = cores ?? CPU_AUTO_DEFAULT;
-    console.error(
+    printer.error(
       cores !== null && suggestion !== null
         ? `headroom: --cpu auto gives ${coresText(cores)}, from the peak cores of ${suggestion.coreRuns} ${suggestion.coreRuns === 1 ? "run" : "runs"} (the highest ${coresText(suggestion.peakCores ?? 0)}).`
         : `headroom: --cpu auto gives ${coresText(CPU_AUTO_DEFAULT)}, because no run of this job has peak cores yet.`,
@@ -1388,7 +1386,7 @@ async function run(argv: string[]): Promise<number> {
     if (deferred instanceof Error) return floorRefused(deferred);
     if (deferred === null) return startDetached(log);
     const { line, code } = detachedLine(job, log, { kind: "lease", lease: deferred.id });
-    console.log(line);
+    printer.line(line);
     if (deferred.placeAt !== undefined) printer.line(`headroom: job ${job} ended in the queue before. It has the place of its earlier request of ${clockOf(new Date(deferred.placeAt).toISOString(), Date.now())}.`);
     return code;
   }
@@ -1403,12 +1401,12 @@ async function run(argv: string[]): Promise<number> {
     // The daemon can stop for a planned restart between the discovery and the request.
     const next = (await afterPlannedRestart()) ?? (adopt === undefined ? null : await adoptedDaemon(values.wait, holderLimit));
     if (next === null && adopt !== undefined) {
-      console.error(noDaemonLine(job));
+      printer.error(noDaemonLine(job));
       return NOT_STARTED;
     }
     if (next === null) {
       if (!isNetworkError(error)) throw error;
-      console.error("headroom: the daemon does not answer, so the job runs without a lease.");
+      printer.error("headroom: the daemon does not answer, so the job runs without a lease.");
       started(null);
       return (await runEnforced(positionals, enforcement, {}, sink)).code;
     }
@@ -1419,22 +1417,22 @@ async function run(argv: string[]): Promise<number> {
   // H217: a run with no --mem takes the memory of its nearest key. A daemon of an older version gives no such field.
   const near = (first as AdmittedLease).near;
   if (near !== undefined) printer.error(nearLine(near, Date.now(), mb));
-  console.error(leaseLine(first));
+  printer.error(leaseLine(first));
   started(first.id);
   // H31: a daemon of an older version does not know the conditions, and it grants the lease without them.
   if ((when.length > 0 || timing) && first.conditions === undefined) {
-    console.error("headroom: the daemon is older than --when and --timing, so the job runs without its conditions. Run headroom service restart.");
+    printer.error("headroom: the daemon is older than --when and --timing, so the job runs without its conditions. Run headroom service restart.");
   }
   // H34: an automatic drain holds only the heavy jobs. A daemon of an older version holds each job, so no note comes then.
   const drain = status?.reboot?.drain ?? null;
   const held = first.state === "waiting" && first.reason?.startsWith(AUTO_DRAIN_WAIT) === true;
   if (drain?.state === "active" && drain.auto && !duringDrain && !held && drainHeavyWhy(first) === null) {
-    console.error("headroom: a drain for a reboot runs. Light jobs start.");
+    printer.error("headroom: a drain for a reboot runs. Light jobs start.");
   }
   // H47: a spawn-heavy job does not run beside a browser test. A daemon of an older version gives no class.
   if (first.spawn?.heavy === true) {
     const opt = first.spawn.source === "declared" ? "" : " --no-spawn-heavy: not.";
-    console.error(`headroom: this job is ${spawnClassText(first.spawn)}, so it does not run beside a browser test.${opt}`);
+    printer.error(`headroom: this job is ${spawnClassText(first.spawn)}, so it does not run beside a browser test.${opt}`);
   }
   // A foreground run that cannot start within its --wait ends at once, with the forecast and the detached form.
   const waitMs = parseTime(values.wait ?? RUN_WAIT_DEFAULT);
@@ -1450,7 +1448,7 @@ async function run(argv: string[]): Promise<number> {
   const { lease, connection: latest } = await waitForGrant(connection, first, deadline, () => shellGone() || (holderLimit !== null && holderLimit.ended() !== null));
   if ((lease.state === "waiting" || lease.state === "granted") && shellGone()) {
     await latest.call(["resources", "release"], { id: lease.id, reason: SHELL_ENDED_REASON });
-    console.error(`headroom: the shell of ${job} ended. Nothing ran.`);
+    printer.error(`headroom: the shell of ${job} ended. Nothing ran.`);
     return NOT_STARTED;
   }
   if (lease.state === "waiting") {
@@ -1491,10 +1489,10 @@ async function run(argv: string[]): Promise<number> {
     renew: () => (connect() ?? latest).call<Lease>(["resources", "renew"], { id: lease.id }),
     onEnd: (reason) => {
       loanEnd = reason;
-      console.error(`headroom: ${reason}. The client stops the job (exit ${LOAN_ENDED_CODE}).`);
+      printer.error(`headroom: ${reason}. The client stops the job (exit ${LOAN_ENDED_CODE}).`);
       loanStop.abort();
     },
-    onReturn: () => console.error("headroom: the loan of the job returned, because the job fits in the free room. The job continues."),
+    onReturn: () => printer.error("headroom: the loan of the job returned, because the job fits in the free room. The job continues."),
   });
   try {
     // H62: a compose file can give its containers the label `headroom.lease` from this variable.
@@ -1534,11 +1532,11 @@ async function run(argv: string[]): Promise<number> {
 
 async function showAlerts(json: boolean): Promise<number> {
   const connection = connect();
-  if (!connection) return (console.error("headroom does not run."), 1);
+  if (!connection) return (printer.error("headroom does not run."), 1);
   const alerts = await connection.call<Alerts>(["resources", "alerts"], {});
-  if (json) console.log(JSON.stringify(alerts, null, 2));
+  if (json) printer.json(alerts);
   else {
-    if (alerts.active.length === 0) console.log("No active alerts.");
+    if (alerts.active.length === 0) printer.line("No active alerts.");
     for (const alert of alerts.active) printer.line(`ALERT since ${utcClock(alert.since)}: ${alert.message}`);
     for (const alert of alerts.ended.slice(0, 10)) printer.line(`ended ${utcClock(alert.endedAt)} (since ${utcClock(alert.since)}): ${alert.message}`);
   }
@@ -1575,15 +1573,18 @@ async function watchAlerts(): Promise<number> {
  */
 async function showForecasts(json: boolean): Promise<number> {
   const connection = connect();
-  if (!connection) return (console.error("headroom does not run."), 1);
+  if (!connection) return (printer.error("headroom does not run."), 1);
   const status = await connection.call<DaemonStatus>(["resources", "status"], {});
   const list = (status.resources ?? []).filter((each) => each.forecast !== undefined).sort((a, b) => (a.forecast?.minutes ?? 0) - (b.forecast?.minutes ?? 0));
   if (json) {
-    console.log(JSON.stringify(list.map(({ id, kind, unit, capacity, used, free, forecast }) => ({ id, kind, unit, capacity, used, free, forecast })), null, 2));
+    printer.json(list.map(({ id, kind, unit, capacity, used, free, forecast }) => ({ id, kind, unit, capacity, used, free, forecast })));
     return 0;
   }
-  if (list.length === 0) console.log("No resource moves toward a limit. A forecast needs 30 minutes of history with a clear trend.");
-  for (const each of list) console.log(forecastText(each));
+  if (list.length === 0) printer.line("No resource moves toward a limit. A forecast needs 30 minutes of history with a clear trend.");
+  for (const each of list) {
+    const text = forecastText(each);
+    if (text !== null) printer.line(text);
+  }
   return 0;
 }
 
@@ -1593,61 +1594,61 @@ async function showForecasts(json: boolean): Promise<number> {
  */
 async function showThermal(json: boolean): Promise<number> {
   const connection = connect();
-  if (!connection) return (console.error("headroom does not run."), 1);
+  if (!connection) return (printer.error("headroom does not run."), 1);
   const status = await connection.call<DaemonStatus>(["resources", "status"], {});
   if (json) {
-    console.log(JSON.stringify(status.thermal ?? null, null, 2));
+    printer.json(status.thermal ?? null);
     return 0;
   }
-  if (status.thermal === undefined) return (console.error("headroom: the daemon is older than the heat reads (H35). Run headroom service restart."), 1);
-  for (const line of thermalLines(status.thermal)) console.log(line);
+  if (status.thermal === undefined) return (printer.error("headroom: the daemon is older than the heat reads (H35). Run headroom service restart."), 1);
+  for (const line of thermalLines(status.thermal)) printer.line(line);
   return 0;
 }
 
 async function showPoolTags(drivers: boolean, json: boolean, since?: number): Promise<number> {
   const connection = connect();
-  if (!connection) return (console.error("headroom does not run."), 1);
+  if (!connection) return (printer.error("headroom does not run."), 1);
   const tags = await connection.call<PoolTags>(["resources", "pooltags"], since === undefined ? { limit: 15 } : { limit: 15, since });
   if (tags.at === null || tags.sinceAt === null) {
-    console.log("No snapshot of the pool tags yet. The daemon reads them every 5 minutes, and only on Windows.");
+    printer.line("No snapshot of the pool tags yet. The daemon reads them every 5 minutes, and only on Windows.");
     return 0;
   }
   const named = [...tags.largest, ...tags.growing, ...tags.pagedGrowing, ...(since === undefined ? [] : (tags.largestPaged ?? []))].map((row) => row.tag);
   const owners = drivers ? driversOf([...new Set(named)]) : new Map<string, string[]>();
   if (json) {
-    console.log(JSON.stringify({ ...tags, drivers: Object.fromEntries(owners) }, null, 2));
+    printer.json({ ...tags, drivers: Object.fromEntries(owners) });
     return 0;
   }
   const show = (rows: PoolTags["largest"]): void => {
     for (const row of rows) {
       const files = owners.get(row.tag) ?? [];
       const named = files.length === 0 ? "" : `  ${files.slice(0, 4).join(", ")}${files.length > 4 ? ` and ${files.length - 4} more` : ""}`;
-      console.log(`  ${JSON.stringify(row.tag).padEnd(8)} ${`${row.nonPagedMb} MB`.padStart(10)} ${`${row.growthMb >= 0 ? "+" : ""}${row.growthMb} MB`.padStart(11)}${named}`);
+      printer.line(`  ${JSON.stringify(row.tag).padEnd(8)} ${`${row.nonPagedMb} MB`.padStart(10)} ${`${row.growthMb >= 0 ? "+" : ""}${row.growthMb} MB`.padStart(11)}${named}`);
     }
   };
   const minutes = Math.round((tags.at - tags.sinceAt) / 60_000);
   const span = minutes < 120 ? `${minutes} minutes` : `${(minutes / 60).toFixed(1)} hours`;
-  console.log(`The largest non-paged pool tags (the change over ${span}):`);
+  printer.line(`The largest non-paged pool tags (the change over ${span}):`);
   show(tags.largest);
-  console.log("\nThe tags that grew most:");
+  printer.line("\nThe tags that grew most:");
   show(tags.growing);
   if (tags.pagedGrowing.length > 0) {
-    console.log("\nThe tags that grew most in the paged pool:");
+    printer.line("\nThe tags that grew most in the paged pool:");
     for (const row of tags.pagedGrowing.slice(0, 8)) {
       const files = owners.get(row.tag) ?? [];
       const named = files.length === 0 ? "" : `  ${files.slice(0, 4).join(", ")}${files.length > 4 ? ` and ${files.length - 4} more` : ""}`;
-      console.log(`  ${JSON.stringify(row.tag).padEnd(8)} ${`${row.pagedMb} MB`.padStart(10)} ${`+${row.growthMb} MB`.padStart(11)}${named}`);
+      printer.line(`  ${JSON.stringify(row.tag).padEnd(8)} ${`${row.pagedMb} MB`.padStart(10)} ${`+${row.growthMb} MB`.padStart(11)}${named}`);
     }
   }
   if (since !== undefined && (tags.largestPaged ?? []).length > 0) {
-    console.log(`\nThe largest paged pool tags (the change over ${span}):`);
+    printer.line(`\nThe largest paged pool tags (the change over ${span}):`);
     for (const row of (tags.largestPaged ?? []).slice(0, 8)) {
       const files = owners.get(row.tag) ?? [];
       const named = files.length === 0 ? "" : `  ${files.slice(0, 4).join(", ")}${files.length > 4 ? ` and ${files.length - 4} more` : ""}`;
-      console.log(`  ${JSON.stringify(row.tag).padEnd(8)} ${`${row.pagedMb} MB`.padStart(10)} ${`${row.growthMb >= 0 ? "+" : ""}${row.growthMb} MB`.padStart(11)}${named}`);
+      printer.line(`  ${JSON.stringify(row.tag).padEnd(8)} ${`${row.pagedMb} MB`.padStart(10)} ${`${row.growthMb >= 0 ? "+" : ""}${row.growthMb} MB`.padStart(11)}${named}`);
     }
   }
-  if (!drivers) console.log("\nTo name the driver of each tag: headroom pool-tags --drivers");
+  if (!drivers) printer.line("\nTo name the driver of each tag: headroom pool-tags --drivers");
   return 0;
 }
 
@@ -1657,26 +1658,26 @@ async function showPoolTags(drivers: boolean, json: boolean, since?: number): Pr
  */
 async function showPorts(json: boolean): Promise<number> {
   const connection = connect();
-  if (!connection) return (console.error("headroom does not run."), 1);
+  if (!connection) return (printer.error("headroom does not run."), 1);
   const ports = await connection.call<TcpPorts>(["resources", "ports"], {});
   if (json) {
-    console.log(JSON.stringify(ports, null, 2));
+    printer.json(ports);
     return 0;
   }
   if (ports.at === null) {
-    console.log("No read of the TCP ports yet. The daemon reads them every 10 seconds.");
+    printer.line("No read of the TCP ports yet. The daemon reads them every 10 seconds.");
     return 0;
   }
   // The addresses come last, because an IPv6 address can be long.
-  console.log(`${"PORT".padEnd(6)} ${"PID".padStart(7)}  ${"PROCESS".padEnd(26)} ${"OWNER".padEnd(22)} ADDRESSES`);
+  printer.line(`${"PORT".padEnd(6)} ${"PID".padStart(7)}  ${"PROCESS".padEnd(26)} ${"OWNER".padEnd(22)} ADDRESSES`);
   for (const row of ports.listening) {
     const pid = row.pid === 0 ? "-" : String(row.pid);
     const name = (row.name || "-").slice(0, 26).padEnd(26);
-    console.log(`${String(row.port).padEnd(6)} ${pid.padStart(7)}  ${name} ${(row.owner || "-").slice(0, 22).padEnd(22)} ${row.addresses.join(", ")}`);
+    printer.line(`${String(row.port).padEnd(6)} ${pid.padStart(7)}  ${name} ${(row.owner || "-").slice(0, 22).padEnd(22)} ${row.addresses.join(", ")}`);
   }
   const range = ports.dynamic;
   const dynamic = range === null ? "" : ` Outgoing connections use the dynamic ports ${range.first}-${range.first + range.count - 1}, so give a dev server a port below ${range.first}.`;
-  console.log(`\n${ports.listening.length} listening ports.${dynamic}`);
+  printer.line(`\n${ports.listening.length} listening ports.${dynamic}`);
   return 0;
 }
 
@@ -1692,7 +1693,7 @@ async function showPeer(argv: string[]): Promise<number> {
   const valid = (port: number | undefined): port is number => port !== undefined && Number.isInteger(port) && port >= 1 && port <= 65_535;
   if (positionals.length !== 2 || !valid(localPort) || !valid(remotePort)) return (printer.error(`Usage: ${PEER_USAGE}`), 2);
   const connection = connect();
-  if (!connection) return (console.error("headroom does not run."), 1);
+  if (!connection) return (printer.error("headroom does not run."), 1);
   let peer: Peer;
   try {
     peer = await connection.call<Peer>(["resources", "peer"], { localPort, remotePort });
@@ -1700,12 +1701,12 @@ async function showPeer(argv: string[]): Promise<number> {
     const code = String((error as { code?: unknown } | null)?.code ?? "");
     if (!Object.hasOwn(PEER_ERRORS, code)) throw error;
     const message = error instanceof Error ? error.message : String(error);
-    if (values.json) console.log(JSON.stringify({ error: { code, message } }, null, 2));
-    else console.error(`headroom: ${code}: ${message}`);
+    if (values.json) printer.json({ error: { code, message } });
+    else printer.error(`headroom: ${code}: ${message}`);
     return 3;
   }
   if (values.json) {
-    console.log(JSON.stringify(peer, null, 2));
+    printer.json(peer);
     return 0;
   }
   for (const line of peerLines(peer)) printer.line(line);
@@ -1714,19 +1715,19 @@ async function showPeer(argv: string[]): Promise<number> {
 
 /** This function prints the settings. */
 function printConfig(config: Config): void {
-  console.log(`job-temp: ${config.jobTemp ?? "(none: each job of headroom run uses the TEMP of its parent)"}`);
+  printer.line(`job-temp: ${config.jobTemp ?? "(none: each job of headroom run uses the TEMP of its parent)"}`);
   // A daemon of an older version has no setting health.
-  if (config.health !== undefined) for (const line of healthLines(config.health)) console.log(line);
-  if (config.expiry !== undefined) for (const line of expiryLines(config.expiry)) console.log(line);
+  if (config.health !== undefined) for (const line of healthLines(config.health)) printer.line(line);
+  if (config.expiry !== undefined) for (const line of expiryLines(config.expiry)) printer.line(line);
   // H47: a daemon of an older version has no setting spawn-heavy.
   if (typeof config.spawnHeavy === "number") {
     const named = config.spawnHeavy === SPAWN_HEAVY_DEFAULT ? " (the default)" : "";
-    console.log(`spawn-heavy: ${config.spawnHeavy} process starts a minute${named}. A job above it does not run beside a browser test.`);
+    printer.line(`spawn-heavy: ${config.spawnHeavy} process starts a minute${named}. A job above it does not run beside a browser test.`);
   }
   // H31: a daemon of an older version has no battery floor and no usage file.
   if (typeof config.batteryFloor === "number") {
     const named = config.batteryFloor === BATTERY_FLOOR_DEFAULT ? " (the default)" : "";
-    console.log(
+    printer.line(
       config.batteryFloor === 0
         ? "battery-floor: 0 (no floor). A heavy job starts on each charge."
         : `battery-floor: ${config.batteryFloor}%${named}. On battery below it, a heavy job waits. --battery-ok starts it.`,
@@ -1739,19 +1740,19 @@ function printConfig(config: Config): void {
   }
   if (config.gridFile !== undefined) printer.line(`grid-file: ${config.gridFile === null ? "not set. A job with the condition grid<N waits." : `${config.gridFile}. The condition grid<N reads it.`}`);
   // H57: these settings have no default. A daemon of an older version has no roles file, so it gives no line.
-  if (config.usageFile !== undefined) console.log(usageFileLine(config.usageFile));
-  if (config.rolesFile !== undefined) console.log(rolesFileLine(config.rolesFile));
+  if (config.usageFile !== undefined) printer.line(usageFileLine(config.usageFile));
+  if (config.rolesFile !== undefined) printer.line(rolesFileLine(config.rolesFile));
   // A daemon of an older version has no items file, so it gives no line.
   if (config.itemsFile !== undefined) printer.line(itemsFileLine(config.itemsFile));
   // H60: a daemon of an older version has no setting of the memory reserve.
   if (typeof config.memoryReserveMb === "number") {
     const named = config.memoryReserveMb === MEMORY_RESERVE_DEFAULT_MB ? " (the default)" : "";
-    console.log(`memory-reserve: ${mb(config.memoryReserveMb)}${named}. A lease waits when its grant would leave less than this.`);
+    printer.line(`memory-reserve: ${mb(config.memoryReserveMb)}${named}. A lease waits when its grant would leave less than this.`);
   }
   // H23: a daemon of an older version has no CPU reserve.
   if (typeof config.cpuReserve === "number") {
     const named = config.cpuReserve === CPU_RESERVE_DEFAULT ? " (the default)" : "";
-    console.log(
+    printer.line(
       config.cpuReserve === 0
         ? "cpu-reserve: 0 (no reserve). The leases can take each core."
         : `cpu-reserve: ${coresText(config.cpuReserve)}${named}. The cpu amounts of the leases do not take them, so Mark keeps them.`,
@@ -1759,7 +1760,7 @@ function printConfig(config: Config): void {
   }
   // H33: a daemon of an older version has no presence rules.
   if (typeof config.presence === "boolean") {
-    console.log(
+    printer.line(
       config.presence
         ? "presence: on (the default). While Mark works or is on a call, heavy jobs wait or run in efficiency mode."
         : "presence: off. The daemon measures the presence, but it changes no wait, no efficiency mode and no reserve.",
@@ -1767,19 +1768,19 @@ function printConfig(config: Config): void {
   }
   const byDefault = (value: number, fallback: number): string => (value === fallback ? " (the default)" : "");
   if (typeof config.awayAfterMs === "number") {
-    console.log(`away-after: ${elapsedText(config.awayAfterMs)}${byDefault(config.awayAfterMs, AWAY_AFTER_DEFAULT_MS)}. With no input for this time, Mark is away.`);
+    printer.line(`away-after: ${elapsedText(config.awayAfterMs)}${byDefault(config.awayAfterMs, AWAY_AFTER_DEFAULT_MS)}. With no input for this time, Mark is away.`);
   }
   if (typeof config.busyWaitMs === "number") {
-    console.log(`busy-wait: ${elapsedText(config.busyWaitMs)}${byDefault(config.busyWaitMs, BUSY_WAIT_DEFAULT_MS)}. A heavy job waits at most this time while Mark is busy.`);
+    printer.line(`busy-wait: ${elapsedText(config.busyWaitMs)}${byDefault(config.busyWaitMs, BUSY_WAIT_DEFAULT_MS)}. A heavy job waits at most this time while Mark is busy.`);
   }
   if (typeof config.presentReserve === "number") {
-    console.log(
+    printer.line(
       `present-reserve: ${coresText(config.presentReserve)}${byDefault(config.presentReserve, PRESENT_RESERVE_DEFAULT)} more for Mark while Mark is at the laptop. While Mark is away, the reserve is 0.`,
     );
   }
   // H34: a daemon of an older version has no automatic drain.
   if (typeof config.autoDrainMb === "number") {
-    console.log(
+    printer.line(
       config.autoDrainMb === 0
         ? "auto-drain: off. The kernel pools start no drain."
         : `auto-drain: ${mb(config.autoDrainMb)}${byDefault(config.autoDrainMb, AUTO_DRAIN_DEFAULT_MB)}. When the kernel pools stay at or above it for 2 minutes, new jobs wait for a reboot.`,
@@ -1787,7 +1788,7 @@ function printConfig(config: Config): void {
   }
   // H175: a daemon of an older version has no automatic worktree cleanup.
   if (typeof config.worktreeAutoClean === "boolean") {
-    console.log(
+    printer.line(
       config.worktreeAutoClean
         ? "worktree-auto-clean: on. The daemon removes the worktrees of its plan, in batches."
         : "worktree-auto-clean: off (the default). The daemon writes only the plan to ~/.headroom/worktree-plan.json.",
@@ -1795,7 +1796,7 @@ function printConfig(config: Config): void {
   }
   // H183: a daemon of an older version has no setting reapAuto.
   if (typeof config.reapAuto === "boolean") {
-    console.log(
+    printer.line(
       config.reapAuto
         ? "reap-auto: on. The daemon stops a process of the shadow log only when the gate is open (headroom reap --shadow)."
         : "reap-auto: off (the default). The daemon writes the shadow log (headroom reap --shadow) and stops no process.",
@@ -1803,7 +1804,7 @@ function printConfig(config: Config): void {
   }
   // H177: a daemon of an older version has no setting learnedLimit.
   if (typeof config.learnedLimit === "boolean") {
-    console.log(
+    printer.line(
       config.learnedLimit
         ? "learned-limit: on. --mem auto with a measured run of the job also gives a hard memory limit. --no-limit: not."
         : "learned-limit: off (the default). --mem auto gives the amount of the lease and no hard memory limit.",
@@ -1814,7 +1815,7 @@ function printConfig(config: Config): void {
   // H188: a daemon of an older version has no setting startTrace.
   if (Array.isArray(config.startTrace)) {
     const byDefault = config.startTrace.length === TRACED_KINDS.length && TRACED_KINDS.every((kind) => config.startTrace.includes(kind)) ? " (the default)" : "";
-    console.log(
+    printer.line(
       config.startTrace.length === 0
         ? "start-trace: off. The daemon names no process start."
         : `start-trace: ${config.startTrace.join(",")}${byDefault}. The daemon puts the processes of these owner kinds and of the leases in job objects, and names each start in their trees. On Linux, it reads the process events of the kernel and uses no job.`,
@@ -1824,7 +1825,7 @@ function printConfig(config: Config): void {
   if (Array.isArray(config.startTraceHold)) {
     const hold = config.startTraceHold;
     const byDefault = hold.length === TRACE_HOLD_KINDS.length && TRACE_HOLD_KINDS.every((kind) => hold.includes(kind)) ? " (the default)" : "";
-    console.log(
+    printer.line(
       hold.length === 0
         ? "start-trace-hold: off. Each job of the trace lets a child break away, so the child can leave the trace."
         : `start-trace-hold: ${hold.join(",")}${byDefault}. The jobs of these owner kinds refuse a breakaway, so their children stay in the trace.`,
@@ -1834,7 +1835,7 @@ function printConfig(config: Config): void {
   if (Array.isArray(config.startCap)) {
     const steps = config.startCap;
     const byDefault = startCapText(steps) === startCapText(START_CAP_DEFAULT) ? " (the default)" : "";
-    console.log(
+    printer.line(
       steps.length === 0
         ? "start-cap: off. A lease does not wait for the process starts of the computer."
         : `start-cap: ${startCapText(steps)}${byDefault}. A lease waits while the starts of the computer, of the new jobs and of its job go above the cap.`,
@@ -1849,7 +1850,7 @@ function printConfig(config: Config): void {
     );
   }
   // H179: a daemon of an older version has no setting alerts.
-  if (config.alerts !== undefined) for (const line of alertsLines(config.alerts)) console.log(line);
+  if (config.alerts !== undefined) for (const line of alertsLines(config.alerts)) printer.line(line);
 }
 
 /** The usage of `headroom config grant-policy` (h296). */
@@ -1881,7 +1882,7 @@ async function grantPolicyConfig(connection: Connection, value: string | undefin
 async function startCapConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   const steps = value === undefined ? null : value === "off" ? [] : parseStartCap(value);
   if ((value === undefined) === !clear || extra || (value !== undefined && steps === null)) {
-    console.error(`Usage: headroom config start-cap <steps>, for example ${startCapText(START_CAP_DEFAULT)}, headroom config start-cap off, or headroom config start-cap --clear (the default)`);
+    printer.error(`Usage: headroom config start-cap <steps>, for example ${startCapText(START_CAP_DEFAULT)}, headroom config start-cap off, or headroom config start-cap --clear (the default)`);
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { startCap: steps }));
@@ -1894,7 +1895,7 @@ async function startCapConfig(connection: Connection, value: string | undefined,
  */
 async function startTraceConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra || value === "") {
-    console.error("Usage: headroom config start-trace <kinds>, for example session,mcp,service,docker, headroom config start-trace off, or headroom config start-trace --clear (the default)");
+    printer.error("Usage: headroom config start-trace <kinds>, for example session,mcp,service,docker, headroom config start-trace off, or headroom config start-trace --clear (the default)");
     return 2;
   }
   const kinds = value === undefined ? null : value === "off" ? [] : value.split(",").map((kind) => kind.trim());
@@ -1908,7 +1909,7 @@ async function startTraceConfig(connection: Connection, value: string | undefine
  */
 async function startTraceHoldConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra || value === "") {
-    console.error("Usage: headroom config start-trace-hold <kinds>, for example session,mcp, headroom config start-trace-hold off, or headroom config start-trace-hold --clear (the default)");
+    printer.error("Usage: headroom config start-trace-hold <kinds>, for example session,mcp, headroom config start-trace-hold off, or headroom config start-trace-hold --clear (the default)");
     return 2;
   }
   const kinds = value === undefined ? null : value === "off" ? [] : value.split(",").map((kind) => kind.trim());
@@ -1929,7 +1930,7 @@ async function learnedLimitConfig(connection: Connection, value: string | undefi
 /** `headroom config reap-auto on|off` sets the automatic reap (H183). `--clear` gives the default: off. */
 async function reapAutoConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra || (value !== undefined && value !== "on" && value !== "off")) {
-    console.error("Usage: headroom config reap-auto on, headroom config reap-auto off, or headroom config reap-auto --clear (the default: off)");
+    printer.error("Usage: headroom config reap-auto on, headroom config reap-auto off, or headroom config reap-auto --clear (the default: off)");
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { reapAuto: value === undefined ? null : value === "on" }));
@@ -1939,7 +1940,7 @@ async function reapAutoConfig(connection: Connection, value: string | undefined,
 /** `headroom config worktree-auto-clean on|off` sets the removals of the daemon worktree cleanup (H175). `--clear` gives the default: off. */
 async function worktreeAutoCleanConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra || (value !== undefined && value !== "on" && value !== "off")) {
-    console.error("Usage: headroom config worktree-auto-clean on, headroom config worktree-auto-clean off, or headroom config worktree-auto-clean --clear (the default: off)");
+    printer.error("Usage: headroom config worktree-auto-clean on, headroom config worktree-auto-clean off, or headroom config worktree-auto-clean --clear (the default: off)");
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { worktreeAutoClean: value === undefined ? null : value === "on" }));
@@ -1955,7 +1956,7 @@ async function autoDrainConfig(connection: Connection, value: string | undefined
     level = Number.NaN;
   }
   if ((value === undefined) === !clear || extra || (level !== null && !(level === 0 || (Number.isInteger(level) && level >= 1024)))) {
-    console.error(`Usage: headroom config auto-drain <size>, for example 6g, from 1g, or headroom config auto-drain off, or --clear (the default: ${mb(AUTO_DRAIN_DEFAULT_MB)})`);
+    printer.error(`Usage: headroom config auto-drain <size>, for example 6g, from 1g, or headroom config auto-drain off, or --clear (the default: ${mb(AUTO_DRAIN_DEFAULT_MB)})`);
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { autoDrainMb: level }));
@@ -1965,7 +1966,7 @@ async function autoDrainConfig(connection: Connection, value: string | undefined
 /** `headroom config presence on|off` turns the presence rules on or off (H33). `--clear` gives the default: on. */
 async function presenceConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra || (value !== undefined && value !== "on" && value !== "off")) {
-    console.error("Usage: headroom config presence on, headroom config presence off, or headroom config presence --clear (the default: on)");
+    printer.error("Usage: headroom config presence on, headroom config presence off, or headroom config presence --clear (the default: on)");
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { presence: value === undefined ? null : value === "on" }));
@@ -1989,7 +1990,7 @@ async function presenceTimeConfig(
   const min = name === "away-after" ? 30_000 : 0;
   if ((value === undefined) === !clear || extra || (ms !== null && !(Number.isInteger(ms) && ms >= min && ms <= 86_400_000))) {
     const fallback = elapsedText(name === "away-after" ? AWAY_AFTER_DEFAULT_MS : BUSY_WAIT_DEFAULT_MS);
-    console.error(`Usage: headroom config ${name} <time>, for example 10m, from ${elapsedText(min)} to 24h, or headroom config ${name} --clear (the default: ${fallback})`);
+    printer.error(`Usage: headroom config ${name} <time>, for example 10m, from ${elapsedText(min)} to 24h, or headroom config ${name} --clear (the default: ${fallback})`);
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], name === "away-after" ? { awayAfterMs: ms } : { busyWaitMs: ms }));
@@ -2000,7 +2001,7 @@ async function presenceTimeConfig(
 async function presentReserveConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   const cores = value === undefined ? null : Number(value);
   if ((value === undefined) === !clear || extra || (cores !== null && !(Number.isFinite(cores) && cores >= 0))) {
-    console.error(`Usage: headroom config present-reserve <cores>, with a number of 0 or more, or headroom config present-reserve --clear (the default: ${PRESENT_RESERVE_DEFAULT})`);
+    printer.error(`Usage: headroom config present-reserve <cores>, with a number of 0 or more, or headroom config present-reserve --clear (the default: ${PRESENT_RESERVE_DEFAULT})`);
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { presentReserve: cores }));
@@ -2011,26 +2012,26 @@ async function presentReserveConfig(connection: Connection, value: string | unde
 async function showPresence(argv: string[]): Promise<number> {
   const { values } = parseArgs({ args: argv, options: { json: { type: "boolean" } } });
   const connection = connect();
-  if (!connection) return (console.error("headroom does not run."), 1);
+  if (!connection) return (printer.error("headroom does not run."), 1);
   const status = await connection.call<DaemonStatus>(["resources", "status"], {});
   const presence = status.presence;
   if (values.json) {
-    console.log(JSON.stringify(presence ?? null, null, 2));
+    printer.json(presence ?? null);
     return 0;
   }
-  if (presence === undefined) return (console.error("headroom: the daemon is older than the presence rules (H33). Run headroom service restart."), 1);
+  if (presence === undefined) return (printer.error("headroom: the daemon is older than the presence rules (H33). Run headroom service restart."), 1);
   if (presence.state === null || presence.since === null) {
-    console.log("You: no read of the presence on this computer. The presence rules change nothing.");
+    printer.line("You: no read of the presence on this computer. The presence rules change nothing.");
     return 0;
   }
-  console.log(presenceLine(presence, status.leases) ?? "");
+  printer.line(presenceLine(presence, status.leases) ?? "");
   printer.line(`State: ${stateText(presence.state, presence.busy)} since ${utcClock(presence.since)} (${presence.reason ?? "no reason"}).`);
-  if (presence.idleSeconds !== null) console.log(`Last input: ${elapsedText(presence.idleSeconds * 1000)} ago. Away after ${elapsedText(presence.awayAfterMs)} with no input.`);
-  console.log(`A call: ${presence.call === null ? "no" : `yes (${presence.call})`}.`);
-  console.log(`Rules: ${presence.enabled ? `on. Heavy jobs wait at most ${elapsedText(presence.busyWaitMs)} while Mark is busy.` : "off (headroom config presence on)."}`);
-  console.log(`CPU reserve for Mark: ${coresText(status.cpuReserve)} now.`);
-  console.log("\nHistory (the oldest first):");
-  for (const line of presenceHistoryLines(presence.history)) console.log(`  ${line}`);
+  if (presence.idleSeconds !== null) printer.line(`Last input: ${elapsedText(presence.idleSeconds * 1000)} ago. Away after ${elapsedText(presence.awayAfterMs)} with no input.`);
+  printer.line(`A call: ${presence.call === null ? "no" : `yes (${presence.call})`}.`);
+  printer.line(`Rules: ${presence.enabled ? `on. Heavy jobs wait at most ${elapsedText(presence.busyWaitMs)} while Mark is busy.` : "off (headroom config presence on)."}`);
+  printer.line(`CPU reserve for Mark: ${coresText(status.cpuReserve)} now.`);
+  printer.line("\nHistory (the oldest first):");
+  for (const line of presenceHistoryLines(presence.history)) printer.line(`  ${line}`);
   return 0;
 }
 
@@ -2038,7 +2039,7 @@ async function showPresence(argv: string[]): Promise<number> {
 async function memoryReserveConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   const reserve = value === undefined ? null : Number(value);
   if ((value === undefined) === !clear || extra || (reserve !== null && !(Number.isInteger(reserve) && reserve >= 0))) {
-    console.error(`Usage: headroom config memory-reserve <MB>, with a whole number of 0 or more, or headroom config memory-reserve --clear (the default: ${MEMORY_RESERVE_DEFAULT_MB})`);
+    printer.error(`Usage: headroom config memory-reserve <MB>, with a whole number of 0 or more, or headroom config memory-reserve --clear (the default: ${MEMORY_RESERVE_DEFAULT_MB})`);
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { memoryReserveMb: reserve }));
@@ -2049,7 +2050,7 @@ async function memoryReserveConfig(connection: Connection, value: string | undef
 async function cpuReserveConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   const reserve = value === undefined ? null : Number(value);
   if ((value === undefined) === !clear || extra || (reserve !== null && !(Number.isFinite(reserve) && reserve >= 0))) {
-    console.error(`Usage: headroom config cpu-reserve <cores>, with a number of 0 or more, or headroom config cpu-reserve --clear (the default: ${CPU_RESERVE_DEFAULT})`);
+    printer.error(`Usage: headroom config cpu-reserve <cores>, with a number of 0 or more, or headroom config cpu-reserve --clear (the default: ${CPU_RESERVE_DEFAULT})`);
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { cpuReserve: reserve }));
@@ -2060,7 +2061,7 @@ async function cpuReserveConfig(connection: Connection, value: string | undefine
 async function batteryFloorConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   const floor = value === undefined ? null : Number(value.replace(/%$/, ""));
   if ((value === undefined) === !clear || extra || (floor !== null && !(Number.isInteger(floor) && floor >= 0 && floor <= 100))) {
-    console.error(`Usage: headroom config battery-floor <pct>, with a whole number from 0 to 100, or headroom config battery-floor --clear (the default: ${BATTERY_FLOOR_DEFAULT})`);
+    printer.error(`Usage: headroom config battery-floor <pct>, with a whole number from 0 to 100, or headroom config battery-floor --clear (the default: ${BATTERY_FLOOR_DEFAULT})`);
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { batteryFloor: floor }));
@@ -2091,7 +2092,7 @@ async function nightCoresConfig(connection: Connection, value: string | undefine
 /** `headroom config usage-file <path>` sets the usage file for `usage<N` (H31), and `--clear` removes the setting. */
 async function usageFileConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra) {
-    console.error("Usage: headroom config usage-file <path>, or headroom config usage-file --clear (no usage file, so usage<N waits)");
+    printer.error("Usage: headroom config usage-file <path>, or headroom config usage-file --clear (no usage file, so usage<N waits)");
     return 2;
   }
   // The daemon has its own current folder, so a relative path resolves here.
@@ -2112,7 +2113,7 @@ async function gridFileConfig(connection: Connection, value: string | undefined,
 /** `headroom config roles-file <path>` sets the registry of the roles (H57), and `--clear` removes the setting. */
 async function rolesFileConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if ((value === undefined) === !clear || extra) {
-    console.error("Usage: headroom config roles-file <path>, or headroom config roles-file --clear (no registry, so the roles are unknown)");
+    printer.error("Usage: headroom config roles-file <path>, or headroom config roles-file --clear (no registry, so the roles are unknown)");
     return 2;
   }
   // The daemon has its own current folder, so a relative path resolves here.
@@ -2135,7 +2136,7 @@ async function itemsFileConfig(connection: Connection, value: string | undefined
 async function spawnHeavyConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   const limit = value === undefined ? null : Number(value);
   if ((value === undefined) === !clear || extra || (limit !== null && !(Number.isInteger(limit) && limit > 0))) {
-    console.error(`Usage: headroom config spawn-heavy <n>, with a whole number above 0, or headroom config spawn-heavy --clear (the default: ${SPAWN_HEAVY_DEFAULT})`);
+    printer.error(`Usage: headroom config spawn-heavy <n>, with a whole number above 0, or headroom config spawn-heavy --clear (the default: ${SPAWN_HEAVY_DEFAULT})`);
     return 2;
   }
   printConfig(await connection.call<Config>(["config", "set"], { spawnHeavy: limit }));
@@ -2146,11 +2147,11 @@ async function spawnHeavyConfig(connection: Connection, value: string | undefine
 async function configCommand(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { clear: { type: "boolean" }, json: { type: "boolean" }, ask: { type: "string" } } });
   const connection = connect();
-  if (!connection) return (console.error("headroom does not run. Start it with: headroom service install"), 1);
+  if (!connection) return (printer.error("headroom does not run. Start it with: headroom service install"), 1);
   const [name, value] = positionals;
   if (name === undefined) {
     const config = await connection.call<Config>(["config", "get"], {});
-    if (values.json) console.log(JSON.stringify(config, null, 2));
+    if (values.json) printer.json(config);
     else printConfig(config);
     return 0;
   }
@@ -2159,10 +2160,10 @@ async function configCommand(argv: string[]): Promise<number> {
     const current = (await connection.call<Config>(["config", "get"], {})).health ?? {};
     const health = positionals.length > 3 ? undefined : healthChange(current, check, url, values.clear === true);
     if (health === undefined && (check !== undefined || values.clear === true || positionals.length > 3)) {
-      console.error("Usage: headroom config health, headroom config health <name> <url>, headroom config health <name> --clear, or headroom config health --clear");
+      printer.error("Usage: headroom config health, headroom config health <name> <url>, headroom config health <name> --clear, or headroom config health --clear");
       return 2;
     }
-    if (health === undefined) for (const line of healthLines(current)) console.log(line);
+    if (health === undefined) for (const line of healthLines(current)) printer.line(line);
     else printConfig(await connection.call<Config>(["config", "set"], { health }));
     return 0;
   }
@@ -2171,16 +2172,16 @@ async function configCommand(argv: string[]): Promise<number> {
     const current = (await connection.call<Config>(["config", "get"], {})).expiry ?? {};
     // The change of a list of names and texts is the same as for the health checks.
     const expiry = positionals.length > 3 ? undefined : healthChange(current, thing, end, values.clear === true);
-    if (expiry === undefined && (thing !== undefined || values.clear === true)) return (console.error(EXPIRY_CONFIG_USAGE), 2);
-    if (expiry === undefined) for (const line of expiryLines(current)) console.log(line);
+    if (expiry === undefined && (thing !== undefined || values.clear === true)) return (printer.error(EXPIRY_CONFIG_USAGE), 2);
+    if (expiry === undefined) for (const line of expiryLines(current)) printer.line(line);
     else printConfig(await connection.call<Config>(["config", "set"], { expiry }));
     return 0;
   }
   if (name === "alerts") {
     const [, limit, number] = positionals;
     const change = positionals.length > 3 ? undefined : alertsChange(limit, number, values.clear === true);
-    if (change === undefined) return (console.error(ALERTS_USAGE), 2);
-    if (change === "show") for (const line of alertsLines((await connection.call<Config>(["config", "get"], {})).alerts ?? {})) console.log(line);
+    if (change === undefined) return (printer.error(ALERTS_USAGE), 2);
+    if (change === "show") for (const line of alertsLines((await connection.call<Config>(["config", "get"], {})).alerts ?? {})) printer.line(line);
     else printConfig(await connection.call<Config>(["config", "set"], { alerts: change }));
     return 0;
   }
@@ -2224,7 +2225,7 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "start-cap" || name === "startCap") return startCapConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "grant-policy" || name === "grantPolicy") return grantPolicyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
-    console.error(
+    printer.error(
       "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
     );
     return 2;
@@ -2237,22 +2238,22 @@ async function configCommand(argv: string[]): Promise<number> {
 /** `headroom resume-plan` (H13): print the command of each live session, and write the plan to its file (H34). */
 function resumePlan(): void {
   const sessions = readSessions();
-  for (const line of resumePlanLines(sessions)) console.log(line);
+  for (const line of resumePlanLines(sessions)) printer.line(line);
   try {
-    console.log(`# The plan is also in ${writeResumePlan(undefined, sessions).path}`);
+    printer.line(`# The plan is also in ${writeResumePlan(undefined, sessions).path}`);
   } catch (error) {
-    console.error(`headroom: the file of the resume plan was not written: ${error instanceof Error ? error.message : String(error)}`);
+    printer.error(`headroom: the file of the resume plan was not written: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
 /** `headroom reboot-plan` (H34): the reboot budget of the daemon, with its recommendation. */
 async function rebootPlan(json: boolean): Promise<number> {
   const connection = connect();
-  if (!connection) return (console.error("headroom does not run. Start it with: headroom service install"), 1);
+  if (!connection) return (printer.error("headroom does not run. Start it with: headroom service install"), 1);
   const status = await connection.call<DaemonStatus>(["resources", "status"], {});
-  if (status.reboot === undefined) return (console.error("The daemon is older than the reboot budget (H34). Run headroom service restart."), 1);
-  if (json) console.log(JSON.stringify(status.reboot, null, 2));
-  else for (const line of rebootLines(status.reboot)) console.log(line);
+  if (status.reboot === undefined) return (printer.error("The daemon is older than the reboot budget (H34). Run headroom service restart."), 1);
+  if (json) printer.json(status.reboot);
+  else for (const line of rebootLines(status.reboot)) printer.line(line);
   return 0;
 }
 
@@ -2274,11 +2275,11 @@ async function drainCommand(argv: string[]): Promise<number> {
   });
   const usage = "Usage: headroom drain --at <HH:MM|now> [--until <HH:MM>], headroom drain --cancel, or headroom drain";
   if (positionals.length > 0 || (values.cancel === true && (values.at !== undefined || values.until !== undefined)) || (values.until !== undefined && values.at === undefined)) {
-    console.error(usage);
+    printer.error(usage);
     return 2;
   }
   const connection = connect();
-  if (!connection) return (console.error("headroom does not run. Start it with: headroom service install"), 1);
+  if (!connection) return (printer.error("headroom does not run. Start it with: headroom service install"), 1);
   const now = Date.now();
   let input: { at?: number; until?: number | null; cancel?: boolean } = {};
   try {
@@ -2288,39 +2289,39 @@ async function drainCommand(argv: string[]): Promise<number> {
       input = { at, until: values.until === undefined ? null : nextClock(values.until, at) };
     }
   } catch (error) {
-    console.error(`headroom: ${error instanceof Error ? error.message : String(error)}. ${usage}`);
+    printer.error(`headroom: ${error instanceof Error ? error.message : String(error)}. ${usage}`);
     return 2;
   }
   const drain = await connection.call<DrainStatus | null>(["resources", "drain"], input);
   if (values.json === true) {
-    console.log(JSON.stringify(drain, null, 2));
+    printer.json(drain);
     return 0;
   }
   if (values.cancel === true) {
-    if (drain === null) console.log("No drain was planned.");
+    if (drain === null) printer.line("No drain was planned.");
     else if (drain.auto) {
       // The hold of a cancel ends at the level that is set when the rule reads it, not at the level of the old drain.
       const level = (await connection.call<Config>(["config", "get"], {})).autoDrainMb ?? drain.auto.levelMb;
-      console.log(`The automatic drain of ${whenText(drain.at, now)} is cancelled. The waiting jobs start when they fit.`);
-      if (level > 0) console.log(`The automatic rule starts no new drain until the kernel pools fall under ${mb(level - AUTO_DRAIN_MARGIN_MB)}, or until a reboot.`);
-    } else console.log(`The drain for the reboot at ${whenText(drain.at, now)} is cancelled. The waiting jobs start when they fit.`);
+      printer.line(`The automatic drain of ${whenText(drain.at, now)} is cancelled. The waiting jobs start when they fit.`);
+      if (level > 0) printer.line(`The automatic rule starts no new drain until the kernel pools fall under ${mb(level - AUTO_DRAIN_MARGIN_MB)}, or until a reboot.`);
+    } else printer.line(`The drain for the reboot at ${whenText(drain.at, now)} is cancelled. The waiting jobs start when they fit.`);
     // H63: the current level of the pools and the cost of a process start. A daemon older than the reboot budget gives no lines.
     if (drain !== null) {
       const reboot = (await connection.call<DaemonStatus>(["resources", "status"], {})).reboot;
-      if (reboot !== undefined) for (const line of drainCancelLines(reboot)) console.log(line);
+      if (reboot !== undefined) for (const line of drainCancelLines(reboot)) printer.line(line);
     }
     return 0;
   }
   if (drain === null) {
-    console.log("No drain is planned. headroom drain --at 02:30 plans one.");
+    printer.line("No drain is planned. headroom drain --at 02:30 plans one.");
     return 0;
   }
   if (input.at !== undefined) {
     const until = drain.until === null ? "" : ` If no reboot comes, it ends at ${whenText(drain.until, now)}.`;
-    console.log(`The drain for the reboot starts at ${whenText(drain.at, now)}: new jobs wait, and the running jobs finish.${until}`);
-    console.log("An alert tells when no job runs. The daemon writes the resume plan at the start. headroom does not reboot the computer.");
+    printer.line(`The drain for the reboot starts at ${whenText(drain.at, now)}: new jobs wait, and the running jobs finish.${until}`);
+    printer.line("An alert tells when no job runs. The daemon writes the resume plan at the start. headroom does not reboot the computer.");
   }
-  console.log(drainLine(drain) ?? "");
+  printer.line(drainLine(drain) ?? "");
   return 0;
 }
 
@@ -2349,7 +2350,7 @@ async function main(argv: string[]): Promise<number> {
       });
     }
     case "deploy":
-      if (rest.includes("--help")) return (console.log(DEPLOY_USAGE), 0);
+      if (rest.includes("--help")) return (printer.line(DEPLOY_USAGE), 0);
       return deployCommand(rest);
     case "service": {
       const [action, ...args] = rest;
@@ -2360,7 +2361,7 @@ async function main(argv: string[]): Promise<number> {
       if (action === "command") {
         const file = args[0] ?? join(homedir(), ".local", "bin", "headroom");
         writeCommandFile(file, stableCli(join(import.meta.dirname, "cli.ts")));
-        console.log(`headroom: wrote the command file ${file}.`);
+        printer.line(`headroom: wrote the command file ${file}.`);
         return 0;
       }
       if (action === "uninstall") return service.uninstall();
@@ -2386,7 +2387,7 @@ async function main(argv: string[]): Promise<number> {
           return service.restartWhenIdle({ cancel: values.cancel === true, boundMs: values.bound === undefined ? undefined : parseTime(values.bound) });
         }
         const after = values.after === undefined ? undefined : Number(values.after);
-        if (after !== undefined && !(Number.isInteger(after) && after > 0)) return (console.error("headroom service restart --after needs a process ID."), 2);
+        if (after !== undefined && !(Number.isInteger(after) && after > 0)) return (printer.error("headroom service restart --after needs a process ID."), 2);
         return service.restart({
           now: values.now === true,
           waitMs: values.wait ? parseTime(values.wait) : undefined,
@@ -2403,11 +2404,11 @@ async function main(argv: string[]): Promise<number> {
       const { values } = parseArgs({ args: rest, options: { json: { type: "boolean" } } });
       const connection = connect();
       if (!connection) {
-        console.error("headroom does not run. Start it with: headroom serve");
+        printer.error("headroom does not run. Start it with: headroom serve");
         return 1;
       }
       const status = await connection.call<DaemonStatus>(["resources", "status"], {});
-      if (values.json) console.log(JSON.stringify(status, null, 2));
+      if (values.json) printer.json(status);
       else printStatus(status);
       return 0;
     }
@@ -2419,18 +2420,18 @@ async function main(argv: string[]): Promise<number> {
       return jobCommand(rest, connect());
     case "pool-tags": {
       const { values } = parseArgs({ args: rest, options: { drivers: { type: "boolean" }, json: { type: "boolean" }, since: { type: "string" }, hours: { type: "string" } } });
-      if (values.since !== undefined && values.since !== "boot") return (console.error("headroom: --since takes the word boot."), 2);
+      if (values.since !== undefined && values.since !== "boot") return (printer.error("headroom: --since takes the word boot."), 2);
       const hours = values.hours === undefined ? undefined : Number(values.hours);
-      if (hours !== undefined && !(hours > 0)) return (console.error("headroom: --hours takes a number above 0."), 2);
+      if (hours !== undefined && !(hours > 0)) return (printer.error("headroom: --hours takes a number above 0."), 2);
       const since = values.since === "boot" ? 0 : hours === undefined ? undefined : Math.round(Date.now() - hours * 3_600_000);
       return showPoolTags(values.drivers === true, values.json === true, since);
     }
     case "dashboard": {
       const endpoint = connect()?.endpoint;
-      if (!endpoint) return (console.error("headroom does not run. Start it with: headroom service install"), 1);
+      if (!endpoint) return (printer.error("headroom does not run. Start it with: headroom service install"), 1);
       // The key of the dashboard is in a file that only this user can read. The page refuses a request without it.
       const url = `${new URL(endpoint).origin}/?k=${dashboardKey()}`;
-      console.log(`The dashboard: ${url}`);
+      printer.line(`The dashboard: ${url}`);
       const opener =
         process.platform === "win32"
           ? windowsCommand(["start", "", url])
@@ -2497,12 +2498,12 @@ async function main(argv: string[]): Promise<number> {
     case "history": {
       const { values } = parseArgs({ args: rest, options: WINDOW_OPTIONS });
       const window = historyWindow(values, Date.now());
-      if (typeof window === "string") return (console.error(`${window}
+      if (typeof window === "string") return (printer.error(`${window}
 Usage: ${HISTORY_USAGE}`), 2);
       const connection = connect();
-      if (!connection) return (console.error("headroom does not run."), 1);
+      if (!connection) return (printer.error("headroom does not run."), 1);
       const history = await connection.call<History>(["resources", "history"], window);
-      if (values.json) console.log(JSON.stringify(history, null, 2));
+      if (values.json) printer.json(history);
       else for (const row of history.memory) printer.line(`${utcClock(row.at)}  available ${mb(row.availableMb).padStart(8)}  committed ${mb(row.commitMb).padStart(8)}  non-paged ${mb(row.kernelNonpagedMb)}`);
       return 0;
     }
@@ -2511,7 +2512,7 @@ Usage: ${HISTORY_USAGE}`), 2);
     case "pool": {
       const [name, capacity] = rest;
       const connection = connect();
-      if (!connection || !name || capacity === undefined) return (console.error("Usage: headroom pool <name> <capacity>, with the daemon running"), 1);
+      if (!connection || !name || capacity === undefined) return (printer.error("Usage: headroom pool <name> <capacity>, with the daemon running"), 1);
       printStatus(await connection.call<Status>(["resources", "pool"], { name, capacity: Number(capacity) }));
       return 0;
     }
@@ -2578,12 +2579,12 @@ Usage: ${HISTORY_USAGE}`), 2);
     case "presence":
       return showPresence(rest);
     default:
-      console.log(HELP);
+      printer.line(HELP);
       return command === undefined || command === "help" || command === "--help" ? 0 : 2;
   }
 }
 
 process.exitCode = await main(process.argv.slice(2)).catch((error: unknown) => {
-  console.error(`headroom: ${isNetworkError(error) ? "the daemon does not answer" : error instanceof Error ? error.message : String(error)}`);
+  printer.error(`headroom: ${isNetworkError(error) ? "the daemon does not answer" : error instanceof Error ? error.message : String(error)}`);
   return 1;
 });

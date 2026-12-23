@@ -1703,6 +1703,22 @@ The daemon also serves its own tools at `http://127.0.0.1:4730/mcp/headroom`. A 
 - An open wait is the heartbeat of its lease. After the grant, call `resources_renew` before each `ttlMs` ends, and `resources_release` at the end of the job.
 - The gateway refuses another server with the name `headroom`.
 
+The server of `@procedures/mcp-dev-tools` can forward the calls of a running peer. The daemon serves its manifest, so it is such a peer. Give the server the discovery file of the daemon:
+
+```json
+"env": { "MCP_PEERS": "headroom=/path/to/.headroom/daemon.json" }
+```
+
+The 8 tools have the same descriptions, the same input schemas and the same results there. The server reads the file at each call, so the calls follow a restart of the daemon.
+
+Do not give this entry to a session yet. Version 0.73.0 of the server has three gaps:
+
+- It forwards each procedure of the daemon, also `resources.cancel`, `config.set` and `mcp.add`. A peer entry cannot name its tools.
+- It does not give the instructions of headroom to the session.
+- The wait for a slot cannot run as an MCP task.
+
+The tests of `packages/one-server` compare the two servers and hold the three gaps. A test gets red when a new version closes its gap.
+
 Claude Code waits 30 seconds for each MCP server of a session. When many sessions start at the same time, the first start of a server can take more time. `headroom mcp warm` starts the servers before the sessions start:
 
 ```sh

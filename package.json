@@ -37,6 +37,10 @@
   },
   "conventions": {
     "rules": {
+      "no-console": {
+        "baseline": 0,
+        "reason": "All output goes through the printer of @mark1russell7/text/print, so a new console call fails at once, not from the date of the rule."
+      },
       "no-local-paths": {
         "ignore": [
           "packages/daemon/src/job.test.ts",
