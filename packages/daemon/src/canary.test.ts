@@ -8,7 +8,7 @@ import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-log
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import fc from "fast-check";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   Canary,
   CANARY_FREED_EVENT,
@@ -313,6 +313,16 @@ describe("the level of a host above a box (H336)", () => {
 });
 
 describe("the telemetry of the canary (H336)", () => {
+  it("counts the rounds of its loop under the name of the loop", async () => {
+    const capture = capturedContext();
+    const clock = { at: START };
+    const { canary } = canaryOf([level("local", clock)], clock);
+    canary.start(10);
+    await vi.waitFor(() => expect(canary.readings()).toHaveLength(1));
+    const rounds = (await capture.metricPoints()).filter((point) => point.name === "loop.rounds");
+    expect(rounds.map((point) => point.attributes)).toContainEqual({ "loop.name": "canary", "loop.lane": 0 });
+  });
+
   it("gives a span for each hop, the time of each step, the rounds, the gauges and a record for each change", async () => {
     const capture = capturedContext();
     const clock = { at: START };

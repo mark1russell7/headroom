@@ -153,6 +153,7 @@ import {
   type TcpPorts,
   utcClock,
   utcNear,
+  startLoop,
 } from "@headroom/core";
 import { localTime } from "@mark1russell7/algebra/clock";
 
@@ -909,10 +910,9 @@ async function runEnforced(
       eco = on;
     });
   };
-  const timer = job === null || report === undefined ? null : setInterval(heartbeat, PROCESS_REPORT_MS);
+  const beats = job === null || report === undefined ? null : startLoop({ name: "job-report", everyMs: PROCESS_REPORT_MS }, heartbeat);
   const first = job === null || report === undefined ? null : setTimeout(heartbeat, FIRST_REPORT_MS);
   // The timers do not keep this process alive.
-  timer?.unref();
   first?.unref();
   // H219: the processes of the job object, except this process. Without a job object, the stop of the command is the stop.
   const halt = (): void => {
@@ -927,7 +927,7 @@ async function runEnforced(
   } finally {
     stop?.removeEventListener("abort", halt);
     pacer?.stop();
-    if (timer !== null) clearInterval(timer);
+    beats?.stop();
     if (first !== null) clearTimeout(first);
   }
   const { code, exit } = end;
@@ -1018,6 +1018,7 @@ async function afterPlannedRestart(): Promise<Connection | null> {
   const planned = readPlannedStop();
   if (planned === null || Date.now() - planned.at > RESTART_GRACE_MS) return null;
   printer.error("headroom: the daemon restarts. The job waits for the new daemon.");
+  // no-raw-loop: one command waits for the new daemon (ends at RESTART_GRACE_MS)
   while (Date.now() < planned.at + RESTART_GRACE_MS) {
     const discovery = readDiscovery();
     if (discovery && discovery.pid !== planned.pid && (await answers(discovery))) return connectTo(discovery);
@@ -1549,6 +1550,9 @@ async function showAlerts(json: boolean): Promise<number> {
   return 0;
 }
 
+/** The time between two looks of `headroom alerts watch`, in milliseconds. */
+const ALERT_LOOK_MS = 10_000;
+
 /**
  * This function writes one line when an alert starts and one line when it ends, until it is stopped.
  * A Claude Code session can follow it with the Monitor tool. It continues through a restart of the daemon.
@@ -1556,7 +1560,7 @@ async function showAlerts(json: boolean): Promise<number> {
 async function watchAlerts(): Promise<number> {
   const seen = new Map<string, Alert>();
   let connection = connect();
-  for (;;) {
+  const look = async (): Promise<void> => {
     try {
       if (!connection) throw Object.assign(new Error("headroom does not run"), { code: "NETWORK_ERROR" });
       const { active } = await connection.call<Alerts>(["resources", "alerts"], {});
@@ -1569,8 +1573,24 @@ async function watchAlerts(): Promise<number> {
       if (!isRestartError(error)) throw error;
       connection = connect();
     }
-    await new Promise((resolve) => setTimeout(resolve, 10_000));
-  }
+  };
+  // A look that fails for another cause than a restart ends the command. The loop keeps the process alive until then.
+  return new Promise((_, reject) => {
+    const looks = startLoop(
+      {
+        name: "alert-watch",
+        everyMs: ALERT_LOOK_MS,
+        firstMs: 0,
+        from: "end",
+        hold: true,
+        onError: (error) => {
+          looks.stop();
+          reject(error);
+        },
+      },
+      look,
+    );
+  });
 }
 
 /**

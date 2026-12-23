@@ -15,7 +15,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { hostname } from "node:os";
-import { createSampler, Engine, type EngineOptions } from "@headroom/core";
+import { createSampler, Engine, startLoop, type EngineOptions } from "@headroom/core";
 import type { AnyProcedure } from "@procedures/client";
 import { peerHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -147,12 +147,9 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
     }
   };
   const tick = (): void => {
-    try {
-      engine.tick();
-    } catch (error) {
-      log(`The tick failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    // A failed tick does not stop the check of the node.
     if (Date.now() - checkedAt >= NODE_CHECK_MS) void check();
+    engine.tick();
   };
   // The first reads come before the metrics and the discovery file, so the first answer has real values.
   engine.tick();
@@ -162,13 +159,13 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
   const roomGauges = rooms === null ? null : roomMetrics(engine);
   announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, null);
   log(`headroom only reads on this computer${rooms === null ? "" : " and grants the rooms of its boxes"}, at http://${host}:${port}/api (process ${process.pid})`);
-  const timer = setInterval(tick, options.tickMs ?? 2000);
+  const ticks = startLoop({ name: "tick", everyMs: options.tickMs ?? 2000, onError: (error) => log(`The tick failed: ${error instanceof Error ? error.message : String(error)}`) }, tick);
 
   let stopped = false;
   stopWork = () => {
     if (stopped) return;
     stopped = true;
-    clearInterval(timer);
+    ticks.stop();
     stopNodeMetrics();
     roomGauges?.stop();
     readingsMetrics.stop();

@@ -5,7 +5,7 @@
  * cannot import it.
  */
 
-import { diskSize, LOAN_MAX_DEFAULT_MS, type Lease, type Loan } from "@headroom/core";
+import { diskSize, LOAN_MAX_DEFAULT_MS, startLoop, type Lease, type Loan } from "@headroom/core";
 import { isNetworkError, isRestartError } from "./client.ts";
 import { parseTime } from "./parse.ts";
 
@@ -135,11 +135,10 @@ export function watchLoan(lease: Lease, options: LoanWatchOptions): () => void {
   const loan = lease.loan;
   if (loan === undefined) return () => undefined;
   const now = options.now ?? Date.now;
-  let busy = false;
   let over = false;
   const stop = (): void => {
     over = true;
-    clearInterval(timer);
+    watch.stop();
   };
   const end = (reason: string): void => {
     if (over) return;
@@ -163,14 +162,7 @@ export function watchLoan(lease: Lease, options: LoanWatchOptions): () => void {
       end(`the daemon does not know the lease: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
-  const timer = setInterval(() => {
-    if (busy || over) return;
-    busy = true;
-    void check().finally(() => {
-      busy = false;
-    });
-  }, options.everyMs ?? LOAN_RENEW_MS);
-  // The watch does not keep the client alive: the job does.
-  timer.unref();
+  // The watch does not keep the client alive: the job does. A renewal that is due while the last one is open does not occur.
+  const watch = startLoop({ name: "loan-watch", everyMs: options.everyMs ?? LOAN_RENEW_MS }, check);
   return stop;
 }

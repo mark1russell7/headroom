@@ -115,6 +115,7 @@ export async function waitForHoldEnd(options: WalkGuardOptions): Promise<void> {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const deadline = now() + options.waitMs;
   const said = new Set<HoldCause>();
+  // no-raw-loop: one walk waits for the end of a hold (ends at waitMs)
   for (let hold = holdOf(options); hold !== null; hold = holdOf(options)) {
     const left = deadline - now();
     if (left <= 0) {

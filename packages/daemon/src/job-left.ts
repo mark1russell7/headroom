@@ -79,6 +79,7 @@ export async function endLeftProcesses(pids: () => readonly number[], self: numb
     }
   };
   const left = (): number[] => pids().filter((pid) => pid !== self && !refused.has(pid));
+  // no-raw-loop: one job end waits for its processes (ends at LEFT_LIMIT_MS)
   for (;;) {
     const force = io.now() - start >= LEFT_GRACE_MS;
     for (const pid of left()) {

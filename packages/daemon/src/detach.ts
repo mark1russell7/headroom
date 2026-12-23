@@ -156,6 +156,7 @@ export async function waitForDaemon<C>(
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const lookMs = options.lookMs ?? DAEMON_LOOK_MS;
+  // no-raw-loop: one job waits for the next daemon (ends at its answer or at the deadline)
   for (;;) {
     const found = await find();
     if (found !== null) return found;

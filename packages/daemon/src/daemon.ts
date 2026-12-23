@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
-import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
+import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS, startLoop } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -571,27 +571,22 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // H199: the p99 lag of the start log over 24 hours, and the cause of each slow step of its writer.
   const startLag = startLagCheck({ path: startLogPath(), samples: (from, to) => readResourceSamples(databasePath(), from, to, SLOW_SAMPLE_IDS), log });
   const tick = (): void => {
-    try {
-      engine.tick();
-      deferred.tick();
-      idle.tick();
-      // A read of Docker is due every 30 seconds. The reader skips the poll while a read runs.
-      docker.poll();
-      ownBudget();
-      startLag.poll();
-      certificates.poll().catch((error: unknown) => log(`The read of the certificates failed: ${error instanceof Error ? error.message : String(error)}`));
-    } catch (error) {
-      log(`The tick failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    engine.tick();
+    deferred.tick();
+    idle.tick();
+    // A read of Docker is due every 30 seconds. The reader skips the poll while a read runs.
+    docker.poll();
+    ownBudget();
+    startLag.poll();
+    certificates.poll().catch((error: unknown) => log(`The read of the certificates failed: ${error instanceof Error ? error.message : String(error)}`));
   };
-  const timer = setInterval(tick, options.tickMs ?? 2000);
   // The first admission runs at once, so the waiting leases from the store get the rules of this version without a wait.
-  setImmediate(tick);
+  const ticks = startLoop({ name: "tick", everyMs: options.tickMs ?? 2000, firstMs: 0, onError: (error) => log(`The tick failed: ${error instanceof Error ? error.message : String(error)}`) }, tick);
   // H30: a power event sets the state of the engine and asks for a tick at once. The handler does not wait, because the
   // thread of Windows that gives the event waits for it.
   const unwatch = sampler.watchPower?.((event) => {
     engine.powerEvent(event);
-    setImmediate(tick);
+    setImmediate(() => ticks.wake());
   }, log);
   // H19: a client that stopped before its release left the temp folder of its lease.
   const sweep = (): void => {
@@ -607,8 +602,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       log(`The sweep of the end records failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
-  sweep();
-  const sweeper = setInterval(sweep, SWEEP_EVERY_MS);
+  const sweeps = startLoop({ name: "sweep", everyMs: SWEEP_EVERY_MS, firstMs: 0 }, sweep);
   // H175: the worktree cleanup runs in a child process each day, and early when a drive of a root is low.
   const roots = defaultRoots();
   const worktrees = new WorktreeSchedule({
@@ -624,13 +618,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     endNote: (id) => engine.endNote(id),
     log,
   });
-  const worktreeTimer = setInterval(() => {
-    try {
-      worktrees.tick();
-    } catch (error) {
-      log(`The check of the worktree cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }, WORKTREE_CHECK_MS);
+  const worktreeChecks = startLoop(
+    { name: "worktree-cleanup", everyMs: WORKTREE_CHECK_MS, onError: (error) => log(`The check of the worktree cleanup failed: ${error instanceof Error ? error.message : String(error)}`) },
+    () => void worktrees.tick(),
+  );
   monitor.start();
   // H336: the canary lease calls this daemon over HTTP, as each job does. A parent of this broker is one more hop when a
   // daemon can reach it.
@@ -689,9 +680,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     offInnerStop();
     innerStops.stop();
     unwatch?.();
-    clearInterval(timer);
-    clearInterval(sweeper);
-    clearInterval(worktreeTimer);
+    ticks.stop();
+    sweeps.stop();
+    worktreeChecks.stop();
     monitor.stop();
     // H64: a planned stop gives each waiting job a client, so the job waits for the next daemon. The transports closed
     // in an earlier phase, so a client does not reach this daemon. It waits for the next daemon.
