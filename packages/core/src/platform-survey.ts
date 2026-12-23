@@ -90,6 +90,7 @@ export const PLATFORM_PARTS: readonly PlatformPart[] = [
   { area: "daemon", part: "listProcesses", windows: "a PowerShell CIM query", file: "daemon/src/disk-clean.ts", linux: "ps -eo", state: "done" },
   { area: "daemon", part: "relayPipePath", windows: "a named pipe", file: "daemon/src/detach.ts", linux: "a Unix socket in the temp folder", state: "done" },
   { area: "daemon", part: "links", windows: "junctions", file: "core/src/worktrees.ts", linux: "symlinks", state: "done" },
+  { area: "daemon", part: "releaseLink", windows: "DeviceIoControl (FSCTL_SET_REPARSE_POINT) on the junction of the release", file: "core/src/windows-junction.ts", linux: "a move of the new symlink on the old one", state: "done" },
 ];
 
 /** This function escapes the text of a table cell: a bar ends a cell, and an angle bracket starts HTML in Markdown. */
