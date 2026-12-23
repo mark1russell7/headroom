@@ -101,7 +101,7 @@ export function dashboardFace(options: DashboardOptions = {}): HostFaceFactory {
         return true;
       }
       const open = keyMatches(key, url.searchParams.get("k"));
-      const body = open ? page.replace("%%TOKEN%%", context.policy.token ?? "") : LOCKED_PAGE;
+      const body = open ? page.replace("%%TOKEN%%", () => context.policy.token ?? "") : LOCKED_PAGE;
       res.statusCode = open ? 200 : 403;
       for (const [name, value] of Object.entries(HEADERS)) res.setHeader(name, value);
       res.end(req.method === "HEAD" ? undefined : body);
