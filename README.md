@@ -1573,6 +1573,7 @@ The request is `POST http://<addr>:<port>/tailnet/readings/status`, with the hea
 | `starts` | `perMinute`: the process starts in one minute, as an average over 10 minutes. `exact` tells if the rate is exact or a lower bound. |
 | `disks` | Each drive: `mount`, `freeMb`, `totalMb` (MiB) and `dropMbPerHour` (MiB in one hour). The drive of the home folder has the mount `home`. |
 | `leases` | The counts `granted`, `waiting` (for room) and `waitingForCondition`. |
+| `tree` | Each active lease, a parent before its inner leases: `id`, `parent` (or `null`), `state`, `memoryMb` (MiB), `requestedAt` and `grantedAt` (or `null`). The `state` is `granted`, `waiting` or `condition`. A lease has no job and no holder here, because these texts can hold a name. |
 | `waits` | `oldestMs`: the longest wait of a lease that waits for room, in milliseconds. |
 | `guests` | The guests of the last good read: `id`, `kind`, `name`, `memoryMb` (MiB), `running` and `usedMb` (MiB, or `null`). It is `null` on a computer with no Proxmox. |
 | `guestsAt` | The time of the read of `guests`, in milliseconds since the epoch, or `null` with no guests. A reader tests the age of the guests with it. |
