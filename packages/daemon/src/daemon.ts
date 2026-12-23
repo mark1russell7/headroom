@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
-import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
+import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -33,6 +33,7 @@ import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headro
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
 import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
 import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from "./native-paths.ts";
+import { EndedClients } from "./job-left.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
 import { grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics } from "./grant-metrics.ts";
@@ -484,6 +485,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     const line = innerStopText(event);
     if (line !== null) log(line);
   });
+  // The end of a client that another process stopped: the daemon stops the processes that the client left.
+  const endedClients = new EndedClients({ stop: async (client) => (await platformOf()?.stopEndedClient(client)) ?? [], log });
+  engine.onChange((changed) => void endedClients.changed(changed));
   // The wait of each lease, and the count of the jobs that end with no run, by cause.
   const queueWaitMetrics = queueMetrics(Date.now());
   // A canary lease is not work, so its wait is not in the waits of the jobs. The canary has its own metrics.

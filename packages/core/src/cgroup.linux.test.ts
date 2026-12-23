@@ -6,12 +6,14 @@
  * A job puts the current process into its scope, so a child process holds each job: the fixture below. The test reads
  * the answers of the fixture, and its end.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { linuxCgroupHost, stopEndedClient } from "./cgroup.ts";
 
 const enabled = process.platform === "linux" && process.env["HEADROOM_CGROUP_TEST"] === "1";
 const cgroupModule = pathToFileURL(fileURLToPath(new URL("./cgroup.ts", import.meta.url))).href;
@@ -93,12 +95,21 @@ if (inner) {
 }
 `;
 
+/** The fixture of a client that another process stops: it makes a job, and starts a process that ignores SIGTERM. */
+const ENDED = `
+import { spawn } from "node:child_process";
+import { createLinuxJob, linuxCgroupHost } from ${JSON.stringify(cgroupModule)};
+await createLinuxJob({}, linuxCgroupHost());
+const left = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 60000); process.send('ready')"], { detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+left.once("message", () => console.log(JSON.stringify({ left: left.pid })));
+`;
+
 // The run blocks the event loop, so a short timeout of vitest fires after the run and hides its result.
 describe.runIf(enabled)("a lease in a real cgroup v2 scope (H7)", { timeout: 90_000 }, () => {
   let folder: string | null = null;
   const script = (text = FIXTURE): string => {
     folder ??= mkdtempSync(join(tmpdir(), "headroom-cgroup-"));
-    const path = join(folder, text === FIXTURE ? "fixture.mjs" : "nested.mjs");
+    const path = join(folder, text === FIXTURE ? "fixture.mjs" : text === NESTED ? "nested.mjs" : "ended.mjs");
     writeFileSync(path, text);
     return path;
   };
@@ -200,5 +211,28 @@ describe.runIf(enabled)("a lease in a real cgroup v2 scope (H7)", { timeout: 90_
       if (!gone) spawnSync("sleep", ["0.1"]);
     }
     expect(gone).toBe(true);
+  });
+
+  it("stops the process that a client left when another process stopped the client, and nothing while the client is alive", async () => {
+    const client = spawn(process.execPath, [script(ENDED)], { stdio: ["ignore", "pipe", "inherit"] });
+    const [line] = (await once(client.stdout, "data")) as [Buffer];
+    const { left } = JSON.parse(line.toString("utf8")) as { left: number };
+    const pid = client.pid ?? 0;
+    const uid = process.getuid?.() ?? 0;
+    const alive = (): boolean => linuxCgroupHost().read(`/proc/${left}/cgroup`)?.includes(`headroom-job-${pid}-`) === true;
+    try {
+      expect(alive()).toBe(true);
+      expect(stopEndedClient(pid, uid, linuxCgroupHost())).toEqual([]);
+      expect(alive()).toBe(true);
+      client.kill("SIGKILL");
+      await once(client, "exit");
+      // The end of the client does not end the process: this is the fault that the stop repairs.
+      expect(alive()).toBe(true);
+      expect(stopEndedClient(pid, uid, linuxCgroupHost())).toEqual([{ unit: expect.stringMatching(new RegExp(`^headroom-job-${pid}-[0-9a-z]+\\.scope$`)), pids: [left] }]);
+      for (let read = 0; read < 50 && alive(); read += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(alive()).toBe(false);
+    } finally {
+      if (alive()) process.kill(left, "SIGKILL");
+    }
   });
 });
