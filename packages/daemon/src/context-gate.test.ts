@@ -7,6 +7,10 @@
  * and no metric point has the id. The gate also runs a broken copy of the transport, which drops the context. That copy
  * must fail.
  *
+ * A second gate covers the two routes that a server on the same computer calls with a plain request: `/resources/peer` and
+ * `/resources/status`. Its caller writes the headers of an internal call. Two broken callers must fail: one sends no context,
+ * and one sends the trace with no baggage, because it does not mark its call as internal.
+ *
  * The daemon takes the baggage only of a caller with its token. The face of the tailnet takes the trace context and no
  * baggage: its gate is in `tailnet.test.ts`.
  *
@@ -18,11 +22,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, type Sampler } from "@headroom/core";
-import { COMMON_CONTEXT_KEYS, contextValue, withContext } from "@mark1russell7/otel-ts/context";
+import { COMMON_CONTEXT_KEYS, contextValue, withContext, withInternalCall } from "@mark1russell7/otel-ts/context";
 import type { NodeLoggerProvider, NodeMeterProvider } from "@mark1russell7/otel-ts/node/context";
 import { exportLoggerProvider, exportMeterProvider } from "@mark1russell7/otel-ts/node/export";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
-import { formatPropagationReport, propagationGate, type PropagationCapture, type PropagationReport } from "@mark1russell7/rigor-testkit/propagation";
+import { formatPropagationReport, propagationGate, type PropagationCapture, type PropagationReport, type PropagationTransport } from "@mark1russell7/rigor-testkit/propagation";
+import { context, propagation, ROOT_CONTEXT, SpanKind } from "@opentelemetry/api";
 import { AggregationTemporality, InMemoryMetricExporter } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { Client, HttpTransport } from "@procedures/client";
@@ -53,6 +58,9 @@ const READINGS: Readings = {
   book: null,
 };
 
+/** The answer of `resources.peer` in this test. No process of the computer is read. */
+const PEER: ReturnType<Engine["peer"]> = { pid: 1, exe: "node", via: [1] };
+
 const sampler: Sampler = {
   memory: () => ({ totalMb: 28_000, availableMb: 20_000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
   processes: () => [],
@@ -68,6 +76,8 @@ let meters: NodeMeterProvider | undefined;
 const stops: (() => void | Promise<void>)[] = [];
 /** The handler of the gate for the call in progress. The read of `readings.status` runs it on the side of the daemon. */
 let handler: (() => Promise<void>) | undefined;
+/** The end of the handler. The engine gives its answer with no wait, thus a call of a plain request waits for it. */
+let handled: Promise<void> | undefined;
 let baseUrl = "";
 
 /** The records of a call, after a flush of the providers of the export. */
@@ -107,6 +117,16 @@ beforeAll(async () => {
   stops.push(() => telemetry.shutdown());
   const engine = new Engine({ sampler, store: new TracedStore(":memory:"), sessionsDir: "/nowhere" });
   stops.push(() => engine.close());
+  // The two reads of the engine run the handler in the call, and then they do their own work.
+  const status = engine.status.bind(engine);
+  vi.spyOn(engine, "status").mockImplementation(() => {
+    handled = handler?.();
+    return status();
+  });
+  vi.spyOn(engine, "peer").mockImplementation(() => {
+    handled = handler?.();
+    return PEER;
+  });
   const read = async (): Promise<Readings> => {
     await handler?.();
     return READINGS;
@@ -197,5 +217,90 @@ describe("the context gate of the daemon", () => {
       vi.unstubAllEnvs();
       rmSync(folder, { recursive: true, force: true });
     }
+  });
+});
+
+/** The two routes that a server on the same computer calls, with the body of each. */
+const ROUTES = [
+  { route: "/resources/peer", body: { localPort: 4000, remotePort: 50_000 } },
+  { route: "/resources/status", body: {} },
+] as const;
+
+/** The headers of the active context on a call that has the mark of an internal call: the trace and the baggage. */
+const internalHeaders = (): Record<string, string> => {
+  const headers: Record<string, string> = {};
+  withInternalCall(() => propagation.inject(context.active(), headers));
+  return headers;
+};
+
+/** The headers of the active context on a call with no mark: the trace, and no baggage. */
+const unmarkedHeaders = (): Record<string, string> => {
+  const headers: Record<string, string> = {};
+  propagation.inject(context.active(), headers);
+  return headers;
+};
+
+/** This function makes the transport of each route: one plain request with the token and with the headers of `headersOf`. */
+const plainCalls = (headersOf: () => Record<string, string>): PropagationTransport[] =>
+  ROUTES.map(({ route, body }) => ({
+    name: route,
+    call: async (run) => {
+      handler = run;
+      handled = undefined;
+      try {
+        const headers = { ...headersOf(), "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
+        const reply = await fetch(`${baseUrl}${route}`, { method: "POST", headers, body: JSON.stringify(body) });
+        const text = await reply.text();
+        if (reply.status !== 200) throw new Error(`the route gave ${String(reply.status)}: ${text}`);
+        if (handled === undefined) throw new Error("the call did not reach the engine");
+        await handled;
+      } finally {
+        handler = undefined;
+      }
+    },
+  }));
+
+const routeGate = (key: string, transports: readonly PropagationTransport[], flip?: false): Promise<PropagationReport> =>
+  propagationGate({ key, transports, capture: records, withValue: (name, value, fn) => withContext({ [name]: value }, fn), readValue: (name) => contextValue(name), ...(flip === undefined ? {} : { flip }) });
+
+describe("the context gate of the routes for a server on the same computer", () => {
+  it.each(KEYS)("carries %s of an internal call to the spans and the logs of each route", async (key) => {
+    const report = await routeGate(key, plainCalls(internalHeaders));
+    summarize(report);
+    expect(report.lines.map((line) => [line.transport, line.verdict]), formatPropagationReport(report)).toEqual(ROUTES.map(({ route }) => [route, "pass"]));
+    expect(report.ok).toBe(true);
+  });
+
+  it.each(KEYS)("fails for %s when the caller drops the context of its call", async (key) => {
+    const report = await routeGate(key, plainCalls(() => context.with(ROOT_CONTEXT, internalHeaders)), false);
+    expect(report.lines.map((line) => line.verdict)).toEqual(["fail", "fail"]);
+    for (const line of report.lines) {
+      expect(line.faults.join("\n")).toContain(key);
+      expect(line.faults.join("\n")).toContain("not in the trace");
+    }
+  });
+
+  it.each(KEYS)("fails for %s, and keeps the trace, when the caller does not mark its call as internal", async (key) => {
+    const report = await routeGate(key, plainCalls(unmarkedHeaders), false);
+    expect(report.lines.map((line) => line.verdict)).toEqual(["fail", "fail"]);
+    for (const line of report.lines) {
+      expect(line.faults.join("\n")).toContain(key);
+      expect(line.faults.join("\n")).not.toContain("not in the trace");
+    }
+  });
+
+  it.each(KEYS)("puts %s on the server span of each route, and on no metric point of the daemon", async (key) => {
+    await records.reset();
+    await withContext({ [key]: "gate-value" }, async () => {
+      for (const { call } of plainCalls(internalHeaders)) await call?.(() => Promise.resolve());
+    });
+    const servers = (await capture.spans()).filter((span) => span.kind === SpanKind.SERVER);
+    expect(servers.map((span) => [span.name, span.attributes[key]])).toEqual([
+      ["resources.peer", "gate-value"],
+      ["resources.status", "gate-value"],
+    ]);
+    const points = await records.metricPoints();
+    expect(points.length).toBeGreaterThan(0);
+    expect(points.filter((point) => key in point.attributes || Object.values(point.attributes).includes("gate-value"))).toEqual([]);
   });
 });
