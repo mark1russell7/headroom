@@ -215,6 +215,9 @@ describe.skipIf(!hasGit)("headroom worktree remove (H257)", () => {
     // The trees are new, so they are active: the run reads them from the files of git and starts nothing.
     expect(await run(["clean", "--dry-run", "--root", root])).toBe(0);
     expect(readWorktreePlan()?.starts).toBe(0);
+    // The time of the file is not the time in the index, so the files of git do not make the state sure and git status starts.
+    // Without this line, git status starts only when the index and the file have the same instant, and a slow computer starts none.
+    for (let index = 0; index < 3; index++) utimesSync(join(root, "app-wt", `p${index}`, "a.txt"), 1_700_000_000, 1_700_000_000);
     await new Promise((done) => setTimeout(done, 50));
     expect(await run(["clean", "--dry-run", "--idle", "10ms", "--root", root])).toBe(0);
     const plan = readWorktreePlan();
