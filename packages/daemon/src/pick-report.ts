@@ -1,17 +1,20 @@
 /**
  * `headroom report picks [--days 7] [--json]`: the picks of the queue in the store, beside the picks of a replay.
  *
- * The report is the comparison before a new engine takes the picks of the broker. It opens the store read-only and
+ * The report is the comparison before the scheduler engine takes the picks of the broker (the setting `queueEngine`). It
+ * opens the store read-only and
  * runs in the CLI process. A replay is one long step, and in the daemon it stops the hook and the leases for that time.
  *
  * - `real` compares the real grants with the replay of the broker. It shows how near the replay is to the real queue.
  *   The replay has the memory only. Thus a wait for the start cap, a slot, a conflict or a drain is a difference.
  * - `noise` compares the replay with itself on a second grid of ticks. A difference of this size says nothing.
+ * - `engine` compares the replay with the same replay on the scheduler engine. The switch needs equal picks.
  * - An inner lease is not in the history, because the peak of its outer lease has its use.
  */
 
 import { parseArgs } from "node:util";
 import {
+  Broker,
   comparePicks,
   HOLDS_POLICY,
   MEMORY_RESERVE_DEFAULT_MB,
@@ -20,10 +23,12 @@ import {
   recordedPicks,
   REPLAY_TICK_MS,
   replayPicks,
+  type BrokerOptions,
   type LeasePick,
   type PickComparison,
   type PickWaits,
   type PoolHistory,
+  type QueueEngine,
 } from "@headroom/core";
 import { callerOf, createProcedure, defineModule, tracingInterceptor, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { errorMessage } from "@mark1russell7/text";
@@ -52,6 +57,16 @@ export interface PickReport {
   readonly real: PickComparison | null;
   /** The picks of the replay against the same replay on a second grid of ticks: the noise of the replay. */
   readonly noise: PickComparison | null;
+  /** The picks of the replay against the same replay on the scheduler engine: the gate of the switch of the queue. */
+  readonly engine: PickComparison | null;
+  /** The leases that the scheduler engine started in its replay. With 0, the comparison tests nothing. */
+  readonly engineStarts: number;
+}
+
+/** This function tells if two queues gave each lease the same start. `null` is no read: no lease waited, so no pick was a choice. */
+export function equalPicks(compared: PickComparison): boolean | null {
+  if (compared.same + compared.neither < compared.leases) return false;
+  return compared.waited === 0 ? null : true;
 }
 
 /** This function gives the report of a history. The folds are the days of the window, and the end of the window. */
@@ -60,10 +75,20 @@ export function pickReport(history: PoolHistory, folds: readonly number[], reser
   const to = folds[folds.length - 1] ?? 0;
   const samples = history.memory.filter((sample) => sample.at >= from && sample.at < to).length;
   const recorded = recordedPicks(history.leases, from, to);
-  if (recorded.length === 0 || samples === 0) return { from, to, reserveMb, samples, real: null, noise: null };
-  const run = (tickMs: number): LeasePick[] => replayPicks(history.leases, poolReplay(history.leases, history.memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb, folds, tickMs }));
+  if (recorded.length === 0 || samples === 0) return { from, to, reserveMb, samples, real: null, noise: null, engine: null, engineStarts: 0 };
+  const brokers: Broker[] = [];
+  const run = (tickMs: number, queueEngine: QueueEngine = "broker"): LeasePick[] => {
+    const makeBroker = (options: BrokerOptions): Broker => {
+      const broker = new Broker({ ...options, queueEngine });
+      if (queueEngine === "scheduler") brokers.push(broker);
+      return broker;
+    };
+    return replayPicks(history.leases, poolReplay(history.leases, history.memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb, folds, tickMs, makeBroker }));
+  };
   const replay = run(REPLAY_TICK_MS);
-  return { from, to, reserveMb, samples, real: comparePicks(recorded, replay), noise: comparePicks(replay, run(AA_TICK_MS)) };
+  const engine = comparePicks(replay, run(REPLAY_TICK_MS, "scheduler"), { toleranceMs: 0 });
+  const engineStarts = brokers.reduce((sum, broker) => sum + broker.queueEngine().starts, 0);
+  return { from, to, reserveMb, samples, real: comparePicks(recorded, replay), noise: comparePicks(replay, run(AA_TICK_MS)), engine, engineStarts };
 }
 
 /** This function reads the report from a store file. It opens the file read-only. The days are the days of the time zone of this computer. */
@@ -96,7 +121,7 @@ export function pickReportProcedures(read: (input: PickReportInput) => PickRepor
     .input(zodAdapter<PickReportInput>(PickReportSchema))
     .output(zodAdapter<PickReport>(z.custom<PickReport>(() => true)))
     .meta({
-      description: "Compare the real picks of the lease queue with the picks of a replay of the same leases. The answer has the earlier, the later and the lost picks, and the first difference.",
+      description: "Compare the real picks of the lease queue with the picks of a replay of the same leases. The answer has the earlier, the later and the lost picks, and the first difference. It also compares the replay with the same replay on the scheduler engine.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
@@ -111,6 +136,9 @@ export function pickReportProcedures(read: (input: PickReportInput) => PickRepor
             "headroom.report.picks.waited": report.real?.waited ?? 0,
             "headroom.report.picks.lost": report.real?.lost ?? 0,
             "headroom.report.picks.gate": verdict(report.real?.passed),
+            "headroom.report.picks.engine.same": report.engine?.same ?? 0,
+            "headroom.report.picks.engine.starts": report.engineStarts,
+            "headroom.report.picks.engine.gate": verdict(report.engine === null ? null : equalPicks(report.engine)),
           });
           return report;
         }),
@@ -137,11 +165,13 @@ function comparisonLines(compared: PickComparison, name: string, before: string,
 /** This function gives the lines of the report. */
 export function pickReportLines(report: PickReport): string[] {
   const window = `${new Date(report.from).toISOString()} to ${new Date(report.to).toISOString()}`;
-  if (report.real === null || report.noise === null) return [`The picks of the queue, ${window}: no read. The window has no lease with a memory amount, or no memory sample.`];
+  if (report.real === null || report.noise === null || report.engine === null) return [`The picks of the queue, ${window}: no read. The window has no lease with a memory amount, or no memory sample.`];
   return [
     `The picks of the queue, ${window}: ${report.real.leases} leases and ${report.samples} memory samples, reserve ${report.reserveMb} MB.`,
     ...comparisonLines(report.real, "Real queue against the replay", "real", "replay"),
     ...comparisonLines(report.noise, "Noise of the replay (a second grid of ticks)", "first grid", "second grid"),
+    ...comparisonLines(report.engine, "Broker against the scheduler engine", "broker", "scheduler"),
+    `Gate of the switch (each pick of the scheduler engine is the pick of the broker): ${verdict(equalPicks(report.engine))}. The scheduler engine started ${report.engineStarts} leases.`,
     `Gate (each lease that started before starts after): ${verdict(report.real.passed)}.${report.real.passed === null ? " No lease waited, so this history tests no pick of the queue." : ""}`,
   ];
 }

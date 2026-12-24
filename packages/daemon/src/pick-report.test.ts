@@ -7,7 +7,7 @@ import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-te
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { callerOf, defineModule, tracingInterceptor } from "@procedures/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { PICK_REPLAY_SPAN, pickReportCommand, pickReportProcedures, readPickReport, type PickReport } from "./pick-report.ts";
+import { equalPicks, PICK_REPLAY_SPAN, pickReportCommand, pickReportProcedures, readPickReport, type PickReport } from "./pick-report.ts";
 import { startTelemetry } from "./telemetry.ts";
 
 // The store of this file is synthetic: four leases on one local day. The computer has free room at each time.
@@ -63,7 +63,18 @@ describe("headroom report picks", () => {
     const report = readPickReport(storeFile(), 1, UNTIL);
     expect(report.real).toMatchObject({ leases: 4, same: 3, earlier: 1, later: 0, lost: 0, waited: 1, passed: true, first: { id: "waited", beforeAt: START + 8 * MINUTE, afterAt: START + 3 * MINUTE } });
     expect(report.noise).toMatchObject({ leases: 4, same: 4, waited: 0, first: null, passed: null });
+    expect(report.engine).toMatchObject({ leases: 4, same: 4, earlier: 0, later: 0, lost: 0, gained: 0, first: null, toleranceMs: 0 });
+    expect(report.engineStarts).toBe(4);
     expect(report.samples).toBe(70);
+  });
+
+  it("gates the switch of the engine on equal picks, and gives no read when no lease waited", () => {
+    const { engine } = readPickReport(storeFile(), 1, UNTIL);
+    if (engine === null) throw new Error("the report has no comparison of the engines");
+    expect(equalPicks(engine)).toBeNull();
+    expect(equalPicks({ ...engine, waited: 1 })).toBe(true);
+    expect(equalPicks({ ...engine, waited: 1, same: 3, neither: 1 })).toBe(true);
+    for (const change of [{ earlier: 1 }, { later: 1 }, { lost: 1 }, { gained: 1 }]) expect(equalPicks({ ...engine, ...change, waited: 1, same: 3 }), JSON.stringify(change)).toBe(false);
   });
 
   it("prints the report, its JSON or no read, and gives the code 2 with the usage for a wrong option", async () => {
@@ -74,6 +85,8 @@ describe("headroom report picks", () => {
     expect(await pickReportCommand(["--days", "1"], printer, path, () => UNTIL)).toBe(0);
     expect(out.join("")).toContain("Real queue against the replay: 3 of 4 picks are the same to 15 s. 1 earlier, 0 later, 0 lost, 0 gained. Leases that waited: 1.");
     expect(out.join("")).toContain("Gate (each lease that started before starts after): pass.");
+    expect(out.join("")).toContain("Broker against the scheduler engine: 4 of 4 picks are the same to 0 s.");
+    expect(out.join("")).toContain("Gate of the switch (each pick of the scheduler engine is the pick of the broker): no read. The scheduler engine started 4 leases.");
     out.length = 0;
     expect(await pickReportCommand(["--days", "1", "--json"], printer, path, () => UNTIL)).toBe(0);
     expect(JSON.parse(out.join(""))).toMatchObject({ real: { leases: 4, same: 3 } });
@@ -100,7 +113,7 @@ describe("headroom report picks", () => {
     const spans = await capture.spans();
     const replay = spans.filter((span) => span.name === PICK_REPLAY_SPAN);
     expect(replay.length).toBe(1);
-    expect(replay[0]?.attributes).toEqual({ "headroom.report.days": 1, "headroom.report.leases": 4, "headroom.report.picks.same": 3, "headroom.report.picks.waited": 1, "headroom.report.picks.lost": 0, "headroom.report.picks.gate": "pass" });
+    expect(replay[0]?.attributes).toEqual({ "headroom.report.days": 1, "headroom.report.leases": 4, "headroom.report.picks.same": 3, "headroom.report.picks.waited": 1, "headroom.report.picks.lost": 0, "headroom.report.picks.gate": "pass", "headroom.report.picks.engine.same": 4, "headroom.report.picks.engine.starts": 4, "headroom.report.picks.engine.gate": "no read" });
     const parent = spans.find((span) => span.spanContext().spanId === replay[0]?.parentSpanContext?.spanId);
     expect(parent?.name).toContain("report.picks");
     // A window with no day stops at the input.

@@ -191,7 +191,7 @@ export {
 } from "./no-run.ts";
 export type { EndFacts, NoRunCause } from "./no-run.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
-export type { BrokerOptions, Capacity, CycleBreak, EngineDifference, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, KindBreak, KindPeak, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView, ProgramStarts, QueueEngineView } from "./broker.ts";
+export type { BrokerOptions, Capacity, CycleBreak, EngineDifference, EngineDifferenceEvent, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, KindBreak, KindPeak, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView, ProgramStarts, QueueEngineView } from "./broker.ts";
 export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber } from "./grant-number.ts";
 export type { GrantAdmission, GrantGateEntry, GrantNumber, GrantVerdict } from "./grant-number.ts";
 export type { RoomAnswer, RoomOrder, RoomReport, RoomState, RoomVerdict } from "./room-grant.ts";

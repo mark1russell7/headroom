@@ -36,7 +36,7 @@ import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from
 import { EndedClients } from "./job-left.ts";
 import { LinkGate } from "./link-gate.ts";
 import { TracedStore } from "./spans.ts";
-import { grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics } from "./grant-metrics.ts";
+import { engineDifferenceLine, grantMetrics, holdMetrics, kindBreakLine, kindBreakMetrics, queueEngineMetrics } from "./grant-metrics.ts";
 import { conditionMetrics } from "./condition-metrics.ts";
 import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics, recordStoreStart } from "./grant-numbers.ts";
@@ -431,6 +431,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const poolMetrics = grantMetrics(() => engine.grantPool(), undefined, gaugeReadFailed);
   // h308: the stated memory and the holds of the granted leases, beside the metrics of the grant policy.
   const longHoldMetrics = holdMetrics(() => engine.holdView(), undefined, gaugeReadFailed);
+  // The engine that picks the next lease. Each new difference from the rules of the broker is also a line of the log.
+  const enginePickMetrics = queueEngineMetrics(() => engine.queueEngineView(), undefined, gaugeReadFailed);
+  const offEngineDifference = engine.onEngineDifference((event) => log(engineDifferenceLine(event)));
   // h316: the head wait in force, the first request that keeps its place and the backfill starts ahead of it.
   const queueHeadMetrics = headMetrics(() => engine.headView());
   engine.onHeadHold((hold) => queueHeadMetrics.ended(hold));
@@ -652,6 +655,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     capMetrics.stop();
     poolMetrics.stop();
     longHoldMetrics.stop();
+    enginePickMetrics.stop();
+    offEngineDifference();
     queueHeadMetrics.stop();
     unownedMetrics.stop();
     missedMetrics.stop();

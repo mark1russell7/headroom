@@ -121,7 +121,9 @@ import {
   startCapPassLine,
   START_CAP_DEFAULT,
   isGrantPolicy,
+  isQueueEngine,
   parseGrantPolicy,
+  QUEUE_ENGINES,
   policyText,
   POOLED_LEVEL,
   startsLine,
@@ -147,6 +149,7 @@ import {
   type Peer,
   type PoolTags,
   type PoolView,
+  type QueueEngineView,
   type ProcessInfo,
   type Sampler,
   type ScopeStep,
@@ -173,6 +176,7 @@ import { mcpCommand } from "./gateway-cli.ts";
 import { diskCommand } from "./disk-cli.ts";
 import { clientArgs, detachedLine, detachedLogPath, noDaemonLine, requeueCommand, routeLine, startDetachedClient, tellParent, waitForDaemon, windowsRelayLaunch } from "./detach.ts";
 import { GPU_USAGE, gpuCommand } from "./gpu-cli.ts";
+import { queueEngineLine } from "./grant-metrics.ts";
 import { CACHE_SPLIT_USAGE, cacheSplitCommand } from "./cache-split-cli.ts";
 import { SLOW_SAMPLE_IDS, STARTS_USAGE, startsCommand } from "./starts-cli.ts";
 import { HISTORY_USAGE, historyWindow, MEMORY_USAGE, memoryCommand, WINDOW_OPTIONS } from "./history-cli.ts";
@@ -1918,6 +1922,14 @@ function printConfig(config: Config): void {
         : `grant-policy: ${policyText(config.grantPolicy)}. The broker counts the use of each granted lease and one pooled margin for the growth of all.`,
     );
   }
+  // A daemon of an older version has no setting queueEngine.
+  if (config.queueEngine !== undefined) {
+    printer.line(
+      config.queueEngine === "broker"
+        ? "queue-engine: broker (the default). The rules of the broker pick the next lease."
+        : "queue-engine: scheduler. The lease queue of @mark1russell7/scheduler picks the next lease. The way back is headroom config queue-engine --clear.",
+    );
+  }
   // H179: a daemon of an older version has no setting alerts.
   if (config.alerts !== undefined) for (const line of alertsLines(config.alerts)) printer.line(line);
 }
@@ -1944,6 +1956,23 @@ async function grantPolicyConfig(connection: Connection, value: string | undefin
   const policy = value === undefined ? null : parseGrantPolicy(value);
   if (value !== undefined && policy === null) return (printer.error(GRANT_POLICY_USAGE), 2);
   printConfig(await connection.call<Config>(["config", "set"], { grantPolicy: policy }));
+  return 0;
+}
+
+/** The usage of `headroom config queue-engine`. */
+const QUEUE_ENGINE_USAGE = `Usage: headroom config queue-engine (show the engine and its differences), headroom config queue-engine ${QUEUE_ENGINES.join("|")}, or headroom config queue-engine --clear (the default: broker)`;
+
+/**
+ * `headroom config queue-engine broker|scheduler` sets the engine that picks the next lease. `--clear` is the way back to
+ * the default. With no value, the command shows the engine, its starts and its differences from the rules of the broker.
+ */
+async function queueEngineConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  if (extra || (clear && value !== undefined) || (value !== undefined && !isQueueEngine(value))) return (printer.error(QUEUE_ENGINE_USAGE), 2);
+  if (value === undefined && !clear) {
+    printer.line(queueEngineLine(await connection.call<QueueEngineView>(["resources", "queue"], {})));
+    return 0;
+  }
+  printConfig(await connection.call<Config>(["config", "set"], { queueEngine: value ?? null }));
   return 0;
 }
 
@@ -2293,9 +2322,10 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "start-trace-hold" || name === "startTraceHold") return startTraceHoldConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "start-cap" || name === "startCap") return startCapConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "grant-policy" || name === "grantPolicy") return grantPolicyConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "queue-engine" || name === "queueEngine") return queueEngineConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     printer.error(
-      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
+      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config queue-engine broker|scheduler, headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
     );
     return 2;
   }

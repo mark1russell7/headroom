@@ -208,7 +208,13 @@ describe("the queue on the scheduler engine", () => {
       const engine = play(seed, { queueEngine: "scheduler" }, { forced: true });
       const released = (rows: unknown[][]): number => (rows.at(-1) ?? []).filter((row) => Array.isArray(row) && row[1] === "released").length;
       expect(released(engine.rows), `seed ${seed}`).toBe(released(real.rows));
-      differences += Object.values(engine.broker.queueEngine().differences).reduce((sum, count) => sum + count, 0);
+      const own = Object.values(engine.broker.queueEngine().differences).reduce((sum, count) => sum + count, 0);
+      // The broker has at least one event for a history with a difference, and not more events than differences.
+      const events = engine.broker.takeEngineDifferences().length;
+      expect(events > 0, `seed ${seed}`).toBe(own > 0);
+      expect(events, `seed ${seed}`).toBeLessThanOrEqual(own);
+      expect(engine.broker.takeEngineDifferences()).toEqual([]);
+      differences += own;
     }
     // A forced lease sees the reserve as free room. The cap of a first request with no expected start does not count it here.
     expect(differences).toBeLessThan(40);

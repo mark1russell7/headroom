@@ -9,7 +9,7 @@ import { GRID_CACHE_MS, GRID_UNSET, gridAt, readGrid, type GridFacts, type GridN
 import { checkNight, nightReserve, nightState, type NightState, type NightStatus } from "./night.ts";
 import { downloadOf, type NetworkCost } from "./network-cost.ts";
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { heldAmounts, Broker, cycleText, isActive, PERSON_PRIORITY, type Capacity, type CycleBreak, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type KindBreak, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView } from "./broker.ts";
+import { heldAmounts, Broker, cycleText, isActive, PERSON_PRIORITY, type Capacity, type CycleBreak, type EngineDifferenceEvent, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type KindBreak, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView, type QueueEngineView } from "./broker.ts";
 import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-share.ts";
 import { KERNEL_JUMP_ID, KernelJumps, kernelJumpMessage, startedInJump, type KernelJumpCount } from "./kernel-jump.ts";
 import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
@@ -41,6 +41,7 @@ import {
 } from "./docker.ts";
 import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
+import { isQueueEngine, QUEUE_ENGINES, type QueueEngine } from "./queue-engine.ts";
 import type { StartMisses } from "./start-misses.ts";
 import type { EndedWait } from "./wait-causes.ts";
 import { largestStartSource, NO_STARTS, poolForecastError, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type PoolForecastError, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
@@ -575,6 +576,8 @@ export interface ConfigChange {
   readonly memoryReserveMb?: number | null | undefined;
   /** The grant policy of the memory (h296). `null` gives the default: the rule of the holds. */
   readonly grantPolicy?: GrantPolicy | null | undefined;
+  /** The engine that picks the next lease of the queue. `null` gives the default: the rules of the broker. */
+  readonly queueEngine?: QueueEngine | null | undefined;
   /** The cores that the broker keeps for Mark (H23): a number from 0 to the count of processors. `null` gives the default of 2. */
   readonly cpuReserve?: number | null | undefined;
   /** The presence rules (H33): true for on, false for off. `null` gives the default: on. */
@@ -1084,6 +1087,8 @@ export class Engine {
   readonly #cycleListeners = new Set<(cycle: CycleBreak) => void>();
   readonly #waitListeners = new Set<(wait: EndedWait) => void>();
   readonly #headHoldListeners = new Set<(hold: HeadHold) => void>();
+  /** The listeners of the picks of the scheduler engine that the rules of the broker do not give. */
+  readonly #engineDifferenceListeners = new Set<(event: EngineDifferenceEvent) => void>();
   /** The expected start rate of a job with no runs and the time of its read (H197). The engine reads it again after 10 minutes. */
   #firstRuns: { readonly at: number; readonly rate: number | null } | null = null;
   /** The cost of a start in the last window that the forecast of the kernel pools can use, with the end of that window. */
@@ -1244,6 +1249,7 @@ export class Engine {
       reserveMb: this.#reserveMb,
       // h296: the grant policy of the memory, and the table of the peak ratios of each lease for the pooled margin.
       grant: this.#store.config().grantPolicy,
+      queueEngine: this.#store.config().queueEngine,
       ratios: (lease) => this.#ratiosOf(lease),
       // h308: the hold of a long lease follows its measured use, with the margin from data and the floor of its command.
       holdMargin: (id) => (id === MEMORY ? this.#holdMargin : LONG_HOLD_MARGIN),
@@ -2027,6 +2033,17 @@ export class Engine {
    */
   grantPool(): PoolView {
     return this.#broker.pool(POOLED_LEVEL);
+  }
+
+  /** This function gives the engine of the queue, the count of its starts and its differences from the rules of the broker. */
+  queueEngineView(): QueueEngineView {
+    return this.#broker.queueEngine();
+  }
+
+  /** This function calls the listener at the first difference of each kind for a lease. It gives a function that removes the listener. */
+  onEngineDifference(listener: (event: EngineDifferenceEvent) => void): () => void {
+    this.#engineDifferenceListeners.add(listener);
+    return () => this.#engineDifferenceListeners.delete(listener);
   }
 
   /** This function gives the sums of the stated memory and of the holds of the granted leases (h308). The metrics read them. */
@@ -3276,6 +3293,10 @@ export class Engine {
     if (grantPolicy !== undefined && grantPolicy !== null && !isGrantPolicy(grantPolicy)) {
       throw new RangeError("The grant policy must be the holds, or pooled with a level above 0.5 and below 1");
     }
+    const queueEngine = change.queueEngine;
+    if (queueEngine !== undefined && queueEngine !== null && !isQueueEngine(queueEngine)) {
+      throw new RangeError(`The engine of the queue must be one of ${QUEUE_ENGINES.join(", ")}`);
+    }
     const personHolders = change.personHolders === undefined || change.personHolders === null ? change.personHolders : checkPersonHolders(change.personHolders);
     // The check is the last one, because its refusal is an event. It reads the stored folder of the asks, not the folder of this change.
     const listChange = safeStopImages === undefined ? null : this.#safeStopListChange(safeStopImages ?? SAFE_STOP_IMAGES_DEFAULT, author);
@@ -3347,6 +3368,10 @@ export class Engine {
       this.#store.setConfig("grantPolicy", grantPolicy === null ? null : JSON.stringify(grantPolicy));
       this.#broker.setPolicy(this.#store.config().grantPolicy);
     }
+    if (queueEngine !== undefined) {
+      this.#store.setConfig("queueEngine", queueEngine);
+      this.#broker.setQueueEngine(this.#store.config().queueEngine);
+    }
     if (alerts !== undefined) {
       // H179: an empty set is no setting. The next sample examines the new limits.
       this.#store.setConfig("alerts", alerts === null || Object.keys(alerts).length === 0 ? null : JSON.stringify(alerts));
@@ -3363,7 +3388,8 @@ export class Engine {
     }
     // H31: a new floor or a new usage file can let a waiting lease start. H23: a smaller CPU reserve can too. H47: a higher
     // limit can too. H33: a change of the presence rules can too. H197: a higher start cap can too. h296: a pooled margin can too.
-    if (floor !== undefined || usageFile !== undefined || reserve !== undefined || limit !== undefined || presence || startCap !== undefined || grantPolicy !== undefined) {
+    // The other engine of the queue can pick a lease that waits.
+    if (floor !== undefined || usageFile !== undefined || reserve !== undefined || limit !== undefined || presence || startCap !== undefined || grantPolicy !== undefined || queueEngine !== undefined) {
       this.#facts = null;
       this.#persist(this.#broker.tick(this.capacity()));
     }
@@ -5038,6 +5064,7 @@ export class Engine {
     this.#store.saveLeaseWaits(waits.saved);
     for (const wait of waits.ended) for (const listener of this.#waitListeners) listener(wait);
     for (const hold of this.#broker.takeHeadHolds()) for (const listener of this.#headHoldListeners) listener(hold);
+    for (const event of this.#broker.takeEngineDifferences()) for (const listener of this.#engineDifferenceListeners) listener(event);
     if (changed.length === 0) return changed;
     for (const lease of changed) this.#store.saveLease(lease);
     this.#trackCapHolds(changed);

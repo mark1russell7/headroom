@@ -1,4 +1,4 @@
-import { Engine, HOLDS_POLICY, Store, type Config, type PoolView, type Sampler } from "@headroom/core";
+import { Engine, HOLDS_POLICY, Store, type Config, type PoolView, type QueueEngineView, type Sampler } from "@headroom/core";
 import { describe, expect, it } from "vitest";
 import { resourceProcedures } from "./procedures.ts";
 
@@ -9,6 +9,26 @@ const sampler: Sampler = {
   processes: () => [],
   close: () => undefined,
 };
+
+describe("the procedures of the queue engine", () => {
+  it("sets the engine through config.set, refuses an unknown engine at the input, and gives the view through resources.queue", async () => {
+    const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => 10_000_000, sessionsDir: "/nowhere" });
+    const procedures = resourceProcedures(engine);
+    const call = async <T>(path: string, input: unknown): Promise<T> => {
+      const procedure = procedures.find((each) => each.path.join(".") === path);
+      if (procedure === undefined) throw new Error(`no procedure ${path}`);
+      const parsed = (procedure.input as unknown as { parse(value: unknown): unknown }).parse(input);
+      return (await (procedure.handler as unknown as (value: unknown, context: unknown) => Promise<T>)(parsed, {})) as T;
+    };
+    const differences = { refused: 0, passed: 0, kept: 0 };
+    expect(await call<QueueEngineView>("resources.queue", {})).toEqual({ engine: "broker", picks: "broker", starts: 0, differences });
+    expect((await call<Config>("config.set", { queueEngine: "scheduler" })).queueEngine).toBe("scheduler");
+    expect(await call<QueueEngineView>("resources.queue", {})).toEqual({ engine: "scheduler", picks: "scheduler", starts: 0, differences });
+    await expect(call<Config>("config.set", { queueEngine: "other" })).rejects.toThrow();
+    expect((await call<Config>("config.set", { queueEngine: null })).queueEngine).toBe("broker");
+    engine.close();
+  });
+});
 
 describe("the procedures of the grant policy (h296)", () => {
   it("sets the policy through config.set, refuses a bad level at the input, and gives the view through resources.grant", async () => {

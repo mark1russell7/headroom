@@ -653,6 +653,14 @@ export interface PoolView {
  */
 export type EngineDifference = "refused" | "passed" | "kept";
 
+/** The first difference of one kind for one lease. The log of the daemon has one line for each event. */
+export interface EngineDifferenceEvent {
+  readonly leaseId: string;
+  readonly job: string;
+  readonly kind: EngineDifference;
+  readonly at: number;
+}
+
 /** The engine of the queue at one time. The metrics and the report of the picks read it. */
 export interface QueueEngineView {
   /** The engine of the setting. */
@@ -928,6 +936,9 @@ export class Broker {
   /** The engine that picked at the last tick. */
   #enginePicks: QueueEngine = "broker";
   #engineStarts = 0;
+  /** The kind of the last difference of each lease. A lease that waits for many ticks gives one event. */
+  readonly #engineDiffers = new Map<string, EngineDifference>();
+  #engineEvents: EngineDifferenceEvent[] = [];
   readonly #engineDifferences: Record<EngineDifference, number> = { refused: 0, passed: 0, kept: 0 };
   readonly #ratios: (lease: Lease) => RatioTable | null;
   /** The waiting leases that waited for a condition at the last tick (H31). */
@@ -1138,6 +1149,13 @@ export class Broker {
   /** This function gives the engine of the queue, and the differences of its picks from the rules of the broker. */
   queueEngine(): QueueEngineView {
     return { engine: this.#queueEngine, picks: this.#enginePicks, starts: this.#engineStarts, differences: { ...this.#engineDifferences } };
+  }
+
+  /** This function gives the new events of the differences, and forgets them. A lease gives an event only when its kind changes. */
+  takeEngineDifferences(): EngineDifferenceEvent[] {
+    const events = this.#engineEvents;
+    this.#engineEvents = [];
+    return events;
   }
 
   /** This function changes the engine of the queue. The next tick uses it. The leases do not change. */
@@ -1455,6 +1473,7 @@ export class Broker {
         this.#draws.delete(id);
         this.#borrowed.delete(id);
         this.#stuckSince.delete(id);
+        this.#engineDiffers.delete(id);
       }
     }
     this.#childIndex = null;
@@ -1951,7 +1970,13 @@ export class Broker {
       const limit = blocked ?? grouped;
       const own = limit ?? delays();
       const differs = pick === undefined ? null : pick === "wait" ? (own === null ? "kept" : null) : limit !== null ? "refused" : own !== null ? "passed" : null;
-      if (differs !== null) this.#engineDifferences[differs] += 1;
+      if (differs !== null) {
+        this.#engineDifferences[differs] += 1;
+        if (this.#engineDiffers.get(lease.id) !== differs) {
+          this.#engineDiffers.set(lease.id, differs);
+          this.#engineEvents.push({ leaseId: lease.id, job: lease.job, kind: differs, at: now });
+        }
+      }
       const short = differs === "kept" ? ENGINE_WAIT_REASON : differs === "passed" ? null : own;
       // H219: a job that can borrow, and that does not fit in the free room, can start in the room that the long leases lend.
       const admits = (): boolean => conflict() === null && delays() === null;

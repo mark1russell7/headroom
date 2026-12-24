@@ -4,7 +4,8 @@
  * The broker asks one question here: which waiting lease starts next? `nextPick` gives the leases to the policy
  * `lease-queue` of the scheduler as data, and it gives back the first pick. The policy has the order of the queue, the
  * aging, the hold of the first request and the backfill rule. The broker keeps the facts of the host: the ends of the
- * processes, the conditions, the conflicts, the start cap, the measured holds, the loans and the room of an inner lease.
+ * processes, the conditions, the conflicts and the start cap. It also keeps the measured holds, the loans and the room of
+ * an inner lease.
  *
  * - A granted lease is a running job. Its needs are the room that its end gives back, so its hold can be below its amount.
  * - The capacity of a resource is the free room, the room of the running jobs and the room that no end gives back.
@@ -110,7 +111,7 @@ const CLASS_STEP = 1e9;
 /** The step below 0 of a lease that a person waits on. */
 const PERSON_STEP = 1e13;
 
-/** This function gives the priority number of the policy. The lowest number comes first, and a number of 0 or less is urgent. */
+/** This function gives the priority number of the policy. The lowest number comes first, and 0 or less is urgent. */
 function priorityOf(place: QueuePlace): number {
   const own = place.itemClass * CLASS_STEP - place.priority;
   return place.person ? own - PERSON_STEP : own + CLASS_STEP;
