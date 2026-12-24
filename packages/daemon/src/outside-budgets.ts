@@ -54,7 +54,7 @@ export function npmPackagesUrl(account: string, from: number): string {
 
 /** This function gives the URL of the document of a package. */
 export function npmPackageUrl(name: string): string {
-  return `${NPM_REGISTRY}/${encodeURIComponent(name).replace("%40", "@")}`;
+  return `${NPM_REGISTRY}/${encodeURIComponent(name).replaceAll("%40", "@")}`;
 }
 
 /** This function makes the read of the npm publishes. It keeps the count of each package until the package gets a new version. */
