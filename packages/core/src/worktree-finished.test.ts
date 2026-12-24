@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Store } from "./store.ts";
 import type { Lease } from "./broker.ts";
-import { finishedBranches, finishedTrees, holderOf, type FolderHolder } from "./worktree-finished.ts";
-import { nodeRunner, pathKey, scanWorktrees, type GitResult } from "./worktrees.ts";
+import { finishedBranches, finishedTrees, holderOf, ownedTrees, type FolderHolder } from "./worktree-finished.ts";
+import { nodeRunner, pathKey, scanWorktrees, type GitResult, type Worktree } from "./worktrees.ts";
 
 // A real remote, a real clone and real worktrees: one branch with a merge commit, one with a squash merge whose branch the
 // host deleted, one open branch, one local branch and one detached tree.
@@ -98,5 +98,28 @@ describe("the finished trees by owner", () => {
     for (const each of [lease("a", "one", 10, "/r/a"), lease("b", "two", 30, "/r/a"), lease("c", "three", 20, "/r/a"), lease("d", "four", 5, "/r/b"), lease("e", "five", 6)]) store.saveLease(each);
     expect(store.folderHolders()).toEqual([{ folder: "/r/a", holder: "two", at: 30 }, { folder: "/r/b", holder: "four", at: 5 }]);
     store.close();
+  });
+});
+
+describe("the owner and the size of each worktree (H72)", () => {
+  const tree = (path: string): Worktree => ({ path, main: "/srv/app", repo: "app", branch: "b", state: "active", reasons: [], dirty: null, unpushed: null, changedAt: 1, locked: false, inRoots: true, nodeModulesBytes: null });
+  const sizes: Readonly<Record<string, number>> = { "/srv/a": 5, "/srv/b": 90, "/srv/c": 40, "/srv/d": 999 };
+
+  it("gives the owner with the most bytes first, the unknown owner last, and waits at the gate before each walk", async () => {
+    const steps: string[] = [];
+    const measure = (path: string) => (steps.push(path), Promise.resolve({ bytes: sizes[path] ?? 0, newestMs: 0, partial: path === "/srv/c" }));
+    const holders: FolderHolder[] = [{ folder: "/srv/a", holder: "one", at: 1 }, { folder: "/srv/c/packages", holder: "one", at: 1 }, { folder: "/srv/b", holder: "two", at: 1 }];
+    const gate = () => (steps.push("gate"), Promise.resolve());
+    const owners = await ownedTrees({ trees: Object.keys(sizes).map(tree) }, holders, { measure }, { gate, platform: "linux" });
+    expect(owners.map((owner) => [owner.holder, owner.bytes, owner.trees.map((each) => [each.path, each.partial])])).toEqual([
+      ["two", 90, [["/srv/b", false]]],
+      ["one", 45, [["/srv/c", true], ["/srv/a", false]]],
+      [null, 999, [["/srv/d", false]]],
+    ]);
+    expect(steps).toEqual(["gate", "/srv/a", "gate", "/srv/b", "gate", "/srv/c", "gate", "/srv/d"]);
+  });
+
+  it("gives no size with no measure", async () => {
+    expect(await ownedTrees({ trees: [tree("/srv/a")] }, [], {})).toMatchObject([{ holder: null, bytes: 0, trees: [{ bytes: null }] }]);
   });
 });

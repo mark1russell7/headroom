@@ -443,10 +443,11 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom disk clean [--apply] [--json]
                A dry run. --apply deletes only the temp folders of ended jobs, old trace files and,
                when safe, the unused pnpm packages. Each other large place goes to Mark.
-  headroom worktree list [--root <folder>]... [--idle 24h] [--sizes] [--merged] [--json]
+  headroom worktree list [--root <folder>]... [--idle 24h] [--sizes] [--merged|--owners] [--json]
                The git worktrees under each root (default: the real folder of ~/git), with counts
                for each state and repository: active, removable, keep, broken and orphan.
                --merged gives the trees whose branch is merged or gone, by owner. It removes nothing.
+               --owners gives each tree with its owner and its size, the largest owner first.
   headroom worktree clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--root <folder>]... [--json]
                Removes each idle tree whose work is on a remote. Deletes only node_modules of a kept tree.
                Prunes the broken trees. It does not delete a main checkout or an orphan. A run changes at most

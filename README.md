@@ -558,6 +558,7 @@ headroom disk speed --rated-tb 600       # how busy each drive is, and the use o
 - The report compares itself with the saved report before it. It gives the loss of each drive, the places that grew, and the loss that no place explains.
 - On Windows, the report also names the folders with new files since the report before it, to depth 3. It reads the change journal of the drive (USN), so it walks no folder.
 - The journal has no sizes. A new file counts at its full size. An older file that grew counts apart, because its growth is not known.
+- Each drive has the part of its growth that the places name (H72). The target is 90 %. The gauge `headroom.disk.report.named_ratio` has the same value.
 - The gauges `headroom.disk.place.size`, `headroom.disk.report.change` and `headroom.disk.report.written` give the same numbers from the saved report.
 - The quick report has 30 seconds, and `--deep` has 3 minutes. A place whose time runs out gets a lower limit, marked `partial`.
 - The report saves itself to `~/.headroom/disk-report.json`. The dashboard shows its time and its largest places. `--json` gives the full report.
@@ -597,6 +598,7 @@ On Windows, `git worktree remove` fails partway with "Filename too long". The pa
 headroom worktree list                     # the state of each worktree, with counts for each repository
 headroom worktree list --sizes             # also the size of node_modules
 headroom worktree list --merged            # the trees whose branch is merged or gone, by owner
+headroom worktree list --owners            # each tree with its owner and its size
 headroom worktree clean --dry-run          # the plan of the cleanup, also in ~/.headroom/worktree-plan.json
 headroom worktree clean                    # one batch: at most 20 trees
 headroom worktree clean --orphans --dry-run  # the build output of the idle orphans that the cleanup deletes
@@ -623,6 +625,8 @@ With no daemon, the command takes no lease, but it still waits for the end of a 
 - `gone`: the branch has an upstream that does not exist at the remote. Run `git fetch --prune` first, because the list reads only local refs.
 - The owner is the holder of the last lease whose job ran in the tree (`resources.folderHolders`).
 - A branch with no upstream that is not merged is only in a count, because git does not know if it ended.
+
+`headroom worktree list --owners` gives each tree with its owner and the size of its files (H72). The owner with the most bytes comes first. A file that pnpm links from its store counts in each tree, so a removal can give back less.
 
 Each linked worktree has one state:
 

@@ -6,7 +6,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { endedRemovals, nodeRunner, type FolderHolder } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { worktreeLogPath, worktreeRemovalsPath } from "./paths.ts";
-import { cleanLines, readWorktreePlan, readWorktreeRecord, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
+import { cleanLines, readWorktreePlan, readWorktreeRecord, systemRunner, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
 
 const hasGit = ((): boolean => {
   try {
@@ -349,9 +349,9 @@ describe("headroom worktree list --merged (H72)", () => {
   const list = async (argv: string[], holders: readonly FolderHolder[] | null): Promise<{ code: number; lines: string[] }> => {
     const lines: string[] = [];
     const connection = { call: async (path: readonly string[]) => (path[1] === "folderHolders" ? holders : path[1] === "lease" ? { id: "l1", state: "granted" } : {}), close: () => undefined };
-    const code = await worktreeCommand(["list", "--merged", "--root", base, ...argv], {
+    const code = await worktreeCommand(["list", "--root", base, ...argv], {
       output: { out: (text) => void lines.push(text), err: () => undefined },
-      runner: nodeRunner(),
+      runner: systemRunner(),
       cwd: base,
       memory: async () => () => null,
       commandLines: async () => [],
@@ -367,16 +367,27 @@ describe("headroom worktree list --merged (H72)", () => {
     git(main, "commit", "-q", "--allow-empty", "-m", "first");
     git(main, "update-ref", "refs/remotes/origin/main", "HEAD");
     git(main, "worktree", "add", "-q", "-b", "done", done);
-    const known = await list([], [{ folder: done, holder: "session:shop", at: 1 }]);
+    const known = await list(["--merged"], [{ folder: done, holder: "session:shop", at: 1 }]);
     expect(known.code).toBe(0);
     expect(known.lines[0]).toBe("Worktrees with a finished branch: 1 (merged 1, gone 0).");
     expect(known.lines[1]).toBe("session:shop: 1");
     expect(known.lines[2]).toContain(`${slashes(done)}  done (merged, active, last change `);
-    const alone = await list([], null);
+    const alone = await list(["--merged"], null);
     expect(alone.lines[1]).toBe("No known owner: 1");
     expect(alone.lines).toContain("The daemon did not answer, so the list names no owner.");
-    const json = await list(["--json"], null);
+    const json = await list(["--merged", "--json"], null);
     expect(JSON.parse(json.lines.join("\n"))).toMatchObject({ holders: false, unknown: 0, owners: [{ holder: null, trees: [{ branch: "done", end: "merged" }] }] });
     expect(existsSync(done)).toBe(true);
+  });
+
+  it("gives each tree with its owner and its size, and refuses the two lists at the same time", async () => {
+    writeFileSync(join(done, "big.bin"), Buffer.alloc(3 * 1024 * 1024, 1));
+    const known = await list(["--owners"], [{ folder: done, holder: "session:shop", at: 1 }]);
+    expect(known.code).toBe(0);
+    expect(known.lines.slice(0, 2)).toEqual(["Worktrees: 1, 3 MB.", "session:shop: 1, 3 MB"]);
+    expect(known.lines[2]).toContain(`${slashes(done)}  3 MB (done, active, last change `);
+    const alone = await list(["--owners", "--json"], null);
+    expect(JSON.parse(alone.lines.join("\n"))).toMatchObject({ holders: false, owners: [{ holder: null, trees: [{ branch: "done", partial: false }] }] });
+    expect((await list(["--owners", "--merged"], [])).code).toBe(2);
   });
 });

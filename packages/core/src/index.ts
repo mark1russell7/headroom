@@ -163,8 +163,8 @@ export {
   SECRET_FILE_PATTERNS,
   snapshotTree,
 } from "./worktree-backup.ts";
-export { finishedBranches, finishedTrees, holderOf } from "./worktree-finished.ts";
-export type { BranchEnd, FinishedBranches, FinishedOwner, FinishedReport, FinishedTree, FolderHolder } from "./worktree-finished.ts";
+export { finishedBranches, finishedTrees, holderOf, ownedTrees } from "./worktree-finished.ts";
+export type { BranchEnd, FinishedBranches, FinishedOwner, FinishedReport, FinishedTree, FolderHolder, OwnedOptions, OwnedTree, TreeOwner } from "./worktree-finished.ts";
 export type { Backup, BackupOptions, BackupResult, BackupTarget, PushVerdict, RepoVisibility } from "./worktree-backup.ts";
 export { placeLease, unfitReason } from "./place.ts";
 export type { MachineOffer, Place, PlaceNeeds, PlaceRow } from "./place.ts";
