@@ -939,6 +939,8 @@ export { LEASE_ROOT_SLACK_MS, LeaseRoots } from "./lease-roots.ts";
 export type { LeaseRoot } from "./lease-roots.ts";
 export { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker } from "./memory-peaks.ts";
 export type { MemoryPeak, PeakContainer, PeakKind, PeakPoint, PeaksAnswer, PeakSummary } from "./memory-peaks.ts";
+export { peakMbOf, processPeak } from "./process-peak.ts";
+export type { PeakFiles } from "./process-peak.ts";
 export {
   COVER_AFTER_MS,
   COVERS_PER_READ,
