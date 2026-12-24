@@ -1,4 +1,4 @@
-import { Broker, HOLDS_POLICY, type HoldView, type PoolView } from "@headroom/core";
+import { Broker, HOLDS_POLICY, type HoldView, type PoolView, type QueueEngineView } from "@headroom/core";
 import type { ErrorRecord } from "@mark1russell7/otel-ts/error";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { SpanStatusCode, type Meter } from "@opentelemetry/api";
@@ -17,10 +17,19 @@ import {
   GRANT_SHORT_WINDOWS_METRIC,
   GRANT_STATED_METRIC,
   GRANT_YOUNG_METRIC,
+  engineDifferenceLine,
   grantMetrics,
   holdMetrics,
   kindBreakLine,
   kindBreakMetrics,
+  QUEUE_DIFFERENCE_ATTRIBUTE,
+  QUEUE_ENGINE_ATTRIBUTE,
+  QUEUE_ENGINE_DIFFERENCES_METRIC,
+  QUEUE_ENGINE_METRIC,
+  QUEUE_ENGINE_STARTS_METRIC,
+  QUEUE_PICKS_ATTRIBUTE,
+  queueEngineLine,
+  queueEngineMetrics,
 } from "./grant-metrics.ts";
 import { METRIC_READ_SPAN, READ_FAILURES_METRIC, READ_SOURCE_ATTRIBUTE } from "./read-failures.ts";
 
@@ -112,6 +121,7 @@ describe("the metrics of the long holds (h308)", () => {
 describe.each([
   { source: "grant pool", start: (read: () => never, meter: Meter, report?: (record: ErrorRecord) => void) => grantMetrics(read, meter, report) },
   { source: "long holds", start: (read: () => never, meter: Meter, report?: (record: ErrorRecord) => void) => holdMetrics(read, meter, report) },
+  { source: "queue engine", start: (read: () => never, meter: Meter, report?: (record: ErrorRecord) => void) => queueEngineMetrics(read, meter, report) },
 ])("a read of the $source that throws", ({ source, start }) => {
   it("gives one error record with its trace for each kind of error, and counts each failed read", async () => {
     const capture = captureTelemetry();
@@ -163,6 +173,39 @@ describe.each([
       await provider.shutdown();
       await capture.shutdown();
     }
+  });
+});
+
+describe("the metrics of the queue engine", () => {
+  it("observes the engine that picks, its starts and its differences by kind, and stops", async () => {
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    const view: QueueEngineView = { engine: "scheduler", picks: "broker", starts: 12, differences: { refused: 1, passed: 0, kept: 3 } };
+    const metrics = queueEngineMetrics(() => view, provider.getMeter("test"));
+    const { resourceMetrics } = await reader.collect();
+    const points = resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics.flatMap((metric) => metric.dataPoints.map((point) => [metric.descriptor.name, point.value, point.attributes] as const)));
+    expect(points).toEqual([
+      [QUEUE_ENGINE_METRIC, 1, { [QUEUE_ENGINE_ATTRIBUTE]: "scheduler", [QUEUE_PICKS_ATTRIBUTE]: "broker" }],
+      [QUEUE_ENGINE_STARTS_METRIC, 12, {}],
+      [QUEUE_ENGINE_DIFFERENCES_METRIC, 1, { [QUEUE_DIFFERENCE_ATTRIBUTE]: "refused" }],
+      [QUEUE_ENGINE_DIFFERENCES_METRIC, 0, { [QUEUE_DIFFERENCE_ATTRIBUTE]: "passed" }],
+      [QUEUE_ENGINE_DIFFERENCES_METRIC, 3, { [QUEUE_DIFFERENCE_ATTRIBUTE]: "kept" }],
+    ]);
+    metrics.stop();
+    await provider.shutdown();
+    const capture = captureTelemetry();
+    queueEngineMetrics(() => view, capture.meterProvider.getMeter("stopped")).stop();
+    expect(await capture.metricPoints()).toEqual([]);
+    await capture.shutdown();
+  });
+
+  it("gives the lines of the log and of the command line", () => {
+    const line = engineDifferenceLine({ leaseId: "l1", job: "j".repeat(300), kind: "kept", at: 1 });
+    expect(line).toBe(`The scheduler engine differs from the rules of the broker at the lease l1 (${"j".repeat(120)}): it did not pick the lease, but the rules of the broker let it start. The way back: headroom config queue-engine --clear`);
+    expect(queueEngineLine({ engine: "scheduler", picks: "broker", starts: 12, differences: { refused: 1, passed: 0, kept: 3 } })).toBe(
+      "queue-engine: scheduler. The broker picked at the last tick. Starts by the scheduler engine since the start of the daemon: 12. Differences from the rules of the broker: 4 (1 refused, 0 passed, 3 kept).",
+    );
+    expect(queueEngineLine({ engine: "broker", picks: "broker", starts: 0, differences: { refused: 0, passed: 0, kept: 0 } })).toContain("queue-engine: broker. Starts by");
   });
 });
 

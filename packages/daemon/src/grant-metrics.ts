@@ -5,7 +5,7 @@
  * The metrics come from the global meter provider, so call `grantMetrics` after the start of the telemetry.
  */
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";
-import { policyText, type HoldView, type KindBreak, type PoolView } from "@headroom/core";
+import { policyText, type EngineDifference, type EngineDifferenceEvent, type HoldView, type KindBreak, type PoolView, type QueueEngineView } from "@headroom/core";
 import { readFailures, type ReadFailureReport } from "./read-failures.ts";
 import { SERVICE_NAME } from "./spans.ts";
 
@@ -33,6 +33,18 @@ export const GRANT_HOLD_MARGIN_METRIC = "headroom.grant.hold_margin";
 export const GRANT_YOUNG_METRIC = "headroom.grant.young";
 /** The count of the young leases with a use above the hold of their kind. Each one holds its stated memory again. */
 export const GRANT_KIND_BREAKS_METRIC = "headroom.grant.kind_breaks";
+/** The value 1 for the engine that picked the leases at the last tick. */
+export const QUEUE_ENGINE_METRIC = "headroom.queue.engine";
+/** The count of the leases that the scheduler engine started. */
+export const QUEUE_ENGINE_STARTS_METRIC = "headroom.queue.engine.starts";
+/** The count of the picks of the scheduler engine that the rules of the broker do not give, by kind. */
+export const QUEUE_ENGINE_DIFFERENCES_METRIC = "headroom.queue.engine.differences";
+/** The attribute of the engine of the setting. */
+export const QUEUE_ENGINE_ATTRIBUTE = "headroom.queue.engine.set";
+/** The attribute of the engine that picked at the last tick. It is `broker` under the pooled policy. */
+export const QUEUE_PICKS_ATTRIBUTE = "headroom.queue.engine.picks";
+/** The attribute of the kind of a difference: `refused`, `passed` or `kept`. */
+export const QUEUE_DIFFERENCE_ATTRIBUTE = "headroom.queue.engine.difference";
 
 /** The metrics of the grant policy: the stop of the observations. */
 export interface GrantMetrics {
@@ -120,4 +132,50 @@ export function kindBreakMetrics(meter: Meter = metrics.getMeter(SERVICE_NAME)):
  */
 export function kindBreakLine(event: KindBreak): string {
   return `The young lease ${event.leaseId} used ${Math.round(event.used)} MB, above the hold of its kind (${Math.round(event.held)} MB). It holds its stated ${Math.round(event.amount)} MB again. Kind: ${event.kind.slice(0, 120)}`;
+}
+
+/**
+ * This function starts the metrics of the engine of the queue. They are the engine that picks, its starts and its
+ * differences from the rules of the broker. `read` gives the view of the engine. A read that throws gives no observation, but a count and
+ * an error record, as in `grantMetrics`.
+ */
+export function queueEngineMetrics(read: () => QueueEngineView, meter: Meter = metrics.getMeter(SERVICE_NAME), report?: ReadFailureReport): GrantMetrics {
+  const failed = readFailures("queue engine", meter, report);
+  const engine = meter.createObservableGauge(QUEUE_ENGINE_METRIC, { description: "The engine that picks the next lease of the queue", unit: "1" });
+  const starts = meter.createObservableCounter(QUEUE_ENGINE_STARTS_METRIC, { description: "The leases that the scheduler engine started", unit: "{lease}" });
+  const differences = meter.createObservableCounter(QUEUE_ENGINE_DIFFERENCES_METRIC, { description: "The picks of the scheduler engine that the rules of the broker do not give", unit: "{pick}" });
+  const observables = [engine, starts, differences];
+  const observe = (result: BatchObservableResult): void => {
+    let view: QueueEngineView;
+    try {
+      view = read();
+    } catch (error) {
+      failed(error);
+      return;
+    }
+    result.observe(engine, 1, { [QUEUE_ENGINE_ATTRIBUTE]: view.engine, [QUEUE_PICKS_ATTRIBUTE]: view.picks });
+    result.observe(starts, view.starts);
+    for (const [kind, count] of Object.entries(view.differences)) result.observe(differences, count, { [QUEUE_DIFFERENCE_ATTRIBUTE]: kind });
+  };
+  meter.addBatchObservableCallback(observe, observables);
+  return { stop: () => meter.removeBatchObservableCallback(observe, observables) };
+}
+
+/** The text of each kind of difference in a line of the log. */
+const DIFFERENCE_TEXTS: Readonly<Record<EngineDifference, string>> = {
+  refused: "it picked the lease, but the limits of the broker keep it in the queue",
+  passed: "it started the lease, but the rules of the broker keep it back for the first request",
+  kept: "it did not pick the lease, but the rules of the broker let it start",
+};
+
+/** This function gives the line of the log for the first difference of one kind for a lease. */
+export function engineDifferenceLine(event: EngineDifferenceEvent): string {
+  return `The scheduler engine differs from the rules of the broker at the lease ${event.leaseId} (${event.job.slice(0, 120)}): ${DIFFERENCE_TEXTS[event.kind]}. The way back: headroom config queue-engine --clear`;
+}
+
+/** This function gives the line of the command line for the engine of the queue. */
+export function queueEngineLine(view: QueueEngineView): string {
+  const { refused, passed, kept } = view.differences;
+  const last = view.picks === view.engine ? "" : ` The ${view.picks} picked at the last tick.`;
+  return `queue-engine: ${view.engine}.${last} Starts by the scheduler engine since the start of the daemon: ${view.starts}. Differences from the rules of the broker: ${refused + passed + kept} (${refused} refused, ${passed} passed, ${kept} kept).`;
 }

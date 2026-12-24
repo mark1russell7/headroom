@@ -175,7 +175,7 @@ export { changeJournals, folderAt, JournalGapError, journalWrites, parseJournalR
 export { WAIT_CAUSES } from "./wait-causes.ts";
 export type { EndedWait, LeaseWait, WaitCause } from "./wait-causes.ts";
 export type { WaitCycle, WaitGraphNode } from "./wait-graph.ts";
-export { Broker, cycleText, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, EXITED_REASON, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, PERSON_PRIORITY, placeOf, processIsAlive, LOCK_CYCLE_REASON_START, RECORDED_END_NOTE, REJOIN_WAIT_REASON, TURN_PREFIX, turnId, WAIT_ENDED_REASON, WAITED_MAX_MS, waitsSince } from "./broker.ts";
+export { Broker, cycleText, DEADLOCK_GRACE_DEFAULT_MS, DEADLOCK_REASON, DEADLOCK_REASON_START, DRY_TICK_ID, ENGINE_WAIT_REASON, EXITED_REASON, FITS_DEFAULT, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, heldAmounts, innerEndReason, isActive, LOAN_END_START, LOAN_MAX_DEFAULT_MS, NO_REJOIN_REASON, PERSON_PRIORITY, placeOf, processIsAlive, LOCK_CYCLE_REASON_START, RECORDED_END_NOTE, REJOIN_WAIT_REASON, TURN_PREFIX, turnId, WAIT_ENDED_REASON, WAITED_MAX_MS, waitsSince } from "./broker.ts";
 export { FIT_SHARE_LOW, FIT_SHARE_MIN_SAMPLES, FIT_SHARE_WINDOW_MS, fitShare, fitShareText, isLowShare } from "./fit-share.ts";
 export type { FitShare } from "./fit-share.ts";
 export { CRASH_SAMPLE_MAX_AGE_MS, crashRanks, type CrashRank, type CrashRanks, type RateSample } from "./crash-rank.ts";
@@ -191,7 +191,7 @@ export {
 } from "./no-run.ts";
 export type { EndFacts, NoRunCause } from "./no-run.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
-export type { BrokerOptions, Capacity, CycleBreak, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, KindBreak, KindPeak, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView, ProgramStarts } from "./broker.ts";
+export type { BrokerOptions, Capacity, CycleBreak, EngineDifference, EngineDifferenceEvent, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, KindBreak, KindPeak, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PoolView, ProgramStarts, QueueEngineView } from "./broker.ts";
 export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber } from "./grant-number.ts";
 export type { GrantAdmission, GrantGateEntry, GrantNumber, GrantVerdict } from "./grant-number.ts";
 export type { RoomAnswer, RoomOrder, RoomReport, RoomState, RoomVerdict } from "./room-grant.ts";
@@ -237,8 +237,8 @@ export type { CapDerivation, CapTry, CapTryWaits } from "./cap-derive.ts";
 export type { CapHistory, CapLeaseRow, CapShareGate, CapWait, LeaseStarts, PoolLevelGate, PoolLevelHour, PoolsSample, RateErrors, ReplayPools, ReplayStartCap, StartSample, WaitPart, WaitSplit } from "./cap-replay.ts";
 export { comparePicks, recordedPicks, replayPicks } from "./pick-replay.ts";
 export type { LeasePick, PickComparison, PickDifference, PickWaits } from "./pick-replay.ts";
-export { LEASE_QUEUE, SchedulerQueue, schedulerState } from "./scheduler-queue.ts";
-export type { SchedulerAmounts, SchedulerCore, SchedulerJob, SchedulerLeases, SchedulerPolicy, SchedulerQueueOptions, SchedulerStateOptions } from "./scheduler-queue.ts";
+export { isQueueEngine, nextPick, QUEUE_ENGINES, queueEngineOf } from "./queue-engine.ts";
+export type { EngineRun, EngineState, EngineWaiter, QueueEngine, QueuePlace } from "./queue-engine.ts";
 export {
   HEAD_BACKTEST_BASE_MS,
   HEAD_BACKTEST_DRAIN_MS,

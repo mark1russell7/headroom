@@ -101,7 +101,13 @@ export interface CapReport {
   readonly real: { readonly leases: number; readonly total: number; readonly capHold: number; readonly held: number };
   /** The waits of the replay with each rule, the rule `peak` first. */
   readonly waits: readonly WaitMinutes[];
+  /** The gate of the cap share. It is no read when no lease of the window has a count of its process starts. */
   readonly share: CapShareGate;
+  /**
+   * The leases of the window with a count of their process starts. A computer with no job object gives no count, and then
+   * the replay has no starts of the jobs.
+   */
+  readonly counted: number;
   readonly pools: PoolLevelGate;
   readonly rates: { readonly all: readonly RateErrors[]; readonly firsts: readonly RateErrors[] };
   /** `null` with no pair of hours with a cost. */
@@ -151,6 +157,9 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
   const of = (each: PoolReplayRun): ReplayWait[] => each.waits.filter((wait) => ids.has(wait.id));
   const real = realCapWaits(counted, history.holds);
   const errors = poolForecastErrors(cap, from, to);
+  const startCounts = new Set(history.leases.filter((row) => row.processes !== null).map((row) => row.id));
+  const withCount = counted.filter((lease) => startCounts.has(lease.id)).length;
+  const share = capShareGate(real, of(peak));
   // The light and the middle jobs of all the kinds: a spawn-heavy job can wait longer, because it brings the starts.
   const inWindow = pool.leases.filter((lease) => lease.requestedAt >= from && lease.requestedAt < to);
   const deriveIds = new Set(inWindow.filter((lease) => cap.starts.get(lease.id)?.spawn.heavy === false).map((lease) => lease.id));
@@ -166,7 +175,8 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
     kind,
     real: { leases: real.length, total: real.reduce((sum, wait) => sum + wait.waitMs, 0) / MINUTE_MS, capHold: real.reduce((sum, wait) => sum + wait.capHoldMs, 0) / MINUTE_MS, held: real.filter((wait) => wait.capHoldMs > 0).length },
     waits: [waitMinutes("peak", of(peak)), waitMinutes("window", of(window))],
-    share: capShareGate(real, of(peak)),
+    share: withCount === 0 ? { ...share, passed: null } : share,
+    counted: withCount,
     pools: poolLevelGate(peak.pools, window.pools, history.levelMb),
     rates: rateErrors(history, cap, from, to),
     forecast:
@@ -239,8 +249,9 @@ export function capReportLines(report: CapReport): string[] {
         `Replay, rule ${each.rule}: ${each.total.toFixed(1)} min. Memory ${each.memory.toFixed(1)}, first request ${each.first.toFixed(1)}, cap ${each.cap.toFixed(1)}, other ${each.other.toFixed(1)}. Under a hold of the cap: ${each.capHold.toFixed(1)} (${shareText(each.leases === 0 ? null : each.held / each.leases)} of the leases).${each.notStarted === 0 ? "" : ` Not started: ${each.notStarted}.`}`,
     ),
     `Gate of the cap share: ${verdict(share.passed)}. Real ${shareText(share.realShare)}, replay ${shareText(share.replayShare)}, at most ${shareText(share.tolerance)} of the real share apart.`,
+    `Leases with a count of their process starts: ${countText(report.counted)} of ${countText(real.leases)}.${real.leases > 0 && report.counted === 0 ? " The replay has no starts of the jobs, so the gate of the cap share gives no read." : ""}`,
     `Gate of the kernel pools with the rule window: ${verdict(pools.passed)}. ${pools.passedLevel.length} of ${pools.tested} tested hours pass the level of ${gb(pools.levelMb)}. ${pools.overBefore} hours were above it before. Largest rise: ${Math.round(pools.mostRiseMb)} MB.`,
-    "The expected start rate of a lease:",
+    report.rates.all.length === 0 ? "The expected start rate of a lease: no read." : "The expected start rate of a lease:",
     ...report.rates.all.map((each) => rateLine(each, "all jobs")),
     ...report.rates.firsts.map((each) => rateLine(each, "jobs with no past run")),
     forecast === null
@@ -290,6 +301,7 @@ export function capReportProcedures(read: (input: CapReportInput) => CapReport):
           const result = read(input);
           span?.setAttributes({
             "headroom.report.leases": result.real.leases,
+            "headroom.report.leases.counted": result.counted,
             "headroom.report.cap_share.gate": verdict(result.share.passed),
             "headroom.report.kernel_pools.gate": verdict(result.pools.passed),
             ...(result.derived === null ? {} : { "headroom.report.derived_cap": result.derived.cap === null ? "no read" : startCapText(result.derived.cap), "headroom.report.derived_cap.days": result.derived.days }),

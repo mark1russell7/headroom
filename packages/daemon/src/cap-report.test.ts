@@ -7,7 +7,7 @@ import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-te
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { callerOf, defineModule, tracingInterceptor } from "@procedures/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { CAP_REPLAY_SPAN, capReportCommand, capReportInput, capReportProcedures, derivedLines, readCapReport, type CapReport } from "./cap-report.ts";
+import { CAP_REPLAY_SPAN, capReportCommand, capReportInput, capReportLines, capReportProcedures, derivedLines, readCapReport, type CapReport } from "./cap-report.ts";
 import { startTelemetry } from "./telemetry.ts";
 
 // The store of this file is synthetic: four pushes and two tests in one hour, with one hold of the cap.
@@ -21,8 +21,8 @@ afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop();
 });
 
-/** This function writes a store with one hour of samples, and gives its path. */
-function storeFile(): string {
+/** This function writes a store with one hour of samples, and gives its path. With no counts, no job has a count of its starts. */
+function storeFile(counts = true): string {
   const folder = mkdtempSync(join(tmpdir(), "headroom-cap-report-"));
   stops.push(() => rmSync(folder, { recursive: true, force: true }));
   const path = join(folder, "headroom.db");
@@ -32,7 +32,7 @@ function storeFile(): string {
     store.saveSample(START + minute * MINUTE, memory, [], undefined, [{ id: "procs", capacity: null, used: 400, free: null }] as unknown as Parameters<Store["saveSample"]>[4]);
   }
   const save = (id: string, job: string, at: number, waitMs: number): void =>
-    store.saveLease({ id, holder: "shop", job, amounts: { memory: 1000 }, priority: 0, state: "released", requestedAt: START + at * MINUTE, grantedAt: START + at * MINUTE + waitMs, endedAt: START + (at + 5) * MINUTE, heartbeatAt: START, pid: null, ttlMs: 1000, reason: "done", peakMb: 500, processes: 200, peakStartsPerMin: 300, spawn: { heavy: false, source: "history", perMinute: null, runs: 0 } } as unknown as Lease);
+    store.saveLease({ id, holder: "shop", job, amounts: { memory: 1000 }, priority: 0, state: "released", requestedAt: START + at * MINUTE, grantedAt: START + at * MINUTE + waitMs, endedAt: START + (at + 5) * MINUTE, heartbeatAt: START, pid: null, ttlMs: 1000, reason: "done", peakMb: 500, ...(counts ? { processes: 200, peakStartsPerMin: 300 } : {}), spawn: { heavy: false, source: "history", perMinute: null, runs: 0 } } as unknown as Lease);
   for (const [index, at] of [2, 12, 22, 32].entries()) save(`p${index}`, "git push", at, index === 3 ? 2 * MINUTE : 0);
   for (const [index, at] of [5, 25].entries()) save(`t${index}`, "vitest run", at, 0);
   store.openCapHold({ leaseId: "p3", job: "git push", holder: "shop", since: START + 32.5 * MINUTE, reason: START_CAP_WAIT_START });
@@ -79,6 +79,20 @@ describe("headroom report cap", () => {
     expect(report).toMatchObject({ real: { leases: 0 }, share: { passed: null }, rates: { all: [], firsts: [] }, forecast: null });
   });
 
+  it("gives no read of the cap share for a store with no count of the process starts", () => {
+    // The real share is 75% and the replay has none, as in the store with the counts. But here the replay has no starts of the jobs.
+    const report = readCapReport(storeFile(false), START, START + HOUR);
+    expect(report).toMatchObject({ counted: 0, real: { leases: 6 }, share: { realShare: 0.75, passed: null }, rates: { all: [], firsts: [] } });
+    const lines = capReportLines(report).join("\n");
+    expect(lines).toContain("Gate of the cap share: no read.");
+    expect(lines).toContain("Leases with a count of their process starts: 0 of 6. The replay has no starts of the jobs");
+    expect(lines).toContain("The expected start rate of a lease: no read.");
+    // With the counts, the same difference is a fail.
+    const full = readCapReport(storeFile(), START, START + HOUR);
+    expect(full).toMatchObject({ counted: 6, share: { passed: false } });
+    expect(capReportLines(full).join("\n")).toContain("Leases with a count of their process starts: 6 of 6.\n");
+  });
+
   it("reads the window of the command, and refuses a wrong option", () => {
     const now = START + 10 * 24 * HOUR;
     expect(capReportInput({}, now)).toEqual({ from: now - 7 * 24 * HOUR, to: now });
@@ -116,7 +130,7 @@ describe("headroom report cap", () => {
     const spans = await capture.spans();
     const replay = spans.filter((span) => span.name === CAP_REPLAY_SPAN);
     expect(replay.length).toBe(1);
-    expect(replay[0]?.attributes).toEqual({ "headroom.report.window": 3600, "headroom.report.leases": 6, "headroom.report.cap_share.gate": "fail", "headroom.report.kernel_pools.gate": "pass" });
+    expect(replay[0]?.attributes).toEqual({ "headroom.report.window": 3600, "headroom.report.leases": 6, "headroom.report.leases.counted": 6, "headroom.report.cap_share.gate": "fail", "headroom.report.kernel_pools.gate": "pass" });
     // The parent is the span of the call of the procedure.
     const parent = spans.find((span) => span.spanContext().spanId === replay[0]?.parentSpanContext?.spanId);
     expect(parent?.name).toContain("report.cap");
