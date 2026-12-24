@@ -180,6 +180,24 @@ describe("the young hold of a known kind in the replay of 2026-12-12", () => {
     expect(worker?.peakMb ?? Number.NaN).toBeLessThanOrEqual(hold + RESERVE_MB);
   });
 
+  it("keeps the use of each lease of the replay below its hold plus the reserve", () => {
+    const over = (reserveMb: number): string[] => [
+      ...leasesOf(2400).filter((lease) => {
+        const hold = lease.runKind === WORKER_KIND ? youngHold({ amount: lease.amountMb, kindPeak: OWN_PEAK_MB, margin: LONG_HOLD_MARGIN, floor: null, claim: 0 }) : lease.amountMb;
+        return !((lease.peakMb ?? 0) <= hold + reserveMb);
+      }),
+      ...standing(2400).filter((lease) => {
+        const peak = Math.max(lease.usedMb, ...lease.slots.map((slot) => slot.peak));
+        return !(peak <= longHold({ amount: lease.amountMb, recentPeak: peak, used: lease.usedMb, margin: LONG_HOLD_MARGIN, step: HOLD_STEP_MB, floor: null, claim: 0 }) + reserveMb);
+      }),
+    ].map((lease) => lease.id);
+    expect(leasesOf(2400).length + standing(2400).length).toBeGreaterThan(90);
+    expect(over(RESERVE_MB)).toEqual([]);
+    // With no reserve, the check finds the leases that passed their stated amount. The young worker is not one of them.
+    expect(over(0)).toEqual(expect.arrayContaining(["push-28", "job-70", "job-74", "job-80", "inner-61"]));
+    expect(over(0)).not.toContain("worker-a");
+  });
+
   it("gives the long waits with no kind, and with a kind that has too few runs (the flip)", () => {
     for (const rule of [NEW_RULE, kindRule(null)]) expect(pushWaits(replay(rule, 2400))).toEqual([36, 35, 5, 5, 22, 27, 14, 14]);
   });
