@@ -3,6 +3,7 @@
  *
  * - `headroom worktree list` gives the state of each worktree, with counts for each state and each repository.
  * - `headroom worktree list --merged` gives the trees whose branch is merged or gone, by owner (H72).
+ * - `headroom worktree list --owners` gives each tree with its owner and its size (H72).
  * - `headroom worktree clean` removes the trees whose work is on a remote, and the `node_modules` folders of the idle trees.
  *   An idle tree with changes or with commits on no remote gets a backup at its remote first. When the backup fails, the
  *   tree stays.
@@ -61,11 +62,13 @@ import {
   WORKTREE_STATES,
   worktreeRulesSource,
   finishedTrees,
+  ownedTrees,
   type CleanAction,
   type CleanResult,
   type CleanStop,
   type FinishedReport,
   type FolderHolder,
+  type TreeOwner,
   type HookFile,
   type JobFolder,
   type Lease,
@@ -89,7 +92,7 @@ import { registeredRepositories, repositoryRoots } from "./worktree-roots.ts";
 import { takeWalkGuard, WALK_WAIT_MS, WalkHeldError } from "./walk-guard.ts";
 
 export const WORKTREE_USAGE =
-  "headroom worktree list [--root <folder>]... [--repo <main checkout>]... [--idle 24h] [--git-gap 0ms] [--sizes] [--merged] [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--git-gap 0ms] [--root <folder>]... [--repo <main checkout>]... [--json] [--wait 30m] [--holder <name>] | clean --orphans [--dry-run] [--max 20] [--idle 7d] [--sizes] [--root <folder>]... [--repo <main checkout>]... [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | remove <path> [--root <folder>]...";
+  "headroom worktree list [--root <folder>]... [--repo <main checkout>]... [--idle 24h] [--git-gap 0ms] [--sizes] [--merged|--owners] [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--git-gap 0ms] [--root <folder>]... [--repo <main checkout>]... [--json] [--wait 30m] [--holder <name>] | clean --orphans [--dry-run] [--max 20] [--idle 7d] [--sizes] [--root <folder>]... [--repo <main checkout>]... [--json] [--wait 30m] [--min-free-mem 2g] [--holder <name>] | remove <path> [--root <folder>]...";
 
 /** The outputs of the command. The tests replace them. */
 export interface WorktreeOutput {
@@ -281,6 +284,23 @@ export function finishedLines(report: FinishedReport, holdersKnown: boolean): st
   for (const error of report.errors) lines.push(`git failed: ${error}`);
   lines.push("merged: the default branch of the remote holds the branch. gone: its branch at the remote does not exist (run git fetch --prune first).");
   lines.push("Each owner removes its own trees: headroom worktree remove <path>. A new branch with no commit is also merged, so look at its state.");
+  return lines;
+}
+
+/** This function gives the lines of `headroom worktree list --owners` (H72): each tree with its owner and its size. */
+export function ownerLines(owners: readonly TreeOwner[], holdersKnown: boolean): string[] {
+  const size = (bytes: number): string => diskSize(bytes / (1024 * 1024));
+  const trees = owners.flatMap((owner) => owner.trees);
+  const lines = [`Worktrees: ${trees.length}, ${size(owners.reduce((sum, owner) => sum + owner.bytes, 0))}.`];
+  for (const owner of owners) {
+    lines.push(`${owner.holder ?? "No known owner"}: ${owner.trees.length}, ${size(owner.bytes)}`);
+    for (const tree of owner.trees) {
+      const bytes = tree.bytes === null ? "no size" : `${tree.partial ? "at least " : ""}${size(tree.bytes)}`;
+      lines.push(`  ${tree.path}  ${bytes} (${tree.branch ?? "no branch"}, ${tree.state}, last change ${timeText(tree.changedAt)})`);
+    }
+  }
+  if (!holdersKnown) lines.push("The daemon did not answer, so the list names no owner.");
+  lines.push("The size counts each file of the tree. A file that pnpm links from its store uses its space one time, so a removal can give back less.");
   return lines;
 }
 
@@ -517,15 +537,23 @@ async function guarded(command: string, job: string, values: GuardValues, deps: 
 /** This function gives the output of `headroom worktree list`, and its exit code. */
 async function listCommand(argv: readonly string[], deps: WorktreeDeps): Promise<number> {
   const { output, runner } = deps;
-  const { values } = parseArgs({ args: [...argv], options: { ...SCAN_OPTIONS, sizes: { type: "boolean" }, merged: { type: "boolean" } } });
+  const { values } = parseArgs({ args: [...argv], options: { ...SCAN_OPTIONS, sizes: { type: "boolean" }, merged: { type: "boolean" }, owners: { type: "boolean" } } });
+  if (values.merged === true && values.owners === true) return (output.err("headroom worktree list: use --merged or --owners, not the two"), 2);
   const args = scanArgs(values);
   if (typeof args === "string") return (output.err(`headroom worktree list: ${args}`), 2);
   return guarded("headroom worktree list", "worktree list", values, deps, async (gate) => {
     const scan = await scanWorktrees({ roots: args.roots, mains: args.mains, runner, idleMs: args.idleMs, gitGapMs: args.gitGapMs, changes: worktreeChangesPath(), sizes: values.sizes === true, gate });
+    // H72: with no daemon, the trees have no known owner, and the list still names them.
+    const readHolders = async (): Promise<FolderHolder[] | null> => (await deps.connect()?.call<FolderHolder[]>(["resources", "folderHolders"], {}).catch(() => null)) ?? null;
+    if (values.owners === true) {
+      const holders = await readHolders();
+      const owners = await ownedTrees(scan, holders ?? [], runner, { gate });
+      if (values.json === true) output.out(JSON.stringify({ at: new Date(scan.at).toISOString(), roots: scan.roots, holders: holders !== null, owners }, null, 2));
+      else for (const line of ownerLines(owners, holders !== null)) output.out(line);
+      return 0;
+    }
     if (values.merged === true) {
-      // H72: with no daemon, the trees have no known owner, and the list still names them.
-      const connection = deps.connect();
-      const holders = connection === null ? null : await connection.call<FolderHolder[]>(["resources", "folderHolders"], {}).catch(() => null);
+      const holders = await readHolders();
       const report = await finishedTrees(scan, holders ?? [], runner);
       if (values.json === true) output.out(JSON.stringify({ at: new Date(scan.at).toISOString(), roots: scan.roots, holders: holders !== null, ...report }, null, 2));
       else for (const line of finishedLines(report, holders !== null)) output.out(line);

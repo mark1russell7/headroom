@@ -12,7 +12,8 @@ import { DEFAULT_PORT, daemonPolicy, daemonRegistry, withFaces } from "./daemon.
 import { McpGateway } from "./gateway.ts";
 import { gatewayProcedures, resourceProcedures } from "./procedures.ts";
 import { startTelemetry } from "./telemetry.ts";
-import { TOOL_KEYS, TOOLS_PATH, toolsFace } from "./tools-face.ts";
+import { TOOLS_PATH, toolsFace } from "./tools-face.ts";
+import { TOOL_KEYS } from "./tools-text.ts";
 
 // H4: a Claude Code session asks for a slot over MCP. The tests use the client of the MCP SDK, as Claude Code does.
 

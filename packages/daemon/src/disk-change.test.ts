@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { changeLines, changeOf, DISK_CHANGE_METRIC, DISK_PLACE_METRIC, DISK_WRITTEN_METRIC, diskReportMetrics, type ComparedReport } from "./disk-change.ts";
+import { changeLines, changeOf, DISK_CHANGE_METRIC, DISK_NAMED_METRIC, DISK_PLACE_METRIC, DISK_WRITTEN_METRIC, diskReportMetrics, namedRatio, type ComparedReport } from "./disk-change.ts";
 import { driveOf, freeableMb, linkedMb, reportLines, runReport, type DiskReport, type Place, type ReportSummary } from "./disk-report.ts";
 
 const MB = 1024 * 1024;
@@ -81,7 +81,7 @@ describe("the change of a drive between two reports", () => {
     expect(drive?.lostMb).toBe(12);
     expect(drive?.places.map((place) => [place.id, Math.round(place.mb)])).toEqual([["cache", 6], ["logs", -4]]);
     expect(drive?.unexplainedMb).toBeCloseTo(10, BAND);
-    expect(reportLines(second, null).join("\n")).toContain(`drive ${mount()} lost 12 MB. The places: Place cache +6 MB, Place logs -4 MB. No place explains +10 MB.`);
+    expect(reportLines(second, null).join("\n")).toContain(`drive ${mount()} lost 12 MB. The places: Place cache +6 MB, Place logs -4 MB. No place explains +10 MB. The places name 37 % of the growth, under the target of 90 %.`);
   });
 
   it("counts a new hard link as no growth, because it uses no space", async () => {
@@ -128,6 +128,23 @@ describe("the change of a drive between two reports", () => {
   });
 });
 
+describe("the part of the growth that the report names", () => {
+  const place = (mb: number) => ({ id: String(mb), label: String(mb), mb });
+
+  it("counts the growth, and not the space that a place gave back", () => {
+    expect(namedRatio({ places: [place(90), place(-500)], unexplainedMb: 10 })).toBe(0.9);
+    expect(namedRatio({ places: [place(30)], unexplainedMb: -40 })).toBe(1);
+    expect(namedRatio({ places: [], unexplainedMb: 40 })).toBe(0);
+    expect(namedRatio({ places: [place(-5)], unexplainedMb: 0.4 })).toBeNull();
+  });
+
+  it("gives the target only below 90 %", () => {
+    const line = (named: number): string | undefined => changeLines({ since: "2026-12-22T00:00:00.000Z", drives: [{ mount: "D:", lostMb: 100, places: [place(named)], unexplainedMb: 100 - named, unread: 0 }] })[0];
+    expect(line(90)).toMatch(/The places name 90 % of the growth\.$/);
+    expect(line(89)).toMatch(/The places name 89 % of the growth, under the target of 90 %\.$/);
+  });
+});
+
 describe("the metrics of the last report", () => {
   it("gives the size of each place by its links and the change of each drive, and reports a failed read", async () => {
     const capture = captureTelemetry({ sdk: "external" });
@@ -141,7 +158,7 @@ describe("the metrics of the last report", () => {
       drives: [],
       partial: 0,
       top: [{ label: "Store", drive: "D:", mb: 7, linkedMb: 90, class: "ask", partial: false }],
-      change: { since: at0, drives: [{ mount: "D:", lostMb: 400, places: [], unexplainedMb: 380, unread: 0 }] },
+      change: { since: at0, drives: [{ mount: "D:", lostMb: 400, places: [{ id: "s", label: "Store", mb: 20 }], unexplainedMb: 380, unread: 0 }] },
       writes: [{ mount: "D:", newMb: 350, grownMb: 25 }],
     });
     const gauges = diskReportMetrics(() => read(), provider.getMeter("test"), (failure) => failures.push(failure.message));
@@ -152,6 +169,7 @@ describe("the metrics of the last report", () => {
     expect(await values(DISK_PLACE_METRIC)).toEqual([7, 90]);
     expect(await values(DISK_CHANGE_METRIC)).toEqual([400, 380]);
     expect(await values(DISK_WRITTEN_METRIC)).toEqual([350, 25]);
+    expect(await values(DISK_NAMED_METRIC)).toEqual([0.05]);
     read = () => {
       throw new Error("the file is not readable");
     };

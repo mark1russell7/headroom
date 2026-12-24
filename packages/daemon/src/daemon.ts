@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
-import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS, startLoop } from "@headroom/core";
+import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS, startLoop, type OutsideBudgetSettings } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -29,7 +29,8 @@ import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { diskReportMetrics } from "./disk-change.ts";
 import { readSummary } from "./disk-report.ts";
-import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, parentPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
+import { announceDaemon, removeDiscovery } from "./discovery.ts";
+import { databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, parentPath, readDiscovery, readPlannedStop, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
 import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
 import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from "./native-paths.ts";
@@ -41,6 +42,7 @@ import { conditionMetrics } from "./condition-metrics.ts";
 import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics, recordStoreStart } from "./grant-numbers.ts";
 import { githubMetrics, githubProcedures, githubReader, ghStartsOf } from "./github-quota.ts";
+import { lastStatuses, outsideMetrics, outsideProcedures, outsideReader } from "./outside-budgets.ts";
 import { loadParent, parentConnection, RoomLink, roomLinkProcedure } from "./room-link.ts";
 import { roomMetrics } from "./rooms.ts";
 import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
@@ -205,6 +207,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const certificates = new CertificateReader({ records: () => store.config().expiry });
   // H40: the quota of the GitHub API that the sessions share. Only a lease with `github>=N` or a call starts a read.
   const github = githubReader(({ name, message, id }) => log(`headroom cannot read the GitHub quota: ${name}: ${message} (error record ${id})`));
+  // H10: the npm publishes of the day and the Actions minutes of the month. A budget with no setting makes no call.
+  const outsideSettings = (): OutsideBudgetSettings => store.config().outsideBudgets;
+  const outside = outsideReader(outsideSettings, ({ name, message, id }) => log(`headroom cannot read a budget outside the computer: ${name}: ${message} (error record ${id})`));
   const sampler = await createSampler();
   const engine = new Engine({
     ownStarts: () => ownStarts.read(),
@@ -216,6 +221,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     certificates: () => certificates.last(),
     docker: () => docker.last(),
     githubQuota: () => github.read(),
+    outsideBudget: (name) => outside.read(name),
     sleepGapMs: SLEEP_GAP_MS,
     // H34: at the start of a planned drain, the daemon writes the resume plan (H13) again, for the reboot.
     onDrainStart: () => {
@@ -306,6 +312,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     }),
     ...diskProcedures(() => readSummary(diskReportPath()), () => engine.driveSpeeds().speeds()),
     ...githubProcedures(github, (from) => ghStartsOf(startLogPath(), from)),
+    ...outsideProcedures(outside, outsideSettings),
     // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
     readingsProcedure(() => readingsOf(engine.status(), computer)),
     // H336: the last round of the canary lease. The canary starts after the start of the telemetry.
@@ -350,7 +357,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // h291: the lifecycle of the service calls `process.exit` in the same call that ends `life.done`. Thus code after
   // `await started.life.done` does not run in a real process. The stop work (the hand-off of the detached jobs that wait,
   // the close of the store, the removal of the discovery file) runs in a stop phase. The phase runs before the exit.
-  let stopWork = (): void => undefined;
+  let stopWork = async (): Promise<void> => undefined;
   const started = await runProcedureHost({
     name: "headroom",
     mode: options.mode ?? "foreground",
@@ -461,6 +468,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const diskGauges = diskReportMetrics(() => readSummary(diskReportPath()), undefined, gaugeReadFailed);
   // H40: the calls that each budget of GitHub has left, from the last read.
   const githubGauge = githubMetrics(() => github.last);
+  // H10: the use and the room of each budget outside the computer, from the last read.
+  const outsideGauges = outsideMetrics(() => lastStatuses(outside, outsideSettings));
   // H39: the waiting leases of each condition, and the state of the network.
   const conditionsMetrics = conditionMetrics(engine);
   const trendsMetrics = trendMetrics(engine);
@@ -548,7 +557,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       hostHops.push({ name: "host", round: () => started.round() });
     }
   }
-  announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
+  await announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);
   const seconds = (value: number): string => `${value.toFixed(1)} s`;
   log(
@@ -636,7 +645,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   }
 
   let stopped = false;
-  stopWork = () => {
+  stopWork = async () => {
     if (stopped) return;
     stopped = true;
     canary?.stop();
@@ -675,6 +684,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     roomGauges.stop();
     diskGauges.stop();
     githubGauge.stop();
+    outsideGauges.stop();
     conditionsMetrics.stop();
     trendsMetrics.stop();
     offSelfMemoryMetrics();
@@ -695,11 +705,11 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     deferred.handOff();
     if (waiting > 0) log(`The stop gave a client to ${waiting} detached jobs that wait (h291).`);
     engine.close();
-    removeDiscovery();
+    await removeDiscovery();
   };
   await started.life.done;
   // A lifecycle with a process port that does not exit (a test) comes here. The work runs one time only.
-  stopWork();
+  await stopWork();
   return started.life.errors.length > 0 ? 1 : 0;
 }
 

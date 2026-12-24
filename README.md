@@ -40,7 +40,7 @@ headroom service status
 
 The command line of the daemon has the title `headroom-daemon`. The command line of a Node server of the gateway has the title `headroom-mcp-<name>`, and the server has the variable `HEADROOM_MCP_SERVER`. To find or stop these processes, search for the titles, not for `cli.ts`.
 
-On Windows, a scheduled task starts the daemon at logon and every 2 minutes when it stopped. The log is `~/.headroom/daemon.log`. On Linux, a systemd user unit starts it, and the install turns on linger, so the unit starts at boot also with no login. `headroom service restart` loads a new version: it waits until no lease waits, and it marks the stop as planned, so no `stop` alert starts. `headroom service uninstall` stops the daemon and removes the service. To start the daemon in a terminal, use `headroom serve`.
+On Windows, a scheduled task starts the daemon at logon and every 2 minutes when it stopped. The log is `~/.headroom/daemon.log`. On Linux, a systemd user unit starts it, and the install turns on linger, so the unit starts at boot also with no login. `headroom service restart` loads a new version: it waits until no lease waits, and it marks the stop as planned, so no `stop` alert starts. `headroom service stop` stops the daemon cleanly and keeps it stopped, also at the next login, until `headroom service start`. `headroom service uninstall` stops the daemon and removes the service. To start the daemon in a terminal, use `headroom serve`.
 
 The jobs that run continue across a restart (H202). `headroom service restart` names them before the stop, and tells which still run after it. A job that ends during the restart keeps its exit code. Its client writes the end to a file in `~/.headroom/ends` before its release, and the new daemon reads that file.
 
@@ -558,6 +558,7 @@ headroom disk speed --rated-tb 600       # how busy each drive is, and the use o
 - The report compares itself with the saved report before it. It gives the loss of each drive, the places that grew, and the loss that no place explains.
 - On Windows, the report also names the folders with new files since the report before it, to depth 3. It reads the change journal of the drive (USN), so it walks no folder.
 - The journal has no sizes. A new file counts at its full size. An older file that grew counts apart, because its growth is not known.
+- Each drive has the part of its growth that the places name (H72). The target is 90 %. The gauge `headroom.disk.report.named_ratio` has the same value.
 - The gauges `headroom.disk.place.size`, `headroom.disk.report.change` and `headroom.disk.report.written` give the same numbers from the saved report.
 - The quick report has 30 seconds, and `--deep` has 3 minutes. A place whose time runs out gets a lower limit, marked `partial`.
 - The report saves itself to `~/.headroom/disk-report.json`. The dashboard shows its time and its largest places. `--json` gives the full report.
@@ -597,6 +598,7 @@ On Windows, `git worktree remove` fails partway with "Filename too long". The pa
 headroom worktree list                     # the state of each worktree, with counts for each repository
 headroom worktree list --sizes             # also the size of node_modules
 headroom worktree list --merged            # the trees whose branch is merged or gone, by owner
+headroom worktree list --owners            # each tree with its owner and its size
 headroom worktree clean --dry-run          # the plan of the cleanup, also in ~/.headroom/worktree-plan.json
 headroom worktree clean                    # one batch: at most 20 trees
 headroom worktree clean --orphans --dry-run  # the build output of the idle orphans that the cleanup deletes
@@ -623,6 +625,8 @@ With no daemon, the command takes no lease, but it still waits for the end of a 
 - `gone`: the branch has an upstream that does not exist at the remote. Run `git fetch --prune` first, because the list reads only local refs.
 - The owner is the holder of the last lease whose job ran in the tree (`resources.folderHolders`).
 - A branch with no upstream that is not merged is only in a count, because git does not know if it ended.
+
+`headroom worktree list --owners` gives each tree with its owner and the size of its files (H72). The owner with the most bytes comes first. A file that pnpm links from its store counts in each tree, so a removal can give back less.
 
 Each linked worktree has one state:
 
@@ -787,6 +791,8 @@ headroom run --when "starts<700" -- pnpm e2e
 | `night` | The quiet hours of the setting `night` (H42). With no hours, the job waits, and its reason gives the command. |
 | `grid<N` | The electric grid is in the cleanest N% of the hours of its file (H43). With no file or old data, the job waits. |
 | `github>=N` | The GitHub quota that all the sessions share has N calls or more left (H40). With no fresh read, the job waits. |
+| `npm-publishes>=N` | N or more of the npm publishes of today are left (H10). With no setting or no fresh read, the job waits. |
+| `actions-minutes>=N` | N or more of the GitHub Actions minutes of this month are left (H10). With no setting or no fresh read, the job waits. |
 
 - **The wait.** The lease waits until each condition holds and its amounts fit. A lease that waits for a condition does not hold the queue: later leases go before it.
 - **A power event.** When the charger goes in or out, Windows tells the daemon. The daemon reads the battery and runs the admission at once. Thus a lease that waits for `ac` starts in less than a second.
@@ -834,6 +840,20 @@ headroom fetches no data of the grid. Your own program writes a file, and `headr
 - `headroom github` shows the calls left, the time of the reset, and the starts of `gh` by session in the window.
 - GitHub does not tell which session made a call. One start of `gh` can make many calls, so the counts are a sign and not a measure.
 - A read that fails or is older than 5 minutes holds the job, and the reason tells why.
+
+**The npm publishes and the Actions minutes (H10).** Two more budgets are outside the computer, and all the sessions share them. Each one needs an account and a limit, because headroom has no default limit:
+
+```sh
+headroom config npm-publishes <npm user> 50              # the limit for a day
+headroom config actions-minutes <login> 3000 --org       # the limit for a month. --org: the login is an organization
+headroom run --when "npm-publishes>=5" -- pnpm release
+```
+
+- `headroom status` gives one line for each budget: `npm publishes of today: 12 of 50 (read 3 minutes ago, all free at 00:00 UTC)`.
+- **The npm publishes.** The registry gives the packages of the user and the time of each version. headroom counts the versions of today in UTC.
+- **The Actions minutes.** The usage report of the account gives them, through `gh`. Only private repositories count, because public ones are free. The login of `gh` needs the right to read the billing data.
+- A read starts at most one time in 10 minutes, and only for a budget with a setting.
+- A read that fails or is older than 30 minutes holds the job, and the reason tells why. `--clear` removes a budget.
 
 **The usage data.** `usage<N` reads the usage file, at most one time in 30 seconds. The file has no default. `headroom config usage-file <path>` sets it, and `--clear` removes it. `headroom config roles-file <path>` sets the registry of the roles in the same way. The condition fails closed:
 
@@ -1765,21 +1785,20 @@ The daemon also serves its own tools at `http://127.0.0.1:4730/mcp/headroom`. A 
 - An open wait is the heartbeat of its lease. After the grant, call `resources_renew` before each `ttlMs` ends, and `resources_release` at the end of the job.
 - The gateway refuses another server with the name `headroom`.
 
-The server of `@procedures/mcp-dev-tools` can forward the calls of a running peer. The daemon serves its manifest, so it is such a peer. Give the server the discovery file of the daemon:
+The server of `@procedures/mcp-dev-tools` can forward the calls of a running peer. The daemon serves its manifest, so it is such a peer. Give the server two values:
 
 ```json
-"env": { "MCP_PEERS": "headroom=/path/to/.headroom/daemon.json" }
+"env": {
+  "MCP_BUNDLES": "/path/to/headroom/packages/daemon/src/one-server-module.ts",
+  "MCP_PEERS": "[{ \"name\": \"headroom\", \"source\": \"/path/to/.headroom/daemon.json\", \"tools\": [\"resources.status\", \"resources.suggest\", \"resources.lease\", \"resources.wait\", \"resources.renew\", \"resources.release\", \"resources.job\", \"resources.alerts\"] }]"
+}
 ```
 
-The 8 tools have the same descriptions, the same input schemas and the same results there. The server reads the file at each call, so the calls follow a restart of the daemon.
+- `MCP_PEERS` names the discovery file of the daemon and the 8 tools. Without the list, the server also forwards `resources.cancel`, `config.set` and `mcp.add`.
+- `MCP_BUNDLES` names the module file of headroom. It has no tool, and it gives the instructions of headroom to the session. Put the other bundles of the server in the same list.
+- The tools have the same descriptions, the same input schemas and the same results there. The server reads the discovery file at each call, so the calls follow a restart of the daemon.
 
-Do not give this entry to a session yet. Version 0.73.0 of the server has three gaps:
-
-- It forwards each procedure of the daemon, also `resources.cancel`, `config.set` and `mcp.add`. A peer entry cannot name its tools.
-- It does not give the instructions of headroom to the session.
-- The wait for a slot cannot run as an MCP task.
-
-The tests of `packages/one-server` compare the two servers and hold the three gaps. A test gets red when a new version closes its gap.
+One gap keeps `/mcp/headroom`: the wait for a slot cannot run as an MCP task in version 0.75.1 of the server. The tests of `packages/one-server` compare the two servers and hold this gap. The test of the gap gets red when a new version closes it.
 
 Claude Code waits 30 seconds for each MCP server of a session. When many sessions start at the same time, the first start of a server can take more time. `headroom mcp warm` starts the servers before the sessions start:
 
@@ -1810,6 +1829,7 @@ The bridge sends the messages of the session to the gateway. When the gateway do
 
 - The procedures use `@procedures/client`. The host is `runProcedureHost` of `@procedures/server`, on the runner of `@mark1russell7/service`.
 - The database is `node:sqlite`, with one file in WAL mode and the pragma `synchronous` NORMAL. A new lease, each change of the state of a lease and the key of a new lease are synced writes (H204). A synced write is on the disk when the call returns. The field `syncs` of `headroom status --json` gives their count, their time and the longest one.
+- `processPeak` of `packages/core` gives the most memory of a Linux process since the last read, from the kernel. It starts the number again at each read.
 - The daemon is one Node process. Its target is less than 160 MB of private memory. `docs/RESOURCES.md` tells where that memory goes.
 
 ## License

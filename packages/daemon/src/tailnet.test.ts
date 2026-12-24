@@ -9,7 +9,7 @@ import { Engine, type Sampler } from "@headroom/core";
 import { seedOf } from "@mark1russell7/rigor-generators";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { formatPropagationReport, propagationGate } from "@mark1russell7/rigor-testkit/propagation";
-import { context, createTraceState, ROOT_CONTEXT, SpanStatusCode, trace, TraceFlags } from "@opentelemetry/api";
+import { context, createTraceState, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, TraceFlags } from "@opentelemetry/api";
 import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
@@ -425,6 +425,17 @@ describe("the start of the daemon with the settings of a tailnet", () => {
     await started.stop();
     expect(started.tailnet?.endpoint()).toBeNull();
     expect(started.exits).toEqual([0]);
+  });
+
+  it("records a span for each request on its listener, also for a path that no face has", async () => {
+    const capture = capturedContext();
+    const started = await start({ address: "127.0.0.1", port: 0, token: TAILNET_TOKEN });
+    const url = started.tailnet?.endpoint() ?? "";
+    expect((await fetch(new URL("/wp-login.php", url))).status).toBe(404);
+    await started.stop();
+    // The transport makes this span with the call context of its part. Without the part, a scan of the port leaves no trace.
+    const spans = (await capture.spans()).filter((each) => each.attributes["url.path"] === "/wp-login.php");
+    expect(spans.map((each) => [each.kind, each.attributes["http.response.status_code"]])).toEqual([[SpanKind.SERVER, 404]]);
   });
 
   it("records an error of the listener after the bind, and continues to answer", async () => {

@@ -10,9 +10,9 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { budgetLeft, countText, GITHUB_BUDGETS, githubBudgetText, GithubQuotaReader, githubRoom, openStartLog, ownStartPath, programStarts, utcClock, type GithubBudgetName, type GithubFacts, type ProgramOwnerStarts } from "@headroom/core";
+import { budgetLeft, countText, GITHUB_BUDGETS, githubBudgetText, GithubQuotaReader, githubRoom, openStartLog, ownStartPath, programStarts, utcClock, type GithubBudgetName, type GithubFacts, type OwnStartPath, type ProgramOwnerStarts } from "@headroom/core";
 import type { Printer } from "@mark1russell7/text/print";
-import { metrics, SpanKind, SpanStatusCode, trace, type Meter, type ObservableResult } from "@opentelemetry/api";
+import { metrics, SpanKind, SpanStatusCode, trace, type Attributes, type Meter, type ObservableResult } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
 import type { Connection } from "./client.ts";
@@ -29,16 +29,18 @@ export const GITHUB_BUDGET_ATTRIBUTE = "headroom.github.budget";
 
 /** The time limit of one read. */
 const READ_TIMEOUT_MS = 20_000;
+/** The largest answer of one read. A usage report has one item for each day, product and repository. */
+const ANSWER_MAX_BYTES = 32 * 1024 * 1024;
 /** The window of a budget of GitHub. */
 const WINDOW_MS = 3_600_000;
 /** The most owners that the command shows. */
 const OWNERS_SHOWN = 10;
 
-/** This function gives the text of `gh api rate_limit`. A failed run rejects with the first line of its error output. */
-export function ghRateLimit(env: NodeJS.ProcessEnv = process.env): Promise<string> {
+/** This function gives the text of `gh api` with some arguments. A failed run rejects with the first line of its error output. */
+export function ghApi(args: readonly string[], path: OwnStartPath, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   return new Promise((resolve, reject) => {
-    ownStartPath("GitHub quota", () =>
-      execFile("gh", ["api", "rate_limit"], { env: { ...env, GH_PROMPT_DISABLED: "1" }, timeout: READ_TIMEOUT_MS, windowsHide: true }, (error, stdout, stderr) => {
+    ownStartPath(path, () =>
+      execFile("gh", ["api", ...args], { env: { ...env, GH_PROMPT_DISABLED: "1" }, timeout: READ_TIMEOUT_MS, maxBuffer: ANSWER_MAX_BYTES, windowsHide: true }, (error, stdout, stderr) => {
         if (error === null) return resolve(stdout);
         if (error.code === "ENOENT") return reject(new Error("the daemon does not find the program gh", { cause: error }));
         reject(new Error(stderr.trim().split("\n", 1)[0] || `gh stopped with ${error.code ?? error.signal ?? "an error"}`, { cause: error }));
@@ -47,17 +49,31 @@ export function ghRateLimit(env: NodeJS.ProcessEnv = process.env): Promise<strin
   });
 }
 
-/** This function puts a read of the quota in a span. A failed read adds 1 to the count of the failed reads of its source. */
-export function tracedRead(load: () => Promise<string>, report?: ReadFailureReport): () => Promise<string> {
+/** This function gives the text of `gh api rate_limit`. */
+export function ghRateLimit(env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  return ghApi(["rate_limit"], "GitHub quota", env);
+}
+
+/** The span and the source of the reads of one budget outside the computer. */
+export interface ReadSource {
+  /** The name of the source in the count of the failed reads, for example `github quota`. */
+  readonly source: string;
+  /** The name of the span of one read. */
+  readonly span: string;
+  readonly attributes: Attributes;
+}
+
+/** This function puts a read in a span. A failed read adds 1 to the count of the failed reads of its source. */
+export function tracedRead<A extends readonly unknown[], T>(load: (...args: A) => Promise<T>, read: ReadSource, report?: ReadFailureReport): (...args: A) => Promise<T> {
   let failed: ((error: unknown) => void) | undefined;
-  return () =>
-    trace.getTracer(SERVICE_NAME).startActiveSpan(GITHUB_READ_SPAN, { kind: SpanKind.CLIENT, attributes: { "server.address": "api.github.com" } }, async (span) => {
+  return (...args) =>
+    trace.getTracer(SERVICE_NAME).startActiveSpan(read.span, { kind: SpanKind.CLIENT, attributes: read.attributes }, async (span) => {
       try {
-        return await load();
+        return await load(...args);
       } catch (error) {
         span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
         // The meter provider starts after the engine, so the counter comes at the first failure.
-        failed ??= readFailures("github quota", metrics.getMeter(SERVICE_NAME), report);
+        failed ??= readFailures(read.source, metrics.getMeter(SERVICE_NAME), report);
         failed(error);
         throw error;
       } finally {
@@ -68,7 +84,7 @@ export function tracedRead(load: () => Promise<string>, report?: ReadFailureRepo
 
 /** This function makes the reader of the quota for the daemon. */
 export function githubReader(report?: ReadFailureReport, load: () => Promise<string> = ghRateLimit, now: () => number = Date.now): GithubQuotaReader {
-  return new GithubQuotaReader(tracedRead(load, report), now);
+  return new GithubQuotaReader(tracedRead(load, { source: "github quota", span: GITHUB_READ_SPAN, attributes: { "server.address": "api.github.com" } }, report), now);
 }
 
 /** This function starts the gauge of the calls left, and gives its stop. The gauge starts no read, and shows only a fresh one. */

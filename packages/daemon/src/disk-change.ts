@@ -23,6 +23,10 @@ export const DISK_PLACE_METRIC = "headroom.disk.place.size";
 export const DISK_CHANGE_METRIC = "headroom.disk.report.change";
 /** The size of the new files and of the older files that grew on each drive between the last two reports. */
 export const DISK_WRITTEN_METRIC = "headroom.disk.report.written";
+/** The part of the growth of each drive that the places of the last report name, from 0 to 1. */
+export const DISK_NAMED_METRIC = "headroom.disk.report.named_ratio";
+/** The least part of the growth of a drive that the report names (H72). */
+export const NAMED_TARGET = 0.9;
 export const DISK_PLACE_ATTRIBUTE = "headroom.disk.place";
 export const DISK_LINKS_ATTRIBUTE = "headroom.disk.links";
 export const DISK_CHANGE_ATTRIBUTE = "headroom.disk.change";
@@ -118,6 +122,16 @@ export function changeOf(before: ComparedReport | null, after: ComparedReport): 
   return { since: before.at, drives };
 }
 
+/**
+ * This function gives the part of the growth of a drive that the report names, from 0 to 1. The growth is the sum of the
+ * places that grew and the loss that no place explains. It gives `null` for a drive that did not grow.
+ */
+export function namedRatio(drive: Pick<DriveChange, "places" | "unexplainedMb">): number | null {
+  const named = drive.places.reduce((sum, place) => sum + Math.max(0, place.mb), 0);
+  const growth = named + Math.max(0, drive.unexplainedMb);
+  return growth < CHANGE_SHOWN_MB ? null : named / growth;
+}
+
 /** This function gives a size with its sign, for example `+1.2 GB`. */
 const signed = (mb: number): string => `${mb < 0 ? "-" : "+"}${diskSize(Math.abs(mb))}`;
 
@@ -129,7 +143,9 @@ export function changeLines(change: ReportChange): string[] {
     const more = drive.places.length - named.length;
     const places = named.length === 0 ? " No place changed." : ` The places: ${named.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
     const unread = drive.unread === 0 ? "" : ` ${drive.unread} places have no full size in one of the reports.`;
-    return `${head}${places} No place explains ${signed(drive.unexplainedMb)}.${unread}`;
+    const ratio = namedRatio(drive);
+    const share = ratio === null ? "" : ` The places name ${Math.floor(ratio * 100)} % of the growth${ratio < NAMED_TARGET ? `, under the target of ${NAMED_TARGET * 100} %` : ""}.`;
+    return `${head}${places} No place explains ${signed(drive.unexplainedMb)}.${share}${unread}`;
   });
 }
 
@@ -141,7 +157,8 @@ export function diskReportMetrics(summary: () => ReportSummary | null, meter: Me
   const size = meter.createObservableGauge(DISK_PLACE_METRIC, { description: "The size of the largest places of the last disk report", unit: "MBy" });
   const change = meter.createObservableGauge(DISK_CHANGE_METRIC, { description: "The space that each drive lost between the last two disk reports", unit: "MBy" });
   const written = meter.createObservableGauge(DISK_WRITTEN_METRIC, { description: "The size of the files that programs wrote on each drive between the last two disk reports", unit: "MBy" });
-  const observables = [size, change, written];
+  const named = meter.createObservableGauge(DISK_NAMED_METRIC, { description: "The part of the growth of each drive that the places of the last report name", unit: "1" });
+  const observables = [size, change, written, named];
   const failed = readFailures("disk-report", meter, report);
   const observe = (result: BatchObservableResult): void => {
     let last: ReportSummary | null;
@@ -160,6 +177,8 @@ export function diskReportMetrics(summary: () => ReportSummary | null, meter: Me
       const attributes = { [DISK_DRIVE_ATTRIBUTE]: drive.mount };
       result.observe(change, drive.lostMb, { ...attributes, [DISK_CHANGE_ATTRIBUTE]: "lost" });
       result.observe(change, drive.unexplainedMb, { ...attributes, [DISK_CHANGE_ATTRIBUTE]: "unexplained" });
+      const ratio = namedRatio(drive);
+      if (ratio !== null) result.observe(named, ratio, attributes);
     }
     for (const drive of last?.writes ?? []) {
       result.observe(written, drive.newMb, { [DISK_DRIVE_ATTRIBUTE]: drive.mount, [DISK_FILES_ATTRIBUTE]: "new" });

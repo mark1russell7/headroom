@@ -2,7 +2,7 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*`, `disk.*` and `starts.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
+import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
 import type { AdmittedLease } from "./client.ts";
 import { countedRequest } from "./floor-count.ts";
 import { countLeft } from "./job-left.ts";
@@ -327,6 +327,14 @@ const ConfigSetInput = z.object({
   night: z.string().min(3).max(20).nullable().optional().describe("The quiet hours in local time (H42), for example 22:00-07:00. null removes them, and the condition night then waits."),
   nightCores: z.number().positive().max(1024).nullable().optional().describe("The cores that the leases get together in the quiet hours (H42). null gives no limit."),
   gridFile: z.string().min(1).max(1000).nullable().optional().describe("The file with the carbon intensity of the electric grid for grid<N (H43): an absolute path. null removes it, and grid<N then waits."),
+  outsideBudgets: z
+    .strictObject({
+      "npm-publishes": z.strictObject({ account: z.string().min(1).max(100), limit: z.number().int().positive().max(OUTSIDE_LIMIT_MAX) }).optional(),
+      "actions-minutes": z.strictObject({ account: z.string().min(1).max(100), limit: z.number().int().positive().max(OUTSIDE_LIMIT_MAX), organization: z.boolean().optional() }).optional(),
+    })
+    .nullable()
+    .optional()
+    .describe("The budgets outside the computer (H10): the account and the limit of the npm publishes of a day and of the Actions minutes of a month. The value replaces the two. null removes them, and the conditions npm-publishes>=N and actions-minutes>=N then wait."),
   usageFile: z
     .string()
     .min(1)
@@ -1204,7 +1212,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     .output(anything<Config>())
     .meta({
       description:
-        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. itemsFile: the rank file of the work items. night, nightCores: the quiet hours and their cores (H42). gridFile: the file of the electric grid for grid<N (H43). cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops a process only when its gate is open (H183). learnedLimit: the hard memory limit of --mem auto from the past runs (H177). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. ask: the answered ask that approves a new program of the safe stop. asksFolder: the folder of the asks. personHolders: the holders whose leases go to the front of the queue. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). queueEngine: the engine that picks the next lease of the queue. alerts: the alert limits that differ from the defaults (H179).",
+        "Change the settings of headroom. jobTemp: each job of headroom run gets its TEMP folder under it. health: the URLs to check. expiry: the things that expire. spawnHeavy: the limit of a spawn-heavy job. batteryFloor: the battery floor for heavy jobs. usageFile: the usage file for usage<N. rolesFile: the registry of the roles. itemsFile: the rank file of the work items. night, nightCores: the quiet hours and their cores (H42). gridFile: the file of the electric grid for grid<N (H43). outsideBudgets: the account and the limit of the npm publishes and of the Actions minutes (H10). cpuReserve: the cores kept for Mark. presence, awayAfterMs, busyWaitMs, presentReserve: the presence rules (H33). autoDrainMb: the level of the automatic drain (H34). worktreeAutoClean: the automatic worktree cleanup (H175). reapAuto: the automatic reap, which stops a process only when its gate is open (H183). learnedLimit: the hard memory limit of --mem auto from the past runs (H177). safeStopImages, safeStopDryRun: the programs that the safe stop can stop, and its dry run. ask: the answered ask that approves a new program of the safe stop. asksFolder: the folder of the asks. personHolders: the holders whose leases go to the front of the queue. startTrace: the owner kinds of the start trace (H188). startTraceHold: the owner kinds whose jobs of the trace refuse a breakaway (H191). startCap: the cap on the process starts at the grant of a lease (H197). grantPolicy: the grant policy of the memory (h296). queueEngine: the engine that picks the next lease of the queue. alerts: the alert limits that differ from the defaults (H179).",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
@@ -1222,6 +1230,7 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
           night: input.night,
           nightCores: input.nightCores,
           gridFile: input.gridFile,
+          outsideBudgets: input.outsideBudgets,
           rolesFile: input.rolesFile,
           itemsFile: input.itemsFile,
           memoryReserveMb: input.memoryReserveMb,

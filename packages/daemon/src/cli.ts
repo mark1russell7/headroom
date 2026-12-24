@@ -78,6 +78,7 @@ import {
   MB,
   networkLine,
   nightLine,
+  outsideLine,
   powerLine,
   isBrowserLease,
   isSpawnWait,
@@ -228,6 +229,7 @@ import { PACE_REPORT_USAGE, paceReportLines } from "./pace-report.ts";
 import { callHeadReport, callPaceReport, callPoolReport } from "./reports.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { GITHUB_USAGE, githubCommand } from "./github-quota.ts";
+import { isOutsideBudget, OUTSIDE_CONFIG_USAGE, outsideChange, outsideConfigLines } from "./outside-budgets.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
 import { SELF_MEMORY_USAGE, selfMemoryCommand } from "./self-memory.ts";
@@ -320,6 +322,8 @@ const HELP = `headroom: the memory and job broker of this computer
                more, or plugged in. usage<80: the five-hour usage window of Claude is under 80%.
                starts<700: the computer starts fewer than 700 processes a minute (last 2 minutes).
                github>=500: the GitHub quota that the sessions share has 500 calls or more left.
+               npm-publishes>=5: 5 npm publishes or more are left today. actions-minutes>=200: 200 GitHub
+               Actions minutes or more are left this month. headroom config sets the account and the limit.
                --timing: a timing-sensitive job waits for AC power. Timing tests belong in CI.
                On battery below the floor (${BATTERY_FLOOR_DEFAULT}%), a heavy job waits: 2 GB or more, the slot
                browser, or spawn-heavy. --battery-ok: start it anyway.
@@ -348,6 +352,8 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom config battery-floor [<pct> | --clear]
   headroom config night [<HH:MM-HH:MM> | --clear]   (the quiet hours: --when night waits for them)
   headroom config grid-file [<path> | --clear]   (the carbon intensity of the electric grid for --when grid<30)
+  headroom config npm-publishes [<npm user> <limit a day> | --clear]   (the npm publishes for --when npm-publishes>=5)
+  headroom config actions-minutes [<login> <limit a month> [--org] | --clear]   (the GitHub Actions minutes of private repositories)
   headroom config night-cpu [<cores> | --clear]   (the cores that the jobs share in the quiet hours)
                On battery below this charge, a heavy job waits. 0: no floor. The default: ${BATTERY_FLOOR_DEFAULT}.
   headroom config usage-file [<path> | --clear]
@@ -437,10 +443,11 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom disk clean [--apply] [--json]
                A dry run. --apply deletes only the temp folders of ended jobs, old trace files and,
                when safe, the unused pnpm packages. Each other large place goes to Mark.
-  headroom worktree list [--root <folder>]... [--idle 24h] [--sizes] [--merged] [--json]
+  headroom worktree list [--root <folder>]... [--idle 24h] [--sizes] [--merged|--owners] [--json]
                The git worktrees under each root (default: the real folder of ~/git), with counts
                for each state and repository: active, removable, keep, broken and orphan.
                --merged gives the trees whose branch is merged or gone, by owner. It removes nothing.
+               --owners gives each tree with its owner and its size, the largest owner first.
   headroom worktree clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--root <folder>]... [--json]
                Removes each idle tree whose work is on a remote. Deletes only node_modules of a kept tree.
                Prunes the broken trees. It does not delete a main checkout or an orphan. A run changes at most
@@ -608,6 +615,8 @@ function printStatus(status: DaemonStatus): void {
   // H42: a line only in the quiet hours.
   const night = nightLine(status.night, utcClock);
   if (night !== null) printer.line(night);
+  // H10: a line for each budget outside the computer that has a setting. A daemon of an older version gives none.
+  for (const budget of status.outside ?? []) printer.line(outsideLine(budget, Date.now()));
   // H35: a line only while the CPU is throttled or hot. A daemon of an older version gives no state.
   const heat = thermalLine(status.thermal);
   if (heat !== null) printer.line(heat);
@@ -1812,6 +1821,7 @@ function printConfig(config: Config): void {
     printer.line(`night-cpu: ${config.nightCores == null ? "(no limit)" : `${coresText(config.nightCores)}. In the quiet hours, the jobs share them and run in efficiency mode.`}`);
   }
   if (config.gridFile !== undefined) printer.line(`grid-file: ${config.gridFile === null ? "not set. A job with the condition grid<N waits." : `${config.gridFile}. The condition grid<N reads it.`}`);
+  for (const line of outsideConfigLines(config)) printer.line(line);
   // H57: these settings have no default. A daemon of an older version has no roles file, so it gives no line.
   if (config.usageFile !== undefined) printer.line(usageFileLine(config.usageFile));
   if (config.rolesFile !== undefined) printer.line(rolesFileLine(config.rolesFile));
@@ -2243,7 +2253,7 @@ async function spawnHeavyConfig(connection: Connection, value: string | undefine
 
 /** `headroom config`: show the settings. `headroom config job-temp <folder>` sets the temp root, and `--clear` removes it. */
 async function configCommand(argv: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { clear: { type: "boolean" }, json: { type: "boolean" }, ask: { type: "string" } } });
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { clear: { type: "boolean" }, json: { type: "boolean" }, ask: { type: "string" }, org: { type: "boolean" } } });
   const connection = connect();
   if (!connection) return (printer.error("headroom does not run. Start it with: headroom service install"), 1);
   const [name, value] = positionals;
@@ -2281,6 +2291,18 @@ async function configCommand(argv: string[]): Promise<number> {
     if (change === undefined) return (printer.error(ALERTS_USAGE), 2);
     if (change === "show") for (const line of alertsLines((await connection.call<Config>(["config", "get"], {})).alerts ?? {})) printer.line(line);
     else printConfig(await connection.call<Config>(["config", "set"], { alerts: change }));
+    return 0;
+  }
+  if (isOutsideBudget(name)) {
+    const config = await connection.call<Config>(["config", "get"], {});
+    if (positionals.length === 1 && values.clear !== true && values.org !== true) {
+      for (const line of outsideConfigLines(config)) printer.line(line);
+      return 0;
+    }
+    const current = config.outsideBudgets ?? {};
+    const outsideBudgets = outsideChange(current, name, positionals.slice(1), { clear: values.clear === true, organization: values.org === true });
+    if (outsideBudgets === undefined) return (printer.error(`Usage: ${OUTSIDE_CONFIG_USAGE}`), 2);
+    printConfig(await connection.call<Config>(["config", "set"], { outsideBudgets }));
     return 0;
   }
   if (name === "spawn-heavy") return spawnHeavyConfig(connection, value, values.clear === true, positionals.length > 2);
@@ -2325,7 +2347,7 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "queue-engine" || name === "queueEngine") return queueEngineConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     printer.error(
-      "Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config queue-engine broker|scheduler, headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>",
+      `Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, ${OUTSIDE_CONFIG_USAGE}, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config queue-engine broker|scheduler, headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>`,
     );
     return 2;
   }
@@ -2463,7 +2485,7 @@ async function main(argv: string[]): Promise<number> {
         printer.line(`headroom: wrote the command file ${file}.`);
         return 0;
       }
-      if (action === "uninstall") return service.uninstall();
+      if (action === "uninstall") return await service.uninstall();
       if (action === "stop") return await service.stop();
       if (action === "start") return service.start();
       if (action === "restart") {

@@ -17,6 +17,7 @@ import { gridAt, gridProblem, nextClean, type GridFacts } from "./grid.ts";
 import type { NetworkCost } from "./network-cost.ts";
 import { NO_NIGHT_WAIT, type NightState } from "./night.ts";
 import type { PresenceState } from "./presence.ts";
+import { OUTSIDE_LIMIT_MAX, outsideProblem, outsideRoom, outsideRoomText, outsideWords, type OutsideBudgetName, type OutsideFacts } from "./outside-budget.ts";
 import { BROWSER_SLOT, isSpawnHeavy } from "./spawn.ts";
 import { countText } from "./starts.ts";
 import type { ThermalState } from "./thermal.ts";
@@ -71,6 +72,8 @@ export interface ConditionFacts {
   readonly grid?: GridFacts | undefined;
   /** The quota of the GitHub API (H40). A test that reads this field can start a read of the quota in the background. */
   readonly github?: GithubFacts | undefined;
+  /** The budgets outside the computer (H10): the npm publishes and the Actions minutes. A call can start a read of that budget in the background. */
+  readonly outside?: ((name: OutsideBudgetName) => OutsideFacts) | undefined;
 }
 
 /** The operator of a condition with a value. */
@@ -210,6 +213,30 @@ function usageProblem(facts: ConditionFacts): string | null {
   return null;
 }
 
+/** This function gives the condition of a budget outside the computer (H10). It holds only with a fresh read that has the room. */
+function outsideCondition(name: OutsideBudgetName, example: number): Condition {
+  return {
+    name,
+    about: `N or more of the ${outsideWords(name)} are left`,
+    value: { op: ">=", min: 1, max: OUTSIDE_LIMIT_MAX, example },
+    test: (facts, value) => {
+      const outside = facts.outside?.(name);
+      return outsideProblem(name, outside, facts.now) === null && outside?.state === "ok" && outsideRoom(name, outside, facts.now).left >= (value ?? 0);
+    },
+    reason: (facts, value) => {
+      const outside = facts.outside?.(name);
+      const problem = outsideProblem(name, outside, facts.now);
+      if (problem !== null || outside?.state !== "ok") return problem ?? `waits until the ${outsideWords(name)} are known`;
+      return `waits until ${countText(value ?? 0)} or more of the ${outsideWords(name)} are left (now ${outsideRoomText(name, outside, facts.now)})`;
+    },
+    state: (facts) => {
+      const outside = facts.outside?.(name);
+      if (outsideProblem(name, outside, facts.now) !== null || outside?.state !== "ok") return `no fresh read of the ${outsideWords(name)}`;
+      return outsideRoomText(name, outside, facts.now);
+    },
+  };
+}
+
 /** The registry of the conditions. */
 export const CONDITIONS: readonly Condition[] = [
   {
@@ -340,6 +367,8 @@ export const CONDITIONS: readonly Condition[] = [
       return `the GitHub quota at ${githubRoomText(github.budgets, facts.now)}`;
     },
   },
+  outsideCondition("npm-publishes", 5),
+  outsideCondition("actions-minutes", 200),
 ];
 
 /** The conditions of the start of a job with a big download (H39). */

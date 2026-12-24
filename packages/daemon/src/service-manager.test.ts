@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -120,12 +120,10 @@ describe("the scheduled task on Windows (H269)", () => {
     expect(second.steps).toEqual(["exec quiet: schtasks /Change /TN headroom /DISABLE", 'fail: The task "headroom" is not registered.']);
   });
 
-  it("enables the task before it starts it, and ends the task before it deletes it", () => {
+  it("enables the task before it starts it", () => {
     const { host, steps } = fakeHost(dir);
-    const manager = windowsTaskManager(host);
-    manager.start();
-    manager.remove();
-    expect(steps).toEqual(["exec quiet: schtasks /Change /TN headroom /ENABLE", "exec: schtasks /Run /TN headroom", "exec quiet: schtasks /End /TN headroom", "exec: schtasks /Delete /TN headroom /F"]);
+    windowsTaskManager(host).start();
+    expect(steps).toEqual(["exec quiet: schtasks /Change /TN headroom /ENABLE", "exec: schtasks /Run /TN headroom"]);
   });
 
   it("prints each line of the status one time, and only the lines of its keys", () => {
@@ -195,19 +193,15 @@ describe("the systemd user unit on Linux (H269)", () => {
     expect(steps.at(-1)).toBe("unplanStop");
   });
 
-  it("stops, starts and removes the unit, and deletes its file", () => {
+  it("enables the unit again at the start, because a stop of the service disables it", () => {
     const { host, steps } = fakeHost(dir);
     const manager = systemdUserManager(host);
     manager.define(command, true);
     manager.stop();
     manager.start();
-    manager.remove();
-    expect(existsSync(host.unitPath)).toBe(false);
     expect(steps.slice(1)).toEqual([
       "exec: systemctl --user stop headroom.service",
-      "exec: systemctl --user start headroom.service",
-      "exec: systemctl --user disable --now headroom.service",
-      "exec quiet: systemctl --user daemon-reload",
+      "exec: systemctl --user enable --now headroom.service",
     ]);
   });
 

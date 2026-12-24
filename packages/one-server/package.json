@@ -14,9 +14,9 @@
   "devDependencies": {
     "@headroom/daemon": "workspace:*",
     "@mark1russell7/cue": "^6.0.0",
-    "@mark1russell7/service": "^0.13.9",
+    "@mark1russell7/service": "^0.15.1",
     "@modelcontextprotocol/sdk": "^1.32.1",
-    "@procedures/mcp-dev-tools": "^0.73.0",
+    "@procedures/mcp-dev-tools": "^0.75.1",
     "@types/node": "^26.6.4",
     "typescript": "^7.0.2",
     "vitest": "^5.0.3"

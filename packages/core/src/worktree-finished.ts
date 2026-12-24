@@ -59,6 +59,27 @@ export interface FinishedReport {
   readonly errors: readonly string[];
 }
 
+/** One worktree with its size. */
+export interface OwnedTree {
+  readonly path: string;
+  readonly repo: string;
+  readonly branch: string | null;
+  readonly state: Worktree["state"];
+  /** The newest time of change, in ms since the epoch, or `null`. */
+  readonly changedAt: number | null;
+  /** The size of all the files of the tree, or `null` with no measure. */
+  readonly bytes: number | null;
+  /** True when the walk of the tree stopped at its limit. Then the size is a lower limit. */
+  readonly partial: boolean;
+}
+
+/** All the trees of one owner, with their size. `holder` is `null` for the trees where no lease of the store ran. */
+export interface TreeOwner {
+  readonly holder: string | null;
+  readonly bytes: number;
+  readonly trees: readonly OwnedTree[];
+}
+
 const HEADS = "refs/heads/";
 
 /** The default branches that count when the remote has no `HEAD`. */
@@ -135,4 +156,30 @@ export async function finishedTrees(scan: Pick<WorktreeScan, "trees">, holders: 
   }
   const order = (a: FinishedOwner, b: FinishedOwner): number => Number(a.holder === null) - Number(b.holder === null) || b.trees.length - a.trees.length || (a.holder ?? "").localeCompare(b.holder ?? "");
   return { owners: [...owners].map(([holder, trees]) => ({ holder, trees: trees.sort((a, b) => (a.changedAt ?? 0) - (b.changedAt ?? 0)) })).sort(order), unknown, errors };
+}
+
+/** The options of `ownedTrees`. */
+export interface OwnedOptions {
+  /** The wait before the walk of each tree, for example for a memory hold. */
+  readonly gate?: (() => Promise<void>) | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+}
+
+/**
+ * This function gives each worktree of a scan with its owner and its size. It walks one tree at a time. The owner with the
+ * most bytes comes first, and the trees with no known owner come last.
+ */
+export async function ownedTrees(scan: Pick<WorktreeScan, "trees">, holders: readonly FolderHolder[], runner: Pick<WorktreeRunner, "measure">, options: OwnedOptions = {}): Promise<TreeOwner[]> {
+  const owners = new Map<string | null, OwnedTree[]>();
+  for (const { path, repo, branch, state, changedAt } of scan.trees) {
+    await options.gate?.();
+    const size = await runner.measure?.(path);
+    const holder = holderOf(path, holders, options.platform);
+    const list = owners.get(holder) ?? [];
+    list.push({ path, repo, branch, state, changedAt, bytes: size?.bytes ?? null, partial: size?.partial === true });
+    owners.set(holder, list);
+  }
+  return [...owners]
+    .map(([holder, trees]) => ({ holder, bytes: trees.reduce((sum, tree) => sum + (tree.bytes ?? 0), 0), trees: trees.sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0) || a.path.localeCompare(b.path)) }))
+    .sort((a, b) => Number(a.holder === null) - Number(b.holder === null) || b.bytes - a.bytes || (a.holder ?? "").localeCompare(b.holder ?? ""));
 }

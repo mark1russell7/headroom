@@ -204,26 +204,12 @@ export function takePlannedStop(): number | null {
   }
 }
 
-/**
- * This function writes the discovery file of a new daemon. Then it removes the mark of the planned stop of the old daemon `planned`.
- * Until the new daemon answers, `headroom run` thus finds the mark and waits. A mark of a later stop stays.
- */
-export function announceDaemon(discovery: Discovery, planned: number | null): void {
-  writeDiscovery(discovery);
-  if (planned !== null && readPlannedStop()?.pid === planned) rmSync(plannedStopPath(), { force: true });
-}
-
 /** The data that a client uses to reach the daemon. */
 export interface Discovery {
   readonly pid: number;
   readonly endpoint: string;
   readonly token: string;
   readonly startedAt: string;
-}
-
-/** This function writes the discovery file. */
-export function writeDiscovery(discovery: Discovery): void {
-  writeFileSync(discoveryPath(), JSON.stringify(discovery, null, 2) + "\n", { mode: 0o600 });
 }
 
 /** This function reads the discovery file, or gives `null` when no daemon wrote one. */
@@ -233,9 +219,4 @@ export function readDiscovery(): Discovery | null {
   } catch {
     return null;
   }
-}
-
-/** This function removes the discovery file when this process wrote it. */
-export function removeDiscovery(pid: number = process.pid): void {
-  if (readDiscovery()?.pid === pid) rmSync(discoveryPath(), { force: true });
 }

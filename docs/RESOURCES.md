@@ -1113,6 +1113,17 @@ The first check that does not hold gives the reason. Each reason starts with "wa
 - The condition fails closed: no file, a wrong file, old data and fewer than 12 points in the window of 48 hours stop the job.
 - The gauge `headroom.grid.carbon_intensity` gives the value of this time.
 
+**The budgets outside the computer (H10).** `outside-budget.ts` has the setting, the windows, the parsers and the reader. `kept-read.ts` has the kept read that the GitHub quota (H40) uses too.
+
+- The setting `outsideBudgets` has an account and a limit for `npm-publishes` and for `actions-minutes`. The registry of npm does not publish its limit, and the minutes of GitHub depend on the plan.
+- A window is a day or a month in UTC. After its end, the full limit is left, so a job starts with no new read.
+- The conditions `npm-publishes>=N` and `actions-minutes>=N` fail closed. No setting, no read, a failed read and a read older than 30 minutes hold the job.
+- The npm registry gives the packages of the user with the date of the last version of each. The daemon reads only the documents of the packages with a version of today. It keeps each count until the package changes again.
+- The minutes come from the usage report of the account. An item of a public repository does not count. An item that names no repository counts.
+- An answer with a different form is a failed read, not a use of 0.
+- Each read is a span `outside budget read` with the attribute `headroom.outside.budget`. The gauges `headroom.outside.used` and `headroom.outside.left` give the last read and start none.
+- The procedure `resources.outside` gives the same values as `headroom status`.
+
 **The process starts.** `starts<N` lets a job wait for a quiet computer. On 2026-10-25, the browsers of shop failed with `0xC0000142` again, at approximately 1,108 starts in one minute.
 
 - The rate comes from the start tracker of H29. It is the rate of the instance `procs`, but over the reads of the last 2 minutes, not 10.
