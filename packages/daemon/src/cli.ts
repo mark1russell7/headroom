@@ -2294,7 +2294,12 @@ async function configCommand(argv: string[]): Promise<number> {
     return 0;
   }
   if (isOutsideBudget(name)) {
-    const current = (await connection.call<Config>(["config", "get"], {})).outsideBudgets ?? {};
+    const config = await connection.call<Config>(["config", "get"], {});
+    if (positionals.length === 1 && values.clear !== true && values.org !== true) {
+      for (const line of outsideConfigLines(config)) printer.line(line);
+      return 0;
+    }
+    const current = config.outsideBudgets ?? {};
     const outsideBudgets = outsideChange(current, name, positionals.slice(1), { clear: values.clear === true, organization: values.org === true });
     if (outsideBudgets === undefined) return (printer.error(`Usage: ${OUTSIDE_CONFIG_USAGE}`), 2);
     printConfig(await connection.call<Config>(["config", "set"], { outsideBudgets }));

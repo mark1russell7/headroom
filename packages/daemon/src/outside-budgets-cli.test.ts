@@ -29,6 +29,8 @@ describe("headroom config actions-minutes (H10)", () => {
       expect(set.stdout).toContain("actions-minutes: 3000 for the organization lab-org.");
       expect(headroom("status").stdout).toContain("Actions minutes of this month: not known, limit 3,000 (");
       await expect.poll(() => headroom("status").stdout, { timeout: 30_000, interval: 500 }).toMatch(/Actions minutes of this month: not known, limit 3,000 \(.*gh/);
+      const view = headroom("config", "actions-minutes");
+      expect([view.status, view.stdout.trim().split("\n")]).toEqual([0, [expect.stringContaining("npm-publishes: not set."), expect.stringContaining("actions-minutes: 3000 for the organization lab-org.")]]);
       const refused = headroom("config", "actions-minutes", "lab-org");
       expect(refused.status).toBe(2);
       expect(refused.stderr).toContain("Usage: headroom config npm-publishes");
