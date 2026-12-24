@@ -24,7 +24,8 @@ import { DEFAULT_PORT, daemonPolicy, daemonRegistry, SLEEP_GAP_MS, type ServeOpt
 import { openEarlyListener } from "./early-listener.ts";
 import { loadBook, NodeWatch } from "./node-watch.ts";
 import { boxTokens, expectBoxes, loadRooms } from "./node-rooms.ts";
-import { announceDaemon, bookPath, databasePath, headroomHome, otelEnvPath, readDiscovery, removeDiscovery, roomsPath, tailnetSettingsPath } from "./paths.ts";
+import { announceDaemon, removeDiscovery } from "./discovery.ts";
+import { bookPath, databasePath, headroomHome, otelEnvPath, readDiscovery, roomsPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure, type Readings } from "./readings.ts";
 import { boxProcedures, roomMetrics } from "./rooms.ts";
 import { DAEMON_TITLE } from "./service.ts";
@@ -99,7 +100,7 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
   if (spanExport.endpoint !== undefined) log(`headroom exports its spans${spanExport.meterProvider === undefined ? "" : " and metrics"} to ${spanExport.endpoint}`);
   const tailnetPart = tailnet === null ? null : tailnetListener(tailnet, log);
 
-  let stopWork = (): void => undefined;
+  let stopWork = async (): Promise<void> => undefined;
   const started = await runProcedureHost({
     name: "headroom",
     mode: options.mode ?? "foreground",
@@ -157,12 +158,12 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
   const readingsMetrics = readingMetrics(read);
   const stopNodeMetrics = watch.metrics();
   const roomGauges = rooms === null ? null : roomMetrics(engine);
-  announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, null);
+  await announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, null);
   log(`headroom only reads on this computer${rooms === null ? "" : " and grants the rooms of its boxes"}, at http://${host}:${port}/api (process ${process.pid})`);
   const ticks = startLoop({ name: "tick", everyMs: options.tickMs ?? 2000, onError: (error) => log(`The tick failed: ${error instanceof Error ? error.message : String(error)}`) }, tick);
 
   let stopped = false;
-  stopWork = () => {
+  stopWork = async () => {
     if (stopped) return;
     stopped = true;
     ticks.stop();
@@ -170,9 +171,9 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
     roomGauges?.stop();
     readingsMetrics.stop();
     engine.close();
-    removeDiscovery();
+    await removeDiscovery();
   };
   await started.life.done;
-  stopWork();
+  await stopWork();
   return started.life.errors.length > 0 ? 1 : 0;
 }

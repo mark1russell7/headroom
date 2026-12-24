@@ -82,8 +82,8 @@ describe("systemdUnit", () => {
   });
   it("escapes a dollar sign, so systemd expands no variable", () => expect(systemdArg("$HOME/x")).toBe("$$HOME/x"));
   it("keeps the detached jobs across a restart of the daemon", () => {
-    // The shared host has no such option, so this unit stays here.
     expect(systemdUnit(command)).toContain("KillMode=process");
+    expect(systemdUnit(command)).toMatch(/^Restart=on-failure\nRestartSec=10$/m);
   });
   it("escapes a backslash and a quote", () => expect(systemdArg('a\\"b')).toBe('"a\\\\\\"b"'));
 });

@@ -13,16 +13,18 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
+import { nodeHostPorts, type HostPorts } from "@mark1russell7/service/host";
 import { noteOwnStart, processIsAlive, startOutsideJob, utcClock, waitsForRoom, type Lease, type Status } from "@headroom/core";
 import { answers, connect, connectTo, isNetworkError, type Connection } from "./client.ts";
 import { killTree } from "./gateway.ts";
-import { headroomHome, logPath, readDiscovery, takePlannedStop, writePlannedStop } from "./paths.ts";
+import { discoveryPath, headroomHome, logPath, readDiscovery, takePlannedStop, writePlannedStop } from "./paths.ts";
 import { stableCli } from "./deploy.ts";
 import { printer } from "./print.ts";
 import type { DaemonStatus, StopAnswer } from "./procedures.ts";
 import type { IdleRestartState, PendingRestart } from "./restart.ts";
-import { SERVICE_NAME, windowsArg, windowsTaskUser, type ServiceCommand } from "./service-definition.ts";
+import { SERVICE_NAME, serviceSpec, windowsArg, windowsTaskUser, type ServiceCommand } from "./service-definition.ts";
 import { serviceManagerOf, type ExecResult, type ServiceHost, type ServiceManager } from "./service-manager.ts";
+import { endService } from "./service-stop.ts";
 
 /**
  * The title of the daemon process. The command line of the daemon contains it. Thus a search can find
@@ -57,6 +59,36 @@ function exec(file: string, args: readonly string[], quiet: boolean = false): Ex
   if (result.error) return { code: 127, out: result.error.message };
   if (!quiet && out) printer.line(out);
   return { code: result.status ?? 1, out };
+}
+
+/** This function gives the ports of the shared service host. Each command goes in the count of the own starts. */
+function hostPorts(): HostPorts {
+  const ports = nodeHostPorts();
+  return {
+    ...ports,
+    commands: {
+      run: (file, args, options) => {
+        noteOwnStart(file);
+        return ports.commands.run(file, args, options);
+      },
+    },
+  };
+}
+
+/** This function stops the service or removes it, through the shared service host. */
+function end(operation: "stop" | "remove"): Promise<number> {
+  return endService(operation, {
+    spec: serviceSpec(serviceCommand(), process.platform),
+    ports: hostPorts(),
+    discovery: discoveryPath(),
+    pid: readDiscovery()?.pid ?? null,
+    connection: connect(),
+    waitMs: CLEAN_STOP_WAIT_MS,
+    plan: writePlannedStop,
+    unplan: () => void takePlannedStop(),
+    say: (line) => printer.line(line),
+    fail: (line) => printer.error(line),
+  });
 }
 
 /** This function gives the host of this computer for a service manager. */
@@ -374,16 +406,11 @@ export async function restartWhenIdle(options: RestartWhenIdleOptions = {}): Pro
 }
 
 /**
- * This function stops the daemon and keeps it stopped until `start()`, for example while its folder moves.
- * On Windows it disables the task, so the trigger of every 2 minutes does not start the daemon again.
+ * This function stops the daemon and keeps it stopped until `start()`, for example while its folder moves. On Windows, it
+ * disables the task. On Linux, it disables the unit, so the next login or boot does not start the daemon again.
  */
 export async function stop(): Promise<number> {
-  const service = manager();
-  if (service === null) return unsupported();
-  // h291: a clean stop first. Until the task is disabled, its trigger can start a new daemon, and `stop()` then kills that daemon.
-  const pid = readDiscovery()?.pid ?? null;
-  if (pid !== null && processIsAlive(pid)) await stopCleanly(pid, "a stop of the service", { connection: connect(), exited, say: (line) => printer.line(line) });
-  return service.stop();
+  return end("stop");
 }
 
 /**
@@ -400,21 +427,8 @@ export function start(): number {
 }
 
 /** This function stops the daemon and removes the service. It gives the exit code. */
-export function uninstall(): number {
-  const service = manager();
-  if (service === null) return unsupported();
-  const code = service.remove();
-  // The end of the task can leave the Node process of the daemon. This stops it.
-  const running = readDiscovery();
-  if (running && processIsAlive(running.pid)) {
-    try {
-      process.kill(running.pid);
-      printer.line(`The daemon (process ${running.pid}) stopped.`);
-    } catch {
-      // The process stopped before the kill.
-    }
-  }
-  return code;
+export async function uninstall(): Promise<number> {
+  return end("remove");
 }
 
 /** This function prints the state of the service and tells if the daemon answers. */

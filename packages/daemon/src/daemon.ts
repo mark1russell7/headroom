@@ -29,7 +29,8 @@ import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { diskReportMetrics } from "./disk-change.ts";
 import { readSummary } from "./disk-report.ts";
-import { announceDaemon, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, parentPath, readDiscovery, readPlannedStop, removeDiscovery, startLogPath, tailnetSettingsPath } from "./paths.ts";
+import { announceDaemon, removeDiscovery } from "./discovery.ts";
+import { databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, parentPath, readDiscovery, readPlannedStop, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
 import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
 import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from "./native-paths.ts";
@@ -350,7 +351,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // h291: the lifecycle of the service calls `process.exit` in the same call that ends `life.done`. Thus code after
   // `await started.life.done` does not run in a real process. The stop work (the hand-off of the detached jobs that wait,
   // the close of the store, the removal of the discovery file) runs in a stop phase. The phase runs before the exit.
-  let stopWork = (): void => undefined;
+  let stopWork = async (): Promise<void> => undefined;
   const started = await runProcedureHost({
     name: "headroom",
     mode: options.mode ?? "foreground",
@@ -548,7 +549,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       hostHops.push({ name: "host", round: () => started.round() });
     }
   }
-  announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
+  await announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);
   const seconds = (value: number): string => `${value.toFixed(1)} s`;
   log(
@@ -636,7 +637,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   }
 
   let stopped = false;
-  stopWork = () => {
+  stopWork = async () => {
     if (stopped) return;
     stopped = true;
     canary?.stop();
@@ -695,11 +696,11 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     deferred.handOff();
     if (waiting > 0) log(`The stop gave a client to ${waiting} detached jobs that wait (h291).`);
     engine.close();
-    removeDiscovery();
+    await removeDiscovery();
   };
   await started.life.done;
   // A lifecycle with a process port that does not exit (a test) comes here. The work runs one time only.
-  stopWork();
+  await stopWork();
   return started.life.errors.length > 0 ? 1 : 0;
 }
 

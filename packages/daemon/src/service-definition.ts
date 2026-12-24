@@ -5,10 +5,10 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderTaskXml, systemdArg, windowsArg } from "@mark1russell7/service/host";
+import { renderSystemdUnit, renderTaskXml, systemdArg, windowsArg, type ServiceSpec } from "@mark1russell7/service/host";
 import { headroomHome } from "./paths.ts";
 
-// The quotes of the arguments and the task of Windows come from the shared service host.
+// The quotes of the arguments, the task of Windows and the unit of systemd come from the shared service host.
 export { systemdArg, windowsArg };
 
 /** The name of the scheduled task and of the systemd unit. */
@@ -108,44 +108,39 @@ export function windowsTaskUser(domain: string | undefined, name: string): strin
 /** The time between two starts of the task of Windows, in minutes. While the daemon operates, the task ignores the start. */
 const TASK_START_MINUTES = 2;
 
+/** The wait of systemd before it starts the daemon again after a failure, in seconds. */
+const UNIT_RESTART_SECONDS = 10;
+
 /**
- * This function gives the definition of the scheduled task for a user, for example `HOST\name`. The shared service host
- * renders it. One trigger starts the task at logon. A second trigger starts it again every few minutes, when the daemon stopped.
+ * This function gives the service of the daemon as data for the shared service host. The shared host renders the definition,
+ * stops the service and removes it.
+ *
+ * - On Windows, the task starts at logon. A second trigger starts it again every few minutes, when the daemon stopped.
+ * - On Linux, `on: "failure"` keeps a daemon stopped that ended with the code 0, for example a second daemon.
+ * - `keepsChildren` gives `KillMode=process`: a detached job lives across a restart of the daemon.
  */
-export function windowsTaskXml(command: ServiceCommand, user: string, everyMinutes: number = TASK_START_MINUTES): string {
-  return renderTaskXml(
-    {
-      name: SERVICE_NAME,
-      description: "headroom: the memory and job broker of this computer. https://github.com/mark1russell7/headroom",
-      program: command.node,
-      args: [...command.nodeOptions, command.cli, ...command.args],
-      cwd: headroomHome(),
-      start: "logon",
-      restart: { after: { value: everyMinutes, unit: "min" } },
-      stateDir: headroomHome(),
-      console: "hidden",
-    },
-    { user, conhost: join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "conhost.exe") },
-  );
+export function serviceSpec(command: ServiceCommand, platform: NodeJS.Platform, everyMinutes: number = TASK_START_MINUTES): ServiceSpec {
+  const windows = platform === "win32";
+  return {
+    name: SERVICE_NAME,
+    description: "headroom: the memory and job broker of this computer. https://github.com/mark1russell7/headroom",
+    program: command.node,
+    args: [...command.nodeOptions, command.cli, ...command.args],
+    ...(windows ? { cwd: headroomHome() } : {}),
+    start: "logon",
+    restart: windows ? { after: { value: everyMinutes, unit: "min" } } : { after: { value: UNIT_RESTART_SECONDS, unit: "s" }, on: "failure" },
+    keepsChildren: true,
+    stateDir: headroomHome(),
+    console: "hidden",
+  };
 }
 
-/**
- * This function gives the systemd user unit. The shared service host does not render it: headroom needs `KillMode=process`,
- * so a detached job lives across a restart of the daemon, and `Restart=on-failure`. The shared unit has no such options.
- */
+/** This function gives the definition of the scheduled task for a user, for example `HOST\name`. */
+export function windowsTaskXml(command: ServiceCommand, user: string, everyMinutes: number = TASK_START_MINUTES): string {
+  return renderTaskXml(serviceSpec(command, "win32", everyMinutes), { user, conhost: join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "conhost.exe") });
+}
+
+/** This function gives the systemd user unit. */
 export function systemdUnit(command: ServiceCommand): string {
-  const exec = [command.node, ...command.nodeOptions, command.cli, ...command.args].map(systemdArg).join(" ");
-  return `[Unit]
-Description=headroom: the memory and job broker of this computer
-Documentation=https://github.com/mark1russell7/headroom
-
-[Service]
-ExecStart=${exec}
-Restart=on-failure
-RestartSec=10
-KillMode=process
-
-[Install]
-WantedBy=default.target
-`;
+  return renderSystemdUnit(serviceSpec(command, "linux"));
 }

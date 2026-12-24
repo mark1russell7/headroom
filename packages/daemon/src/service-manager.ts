@@ -6,7 +6,7 @@
  * and examines each command and each line.
  */
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { StartedProcess } from "@headroom/core";
 import { utf16le } from "@mark1russell7/service/host";
@@ -70,12 +70,13 @@ export interface ServiceManager {
   kick(attempt: number): void;
   /** This function starts the restart from the daemon itself. It gives true when the daemon must stop itself. */
   restartFromDaemon(pid: number, helperLine: string, log: (line: string) => void): Promise<boolean>;
-  /** This function stops the daemon and keeps it stopped until `start`. It gives the exit code. */
+  /**
+   * This function stops the daemon at once, for the rollback of a deploy. The stop of a user goes through `endService`,
+   * which asks for a clean stop first. It gives the exit code.
+   */
   stop(): number;
   /** This function enables the service again and starts the daemon. It gives the exit code. */
   start(): number;
-  /** This function stops the service and removes its definition. It gives the exit code. */
-  remove(): number;
   /** This function prints the state of the service. It gives the exit code of the query. */
   status(): number;
 }
@@ -149,10 +150,6 @@ export function windowsTaskManager(host: ServiceHost): ServiceManager {
       const enabled = host.exec("schtasks", ["/Change", "/TN", SERVICE_NAME, "/ENABLE"], true).code;
       if (enabled !== 0) return (host.fail(`The task "${SERVICE_NAME}" is not registered. Register it with: headroom service install`), enabled);
       return run(false).code;
-    },
-    remove() {
-      host.exec("schtasks", ["/End", "/TN", SERVICE_NAME], true);
-      return host.exec("schtasks", ["/Delete", "/TN", SERVICE_NAME, "/F"], false).code;
     },
     status() {
       const query = host.exec("schtasks", ["/Query", "/TN", SERVICE_NAME, "/V", "/FO", "LIST"], true);
@@ -235,13 +232,8 @@ export function systemdUserManager(host: ServiceHost): ServiceManager {
       return systemctl(["stop", unit], false).code;
     },
     start() {
-      return systemctl(["start", unit], false).code;
-    },
-    remove() {
-      const code = systemctl(["disable", "--now", unit], false).code;
-      rmSync(host.unitPath, { force: true });
-      systemctl(["daemon-reload"], true);
-      return code;
+      // `headroom service stop` disables the unit, so the start enables it again.
+      return systemctl(["enable", "--now", unit], false).code;
     },
     status() {
       const code = systemctl(["status", unit, "--no-pager"], false).code;

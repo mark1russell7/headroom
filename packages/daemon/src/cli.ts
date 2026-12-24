@@ -2463,7 +2463,7 @@ async function main(argv: string[]): Promise<number> {
         printer.line(`headroom: wrote the command file ${file}.`);
         return 0;
       }
-      if (action === "uninstall") return service.uninstall();
+      if (action === "uninstall") return await service.uninstall();
       if (action === "stop") return await service.stop();
       if (action === "start") return service.start();
       if (action === "restart") {
