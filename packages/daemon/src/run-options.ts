@@ -3,7 +3,7 @@
  * foreground runs in the hook (H208) read a run with this one table. Thus the two readings of a run agree.
  */
 
-import { isItemId, turnId, WAITED_MAX_MS } from "@headroom/core";
+import { isItemId, turnId, WAITED_MAX_MS, type PlaceNeeds } from "@headroom/core";
 import { parseDiskRate, parseMemory, parseTime } from "./parse.ts";
 
 /** The options of `headroom run`. */
@@ -57,7 +57,56 @@ export const RUN_OPTIONS = {
   key: { type: "string" },
   // The kind of the job. The young holds of a kind come from the own peaks of its past runs.
   kind: { type: "string" },
+  // The pool: `auto` places the job on the computer that ends it first, and a name takes one worker.
+  remote: { type: "string" },
+  // What the job needs from its computer: the zone, the facts and the operating system.
+  zone: { type: "string" },
+  needs: { type: "string", multiple: true },
+  os: { type: "string" },
+  // The files that a remote job gives back.
+  result: { type: "string", multiple: true },
+  "no-install": { type: "boolean" },
 } as const;
+
+/** The options of a run on another computer. */
+export interface RemoteOption {
+  /** The name of a worker, or `null` for `auto`. */
+  readonly worker: string | null;
+  readonly needs: PlaceNeeds;
+  readonly results: readonly string[];
+  readonly install: boolean;
+}
+
+/** The values of the options that `remoteOption` reads. */
+export interface RemoteValues {
+  readonly remote?: string | undefined;
+  readonly zone?: string | undefined;
+  readonly needs?: readonly string[] | undefined;
+  readonly os?: string | undefined;
+  readonly result?: readonly string[] | undefined;
+  readonly "no-install"?: boolean | undefined;
+}
+
+/** The options of a run that have no meaning on another computer, because they use this computer or its queue. */
+const LOCAL_ONLY = ["detach", "keep", "loan", "claim", "turn", "slot", "when", "timing", "disk-rate", "adopt"] as const;
+
+/**
+ * This function reads `--remote auto|<name>` and the options that go with it. It gives `null` without `--remote`, and an
+ * error text for a wrong use. The default operating system is the one of this computer, so a job of Windows stays on Windows.
+ */
+export function remoteOption(values: RemoteValues & Readonly<Record<string, unknown>>, platform: NodeJS.Platform = process.platform): RemoteOption | null | { readonly error: string } {
+  const parts = (["zone", "needs", "os", "result", "no-install"] as const).filter((name) => values[name] !== undefined);
+  if (values.remote === undefined) return parts.length === 0 ? null : { error: `--${parts[0]} needs --remote auto or --remote <worker>.` };
+  const local = LOCAL_ONLY.find((name) => values[name] !== undefined);
+  if (local !== undefined) return { error: `headroom run takes --remote or --${local}, not the two: --${local} is only for a job of this computer.` };
+  const name = values.remote.trim();
+  if (name === "") return { error: "--remote needs auto or the name of a worker of workers.json." };
+  const results = (values.result ?? []).map((path) => path.replaceAll("\\", "/"));
+  const wrong = results.find((path) => path === "" || path.startsWith("/") || /^[a-z]:/i.test(path) || path.split("/").includes(".."));
+  if (wrong !== undefined) return { error: `--result needs a path below the current folder, not "${wrong}".` };
+  const has = (values.needs ?? []).flatMap((text) => text.split(",")).map((text) => text.trim()).filter((text) => text !== "");
+  return { worker: name === "auto" ? null : name, needs: { os: values.os ?? platform, ...(values.zone === undefined ? {} : { zone: values.zone }), ...(has.length === 0 ? {} : { has }) }, results, install: values["no-install"] !== true };
+}
 
 /**
  * This function reads the cap of `--disk-rate` (H37), in MB a second. No option gives `null`. A wrong value, or an option

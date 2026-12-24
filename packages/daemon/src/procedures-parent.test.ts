@@ -46,6 +46,21 @@ describe("the parent of a lease (h290)", () => {
     }
   });
 
+  it("gives the time until a request starts only to a caller that asks for it", async () => {
+    const engine = new Engine({ sampler, store: new Store(":memory:"), sessionsDir: "/nowhere", reserveMb: 1000 });
+    try {
+      const procedures = resourceProcedures(engine);
+      const fits = (more: object): Promise<object> => call<object>(procedures, "resources.fits", { amounts: { memory: 1200 }, ...more });
+      expect(await fits({ startIn: true })).toMatchObject({ fits: true, startInMs: 0 });
+      await call(procedures, "resources.lease", { holder: "w", job: "new", amounts: { memory: 1500 }, ttlMs: 600_000 });
+      // No run of the job tells its end, so the time is not known.
+      expect(await fits({ startIn: true })).toMatchObject({ fits: false, startInMs: null });
+      expect(await fits({})).not.toHaveProperty("startInMs");
+    } finally {
+      engine.close();
+    }
+  });
+
   it("marks a detached job, so the end of its outer lease does not end it (h321)", async () => {
     const store = new Store(":memory:");
     const engine = new Engine({ sampler, store, sessionsDir: "/nowhere", reserveMb: 1000 });

@@ -6,6 +6,8 @@
  * - `headroom service install`: start the daemon at login, and again when it stops.
  * - `headroom status`: show the memory, the free amounts, the leases and the owners.
  * - `headroom run --mem 2g -- pnpm test`: run a job under a lease.
+ * - `headroom run --remote auto --mem 2g -- pnpm test`: run the job on the computer of the pool that starts it first.
+ * - `headroom worker serve`: take the jobs of other computers, as `worker.json` says.
  * - `headroom job <name|id> [--holder h] [--all] [--json]`: the state of a job of `headroom run` (H26).
  * - `headroom mcp list | add | remove | restart | warm | config`: the servers of the MCP gateway.
  * - `headroom dashboard`: open the dashboard of the daemon in the browser.
@@ -95,6 +97,7 @@ import {
   CPU_RESERVE_DEFAULT,
   MEMORY_RESERVE_DEFAULT_MB,
   cpuLine,
+  nodeRunner,
   parseNight,
   parseWhen,
   AWAY_AFTER_DEFAULT_MS,
@@ -187,13 +190,13 @@ import { diskAmounts, diskCapLine, finishTemp, jobEnv, jobLimits, prepareTemp, t
 import { clockOf, JOB_USAGE, jobCommand } from "./job-cli.ts";
 import { parseDisk, parseMemory, parseStartCap, parseTime, startCapText } from "./parse.ts";
 import { RELEASE_USAGE, releaseCommand } from "./release-cli.ts";
-import { claimOption, detachedWaitMs, diskRateOption, ITEM_ENV, itemOption, kindOption, memOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption, turnOption, waitedOption } from "./run-options.ts";
+import { claimOption, detachedWaitMs, diskRateOption, ITEM_ENV, itemOption, kindOption, memOption, remoteOption, RUN_OPTIONS, RUN_WAIT_DEFAULT, startsOption, turnOption, waitedOption } from "./run-options.ts";
 import { WAIT_USAGE, waitCommand } from "./outside-wait.ts";
 import { waitEndedLine } from "./deferred.ts";
 import { requeueText } from "./no-run-notices.ts";
 import { waitLimit, type WaitLimit } from "./wait-limit.ts";
 import { leftText, LOAN_ENDED_CODE, loanLimitNote, loanOption, loanText, stopJobProcesses, watchLoan } from "./loan.ts";
-import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath } from "./paths.ts";
+import { dashboardKey, databasePath, leaseEndsDir, readDiscovery, readPlannedStop, startLogPath, workersPath } from "./paths.ts";
 import { resumePlanLines, writeResumePlan } from "./resume.ts";
 import { shellWatch, writeCommandFile } from "./shell-gone.ts";
 import { JobPacer } from "./start-pace.ts";
@@ -249,6 +252,7 @@ const HELP = `headroom: the memory and job broker of this computer
                [--battery-ok] [--during-drain] [--ignore-presence] [--any-network] [--below-peak reason]
                [--loan 60s] [--starts N] [--claim 3g] [--turn name]... [--waited 12m]
                [--item <group>/<id>] [--key <json>] [--kind name] [--detach] -- <command> [args...]
+               [--remote auto|<worker>] [--zone name] [--needs browser,gpu]... [--os linux] [--result path]... [--no-install]
                The queue: a job of a person (headroom config person-holders) goes before each job of a session.
                --priority 0 keeps the usual place. --force: the job of a person can also use the memory reserve.
                --limit: the job cannot use more memory than --mem, or more cores than --cpu (a hard cap).
@@ -285,6 +289,11 @@ const HELP = `headroom: the memory and job broker of this computer
                Past the budget of --starts, headroom pauses the job between starts: at most 60 starts a minute.
                The leases do not take the last ${CPU_RESERVE_DEFAULT} cores: headroom config cpu-reserve changes them.
                On battery, the job runs in efficiency mode (EcoQoS). --no-eco: not.
+               --remote auto: when the job cannot start here now, the computer of the pool with the earliest start runs it. The
+               committed and the changed files go there as git data, and the output and the exit code come back.
+               --remote <worker>: only that worker of workers.json. --result: a file that the job writes and that comes back.
+               --zone, --needs and --os: what the computer must have. The default --os is the one of this computer.
+               --no-install: the worker does not install the packages of pnpm-lock.yaml first.
                --log file: the output of the job also goes to the end of the file.
                --detach: the job runs as a detached process, and the run returns at once. It needs --job.
                Without --wait, a detached job waits in the queue while its session runs, and 30m after its end.
@@ -323,6 +332,7 @@ const HELP = `headroom: the memory and job broker of this computer
                A drive with less than 5 GB free stops the start (exit 75). --force-disk: start anyway.
   ${JOB_USAGE}
                The state of a job: queued, running or exited, with its exit code. No job: exit 3.
+  headroom worker serve [--background] [--log file]   (take jobs of other computers: worker.json)
   headroom config [job-temp <folder> | job-temp --clear]   (show or change the settings)
   headroom config expiry [<name> <date or https address> | <name> --clear | --clear]
                The things that expire: an end date (2027-03-31), or a server whose certificate has the end.
@@ -1096,6 +1106,12 @@ async function run(argv: string[]): Promise<number> {
     printer.error(`headroom: ${error instanceof Error ? error.message : String(error)}`);
     return 2;
   }
+  // The run on another computer. A wrong use stops the run here.
+  const remote = remoteOption(values);
+  if (remote !== null && "error" in remote) {
+    printer.error(`headroom: ${remote.error}`);
+    return 2;
+  }
   const timing = values.timing === true;
   const batteryOk = values["battery-ok"] === true;
   const duringDrain = values["during-drain"] === true;
@@ -1279,6 +1295,10 @@ async function run(argv: string[]): Promise<number> {
     printer.error(noDaemonLine(job));
     return NOT_STARTED;
   }
+  if (!connection && remote !== null && remote.worker !== null) {
+    printer.error(`headroom: the daemon does not run, so the job did not start on ${remote.worker}.`);
+    return NOT_STARTED;
+  }
   if (!connection) {
     const conditions = when.length > 0 || timing ? " and without its conditions" : "";
     printer.error(`headroom: the daemon does not run, so the job runs without a lease${conditions}.`);
@@ -1319,6 +1339,29 @@ async function run(argv: string[]): Promise<number> {
         ? `headroom: --cpu auto gives ${coresText(cores)}, from the peak cores of ${suggestion.coreRuns} ${suggestion.coreRuns === 1 ? "run" : "runs"} (the highest ${coresText(suggestion.peakCores ?? 0)}).`
         : `headroom: --cpu auto gives ${coresText(CPU_AUTO_DEFAULT)}, because no run of this job has peak cores yet.`,
     );
+  }
+  // The pool: another computer can take the job with its files. `null` means that the job runs here, as without --remote.
+  if (remote !== null) {
+    const { loadPool, runRemote } = await import("./remote-run.ts");
+    const stop = new AbortController();
+    const halt = (): void => stop.abort();
+    const signals = ["SIGINT", "SIGTERM"] as const;
+    for (const signal of signals) process.on(signal, halt);
+    const code = await runRemote({
+      option: remote,
+      job: { command: positionals, cwd: process.cwd(), job, amounts, holder, limit: values.limit === true, waitMs: parseTime(values.wait ?? RUN_WAIT_DEFAULT) },
+      pool: loadPool(workersPath()),
+      daemon: connection,
+      git: nodeRunner(),
+      output: (bytes) => {
+        process.stdout.write(bytes);
+        if (sink !== null) appendFileSync(sink, bytes);
+      },
+      say: (line) => printer.error(line),
+      stop: stop.signal,
+    });
+    for (const signal of signals) process.off(signal, halt);
+    if (code !== null) return code;
   }
   const limit = values.limit === true;
   const leaseCores = amounts["cpu"] ?? null;
@@ -2440,6 +2483,13 @@ async function main(argv: string[]): Promise<number> {
     }
     case "run":
       return run(rest);
+    case "worker": {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { background: { type: "boolean" }, log: { type: "string" } } });
+      if (positionals.length !== 1 || positionals[0] !== "serve") return (printer.error("Usage: headroom worker serve [--background] [--log file]"), 2);
+      // The code of the worker loads only here, so no other command and no daemon holds it.
+      const { serveWorker } = await import("./remote-serve.ts");
+      return serveWorker({ mode: values.background ? "background" : "foreground", log: values.log ? fileLog(values.log) : (line) => printer.line(line) });
+    }
     case "wait":
       return waitCommand(rest, connect(), { run: async (command) => (await runCommand(command, {}, null, false)).code });
     case "job":

@@ -13,7 +13,7 @@ export function headroomHome(): string {
 }
 
 /**
- * The folder of the settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json` and `parent.json`. The default is the folder of headroom.
+ * The folder of the settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json`, `parent.json`, `worker.json` and `workers.json`. The default is the folder of headroom.
  * `HEADROOM_SETTINGS` changes it. Thus a service can get its settings from a folder that the daemon cannot write.
  */
 export function settingsDir(): string {
@@ -33,6 +33,16 @@ export function roomsPath(): string {
 /** The parent of this broker: `parent.json` in the folder of the settings. With no file, the broker sends no report. */
 export function parentPath(): string {
   return join(settingsDir(), "parent.json");
+}
+
+/** The settings of the worker of this computer: `worker.json` in the folder of the settings. Only `headroom worker serve` reads it. */
+export function workerPath(): string {
+  return join(settingsDir(), "worker.json");
+}
+
+/** The workers that this computer can use: `workers.json` in the folder of the settings. With no file, `--remote` finds no worker. */
+export function workersPath(): string {
+  return join(settingsDir(), "workers.json");
 }
 
 /** The settings file of the export of the spans: `otel.env` in the folder of the settings. A missing file changes nothing. */

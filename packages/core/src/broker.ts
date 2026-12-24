@@ -1206,6 +1206,14 @@ export class Broker {
    * the hold of a long first request (H178). The state of this broker does not change, and the id maker of the options is not used.
    */
   fits(request: LeaseRequest, capacity: Capacity, spawn?: SpawnClass): Fits {
+    const { lease } = this.#dryTick(request, capacity, spawn);
+    const state = lease?.state ?? "cancelled";
+    const fits = state === "granted";
+    return { fits, loan: fits && lease?.loan !== undefined, reason: fits ? null : (lease?.reason ?? "the dry tick lost the request"), state };
+  }
+
+  /** This function makes a copy of the leases, adds the request and ticks one time. It gives the copy and the request after the tick. */
+  #dryTick(request: LeaseRequest, capacity: Capacity, spawn?: SpawnClass): { readonly copy: Broker; readonly lease: Lease | undefined } {
     const copy = new Broker({ ...this.#options, grant: this.#grant, newId: () => DRY_TICK_ID });
     for (const [id, lease] of this.#leases) copy.#leases.set(id, lease);
     for (const id of this.#held) copy.#held.add(id);
@@ -1217,10 +1225,24 @@ export class Broker {
     copy.#grantedRoom = this.#grantedRoom;
     copy.request(request, spawn);
     copy.tick(capacity);
-    const lease = copy.#leases.get(DRY_TICK_ID);
-    const state = lease?.state ?? "cancelled";
-    const fits = state === "granted";
-    return { fits, loan: fits && lease?.loan !== undefined, reason: fits ? null : (lease?.reason ?? "the dry tick lost the request"), state };
+    return { copy, lease: copy.#leases.get(DRY_TICK_ID) };
+  }
+
+  /**
+   * This function gives the time in ms until a request can start: 0 when the next tick grants it. Else it is the first
+   * expected end of the granted leases after which the request fits (H178). It gives `null` when no run tells it, and when
+   * the request cannot fit at any time. A lease with no known run gives no end here. The other waiting leases can start
+   * first, so the real start can be later. A request that waits gets 1 ms or more. The place of a lease compares this time
+   * between computers.
+   */
+  startIn(request: LeaseRequest, capacity: Capacity, spawn?: SpawnClass): number | null {
+    const { copy, lease } = this.#dryTick(request, capacity, spawn);
+    if (lease?.state === "granted") return 0;
+    if (lease?.state !== "waiting") return null;
+    const now = copy.#now();
+    const granted = [...copy.#leases.values()].filter((each) => each.state === "granted");
+    const { startAt } = copy.#holdFor(lease, capacity, copy.#free(capacity, Object.keys(heldAmounts(lease)), now), granted, now, (each) => (copy.#runOf(each) === null ? Number.POSITIVE_INFINITY : copy.#endOfRun(each, now)));
+    return startAt === null ? null : Math.max(1, startAt - now);
   }
 
   /**
@@ -2192,11 +2214,11 @@ export class Broker {
    * end lets the request start, the room is held outside the leases, and the start is not known. A lease with no expected
    * end (H225) gives no start: its room comes back at a time that no run tells.
    */
-  #holdFor(head: Lease, capacity: Capacity, free: Record<string, number>, granted: readonly Lease[], now: number): Hold {
+  #holdFor(head: Lease, capacity: Capacity, free: Record<string, number>, granted: readonly Lease[], now: number, endOf = (lease: Lease): number => this.#endOfRun(lease, now)): Hold {
     const room = { ...free };
     const left = [...granted];
     const need = heldAmounts(head);
-    const ends = granted.map((lease) => ({ lease, at: this.#endOfRun(lease, now) })).sort((a, b) => a.at - b.at);
+    const ends = granted.map((lease) => ({ lease, at: endOf(lease) })).sort((a, b) => a.at - b.at);
     for (const { lease, at } of ends) {
       if (at === Number.POSITIVE_INFINITY) break;
       for (const id of Object.keys(heldAmounts(lease))) room[id] = (room[id] ?? 0) + this.#backOf(lease, id, capacity, now);

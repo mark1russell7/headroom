@@ -48,7 +48,7 @@ const CHANGES: Readonly<Record<string, (engine: Engine) => unknown>> = {
 const READS = [
   "conditionWaits", "expiries", "gridNow", "itemClassOf", "itemRanksState", "lowShareOf", "nativeCheckCounts", "nearAmount", "flaggedReaders", "kernelJumps", "networkCost", "nightNow", "leaseless", "onAutoReap", "onInnerStop", "onKindBreak", "holderRuns", "onWorktreeRemoval", "worktreeRemovals", "folderHolders", "onCycle", "onFault", "onHeadHold", "onWaitEnd",
   "openFiles", "expectedStartRate", "onPoolForecast", "overNotice", "ownerOf", "reapGate", "reapView", "sessionName", "startCapForecast", "startMisses", "traceCost", "trendReadings", "unownedIo", "unreadProcesses",
-  "alertRules", "alerts", "capacity", "close", "config", "drain", "drawOf", "ecoOf", "endNote", "fits", "floorOf", "get", "grantNumber", "grantPool", "grantSources", "headView", "room", "roomReport", "rooms",
+  "alertRules", "alerts", "capacity", "close", "config", "drain", "drawOf", "ecoOf", "endNote", "fits", "floorOf", "get", "grantNumber", "grantPool", "grantSources", "headView", "room", "roomReport", "rooms", "startIn",
   "history", "holdView", "innerWaits", "jobs", "leaseTree", "mcpServers", "nativeRefusalCounts", "note", "onCapHold", "onChange", "onSafeStop", "peaks", "peer", "poolTags", "ports", "powerEvent",
   "powerStatus", "predictMemory", "reapList", "reapLog", "reapRequestNotice", "reapShadow", "runEstimate", "runLeftEstimate", "safeStops", "services", "spawnClass", "startBudgetOf", "startCapNotice",
   "startCapStatus", "startPaceOf", "startSlowOf", "status", "suggest", "thermalStatus", "tick", "treeMb", "waitFor",

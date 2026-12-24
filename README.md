@@ -1592,7 +1592,53 @@ The listener answers with these codes:
 
 The guest names are in the answer. The reader of the tailnet needs the token, and the site that reads them applies its own team cut before it shows a name. The listener has no other limit on the names.
 
-The settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json` and `parent.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
+The settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json`, `parent.json`, `worker.json` and `workers.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
+
+### A run on another computer
+
+`--remote` lets a job run on another computer when this one is full. The design is in [`docs/REMOTE-LEASES.md`](docs/REMOTE-LEASES.md).
+
+```sh
+headroom run --remote auto --mem 2g --cpu 2 -- pnpm test
+headroom run --remote auto --os linux --needs browser --result report/index.html --mem 2g -- pnpm e2e
+headroom run --remote build-2 --mem 2g -- pnpm test
+```
+
+- **The choice.** The job runs here when it can start here at once. Else it runs on the computer with the earliest start, with the time of the files included.
+- **The files.** The commit and each change that is not in a commit go to the worker. A file whose name looks like a secret stops the transfer.
+- **The result.** The output comes back while the job runs, and the exit code is the same. `--result` names a file that comes back at the end.
+- **The packages.** The worker installs the packages of `pnpm-lock.yaml` first. `--no-install` stops that.
+- **A problem.** With `auto`, the job runs on this computer when no worker can take it. With the name of a worker, it ends with the exit code 75.
+
+The file `workers.json` in the settings folder of the caller names the workers. `mbps` is the speed of the link, and `local` gives the facts of this computer:
+
+```json
+{
+  "workers": [{ "name": "build-2", "endpoint": "http://100.64.0.8:4740/api", "tokenFile": "/etc/headroom/build-2.token", "mbps": 200 }],
+  "local": { "has": ["browser"] }
+}
+```
+
+On the worker, the daemon and `headroom worker serve` run side by side. The file `worker.json` has its settings:
+
+```json
+{
+  "name": "build-2",
+  "address": "100.64.0.8",
+  "port": 4740,
+  "tokenFile": "/etc/headroom/worker.token",
+  "folder": "/var/lib/headroom-worker",
+  "zone": "leases",
+  "has": ["browser"],
+  "repositories": [{ "id": "github.com/example/app", "fetch": "https://github.com/example/app.git" }],
+  "maxJobs": 2,
+  "maxRunMinutes": 60
+}
+```
+
+A job can do what the user of the worker can do. Use a virtual machine with no secret as a worker. A worker needs Linux or macOS.
+
+The spans `remote place` and `remote run` of the caller and `remote prepare` and `remote job` of the worker are one trace. The metrics are `headroom.remote.jobs`, `headroom.remote.jobs.open`, `headroom.remote.prepare.duration` and `headroom.remote.pack.size`. Each end gives a log record `headroom.remote.job_ended`.
 
 ### The comparison of the picks of two queues
 

@@ -71,7 +71,7 @@ const name = z.string().trim().min(1).max(200);
 const parentSchema = z.object({ parent: name, box: name, endpoint: z.string(), tokenFile: z.string().min(1) }).strict();
 
 /** This function tells if a text is the URL of a face on the tailnet. The token goes only there, because the call has no TLS of its own. */
-function isTailnetUrl(text: string): boolean {
+export function isTailnetUrl(text: string): boolean {
   if (!URL.canParse(text)) return false;
   const url = new URL(text);
   return url.protocol === "http:" && url.username === "" && url.password === "" && url.search === "" && url.hash === "" && isTailnetAddress(url.hostname.replace("[", "").replace("]", ""));
