@@ -15,6 +15,7 @@ import type { JobUsage, ResourceId, Room } from "./resources.ts";
 import type { SpawnClass } from "./spawn.ts";
 import type { JobKey } from "./predict.ts";
 import { addGrowth, EMPTY_POOL, growthOf, HOLDS_POLICY, POOLED_LEVEL, poolMargin, type GrantPolicy, type Growth, type PoolSums, type RatioTable } from "./pool.ts";
+import { nextPick, type EngineRun, type EngineWaiter, type QueueEngine, type QueuePlace } from "./queue-engine.ts";
 import { growthRatio, HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, peakWindow, type LongHoldRule } from "./long-hold.ts";
 import { deadlockStep, drawnOf, drawOf as treeDraw, heldNodes, unusedOf, type Draw, type DrawSource, type TreeFacts, type Waiter, type WaitNode } from "./lease-tree.ts";
 import { KIND_MAX_LENGTH, KIND_RUN_MIN_MS, youngHold } from "./young-hold.ts";
@@ -428,6 +429,18 @@ export interface LeaseMeasures {
   readonly unmet?: UnmetCondition | undefined;
 }
 
+/** One waiting lease with its place in the queue of a tick. */
+interface Queued {
+  readonly lease: Lease;
+  /** The lease before the tick changed it. */
+  readonly from: Lease;
+  /** The granted outer leases, the nearest first. */
+  readonly ancestors: readonly Lease[];
+  readonly inner: boolean;
+  /** The place in the queue, from 0. An inner lease has -1. */
+  readonly index: number;
+}
+
 /**
  * The reservation of a first request after its long wait (H178). `startAt` is its expected start, or `null` when no end
  * of a granted lease lets it start. `extra` is the room at that start that it does not need: a later request that fits
@@ -586,6 +599,11 @@ export interface BrokerOptions {
    */
   readonly ratios?: ((lease: Lease) => RatioTable | null) | undefined;
   /**
+   * The engine that picks the next lease of the queue. The default is `broker`: the rules of this class. With `scheduler`,
+   * the policy `lease-queue` of `@mark1russell7/scheduler` picks it (`queue-engine.ts`). `setQueueEngine()` changes it.
+   */
+  readonly queueEngine?: QueueEngine | undefined;
+  /**
    * The grace time of a cycle of waits of the inner leases (h243). After it, the broker cancels the youngest stuck inner
    * lease. The default is 10 minutes (`DEADLOCK_GRACE_DEFAULT_MS`).
    */
@@ -625,6 +643,30 @@ export interface PoolView {
   /** The room that the rule of the holds keeps for the same leases, in MB: the sum of the unused parts of their holds. */
   readonly holdsMb: number;
 }
+
+/**
+ * The kinds of a pick of the scheduler engine that the rules of the broker do not give:
+ *
+ * - `refused`: the engine picked a lease that does not fit or that has a conflict. The broker did not grant it.
+ * - `passed`: the engine picked a lease that the broker holds back for the first request. The broker granted it.
+ * - `kept`: the engine did not pick a lease that the broker grants. The lease waits.
+ */
+export type EngineDifference = "refused" | "passed" | "kept";
+
+/** The engine of the queue at one time. The metrics and the report of the picks read it. */
+export interface QueueEngineView {
+  /** The engine of the setting. */
+  readonly engine: QueueEngine;
+  /** The engine that picked at the last tick. The pooled policy has no form in the scheduler, so the broker picks under it. */
+  readonly picks: QueueEngine;
+  /** The leases that the scheduler engine started since the start of this broker. */
+  readonly starts: number;
+  /** The picks that the rules of the broker do not give, since the start of this broker. */
+  readonly differences: Readonly<Record<EngineDifference, number>>;
+}
+
+/** The reason of a lease that fits, and that the scheduler engine did not pick. */
+export const ENGINE_WAIT_REASON = "waits for the queue: the scheduler did not pick this lease";
 
 /** The inner leases that wait at one time (h305). The metrics of the daemon read it. */
 export interface InnerWaits {
@@ -882,6 +924,11 @@ export class Broker {
   readonly #loanMaxMs: number;
   /** The grant policy of the memory (h296). */
   #grant: GrantPolicy;
+  #queueEngine: QueueEngine;
+  /** The engine that picked at the last tick. */
+  #enginePicks: QueueEngine = "broker";
+  #engineStarts = 0;
+  readonly #engineDifferences: Record<EngineDifference, number> = { refused: 0, passed: 0, kept: 0 };
   readonly #ratios: (lease: Lease) => RatioTable | null;
   /** The waiting leases that waited for a condition at the last tick (H31). */
   readonly #held = new Set<string>();
@@ -972,6 +1019,7 @@ export class Broker {
     this.#recordedEnd = options.endOf ?? (() => null);
     this.#loanMaxMs = options.loanMaxMs ?? LOAN_MAX_DEFAULT_MS;
     this.#grant = options.grant ?? HOLDS_POLICY;
+    this.#queueEngine = options.queueEngine ?? "broker";
     this.#ratios = options.ratios ?? (() => null);
     this.#deadlockMs = options.deadlockMs ?? DEADLOCK_GRACE_DEFAULT_MS;
     const epoch = options.epoch ?? 0;
@@ -1085,6 +1133,16 @@ export class Broker {
   /** This function changes the grant policy of the memory (h296). The next tick uses it. */
   setPolicy(policy: GrantPolicy): void {
     this.#grant = policy;
+  }
+
+  /** This function gives the engine of the queue, and the differences of its picks from the rules of the broker. */
+  queueEngine(): QueueEngineView {
+    return { engine: this.#queueEngine, picks: this.#enginePicks, starts: this.#engineStarts, differences: { ...this.#engineDifferences } };
+  }
+
+  /** This function changes the engine of the queue. The next tick uses it. The leases do not change. */
+  setQueueEngine(engine: QueueEngine): void {
+    this.#queueEngine = engine;
   }
 
   /**
@@ -1214,7 +1272,7 @@ export class Broker {
 
   /** This function makes a copy of the leases, adds the request and ticks one time. It gives the copy and the request after the tick. */
   #dryTick(request: LeaseRequest, capacity: Capacity, spawn?: SpawnClass): { readonly copy: Broker; readonly lease: Lease | undefined } {
-    const copy = new Broker({ ...this.#options, grant: this.#grant, newId: () => DRY_TICK_ID });
+    const copy = new Broker({ ...this.#options, grant: this.#grant, queueEngine: this.#queueEngine, newId: () => DRY_TICK_ID });
     for (const [id, lease] of this.#leases) copy.#leases.set(id, lease);
     for (const id of this.#held) copy.#held.add(id);
     for (const id of this.#rejoin) copy.#rejoin.add(id);
@@ -1811,12 +1869,13 @@ export class Broker {
     // The place of a lease in the queue. A lease that waits for a condition has no place (H31).
     let place = 0;
     // H178: the reservation of the first request after its long wait. A later request goes first only when it cannot delay it.
-    let hold: Hold | null = null;
+    let hold = null as Hold | null;
     // h243: the inner leases that wait for room at the end of the loop, for the check of a cycle of waits.
     const innerShort: Array<{ lease: Lease; needs: Amounts }> = [];
     // The inner leases that wait for room or for the end of another lease, for the graph of the waits.
     const innerWaits: Array<{ lease: Lease; needs: Amounts }> = [];
-    for (const waitingLease of waiting) {
+    /** This function examines the facts of the host for a waiting lease. It gives the lease in the queue, or `null` when the lease has no place. */
+    const admit = (waitingLease: Lease): Queued | null => {
       let lease = waitingLease;
       const never = this.#neverFits(lease, capacity);
       if (never) {
@@ -1824,14 +1883,14 @@ export class Broker {
         changed.push(this.#set({ ...lease, state: "cancelled", endedAt: now, reason: never }));
         // h243: an inner lease has no place in the queue.
         if (this.#ancestors(lease).length === 0) place += 1;
-        continue;
+        return null;
       }
       // h291: a lease from the store gets no grant before its client calls. A grant with no client holds room that no job uses.
       // The lease has no place and holds no room, so it does not delay the leases after it.
       if (this.#rejoin.has(lease.id)) {
         this.#waits.mark(lease.id, lease.requestedAt, "restart", now);
         if (lease.reason !== REJOIN_WAIT_REASON) changed.push(this.#set({ ...lease, reason: REJOIN_WAIT_REASON }));
-        continue;
+        return null;
       }
       const condition = this.#condition(lease);
       const unmet = condition ?? this.#overRoom(lease);
@@ -1839,7 +1898,7 @@ export class Broker {
         this.#held.add(lease.id);
         this.#waits.mark(lease.id, lease.requestedAt, condition === null ? MEMORY : conditionCause(unmet), now);
         if (lease.reason !== unmet) changed.push(this.#set({ ...lease, reason: unmet }));
-        continue;
+        return null;
       }
       // The conditions held after a wait for them: the lease keeps the time for the timeline of the dashboard.
       if (this.#held.delete(lease.id)) lease = this.#set({ ...lease, conditionsMetAt: now });
@@ -1851,6 +1910,14 @@ export class Broker {
       // h243: an inner lease has no place in the queue, so it does not become the first request of a hold.
       const index = inner ? -1 : place;
       if (!inner) place += 1;
+      return { lease, from: waitingLease, ancestors, inner, index };
+    };
+    /**
+     * This function grants a lease of the queue, or it writes the reason of its wait. It tells if the lease started. With
+     * no pick, the rules of the broker decide. With a pick, the scheduler engine did, and the room and the conflicts are
+     * still limits.
+     */
+    const visit = ({ lease, from, ancestors, inner, index }: Queued, pick?: "start" | "wait"): boolean => {
       // h243: a lease with no parent gets the free room less the room that the inner leases that wait keep.
       // A lease with `force` can also use the memory reserve, so its free room is larger by the reserve.
       const usable: Record<string, number> = usesReserve(lease) ? { ...free, [MEMORY]: (free[MEMORY] ?? 0) + this.#room(MEMORY, capacity).reserve } : free;
@@ -1881,10 +1948,14 @@ export class Broker {
       const against = keeps === null && tight === null ? pair() : null;
       const blocked = keeps ?? tight ?? against;
       const grouped = blocked === null ? group() : null;
-      const short = blocked ?? grouped ?? delays();
+      const limit = blocked ?? grouped;
+      const own = limit ?? delays();
+      const differs = pick === undefined ? null : pick === "wait" ? (own === null ? "kept" : null) : limit !== null ? "refused" : own !== null ? "passed" : null;
+      if (differs !== null) this.#engineDifferences[differs] += 1;
+      const short = differs === "kept" ? ENGINE_WAIT_REASON : differs === "passed" ? null : own;
       // H219: a job that can borrow, and that does not fit in the free room, can start in the room that the long leases lend.
       const admits = (): boolean => conflict() === null && delays() === null;
-      const loan = short === null || over !== null ? null : this.#loanFor(lease, loanRoom, lendable, admits, now);
+      const loan = short === null || over !== null || differs === "kept" ? null : this.#loanFor(lease, loanRoom, lendable, admits, now);
       if (short === null || loan !== null) {
         // The amounts of a loan come off the free room too, so a second loan cannot borrow the same room. The part that
         // the chain gives (h290, h243) comes off the holds of the chain, and the next `#heldOf` tells it. h305: the lease
@@ -1908,13 +1979,13 @@ export class Broker {
         changed.push(next);
         // h316: a later lease that starts while the first request keeps its place is a backfill start.
         if (hold !== null && !inner) this.#backfills += 1;
-        continue;
+        return true;
       }
       before.push(lease);
       if (grouped !== null) next.push(lease);
       const cause = keeps !== null ? "inner" : over !== null ? MEMORY : tight !== null ? shortCause(this.#shortId(needs, room) ?? "") : against !== null || grouped !== null ? "conflict" : "head";
       this.#waits.mark(lease.id, lease.requestedAt, cause, now);
-      if (lease.reason !== short || lease !== waitingLease) changed.push(this.#set({ ...lease, reason: short }));
+      if (lease.reason !== short || lease !== from) changed.push(this.#set({ ...lease, reason: short }));
       if (inner) innerWaits.push({ lease, needs });
       if (inner && tight !== null) {
         innerShort.push({ lease, needs });
@@ -1931,6 +2002,59 @@ export class Broker {
       // The first request keeps its place after a long wait: from now on, a later request goes first only when it cannot delay it.
       // A lease that a person waits on keeps it from its first tick.
       if (index === 0 && (forPerson(lease) || now - waitsSince(lease) > this.#headWaitMs)) hold = this.#holdFor(lease, capacity, open, granted, now);
+      return false;
+    };
+    // The policy of the scheduler reads the amounts of the leases, so the broker picks under the pooled policy.
+    this.#enginePicks = this.#pools(MEMORY, this.#room(MEMORY, capacity)) ? "broker" : this.#queueEngine;
+    if (this.#enginePicks === "broker") {
+      for (const lease of waiting) {
+        const queued = admit(lease);
+        if (queued !== null) visit(queued);
+      }
+    } else {
+      // The inner leases go first, and no rule of the queue makes them wait. Their room comes from the lease tree.
+      const queue: Queued[] = [];
+      for (const lease of waiting) {
+        const queued = admit(lease);
+        if (queued === null) continue;
+        if (queued.inner) visit(queued);
+        else queue.push(queued);
+      }
+      const innerBefore = [...before];
+      const innerNext = [...next];
+      const left = new Set(queue);
+      const refused = new Set<Queued>();
+      let seen = 0;
+      while (seen < queue.length || left.size > 0) {
+        // The outer lease of a lease can start in this tick. Then the lease is an inner lease at its place, with no question.
+        // A lease that waited before that start stays in the question, because it can be the first request with its hold.
+        const asked = queue.filter((each, index) => left.has(each) && !refused.has(each) && (index < seen || this.#ancestors(each.lease).length === 0));
+        const pick = this.#pickOf(asked, { now, capacity, free, kept, granted, before: innerBefore, next: innerNext });
+        const until = pick === null ? queue.length : queue.indexOf(pick);
+        // The leases before the pick wait. The engine gives the first lease that can start, so no later start helps them.
+        let again = false;
+        while (seen < until && !again) {
+          const each = queue[seen] as Queued;
+          seen += 1;
+          if (!left.has(each)) continue;
+          const ancestors = this.#ancestors(each.lease);
+          const inner = ancestors.length > 0;
+          const started = inner ? visit({ ...each, ancestors, inner, index: -1 }) : visit(each, "wait");
+          if (started || inner) left.delete(each);
+          if (inner && !started) innerBefore.push(each.lease);
+          again = started || inner;
+        }
+        // A loan or an inner lease took a part of the room, so the engine picks again.
+        if (again) continue;
+        if (pick === null) break;
+        if (seen === until) seen += 1;
+        // The pick can be a lease that waited before in this tick. Then it is not a lease that waits before itself.
+        for (const list of [before, next]) if (list.includes(pick.lease)) list.splice(list.indexOf(pick.lease), 1);
+        if (visit(pick, "start")) {
+          left.delete(pick);
+          this.#engineStarts += 1;
+        } else refused.add(pick);
+      }
     }
     this.#headHeld = hold === null ? null : hold.head.id;
     this.#headHolds.tick(hold === null ? null : { leaseId: hold.head.id, startAt: hold.startAt }, now, (id) => this.#leases.get(id)?.state);
@@ -1938,6 +2062,72 @@ export class Broker {
     changed.push(...broken);
     changed.push(...this.#endCycles(innerShort, capacity, broken.length === 0 ? free : this.#free(capacity, [], now), now));
     return changed;
+  }
+
+  /**
+   * This function gives the next lease that the scheduler engine starts, or `null`. The leases are the queue in its order,
+   * with no inner lease. A lease that waits for a rule of the host is not in the question. The first request stays in it
+   * with a gate, because it can hold its place.
+   */
+  #pickOf(queue: readonly Queued[], at: { readonly now: number; readonly capacity: Capacity; readonly free: Readonly<Record<string, number>>; readonly kept: Readonly<Record<string, number>>; readonly granted: readonly Lease[]; readonly before: readonly Lease[]; readonly next: readonly Lease[] }): Queued | null {
+    const { now, capacity, granted } = at;
+    const open: Record<string, number> = { ...at.free };
+    for (const [id, part] of Object.entries(at.kept)) open[id] = (open[id] ?? 0) - part;
+    const reserve = this.#room(MEMORY, capacity).reserve;
+    const ends = granted.map((lease) => ({ lease, at: this.#endOfRun(lease, now) }));
+    const placeOfLease = (lease: Lease): QueuePlace => ({ since: waitsSince(lease), priority: lease.priority, person: forPerson(lease), itemClass: this.#itemClass(lease), runMs: this.#runOf(lease) });
+    const before = [...at.before];
+    const next = [...at.next];
+    const waiting: EngineWaiter[] = [];
+    for (const { lease, index } of queue) {
+      const amounts = heldAmounts(lease);
+      // A lease with `force` also uses the reserve, so it needs less of the free room.
+      const needs: Amounts = usesReserve(lease) && amounts[MEMORY] !== undefined ? { ...amounts, [MEMORY]: Math.max(0, amounts[MEMORY] - reserve) } : amounts;
+      const over = this.#roomShort(amounts[MEMORY] ?? 0);
+      const pair = this.#pairConflictOf(lease, granted, before);
+      const group = over === null && pair === null && this.#shortOf(needs, open) === null ? this.#groupConflict(lease, granted, before, next) : null;
+      before.push(lease);
+      if (group !== null) next.push(lease);
+      const blocked = over ?? pair ?? group;
+      if (blocked !== null && index !== 0) continue;
+      waiting.push({ ...placeOfLease(lease), id: lease.id, needs, ...(needs === amounts || index === 0 ? {} : { claim: amounts }), ...(blocked === null ? {} : { gate: { opener: this.#openerOf(lease, ends) } }) });
+    }
+    const ids = new Set(waiting.flatMap((each) => Object.keys(each.needs)));
+    // Only a lease that started after the place of the first request passed it. The place is not before the start of its wait.
+    const first = queue.find((each) => each.index === 0)?.lease;
+    const startOf = (at: number): number => (first !== undefined && at <= placeOf(first) ? Math.min(at, waitsSince(first)) : at);
+    // A lease that this tick granted took its amounts from the free room. Each other lease gives back its use or its hold.
+    const inTick = (lease: Lease): boolean => lease.grantedAt === now && this.#ancestors(lease).length === 0;
+    const running = ends.map(({ lease, at: endAt }): EngineRun => ({
+      id: lease.id,
+      start: startOf(lease.grantedAt ?? now),
+      endAt: endAt === Number.POSITIVE_INFINITY ? null : endAt,
+      back: Object.fromEntries(Object.entries(heldAmounts(lease)).flatMap(([id, amount]) => (ids.has(id) ? [[id, inTick(lease) ? amount : this.#backOf(lease, id, capacity, now)]] : []))),
+      ...(inTick(lease) ? { place: placeOfLease(lease) } : {}),
+    }));
+    const id = nextPick({
+      now,
+      free: open,
+      waiting,
+      running,
+      placeTaken: queue.every((each) => each.index !== 0) && !running.some((run) => run.place !== undefined),
+      agingMs: this.#agingMs,
+      headWaitMs: this.#headWaitMs,
+      backfillMs: this.#backfillMs,
+      headWaitUnknownRunMs: this.#headWaitUnknownRunMs,
+    });
+    return queue.find((each) => each.lease.id === id) ?? null;
+  }
+
+  /** This function gives the granted lease whose end lets a lease pass the conflicts of the host, or `null` when no end does. */
+  #openerOf(lease: Lease, ends: readonly { readonly lease: Lease; readonly at: number }[]): string | null {
+    const left = ends.map((each) => each.lease);
+    for (const end of [...ends].sort((a, b) => a.at - b.at)) {
+      if (end.at === Number.POSITIVE_INFINITY) return null;
+      left.splice(left.indexOf(end.lease), 1);
+      if (this.#conflictOf(lease, left) === null) return end.lease.id;
+    }
+    return null;
   }
 
   /** This function gives the ids of the measured amounts of a lease. A counted id is a slot, and a slot is a lock. */
