@@ -226,7 +226,7 @@ import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, st
 import { PEAK_RULE, PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
 import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreIdentity, type StoreSyncs, type LeaseFloor } from "./store.ts";
 import { checkJobTemp, sweepJobTemp } from "./temp.ts";
-import { leaseTreeOrder, liveTempIds } from "./lease-tree.ts";
+import { leaseTreeOrder, liveTempIds } from "@mark1russell7/scheduler/lease-tree";
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
 import { heatOwners, ThermalTracker, type ThermalRead, type ThermalStatus } from "./thermal.ts";
 import { TraceBook, traceCovers, traceKindsText, withTrace, type StartTrace } from "./trace.ts";

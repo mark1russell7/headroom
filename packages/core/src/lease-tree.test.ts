@@ -1,7 +1,7 @@
 import { seedOf } from "@mark1russell7/rigor-generators";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, unusedOf, type TreeFacts, type Waiter, type WaitNode } from "./lease-tree.ts";
+import { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, unusedOf, type TreeFacts, type Waiter, type WaitNode } from "@mark1russell7/scheduler/lease-tree";
 
 /** A node of a test tree: its parent, hold, use and lent room. */
 interface Node {

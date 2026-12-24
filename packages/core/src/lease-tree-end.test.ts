@@ -5,7 +5,7 @@ import { random } from "@mark1russell7/rigor-generators";
 import { describe, expect, it } from "vitest";
 import { Broker, type BrokerOptions, type Capacity, type Lease } from "./broker.ts";
 import { Engine } from "./engine.ts";
-import { leaseTreeOrder, liveTempIds, type TreeLease } from "./lease-tree.ts";
+import { leaseTreeOrder, liveTempIds, type TreeLease } from "@mark1russell7/scheduler/lease-tree";
 import type { Sampler } from "./sampler.ts";
 import { Store } from "./store.ts";
 

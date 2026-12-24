@@ -196,8 +196,8 @@ export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantN
 export type { GrantAdmission, GrantGateEntry, GrantNumber, GrantVerdict } from "./grant-number.ts";
 export type { RoomAnswer, RoomOrder, RoomReport, RoomState, RoomVerdict } from "./room-grant.ts";
 export type { BoxChange, BoxShare, ReportAnswer, ReportVerdict, RoomMove, RoomSharesView, ShareChange } from "./room-shares.ts";
-export { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, leaseTreeOrder, liveTempIds, unusedOf } from "./lease-tree.ts";
-export type { DeadlockStep, Draw, DrawPart, DrawSource, TreeFacts, TreeLease, TreeRow, Waiter, WaitNode } from "./lease-tree.ts";
+export { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, leaseTreeOrder, liveTempIds, unusedOf } from "@mark1russell7/scheduler/lease-tree";
+export type { DeadlockStep, Draw, DrawPart, DrawSource, TreeFacts, TreeLease, TreeRow, Waiter, WaitNode } from "@mark1russell7/scheduler/lease-tree";
 export {
   growthRatio,
   HOLD_GROWTH_LEVEL,
