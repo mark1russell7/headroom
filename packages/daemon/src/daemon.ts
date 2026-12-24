@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
-import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS, startLoop } from "@headroom/core";
+import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS, startLoop, type OutsideBudgetSettings } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -42,6 +42,7 @@ import { conditionMetrics } from "./condition-metrics.ts";
 import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics, recordStoreStart } from "./grant-numbers.ts";
 import { githubMetrics, githubProcedures, githubReader, ghStartsOf } from "./github-quota.ts";
+import { lastStatuses, outsideMetrics, outsideProcedures, outsideReader } from "./outside-budgets.ts";
 import { loadParent, parentConnection, RoomLink, roomLinkProcedure } from "./room-link.ts";
 import { roomMetrics } from "./rooms.ts";
 import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
@@ -206,6 +207,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const certificates = new CertificateReader({ records: () => store.config().expiry });
   // H40: the quota of the GitHub API that the sessions share. Only a lease with `github>=N` or a call starts a read.
   const github = githubReader(({ name, message, id }) => log(`headroom cannot read the GitHub quota: ${name}: ${message} (error record ${id})`));
+  // H10: the npm publishes of the day and the Actions minutes of the month. A budget with no setting makes no call.
+  const outsideSettings = (): OutsideBudgetSettings => store.config().outsideBudgets;
+  const outside = outsideReader(outsideSettings, ({ name, message, id }) => log(`headroom cannot read a budget outside the computer: ${name}: ${message} (error record ${id})`));
   const sampler = await createSampler();
   const engine = new Engine({
     ownStarts: () => ownStarts.read(),
@@ -217,6 +221,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     certificates: () => certificates.last(),
     docker: () => docker.last(),
     githubQuota: () => github.read(),
+    outsideBudget: (name) => outside.read(name),
     sleepGapMs: SLEEP_GAP_MS,
     // H34: at the start of a planned drain, the daemon writes the resume plan (H13) again, for the reboot.
     onDrainStart: () => {
@@ -307,6 +312,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     }),
     ...diskProcedures(() => readSummary(diskReportPath()), () => engine.driveSpeeds().speeds()),
     ...githubProcedures(github, (from) => ghStartsOf(startLogPath(), from)),
+    ...outsideProcedures(outside, outsideSettings),
     // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
     readingsProcedure(() => readingsOf(engine.status(), computer)),
     // H336: the last round of the canary lease. The canary starts after the start of the telemetry.
@@ -462,6 +468,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const diskGauges = diskReportMetrics(() => readSummary(diskReportPath()), undefined, gaugeReadFailed);
   // H40: the calls that each budget of GitHub has left, from the last read.
   const githubGauge = githubMetrics(() => github.last);
+  // H10: the use and the room of each budget outside the computer, from the last read.
+  const outsideGauges = outsideMetrics(() => lastStatuses(outside, outsideSettings));
   // H39: the waiting leases of each condition, and the state of the network.
   const conditionsMetrics = conditionMetrics(engine);
   const trendsMetrics = trendMetrics(engine);
@@ -676,6 +684,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     roomGauges.stop();
     diskGauges.stop();
     githubGauge.stop();
+    outsideGauges.stop();
     conditionsMetrics.stop();
     trendsMetrics.stop();
     offSelfMemoryMetrics();

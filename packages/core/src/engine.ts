@@ -20,6 +20,7 @@ import { kindPeak, runKind } from "./young-hold.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
 import { GITHUB_NONE, type GithubFacts } from "./github-quota.ts";
+import { checkOutsideBudgets, OUTSIDE_BUDGETS, outsideStatus, type OutsideBudgetName, type OutsideBudgetSettings, type OutsideBudgetStatus, type OutsideFacts } from "./outside-budget.ts";
 import { conditionWait, conditionWaits, FactsReader, nextUnmet, USAGE_UNSET, UsageReader, type ConditionFacts, type UsageFacts } from "./conditions.ts";
 import { utcClock } from "./clock-text.ts";
 import { isAbsolute } from "node:path";
@@ -318,6 +319,11 @@ export interface EngineOptions {
    * reason tells that the quota is not known.
    */
   readonly githubQuota?: (() => GithubFacts) | undefined;
+  /**
+   * This function gives the last read of a budget outside the computer (H10), and can start the next read. The engine calls it
+   * for a lease with the condition of the budget, and for the status. With no such function, the lease waits.
+   */
+  readonly outsideBudget?: ((name: OutsideBudgetName) => OutsideFacts) | undefined;
   /** This function runs when a planned drain starts (H34). The daemon writes the resume plan (H13) in it. */
   readonly onDrainStart?: (() => void) | undefined;
   /**
@@ -506,6 +512,8 @@ export interface Status {
   readonly network?: NetworkCost | null | undefined;
   /** The quiet hours (H42) with the cores of the leases in them. A daemon of an older version gives no field. */
   readonly night?: NightStatus | undefined;
+  /** The budgets outside the computer that have a setting (H10). A daemon of an older version gives no field. */
+  readonly outside?: readonly OutsideBudgetStatus[] | undefined;
   /**
    * The cores that the broker keeps out of the counted `cpu` pool for Mark at this time (H23). `free.cpu` is after this
    * reserve. While Mark is present, it is the setting plus `presentReserve`. While Mark is away, it is 0 (H33).
@@ -602,6 +610,8 @@ export interface ConfigChange {
   readonly nightCores?: number | null | undefined;
   /** The file of the electric grid for `grid<N` (H43): an absolute path. `null` removes the setting, and `grid<N` then waits. */
   readonly gridFile?: string | null | undefined;
+  /** The budgets outside the computer (H10), all of them. `null` removes the setting. */
+  readonly outsideBudgets?: OutsideBudgetSettings | null | undefined;
   /**
    * The images that the safe stop can stop, for example `["SystemSettings.exe"]`. An empty list turns the safe stop off, and
    * `null` gives the default. A new program needs an answered ask of the owner (`safe-stop-list.ts`).
@@ -1063,8 +1073,10 @@ export class Engine {
   /** The reader of the usage file for `usage<N` (H31), with its cache of 30 seconds. */
   readonly #usage: UsageReader;
   readonly #githubQuota: () => GithubFacts;
+  readonly #outsideBudget: (name: OutsideBudgetName) => OutsideFacts;
   readonly #grid = new FactsReader<GridFacts>(readGrid, GRID_CACHE_MS);
   #gridFile: string | null;
+  #outsideSettings: OutsideBudgetSettings;
   /** The facts of the conditions at one time, so one tick reads the settings one time (H31). It also keeps the limit of H47. */
   #facts: { readonly at: number; readonly facts: ConditionFacts; readonly floor: number; readonly spawnHeavy: number; readonly startCap: StartCap } | null = null;
   /** H294: the start of the wait for the start cap of each waiting lease, by lease id. The store keeps a copy for a restart. */
@@ -1243,6 +1255,7 @@ export class Engine {
     this.#readSafeStops();
     this.#usage = new UsageReader(options.readUsage);
     this.#githubQuota = options.githubQuota ?? (() => GITHUB_NONE);
+    this.#outsideBudget = options.outsideBudget ?? (() => ({ state: "none" }));
     this.#storeIdentity = this.#store.identity();
     this.#broker = new Broker({
       now: this.#now,
@@ -1332,6 +1345,7 @@ export class Engine {
     this.#night = config.night;
     this.#nightCores = config.nightCores;
     this.#gridFile = config.gridFile;
+    this.#outsideSettings = config.outsideBudgets;
     this.#autoDrainMb = config.autoDrainMb;
     this.#traceKinds = config.startTrace;
     this.#traceHold = config.startTraceHold;
@@ -3280,6 +3294,7 @@ export class Engine {
     const nightCores = change.nightCores;
     const gridFile = change.gridFile;
     if (typeof gridFile === "string" && !isAbsolute(gridFile)) throw new RangeError(`The grid file must be an absolute path: ${gridFile}`);
+    const outsideBudgets = change.outsideBudgets === undefined || change.outsideBudgets === null ? change.outsideBudgets : checkOutsideBudgets(change.outsideBudgets);
     if (typeof nightCores === "number" && !(Number.isFinite(nightCores) && nightCores > 0 && nightCores <= this.#processors)) {
       throw new RangeError(`The cores of the night must be a number above 0 and up to ${this.#processors}, the count of processors`);
     }
@@ -3340,6 +3355,10 @@ export class Engine {
     if (gridFile !== undefined) {
       this.#store.setConfig("gridFile", gridFile);
       this.#gridFile = this.#store.config().gridFile;
+    }
+    if (outsideBudgets !== undefined) {
+      this.#store.setConfig("outsideBudgets", outsideBudgets === null ? null : JSON.stringify(outsideBudgets));
+      this.#outsideSettings = this.#store.config().outsideBudgets;
     }
     if (nightCores !== undefined) {
       this.#store.setConfig("nightCores", nightCores === null ? null : String(nightCores));
@@ -3496,6 +3515,7 @@ export class Engine {
       power: this.powerStatus(),
       network: this.networkCost(),
       night: { ...this.nightNow(), cores: this.#nightCores },
+      outside: this.outsideBudgets(),
       cpuReserve: this.#reserveNow(),
       presence: presenceStatus(this.#presence, this.#policy),
       reboot: this.#rebootBudget(now, forecasts),
@@ -4333,6 +4353,16 @@ export class Engine {
     }
   }
 
+  /** This function gives the budgets outside the computer that have a setting (H10), with the use, the limit and the time of the read. */
+  outsideBudgets(): OutsideBudgetStatus[] {
+    const now = this.#now();
+    return OUTSIDE_BUDGETS.flatMap((name) => {
+      const setting = this.#outsideSettings[name];
+      const status = setting === undefined ? null : outsideStatus(name, this.#outsideBudget(name), setting.limit, now);
+      return status === null ? [] : [status];
+    });
+  }
+
   /** This function counts the waiting leases of each condition (H31): each lease counts for its first condition that does not hold. */
   conditionWaits(): ReadonlyMap<string, number> {
     const { facts, floor } = this.#conditionFacts();
@@ -4408,6 +4438,7 @@ export class Engine {
     const reader = this.#usage;
     const readGithub = this.#githubQuota;
     let github: GithubFacts | undefined;
+    const outside = new Map<OutsideBudgetName, OutsideFacts>();
     const tracker = this.#startTracker;
     let usage: UsageFacts | undefined;
     let starts: number | null | undefined;
@@ -4429,6 +4460,11 @@ export class Engine {
       get github(): GithubFacts {
         github ??= readGithub();
         return github;
+      },
+      outside: (name): OutsideFacts => {
+        const known = outside.get(name) ?? this.#outsideBudget(name);
+        outside.set(name, known);
+        return known;
       },
       get network(): NetworkCost | null {
         if (network === undefined) network = read();

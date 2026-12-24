@@ -383,6 +383,8 @@ export { GRID_CACHE_MS, GRID_LAST_MS, GRID_POINTS_MIN, GRID_UNSET, GRID_WINDOW_M
 export type { GridFacts, GridNow, GridPoint } from "./grid.ts";
 export { budgetLeft, GITHUB_BUDGETS, GITHUB_FRESH_MS, GITHUB_NONE, GITHUB_READ_EVERY_MS, githubBudgetText, githubProblem, GithubQuotaReader, githubRoom, githubRoomText, parseRateLimit } from "./github-quota.ts";
 export type { GithubBudget, GithubBudgetName, GithubBudgets, GithubFacts, GithubRoom } from "./github-quota.ts";
+export { budgetWindow, checkOutsideBudgets, OUTSIDE_BUDGETS, OUTSIDE_FRESH_MS, OUTSIDE_LIMIT_MAX, OUTSIDE_READ_EVERY_MS, OutsideBudgetReader, outsideLine, outsideStatus, outsideWords, parseActionsMinutes, parseNpmPackages, parseNpmPublishes } from "./outside-budget.ts";
+export type { BudgetWindow, NpmPackagePage, OutsideBudgetName, OutsideBudgetSetting, OutsideBudgetSettings, OutsideBudgetStatus, OutsideFacts, OutsideLoad, OutsideUse } from "./outside-budget.ts";
 export { checkNight, NO_NIGHT, NO_NIGHT_WAIT, nightLine, nightReserve, nightState, parseNight } from "./night.ts";
 export type { NightState, NightStatus } from "./night.ts";
 export { CONNECTIVITY_HINT_SIZE, downloadOf, networkLine, parseConnectivityHint, parseRoutes } from "./network-cost.ts";
@@ -412,7 +414,7 @@ export {
 } from "./predict.ts";
 export { afterLimitStop, LIMIT_STOP_FACTOR, limitStopOf, type LimitedEnd } from "./limit-stop.ts";
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak, StopRung } from "./predict.ts";
-export { noteOwnStart, OWN_STARTS_BUDGET, OwnStartCounter, ownStartPath, ownStartsLine, overOwnBudget, type HelperStarts, type OwnPathStarts, type OwnStarts } from "./own-starts.ts";
+export { noteOwnStart, OWN_STARTS_BUDGET, OwnStartCounter, ownStartPath, ownStartsLine, overOwnBudget, type HelperStarts, type OwnPathStarts, type OwnStartPath, type OwnStarts } from "./own-starts.ts";
 export { certificateAddress, checkExpiry, EXPIRY_MAX, expiries, expiryText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
 export { floorRefusals, keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readCapHistory, readPoolHistory, readResourceSamples, readRolesFile } from "./store.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";

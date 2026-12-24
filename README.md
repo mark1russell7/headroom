@@ -787,6 +787,8 @@ headroom run --when "starts<700" -- pnpm e2e
 | `night` | The quiet hours of the setting `night` (H42). With no hours, the job waits, and its reason gives the command. |
 | `grid<N` | The electric grid is in the cleanest N% of the hours of its file (H43). With no file or old data, the job waits. |
 | `github>=N` | The GitHub quota that all the sessions share has N calls or more left (H40). With no fresh read, the job waits. |
+| `npm-publishes>=N` | N or more of the npm publishes of today are left (H10). With no setting or no fresh read, the job waits. |
+| `actions-minutes>=N` | N or more of the GitHub Actions minutes of this month are left (H10). With no setting or no fresh read, the job waits. |
 
 - **The wait.** The lease waits until each condition holds and its amounts fit. A lease that waits for a condition does not hold the queue: later leases go before it.
 - **A power event.** When the charger goes in or out, Windows tells the daemon. The daemon reads the battery and runs the admission at once. Thus a lease that waits for `ac` starts in less than a second.
@@ -834,6 +836,20 @@ headroom fetches no data of the grid. Your own program writes a file, and `headr
 - `headroom github` shows the calls left, the time of the reset, and the starts of `gh` by session in the window.
 - GitHub does not tell which session made a call. One start of `gh` can make many calls, so the counts are a sign and not a measure.
 - A read that fails or is older than 5 minutes holds the job, and the reason tells why.
+
+**The npm publishes and the Actions minutes (H10).** Two more budgets are outside the computer, and all the sessions share them. Each one needs an account and a limit, because headroom has no default limit:
+
+```sh
+headroom config npm-publishes <npm user> 50              # the limit for a day
+headroom config actions-minutes <login> 3000 --org       # the limit for a month. --org: the login is an organization
+headroom run --when "npm-publishes>=5" -- pnpm release
+```
+
+- `headroom status` gives one line for each budget: `npm publishes of today: 12 of 50 (read 3 minutes ago, all free at 00:00 UTC)`.
+- **The npm publishes.** The registry gives the packages of the user and the time of each version. headroom counts the versions of today in UTC.
+- **The Actions minutes.** The usage report of the account gives them, through `gh`. Only private repositories count, because public ones are free. The login of `gh` needs the right to read the billing data.
+- A read starts at most one time in 10 minutes, and only for a budget with a setting.
+- A read that fails or is older than 30 minutes holds the job, and the reason tells why. `--clear` removes a budget.
 
 **The usage data.** `usage<N` reads the usage file, at most one time in 30 seconds. The file has no default. `headroom config usage-file <path>` sets it, and `--clear` removes it. `headroom config roles-file <path>` sets the registry of the roles in the same way. The condition fails closed:
 

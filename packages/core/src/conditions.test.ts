@@ -32,6 +32,7 @@ import {
   type UsageFacts,
 } from "./conditions.ts";
 import { Engine } from "./engine.ts";
+import { OUTSIDE_BUDGETS, OUTSIDE_FRESH_MS, type OutsideFacts } from "./outside-budget.ts";
 import type { Sampler } from "./sampler.ts";
 import { spawnConflict, type SpawnClass } from "./spawn.ts";
 import { Store } from "./store.ts";
@@ -57,14 +58,14 @@ function lease(id: string, fields: Partial<Lease> = {}): Lease {
 
 describe("the registry of the conditions (H31)", () => {
   it("knows ac, battery>=N, usage<N, starts<N and away, each with a reason in STE", () => {
-    expect(CONDITIONS.map((each) => each.name)).toEqual(["ac", "battery", "usage", "starts", "away", "cool", "unmetered", "online", "night", "grid", "github"]);
+    expect(CONDITIONS.map((each) => each.name)).toEqual(["ac", "battery", "usage", "starts", "away", "cool", "unmetered", "online", "night", "grid", "github", "npm-publishes", "actions-minutes"]);
     expect(parseCondition("Away")).toEqual({ name: "away", value: null, text: "away" });
     expect(parseCondition("starts < 700")).toEqual({ name: "starts", value: 700, text: "starts<700" });
     expect(parseCondition("ac")).toEqual({ name: "ac", value: null, text: "ac" });
     expect(parseCondition(" Battery >= 50 ")).toEqual({ name: "battery", value: 50, text: "battery>=50" });
     expect(parseCondition("usage<80")).toEqual({ name: "usage", value: 80, text: "usage<80" });
     expect(knownConditionsText()).toBe(
-      "The known conditions: ac (the laptop is plugged in), battery>=N (the battery is at N% or more, or the laptop is plugged in), usage<N (the five-hour usage window of Claude is under N%), starts<N (the computer starts fewer than N processes a minute), away (Mark is away from the laptop), cool (the CPU runs at full speed, with no power or heat limit for 2 minutes), unmetered (the network is not metered), online (the network reaches the internet), night (the quiet hours of the setting night), grid<N (the electric grid is in the cleanest N% of the hours of its file), github>=N (the GitHub quota that all the sessions share has N calls or more left).",
+      "The known conditions: ac (the laptop is plugged in), battery>=N (the battery is at N% or more, or the laptop is plugged in), usage<N (the five-hour usage window of Claude is under N%), starts<N (the computer starts fewer than N processes a minute), away (Mark is away from the laptop), cool (the CPU runs at full speed, with no power or heat limit for 2 minutes), unmetered (the network is not metered), online (the network reaches the internet), night (the quiet hours of the setting night), grid<N (the electric grid is in the cleanest N% of the hours of its file), github>=N (the GitHub quota that all the sessions share has N calls or more left), npm-publishes>=N (N or more of the npm publishes of today are left), actions-minutes>=N (N or more of the Actions minutes of this month are left).",
     );
   });
 
@@ -87,6 +88,40 @@ describe("the registry of the conditions (H31)", () => {
     expect(() => parseCondition("ac>=1")).toThrow("ac takes no value: write ac");
     expect(() => parseCondition("starts>=700")).toThrow("starts takes <, for example starts<700");
     expect(() => parseCondition("starts<0")).toThrow(/from 1 to 100000/);
+  });
+});
+
+describe("the budgets outside the computer (H10)", () => {
+  const WINDOW = { from: Date.parse("2026-10-25T00:00:00Z"), to: Date.parse("2026-10-26T00:00:00Z") };
+  const of = (used: number, at = NOW - 3 * MINUTE): OutsideFacts => ({ state: "ok", at, used, limit: 50, window: WINDOW });
+  const waiting = (name: string, count: number): Lease => lease("a", { conditions: { when: [`${name}>=${count}`] } });
+  const wait = (outside: OutsideFacts | undefined, name = "npm-publishes", count = 5, now = NOW): string | null =>
+    conditionWait(waiting(name, count), facts({ now, ...(outside === undefined ? {} : { outside: () => outside }) }), null);
+
+  it("starts no job with no known quota: no reader, no setting, no read, a failed read and an old read", () => {
+    for (const name of OUTSIDE_BUDGETS) {
+      const unknown: readonly (OutsideFacts | undefined)[] = [undefined, { state: "unset" }, { state: "none" }, { state: "failed", at: NOW, error: "npm answered with the status 503" }, of(0, NOW - OUTSIDE_FRESH_MS - 1)];
+      for (const each of unknown) {
+        const reason = wait(each, name, 1);
+        expect(reason, `${name} ${each?.state ?? "no reader"}`).toMatch(/^waits until the .* are known/);
+        expect(isConditionWait(reason)).toBe(true);
+      }
+    }
+    expect(wait({ state: "failed", at: NOW, error: "npm answered with the status 503" })).toBe("waits until the npm publishes of today are known (npm answered with the status 503)");
+    expect(wait({ state: "unset" }, "actions-minutes")).toBe("waits until the Actions minutes of this month are known: no account and no limit are set. Set them with: headroom config actions-minutes <login> <limit a month>");
+    expect(wait(of(0, NOW - 31 * MINUTE))).toBe("waits until the npm publishes of today are known (the last read is 31 minutes old)");
+  });
+
+  it("waits while the room is too small, and starts with enough room and after the end of the window", () => {
+    expect(wait(of(45))).toBeNull();
+    expect(wait(of(46))).toBe("waits until 5 or more of the npm publishes of today are left (now 4 of 50 npm publishes of today left, all at 00:00 UTC)");
+    expect(wait(of(80))).toContain("now 0 of 50");
+    expect(wait(of(50, WINDOW.to - MINUTE), "npm-publishes", 50, WINDOW.to)).toBeNull();
+  });
+
+  it("tells the state of a job that runs with no room left", () => {
+    const unmet = nextUnmet({ ...waiting("npm-publishes", 5), state: "granted" }, facts({ outside: () => of(50) }));
+    expect(unmetText(unmet)).toMatch(/^runs without its condition: 0 of 50 npm publishes of today left, all at 00:00 UTC since /);
   });
 });
 

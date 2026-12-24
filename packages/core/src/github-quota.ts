@@ -9,8 +9,8 @@
  */
 
 import { numberOf, recordOf } from "@mark1russell7/optional/read";
-import { errorMessage } from "@mark1russell7/text";
 import { utcClock } from "./clock-text.ts";
+import { KeptRead, type KeptFacts } from "./kept-read.ts";
 import { countText } from "./starts.ts";
 
 /** The budgets of GitHub that the reader gives. */
@@ -94,62 +94,32 @@ export function githubRoomText(budgets: GithubBudgets, now: number): string {
   return `${countText(room.left)} of ${countText(room.limit)} ${githubBudgetText(room.name)} left${now >= room.resetsAt ? "" : `, all at ${utcClock(room.resetsAt)}`}`;
 }
 
-/**
- * The reader of the quota. `read` gives the last facts at once, and starts a read in the background when the last one is
- * old. Thus a tick of the daemon does not wait for GitHub. One read runs at a time.
- *
- * A failed read keeps the last good facts until they are too old. One lost call then does not hold the jobs.
- */
+/** This function gives the facts of the quota from the facts of a kept read. */
+function githubFactsOf(kept: KeptFacts<GithubBudgets>): GithubFacts {
+  if (kept.state === "none") return GITHUB_NONE;
+  return kept.state === "ok" ? { state: "ok", at: kept.at, budgets: kept.value } : kept;
+}
+
+/** The reader of the quota: a kept read (`KeptRead`) that starts at most one read in a minute. */
 export class GithubQuotaReader {
-  readonly #load: () => Promise<string>;
-  readonly #now: () => number;
-  #facts: GithubFacts = GITHUB_NONE;
-  #triedAt: number | null = null;
-  #running: Promise<GithubFacts> | null = null;
+  readonly #kept: KeptRead<GithubBudgets>;
 
   constructor(load: () => Promise<string>, now: () => number = Date.now) {
-    this.#load = load;
-    this.#now = now;
+    this.#kept = new KeptRead(async () => parseRateLimit(await load()), { everyMs: GITHUB_READ_EVERY_MS, freshMs: GITHUB_FRESH_MS }, now);
   }
 
   /** The facts of the last read. This field starts no read. */
   get last(): GithubFacts {
-    return this.#facts;
+    return githubFactsOf(this.#kept.last);
   }
 
   /** This function gives the facts, and starts a read when the last one is older than one minute. */
   read(): GithubFacts {
-    if (this.#due()) void this.#start();
-    return this.#facts;
+    return githubFactsOf(this.#kept.read());
   }
 
   /** This function gives the facts after a read. It makes no new read when the last one is younger than one minute. */
-  fresh(): Promise<GithubFacts> {
-    return this.#running ?? (this.#due() ? this.#start() : Promise.resolve(this.#facts));
-  }
-
-  #due(): boolean {
-    const now = this.#now();
-    return this.#running === null && (this.#triedAt === null || now - this.#triedAt >= GITHUB_READ_EVERY_MS || now < this.#triedAt);
-  }
-
-  #start(): Promise<GithubFacts> {
-    this.#triedAt = this.#now();
-    this.#running = this.#read().finally(() => {
-      this.#running = null;
-    });
-    return this.#running;
-  }
-
-  async #read(): Promise<GithubFacts> {
-    try {
-      const budgets = parseRateLimit(await this.#load());
-      this.#facts = { state: "ok", at: this.#now(), budgets };
-    } catch (error) {
-      const at = this.#now();
-      const keep = this.#facts.state === "ok" && at - this.#facts.at <= GITHUB_FRESH_MS;
-      if (!keep) this.#facts = { state: "failed", at, error: errorMessage(error) };
-    }
-    return this.#facts;
+  async fresh(): Promise<GithubFacts> {
+    return githubFactsOf(await this.#kept.fresh());
   }
 }

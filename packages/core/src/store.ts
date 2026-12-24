@@ -25,6 +25,7 @@ import { BATTERY_FLOOR_DEFAULT, type LeaseConditions, type UnmetCondition } from
 import { CPU_RESERVE_DEFAULT } from "./cpu.ts";
 import { AWAY_AFTER_DEFAULT_MS, BUSY_WAIT_DEFAULT_MS, PRESENT_RESERVE_DEFAULT } from "./presence.ts";
 import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.ts";
+import { outsideBudgetsOf, type OutsideBudgetSettings } from "./outside-budget.ts";
 import { personHoldersOf } from "./person.ts";
 import { safeStopImagesOf, type SafeStopOutcome, type SafeStopRecord } from "./safe-stop.ts";
 import type { SafeStopListChange } from "./safe-stop-list.ts";
@@ -986,6 +987,8 @@ export interface Config {
   readonly nightCores: number | null;
   /** The file with the carbon intensity of the electric grid for `grid<N` (H43). It has no default: `null` with no setting, and `grid<N` then waits. */
   readonly gridFile: string | null;
+  /** The budgets outside the computer (H10), with the account and the limit of each. It has no default: a budget that is not here is not read, and its condition waits. */
+  readonly outsideBudgets: OutsideBudgetSettings;
   /**
    * The images that the safe stop can stop (`safe-stop.ts`). The default has only `SystemSettings.exe`, and an empty list
    * turns the safe stop off. A new image is a decision of the owner of the computer.
@@ -1504,6 +1507,7 @@ export class Store {
       night: nightOf(values.get("night")),
       nightCores: nightCoresOf(values.get("nightCores")),
       gridFile: values.get("gridFile") ?? null,
+      outsideBudgets: outsideBudgetsOf(values.get("outsideBudgets")),
       safeStopImages: safeStopImagesOf(values.get("safeStopImages")),
       safeStopDryRun: values.get("safeStopDryRun") === "on",
       asksFolder: values.get("asksFolder") ?? null,
@@ -1519,7 +1523,7 @@ export class Store {
 
   /**
    * This function sets one setting. `null` removes it. The value of `health`, `expiry`, `alerts`, `startCap`,
-   * `safeStopImages`, `personHolders` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `queueEngine` is its name. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * `safeStopImages`, `personHolders`, `outsideBudgets` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `queueEngine` is its name. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {
