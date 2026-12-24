@@ -1,6 +1,7 @@
 /**
  * The tools of headroom in the one procedures server. The server of `@procedures/mcp-dev-tools` reads the manifest of the
- * daemon through `MCP_PEERS`, and it forwards each call to the daemon. Each tool of `/mcp/headroom` must have the same
+ * daemon through `MCP_PEERS`, and it forwards each call to the daemon. The peer entry names the tools of headroom, and the
+ * module file of headroom in `MCP_BUNDLES` gives the instructions. Each tool of `/mcp/headroom` must have the same
  * description, the same input schema and the same results there. This comparison is the gate of the move: when it is green
  * and the known gaps are closed, `/mcp/headroom` can go away.
  *
@@ -15,15 +16,17 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { startTestDaemon, type TestDaemon } from "@headroom/daemon/src/fixtures/test-daemon.ts";
-import { TOOL_KEYS, TOOLS_PATH } from "@headroom/daemon/src/tools-face.ts";
+import { TOOLS_PATH } from "@headroom/daemon/src/tools-face.ts";
+import { TOOL_KEYS, TOOLS_INSTRUCTIONS } from "@headroom/daemon/src/tools-text.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { parsePeers } from "@procedures/mcp-dev-tools";
+import { loadPeers } from "@procedures/mcp-dev-tools";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
-const cli = join(dirname(require.resolve("@headroom/daemon")), "cli.ts");
+const daemonSource = dirname(require.resolve("@headroom/daemon"));
+const cli = join(daemonSource, "cli.ts");
 // The package gives only its main entry, so the bin is next to it.
 const oneServerBin = join(dirname(require.resolve("@procedures/mcp-dev-tools")), "bin.js");
 
@@ -77,14 +80,18 @@ async function connectOwn(): Promise<Client> {
   return client;
 }
 
-/** This function starts the one server with only the peer `headroom`, and connects a client to it. */
+/** This function starts the one server with the module file and the peer entry of the README, and connects a client to it. */
 async function connectOne(): Promise<Client> {
   const client = new Client({ name: "session", version: "0.0.0" });
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [oneServerBin],
     cwd: home,
-    env: { ...getDefaultEnvironment(), MCP_BUNDLES: "", MCP_PEERS: `headroom=${join(home, "daemon.json")}` },
+    env: {
+      ...getDefaultEnvironment(),
+      MCP_BUNDLES: join(daemonSource, "one-server-module.ts"),
+      MCP_PEERS: JSON.stringify([{ name: "headroom", source: join(home, "daemon.json"), tools: TOOL_KEYS }]),
+    },
     stderr: "ignore",
   });
   await client.connect(transport as unknown as Parameters<Client["connect"]>[0]);
@@ -118,7 +125,20 @@ describe("the tools of headroom in the one procedures server", () => {
   it("have the same descriptions, input schemas and hints", async () => {
     const ownTools = shape((await own.listTools()).tools);
     expect(ownTools.map((tool) => tool.name)).toEqual(TOOL_NAMES);
-    expect(shape((await one.listTools()).tools).filter((tool) => TOOL_NAMES.includes(tool.name))).toEqual(ownTools);
+    // The one server gives these tools and no other: a session cannot change the settings or stop the work of others.
+    expect(shape((await one.listTools()).tools)).toEqual(ownTools);
+  });
+
+  it("have the same instructions for the model", () => {
+    expect(own.getInstructions()).toBe(TOOLS_INSTRUCTIONS);
+    expect(one.getInstructions()).toBe(TOOLS_INSTRUCTIONS);
+  });
+
+  it.each(["resources.cancel", "config.set", "mcp.add"])("the one server refuses a call of %s", async (name) => {
+    // The daemon has the procedure: a read of its manifest with no tool list gives it.
+    const { modules } = await loadPeers([{ name: "headroom", source: join(home, "daemon.json") }]);
+    expect(modules.flatMap((module) => module.procedures.map((procedure) => procedure.path.join(".")))).toContain(name);
+    expect((await one.callTool({ name, arguments: {} })).isError).toBe(true);
   });
 
   it.each([
@@ -161,26 +181,10 @@ describe("the tools of headroom in the one procedures server", () => {
   });
 });
 
-describe("the gaps that keep the own server of headroom", () => {
-  it.fails("a peer entry names the tools that a session gets", () => {
-    // Without this, the one server also forwards `resources.cancel`, `config.set` and `mcp.add` to each session.
-    const tools = [...TOOL_KEYS];
-    expect(parsePeers(JSON.stringify([{ name: "headroom", source: "http://127.0.0.1:4730/api", tools }]))).toEqual([{ name: "headroom", source: "http://127.0.0.1:4730/api", tools }]);
-  });
-
-  it.fails("the one server gives the instructions of headroom", () => {
-    expect(one.getInstructions()).toContain("resources_lease");
-  });
-
+describe("the gap that keeps the own server of headroom", () => {
   it.fails("the wait for a slot can run as an MCP task", async () => {
     const wait = (await one.listTools()).tools.find((tool) => tool.name === "resources.wait");
     expect(wait?.execution?.taskSupport).toBe("optional");
-  });
-
-  it("the one server forwards procedures that `/mcp/headroom` does not show", async () => {
-    // When this test gets red, the default of the one server changed. Then examine the first gap again.
-    const names = (await one.listTools()).tools.map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["resources.cancel", "config.set", "mcp.add"]));
   });
 });
 

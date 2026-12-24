@@ -14,6 +14,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { HostFace, HostFaceFactory } from "@procedures/peer";
 import { errorMessage } from "@mark1russell7/text";
 import { GATEWAY_PATH } from "./gateway.ts";
+import { TOOL_KEYS, TOOLS_INSTRUCTIONS } from "./tools-text.ts";
 
 /** The name of the server. The gateway refuses another server with this name. */
 export const TOOLS_NAME = "headroom";
@@ -21,31 +22,8 @@ export const TOOLS_NAME = "headroom";
 /** The path of the server on the listener of the daemon. */
 export const TOOLS_PATH: string = `${GATEWAY_PATH}${TOOLS_NAME}`;
 
-/** The procedures that are tools. */
-export const TOOL_KEYS: readonly string[] = [
-  "resources.status",
-  "resources.suggest",
-  "resources.lease",
-  "resources.wait",
-  "resources.renew",
-  "resources.release",
-  "resources.job",
-  "resources.alerts",
-];
-
 /** The waits that run at one time as a task. A wait uses a timer and a listener, and no process. */
 const MAX_WAITS = 32;
-
-/** The text that the model of the session gets about the tools. */
-export const TOOLS_INSTRUCTIONS: string = [
-  "headroom shares the memory and the cores of this computer between sessions.",
-  "Before a heavy job, call resources_suggest for its size, then resources_lease with a holder (your session name), a job and amounts.",
-  "A lease in the state waiting has no slot yet. Call resources_wait with its id, as a task when your client can.",
-  "Start the job only when the state is granted.",
-  "A lease with no pid ends without a heartbeat: call resources_renew before each ttlMs ends, or give a larger ttlMs.",
-  "Call resources_release at the end of the job.",
-  "In a shell, prefer `headroom run -- <command>`: it does all of these steps itself.",
-].join(" ");
 
 /** The options of the face. */
 export interface ToolsFaceOptions {
@@ -72,7 +50,7 @@ export function toolsFace(options: ToolsFaceOptions): HostFaceFactory {
         serverInfo: { name: TOOLS_NAME, version: options.version },
         instructions: TOOLS_INSTRUCTIONS,
         toolName: (path) => path.join("_"),
-        toolFilter: { include: (path) => TOOL_KEYS.includes(path.join(".")) },
+        toolFilter: { include: (path: readonly string[]) => TOOL_KEYS.includes(path.join(".")) },
         tasks: { maxRunning: MAX_WAITS },
       })(context);
       await face.parts?.start();
