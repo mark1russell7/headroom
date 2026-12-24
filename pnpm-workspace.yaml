@@ -26,3 +26,14 @@ trustPolicyIgnoreAfter: 10080
 trustPolicyExclude:
   - "@mark1russell7/*"
   - "@procedures/*"
+
+overrides:
+  # The host packages 0.75.1 ask for the service library ^0.13.7. The daemon and its host must have one copy of it, because
+  # two copies do not share the state of a lifecycle. End: a release of `@procedures/*` that asks for service ^0.15.
+  "@mark1russell7/service": "^0.15.1"
+  # The Stryker core 10.2.0 asks for typed-rest-client ~2.3.0, which pins qs 6.15.1. That qs has GHSA-q8mj-m7cp-5q26,
+  # GHSA-x5fp-wj9c-mxmx, GHSA-4mjr-xmp4-gh2g and GHSA-6pq8-jhm2-2vcw. End: a Stryker core on typed-rest-client 3.
+  "typed-rest-client>qs": "^6.16.1"
+  # The Stryker core 10.2.0 asks for minimatch ~10.2.4, and no 10.x has the repair of GHSA-g3hv-75wg-m249 and
+  # GHSA-c859-jr93-m5j4. End: a Stryker core that accepts minimatch 11.0.10 or later.
+  "@stryker-mutator/core>minimatch": "^11.0.10"

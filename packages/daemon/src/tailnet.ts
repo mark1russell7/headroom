@@ -368,11 +368,12 @@ export function tailnetListener(settings: Pick<TailnetSettings, "address" | "por
       // The host gives each face that is on no listener in `host.handler`. The check of the path keeps the other faces out.
       transport.mount((request, response) => underBase(request) && host.handler(request, response));
       svc.server(`headroom.listen.${TAILNET_FACE}`, transport.knobs, {
-        start: async (signal, life) => {
+        // The service library gives its part: the name of the listener and the call context for the spans of its requests.
+        start: async (signal, life, part) => {
           const span = trace.getTracer(SERVICE_NAME).startSpan(TAILNET_LISTEN_SPAN, { attributes: address });
           await context.with(trace.setSpan(context.active(), span), async () => {
             try {
-              await transport.start(signal, life);
+              await transport.start(signal, life, part);
               log(`headroom serves readings.status at ${endpoint()}`);
             } catch (error) {
               span.recordException(error instanceof Error ? error : String(error));
