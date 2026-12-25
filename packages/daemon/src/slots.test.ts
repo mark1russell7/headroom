@@ -1,6 +1,50 @@
 import { describe, expect, it } from "vitest";
 import { autoSlots } from "./slots.ts";
 
+describe("the slot docker (H10)", () => {
+  it("goes to a command that builds an image or starts containers", () => {
+    for (const command of [
+      "docker run --rm alpine true",
+      "docker build -t app .",
+      "docker buildx build --load .",
+      "docker compose up -d --wait",
+      "docker compose -f lab/compose.yaml -p lab up",
+      "docker --context remote run alpine",
+      "docker container start db",
+      "docker-compose -f a.yaml up",
+      "sudo docker run alpine",
+      "podman run alpine",
+      "kind create cluster --name lab",
+      "pnpm build && docker build .",
+    ]) {
+      expect([command, autoSlots(command)]).toEqual([command, ["docker"]]);
+    }
+  });
+
+  it("does not go to a command that only reads or stops, or that names docker as a text", () => {
+    for (const command of [
+      "docker ps",
+      "docker logs run",
+      "docker exec db psql",
+      "docker compose down",
+      "docker compose -p up ps",
+      "docker run --help",
+      "docker",
+      "docker-compose stop",
+      "kind get clusters",
+      "pnpm exec vitest run src/docker.test.ts",
+      'git commit -m "docker run"',
+      "node docker-build.mjs",
+    ]) {
+      expect([command, autoSlots(command)]).toEqual([command, []]);
+    }
+  });
+
+  it("comes with the slot browser for a line that does the two", () => {
+    expect(autoSlots("docker compose up -d && npx playwright test")).toEqual(["browser", "docker"]);
+  });
+});
+
 describe("autoSlots", () => {
   it("gives the browser slot to browser tests", () => {
     expect(autoSlots("npx playwright test e2e/a.spec.ts")).toEqual(["browser"]);

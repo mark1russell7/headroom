@@ -211,7 +211,7 @@ import { JobPacer } from "./start-pace.ts";
 import { windowsCommand } from "./winshell.ts";
 import { worktreeCommand } from "./worktree-cli.ts";
 import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
-import { autoSlots, BROWSER_SLOT } from "./slots.ts";
+import { autoSlots, BROWSER_SLOT, DOCKER_SLOT } from "./slots.ts";
 import { callText, parseCall } from "./job-call.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
 import { endLeftProcesses, type LeftEnd } from "./job-left.ts";
@@ -315,7 +315,8 @@ const HELP = `headroom: the memory and job broker of this computer
                user manager needs the io controller. Without it, one line tells the reason, and the job runs with no cap.
                With a temp root (headroom config job-temp), the job gets its own TEMP folder,
                and the run removes it at the end. --keep-temp: keep the folder.
-               A browser test (playwright test, e2e) takes the slot browser. --no-auto-slot: not.
+               A browser test (playwright test, e2e) takes the slot browser, and a command
+               that starts containers (docker run, docker compose up) the slot docker. --no-auto-slot: not.
                For vitest and jest, the word e2e gives no slot, unless the command has --browser, or --project or --config names e2e.
                A job whose past runs start more than 600 processes a minute is spawn-heavy:
                it does not run beside a browser test. --spawn-heavy: say so for a new job.
@@ -1195,6 +1196,8 @@ async function run(argv: string[]): Promise<number> {
     if (amounts[slot] !== undefined) continue;
     amounts[slot] = 1;
     if (slot === BROWSER_SLOT && !detach) printer.error(`headroom: this job runs browser tests, so it takes the slot "${BROWSER_SLOT}": one browser test job at a time.`);
+    // H10: the daemon of Docker does the work of a build or of a container outside the lease.
+    if (slot === DOCKER_SLOT && !detach) printer.error(`headroom: this job starts containers, so it takes the slot "${DOCKER_SLOT}": one such job at a time. --no-auto-slot: not.`);
   }
   // A layer of typed procedures sends the call of the job. Then the name and the key come from the call, not from the command.
   const call = parseCall(values.key);

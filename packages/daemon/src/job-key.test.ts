@@ -62,6 +62,8 @@ describe("kindOf (H78)", () => {
     ["node -e console.log(1)", "other"],
     // Browser tests take the classifier of the browser slot
     ["npx playwright test e2e/x.spec.ts", "browser"],
+    ["docker compose up -d && npx playwright test", "browser"],
+    ["docker compose up -d && pnpm exec vitest run", "test"],
     ["pnpm exec vitest run e2e", "test"],
     ["pnpm exec vitest run --browser e2e", "browser"],
     // Shells, folders, variables and wrappers
