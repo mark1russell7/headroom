@@ -38,6 +38,15 @@ export async function call<T>(baseUrl: string, token: string | undefined, path: 
   return last.value as T;
 }
 
+/** The options of `startTailnetHost`. */
+export interface TailnetHostOptions {
+  /** The list that gets the lines of the log. */
+  readonly lines?: string[];
+  readonly limits?: TailnetLimits;
+  /** This function gives the answer of `readings.status`. It gets the readings of the tests. The default gives them with no change. */
+  readonly read?: (readings: Readings) => Readings;
+}
+
 /** A started host: the URL of the procedures on 127.0.0.1, the listener of the tailnet, the lines of the log and the exit codes. */
 export interface TailnetHost {
   readonly local: string;
@@ -48,12 +57,13 @@ export interface TailnetHost {
 }
 
 /** This function starts the host on 127.0.0.1 at a free port, and the listener of the tailnet for `settings`. It throws when the host does not start. */
-export async function startTailnetHost(settings: TailnetSettings | null, options: { lines?: string[]; limits?: TailnetLimits } = {}): Promise<TailnetHost> {
+export async function startTailnetHost(settings: TailnetSettings | null, options: TailnetHostOptions = {}): Promise<TailnetHost> {
   const lines = options.lines ?? [];
+  const read = options.read ?? ((readings: Readings) => readings);
   const exits: number[] = [];
   const log = withTraceIds((line) => void lines.push(line));
   const peer = peerHostOptions(
-    { id: "headroom-start-test", transports: [{ type: "http", port: 0, host: "127.0.0.1", basePath: "/api" }], registry: daemonRegistry([readingsProcedure(() => READINGS)]), policy: daemonPolicy(LOCAL_TOKEN) },
+    { id: "headroom-start-test", transports: [{ type: "http", port: 0, host: "127.0.0.1", basePath: "/api" }], registry: daemonRegistry([readingsProcedure(() => read(READINGS))]), policy: daemonPolicy(LOCAL_TOKEN) },
     "headroom",
   );
   const base: ProcedureHostOptions = { ...peer, listen: [{ port: 0, host: "127.0.0.1", knobs: LOCAL_LISTENER_KNOBS }] };
