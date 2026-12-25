@@ -28,7 +28,7 @@ The reasons of a refusal are `no-cgroup-v2`, `no-user-manager`, `scope-refused`,
 A command can end while a process that it started continues, for example a browser of a test run that failed.
 
 - **After the end of the command**, the client of `headroom run` sends SIGTERM to each process of the job. After 3 seconds, a process that is still alive gets SIGKILL. The end line gives the counts. With `--keep`, no process gets a stop.
-- **When another process stops the client**, Windows closes the job object, and this stops the processes. On Linux, a scope lives until its last process ends. Thus the daemon stops the processes of the scope when it sees the end of the client. It keeps an inner lease whose client is alive.
+- **When another process stops the client**, Windows closes the job object, and this stops the processes. On Linux, a scope lives until its last process ends. Thus the daemon stops the processes of the scope when it sees the end of the client. It keeps an inner lease whose client is alive. With no scope, it finds the processes by [the job mark](#the-job-mark). A cancel of a running job gets the same stop.
 
 The client gives its counts to the daemon in the field `left` of `resources.release`.
 
@@ -39,13 +39,28 @@ The client gives its counts to the daemon in the field `left` of `resources.rele
 | Span | `ended client stop` | `headroom.lease.id`, `process.pid`, `headroom.scope.unit`, `headroom.left.forced` |
 | Log record | `headroom.lease.left` | the attributes of the span |
 
-## The count of the processes with no scope
+## The job with no scope
 
-A user with no user manager of systemd gets no scope, and a job with `--keep` has none either. The client then counts the tree of its command. It reads `/proc/<pid>/task/<tid>/children` each 250 ms, the same time as the count of a scope. A process that starts and ends between two reads does not count. A kernel with no such file gives no count.
+A user with no user manager of systemd gets no scope, and a job with `--keep` has none either. The client then reads the tree of its command itself, each 250 ms, the same time as the count of a scope. This is the tree job (`tree-job.ts`). It gives the same facts as a job object:
 
-Before this count, no run on such a computer had a count. Thus the start cap expected 600 starts a minute of each job, and one small job started at a time. Three small jobs that came together started after 0.5, 130 and 302 seconds, under a cap of 1,000 on a computer with 30 starts a minute. With the count, the three started within 0.8 seconds.
+- **The count.** The processes that the client saw. A process that starts and ends between two reads does not count.
+- **The peak.** The highest sum of `RssAnon` and `VmSwap` of the processes. The pages of files do not count.
+- **The processor time.** The time of the processes that the client saw, or the time that the kernel gives for the ended children of the client. The higher value counts.
+- **The pace and the stop.** The client suspends the processes with SIGSTOP between starts, and stops the processes that the command left.
 
-The tree gives only the count. A run with no scope still has no peak memory, no processor time and no limit.
+The tree job has no limit of memory, processor or disk, because only a cgroup has one. The run writes one line that tells it. One read of a tree of 51 processes used 1.8 ms of processor time, on Linux 6.12 on 2026-12-25. A kernel with no `children` file gives no tree job.
+
+### The job mark
+
+A process can leave the tree: its parent ends, or the client gets SIGKILL. The variable `HEADROOM_JOB` in its environment then tells its job (`job-mark.ts`):
+
+- `<lease>:stop`: the process ends with its job.
+- `<lease>:keep`: the job has `--keep`, so its processes stay.
+- `outside`: the process is not a part of a job. A detached job and the daemon get this value.
+
+At the end of a client, the daemon reads `/proc/<pid>/environ` of the processes of its user. It stops the processes with the mark of that lease. It keeps the clients of the other leases, and the processes below them. A process with no mark, for example of an old client, stays as before. A program that clears its environment also loses the mark.
+
+Without the count, the start cap expected 600 starts a minute of each job, and one small job started at a time. Three small jobs that came together started after 0.5, 130 and 302 seconds, under a cap of 1,000 on a computer with 30 starts a minute. With the count, the three started within 0.8 seconds.
 
 ## The end of a client with no release
 
@@ -55,7 +70,7 @@ A client that gets SIGKILL gives no release. The daemon looks at the process of 
 - `uncollected`: the process is a zombie. On Linux, an ended process stays in the process table until its parent reads its exit. `kill(pid, 0)` finds it, so headroom also reads its state in `/proc/<pid>/stat`.
 - `reused`: another process has the process ID, for example after a restart of the computer. The lease ends when no heartbeat came in its limit and that process started after the last heartbeat.
 
-The daemon does not stop a process with a reused process ID, because it can be the client of another job.
+The daemon does not stop a process with a reused process ID, because it can be the client of another job. It still stops the processes with the mark of the ended lease.
 
 | Signal | Name | Attributes |
 | --- | --- | --- |

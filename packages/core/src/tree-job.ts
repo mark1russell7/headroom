@@ -9,8 +9,8 @@
  *   does not count.
  * - The peak is the largest sum of the own memory of the processes at one read: `RssAnon` and `VmSwap`. `memory.peak` of a
  *   scope also has the file cache, and it has each short peak. Thus the peak of a tree is a little lower.
- * - The processor time is the time that the kernel gives for the ended children of the client, or the sum of the processes
- *   of the reads. The larger one is nearer to the truth, because each of the two can miss processes.
+ * - The processor time comes from two sources: the ended children of the client, from the kernel, and the processes of the
+ *   reads. The larger one is nearer to the truth, because each of the two can miss processes.
  *
  * A process that loses its parent stays in the tree. A process of an inner job that is outside this job, for example a
  * detached client, is not in the tree (`job-mark.ts`). The tree has no memory limit and no CPU cap.
@@ -69,7 +69,7 @@ export interface TreeJob extends Job {
 export interface TreeJobOptions {
   /** The lease of the job, or `null` for a job with no lease. */
   readonly lease: string | null;
-  /** This function gives the processes that are never a part of the job, for example the client and the daemon. */
+  /** This function gives the processes that are not a part of the job, for example the client and the daemon. */
   readonly keep?: (() => ReadonlySet<number>) | undefined;
 }
 
@@ -143,7 +143,7 @@ export function treeJobIo(platform: NodeJS.Platform = process.platform): TreeJob
   };
 }
 
-/** This function tells if a mark names a process that is not a part of the job of `lease`: a process outside, or an inner job with `--keep`. */
+/** This function tells if a process with this mark is outside the job of `lease`. An inner job with `--keep` is outside too. */
 function isOutside(mark: string | null, lease: string | null): boolean {
   if (mark === null) return false;
   return mark === OUTSIDE_MARK || (mark.endsWith(":keep") && (lease === null || mark !== jobMark(lease, true)));

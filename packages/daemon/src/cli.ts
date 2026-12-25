@@ -844,8 +844,8 @@ function systemName(): string {
  * EcoQoS, unless --no-eco. The first report comes after 3 seconds.
  *
  * On Linux, `onScope` gets each step of the cgroup of the job (H287). With no cgroup, the client reads the tree of the command
- * itself (`tree-job.ts`). Then the job has the count, the peak, the processor time, the pace of the starts and the stop of the
- * processes that the command left, but no limit. A job with `--keep` gets only the readings.
+ * itself (`tree-job.ts`). Then the job has the count, the peak, the processor time and the pace of the starts. The client
+ * also stops the processes that the command left. The job has no limit. A job with `--keep` gets only the readings.
  *
  * When `stop` aborts, the function stops each process of the job, but not this process (H219). The end of a loan does so.
  *

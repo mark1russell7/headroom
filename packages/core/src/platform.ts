@@ -22,11 +22,11 @@ export type PlatformName = "win32" | "linux";
 
 /** A client of `headroom run` that ended with no stop of its processes. */
 export interface EndedClient {
-  /** The process ID of the client, or `null` when another process has it now. */
+  /** The process ID of the client, or `null` when another process has it. */
   readonly pid: number | null;
   /** The lease of the client. */
   readonly lease: string;
-  /** The processes that never get the stop, for example the daemon and the clients of the active leases. */
+  /** The processes that do not get the stop, for example the daemon and the clients of the active leases. */
   readonly keep: ReadonlySet<number>;
 }
 
