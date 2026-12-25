@@ -516,7 +516,7 @@ headroom tells the time until each resource reaches a limit, so the sessions act
 - **Alerts** (kind `forecast`): a warning before a limit. A drive reaches its critical level within 24 hours, or the commit charge 90% within 30 minutes. The two kernel pools together reach the level of the automatic drain within 2 hours (H279). The forecast of one pool to its warning level gives no alert.
 - The message names the rate and the time, for example `Drive C: loses 4.1 GiB an hour (interval: 3.9 GiB to 4.4 GiB an hour). At this rate, it has 5 GiB free in 3 h 10 min, at 06:40 UTC.` A drive message ends with the hint of H21.
 - A drive swings with the temporary files of the builds. So its forecast does not use the last minutes. It uses the lowest use of each hour, over 3 to 6 hours, and it gives nothing before 4 hours of readings. Thus space that comes back after some minutes gives no time to full.
-- The forecast alert of the non-paged pool names the owners with the most process starts. A pool alert names the pool tags that grow and do not fall back. A commit alert names the owners with the most private memory.
+- The forecast alert of the non-paged pool names the owners with the most process starts. A pool alert has one line for each pool tag that grows and does not fall back, with its driver and what to do. A commit alert names the owners with the most private memory.
 - An active forecast alert ends past 1.25 times its horizon, so a small change of the rate does not end it and start it again.
 
 ### The alert limits (H179)

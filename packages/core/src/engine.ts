@@ -17,6 +17,7 @@ import { GrantGate, type GrantAdmission, type GrantGateEntry, type GrantNumber }
 import type { RoomAnswer, RoomOrder, RoomReport, RoomState } from "./room-grant.ts";
 import { RoomShares, type BoxChange, type ReportAnswer, type RoomSharesView, type ShareChange } from "./room-shares.ts";
 import { kindPeak, runKind } from "./young-hold.ts";
+import { growingTagsText } from "./pool-advice.ts";
 import { isGrantPolicy, POOLED_LEVEL, type GrantPolicy, type RatioTable } from "./pool.ts";
 import { poolTables, tableOf, type PoolTables } from "./pool-replay.ts";
 import { GITHUB_NONE, type GithubFacts } from "./github-quota.ts";
@@ -3784,7 +3785,7 @@ export class Engine {
   }
 
   /**
-   * This function gives the sentence of the pool tags that grow and do not fall back, or "". It compares the lowest size of
+   * This function gives the lines of the pool tags that grow and do not fall back, with their drivers, or "" (`pool-advice.ts`). It compares the lowest size of
    * each tag in the last hour with its lowest size in the hour before. A tag that swings with the work has no growth.
    */
   #growingTagsText(pool: "tags" | "paged", now: number): string {
@@ -3796,7 +3797,7 @@ export class Engine {
       .filter((row) => row.growthMb >= 1)
       .sort((a, b) => b.growthMb - a.growthMb)
       .slice(0, 3);
-    return grown.length === 0 ? "" : ` The tags that grow and do not fall back: ${grown.map((row) => `${row.tag.trim()} +${round(row.growthMb)} MB an hour`).join(", ")}.`;
+    return growingTagsText(grown.map((row) => ({ tag: row.tag, growthMb: round(row.growthMb) })));
   }
 
   /**

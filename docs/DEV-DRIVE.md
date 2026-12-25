@@ -154,6 +154,8 @@ A pool tag names the driver that uses the memory. `headroom pool-tags --drivers`
 | `FMsl`, `File`, `NtxI` | the filter manager (`fltmgr.sys`) and the file objects | The stream lists and the file objects of each open file | 2026-10-20, on `C:` (before the Dev Drive), and again 2026-10-29 |
 | `DAL3`, `File` | `amdkmdag.sys` | The AMD display driver: two file objects for each new process (README, "Process starts") | 2026-10-24 and 2026-10-28 |
 
+The alert has the same drivers, from the table in `packages/core/src/pool-advice.ts`. When you add a tag here, add it there also: a test compares the two.
+
 How to read an alert:
 
 - The `MS*` and `Refx` tags grow: heavy file work on `D:`. Find the session with the most file work. Move its full test suites and wide searches to CI, or do them one at a time.

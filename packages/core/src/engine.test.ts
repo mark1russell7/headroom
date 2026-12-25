@@ -324,7 +324,9 @@ describe("Engine pool tags", () => {
       tags = [...tags.slice(0, 2), { tag: "Swng", nonPagedMb: i % 2 === 0 ? 10 : 400, pagedMb: 0 }];
       engine.tick();
     }
-    expect(engine.alerts().active[0]?.message).toContain("The tags that grow and do not fall back: DAL3 +300 MB an hour, File +2 MB an hour.");
+    const lines = engine.alerts().active[0]?.message.split("\n") ?? [];
+    expect(lines[0]).toMatch(/The tags that grow and do not fall back:$/);
+    expect(lines.slice(1).map((line) => line.split(". ")[0])).toEqual(["  DAL3 +300 MB an hour: amdkmdag.sys", "  File +2 MB an hour: the file objects of Windows"]);
     engine.close();
   });
 });
@@ -628,7 +630,7 @@ describe("Engine paged pool tags", () => {
     }
     const [alert] = engine.alerts().active;
     expect(alert?.id).toBe("pool:paged");
-    expect(alert?.message).toContain("The tags that grow and do not fall back: FMfn +346 MB an hour.");
+    expect(alert?.message).toContain("The tags that grow and do not fall back:\n  FMfn +346 MB an hour: To find its driver: headroom pool-tags --drivers.");
     engine.close();
   });
 });
