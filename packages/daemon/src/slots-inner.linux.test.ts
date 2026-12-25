@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Store } from "@headroom/core";
 import { describe, expect, it } from "vitest";
 import { connectTo } from "./client.ts";
 import { removeFolder, withCleanup } from "./fixtures/test-cleanup.ts";
@@ -34,11 +34,13 @@ describe.runIf(process.platform === "linux")("the slot docker of an inner job", 
         expect(await job("inner")).toMatchObject([{ state: "exited", exitCode: 0 }]);
         expect(await job("outer")).toMatchObject([{ state: "exited", exitCode: 0 }]);
         expect(code).toBe(0);
-        // The two leases have the slot in their amounts, so the inner job did ask for it.
-        const store = new DatabaseSync(join(home, "headroom.db"), { readOnly: true });
-        const amounts = store.prepare("SELECT job, amounts FROM leases ORDER BY job").all().map((row) => [row["job"], JSON.parse(String(row["amounts"]))]);
+        // The two leases have the slot in their amounts, so the inner job did ask for it. The daemon stops before the read.
+        await (daemon as TestDaemon | null)?.stop();
+        daemon = null;
+        const store = new Store(join(home, "headroom.db"));
+        const amounts = ["inner", "outer"].map((name) => store.leasesOfJob(name).map((lease) => lease.amounts));
         store.close();
-        expect(amounts).toEqual([["inner", expect.objectContaining({ docker: 1 })], ["outer", expect.objectContaining({ docker: 1 })]]);
+        expect(amounts).toEqual([[expect.objectContaining({ docker: 1 })], [expect.objectContaining({ docker: 1 })]]);
       },
       [() => daemon?.stop(), () => removeFolder(home)],
     );
