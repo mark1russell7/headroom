@@ -16,7 +16,7 @@ import { startTestSink } from "./fixtures/test-sink.ts";
 import { diskProcedures } from "./procedures.ts";
 import { HOOK_GATE_SPAN } from "./spans.ts";
 import { MEMORY_TOTAL_METRIC, readingMetrics, readingsOf } from "./readings.ts";
-import { daemonVersion, exportProcessors, HOST_NAME_ATTRIBUTE, SERVICE_NAME, startTelemetry, traceWords, withDiagnostics, withTraceIds } from "./telemetry.ts";
+import { COMMIT_ATTRIBUTE, daemonVersion, exportProcessors, HOST_NAME_ATTRIBUTE, SERVICE_NAME, startTelemetry, traceWords, withDiagnostics, withTraceIds } from "./telemetry.ts";
 
 /** The trace of the caller, in the `traceparent` header of a call of the hook. */
 const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -102,6 +102,8 @@ describe("the traces of the daemon", () => {
     expect(hook!.instrumentationScope.name).toBe(SERVICE_NAME);
     // With no name from the options, the resource has the host name of the operating system.
     expect(hook!.resource.attributes).toMatchObject({ "service.name": SERVICE_NAME, "service.version": "0.0.0-test", [HOST_NAME_ATTRIBUTE]: hostname() });
+    // With no known commit, the resource has no attribute for it.
+    expect(COMMIT_ATTRIBUTE in hook!.resource.attributes).toBe(false);
     expect(hook!.spanContext().traceId).toBe(TRACE_ID);
     expect(hook!.parentSpanContext?.spanId).toBe(CALLER_SPAN_ID);
     // The line of the refusal has the ids of the span of the gate that refused, a child of the span of the request.

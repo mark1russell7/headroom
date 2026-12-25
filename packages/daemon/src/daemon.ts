@@ -14,6 +14,7 @@ import { runProcedureHost } from "@procedures/server";
 import { withConnection } from "./caller.ts";
 import { Canary, canaryProcedure, type CanaryHop } from "./canary.ts";
 import { answers, connectTo } from "./client.ts";
+import { codeMetrics, codeStartLines, CodeWatch } from "./code-watch.ts";
 import { CLIENT_TITLE, DeferredStarts, launchClient } from "./deferred.ts";
 import { DeferredFiles } from "./deferred-files.ts";
 import { dashboardFace } from "./dashboard.ts";
@@ -175,6 +176,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const unclean = running && running.pid !== process.pid && running.pid !== planned ? running.pid : null;
   if (planned !== null && running?.pid === planned) log(`The planned restart stopped the daemon before this one (process ${planned}).`);
   process.title = DAEMON_TITLE;
+  // H344: the commit of the code that runs. The read comes early, so a pull after the start shows as a difference.
+  const code = new CodeWatch({ cli: serviceCommand().cli });
   // H206: the port answers before the store, the sampler and the engine open. On 2026-11-18, the work before the bind took
   // 15 minutes after a bugcheck, and each hook call of each session got a refused connection.
   const requested = options.port ?? DEFAULT_PORT;
@@ -303,7 +306,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   let link: RoomLink | null = null;
   const hostHops: CanaryHop[] = [];
   const registry = daemonRegistry([
-    ...resourceProcedures(engine, () => idle.pending(), deferred),
+    ...resourceProcedures(engine, () => idle.pending(), deferred, () => code.status()),
     ...nativeProcedures(nativeImages, refusalLog),
     ...gatewayProcedures(engine, gateway),
     // h291: `headroom service restart` and `headroom service stop` ask for this clean stop before a kill.
@@ -413,6 +416,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       startTelemetry({
         version: daemonVersion(),
         hostName: computer,
+        commit: code.status().running,
         spanProcessors: spanExport.spanProcessors,
         ...(spanExport.meterProvider === undefined ? {} : { meterProvider: spanExport.meterProvider }),
         ...(spanExport.loggerProvider === undefined ? {} : { loggerProvider: spanExport.loggerProvider }),
@@ -486,6 +490,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // The count of the jobs whose client ended with no release.
   // The parts of the memory of the daemon itself, beside its samples in the store.
   const offSelfMemoryMetrics = selfMemoryMetrics();
+  const offCodeMetrics = codeMetrics(() => code.status());
   const offStoppedMetrics = stoppedMetrics(() => stoppedNotices.stopped);
   // The readings of the computer for the sink: the memory, the stalls, the starts, the drives, the leases and the waits.
   const readingsMetrics = readingMetrics(() => readingsOf(engine.status(), computer));
@@ -561,6 +566,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   }
   await announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);
+  for (const line of codeStartLines(code.status())) log(line);
   const seconds = (value: number): string => `${value.toFixed(1)} s`;
   log(
     `The start took ${seconds(process.uptime())} from the start of the process: the early listener at ${early instanceof Error ? "no bind" : seconds(earlyAt)}, the engine at ${seconds(engineAt)}, the close of the early listener at ${closedAt === null ? "no close" : seconds(closedAt)}.`,
@@ -699,6 +705,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     conditionsMetrics.stop();
     trendsMetrics.stop();
     offSelfMemoryMetrics();
+    offCodeMetrics();
     offStoppedMetrics();
     offInnerChange();
     leaseInnerMetrics.stop();

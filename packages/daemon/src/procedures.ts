@@ -3,6 +3,7 @@
  */
 
 import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
+import type { CodeStatus } from "./code-watch.ts";
 import type { AdmittedLease } from "./client.ts";
 import { countedRequest } from "./floor-count.ts";
 import { countLeft } from "./job-left.ts";
@@ -620,10 +621,20 @@ export interface RenewAnswer extends Lease {
 export interface DaemonStatus extends Status {
   /** The restart that waits for an idle queue. A daemon of an older version does not give it. */
   readonly restart?: PendingRestart | undefined;
+  /** The commit that the daemon runs, and the installed commit (H344). A daemon of an older version does not give it. */
+  readonly code?: CodeStatus | undefined;
 }
 
-/** This function gives the procedures of headroom for one engine. `pendingRestart` gives the restart that waits for an idle queue. */
-export function resourceProcedures(engine: Engine, pendingRestart: () => PendingRestart | null = () => null, deferred: DeferredStarts | null = null): AnyProcedure[] {
+/**
+ * This function gives the procedures of headroom for one engine. `pendingRestart` gives the restart that waits for an idle
+ * queue. `code` gives the commit that the daemon runs and the installed commit.
+ */
+export function resourceProcedures(
+  engine: Engine,
+  pendingRestart: () => PendingRestart | null = () => null,
+  deferred: DeferredStarts | null = null,
+  code: () => CodeStatus | null = () => null,
+): AnyProcedure[] {
   const found = (lease: Lease | undefined, id: string): Lease => {
     if (!lease) throw new Error(`No lease has the id ${id}`);
     return lease;
@@ -663,7 +674,8 @@ export function resourceProcedures(engine: Engine, pendingRestart: () => Pending
     })
     .handler(async (): Promise<DaemonStatus> => {
       const restart = pendingRestart();
-      return restart === null ? engine.status() : { ...engine.status(), restart };
+      const commits = code();
+      return { ...engine.status(), ...(restart === null ? {} : { restart }), ...(commits === null ? {} : { code: commits }) };
     })
     .build() as AnyProcedure;
 

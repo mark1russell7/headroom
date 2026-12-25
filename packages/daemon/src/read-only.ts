@@ -20,6 +20,7 @@ import type { AnyProcedure } from "@procedures/client";
 import { peerHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
 import { answers } from "./client.ts";
+import { codeMetrics, codeStartLines, CodeWatch } from "./code-watch.ts";
 import { DEFAULT_PORT, daemonPolicy, daemonRegistry, SLEEP_GAP_MS, type ServeOptions } from "./daemon.ts";
 import { openEarlyListener } from "./early-listener.ts";
 import { loadBook, NodeWatch } from "./node-watch.ts";
@@ -28,7 +29,7 @@ import { announceDaemon, removeDiscovery } from "./discovery.ts";
 import { bookPath, databasePath, headroomHome, otelEnvPath, readDiscovery, roomsPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure, type Readings } from "./readings.ts";
 import { boxProcedures, roomMetrics } from "./rooms.ts";
-import { DAEMON_TITLE } from "./service.ts";
+import { DAEMON_TITLE, serviceCommand } from "./service.ts";
 import { TracedStore } from "./spans.ts";
 import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
 import { daemonVersion, exportedSignals, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
@@ -93,6 +94,8 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
   const read = (): Readings => readingsOf(engine.status(), computer, watch.readings());
 
   const token = randomBytes(32).toString("hex");
+  // H344: the commit that runs, and the installed commit.
+  const code = new CodeWatch({ cli: serviceCommand().cli });
   const base = peerHostOptions(
     { id: `headroom-${process.pid}`, transports: [{ type: "http", port, host, basePath: "/api" }], registry: daemonRegistry(readOnlyProcedures(read, rooms === null ? null : engine)), policy: daemonPolicy(token) },
     "headroom",
@@ -116,6 +119,7 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
       startTelemetry({
         version: daemonVersion(),
         hostName: computer,
+        commit: code.status().running,
         spanProcessors: spanExport.spanProcessors,
         ...(spanExport.meterProvider === undefined ? {} : { meterProvider: spanExport.meterProvider }),
         ...(spanExport.loggerProvider === undefined ? {} : { loggerProvider: spanExport.loggerProvider }),
@@ -159,10 +163,12 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
   engine.tick();
   await check();
   const readingsMetrics = readingMetrics(read);
+  const stopCodeMetrics = codeMetrics(() => code.status());
   const stopNodeMetrics = watch.metrics();
   const roomGauges = rooms === null ? null : roomMetrics(engine);
   await announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, null);
   log(`headroom only reads on this computer${rooms === null ? "" : " and grants the rooms of its boxes"}, at http://${host}:${port}/api (process ${process.pid})`);
+  for (const line of codeStartLines(code.status())) log(line);
   const ticks = startLoop({ name: "tick", everyMs: options.tickMs ?? 2000, onError: (error) => log(`The tick failed: ${error instanceof Error ? error.message : String(error)}`) }, tick);
 
   let stopped = false;
@@ -173,6 +179,7 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
     stopNodeMetrics();
     roomGauges?.stop();
     readingsMetrics.stop();
+    stopCodeMetrics();
     engine.close();
     await removeDiscovery();
   };

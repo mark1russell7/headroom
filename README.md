@@ -1710,6 +1710,8 @@ When a step fails, the link does not change, and the CLI of the release that run
 - `headroom deploy --status [--json]` gives the link, the previous release and the kept releases, the newest first. The marks `(current)` and `(previous)` show the two releases of the link.
 - `--no-restart` keeps the daemon on the old code until the next restart.
 
+The daemon keeps its code until its next restart, also when a deploy or a pull changes the files. `headroom status` then has a line with the commit that runs and the installed commit (H344). The field `code` of `resources.status` has the same two commits. The gauge `headroom.daemon.code.behind` is 1 while they differ. The resource of the telemetry has the running commit in `vcs.ref.head.revision`. The daemon does not restart itself for this line.
+
 ```text
 headroom: the release folder of 4e092b9a1c3d is D:/git/headroom-releases/4e092b9a1c3d.
 headroom deploy: the step "smoke" failed. The CLI of the release does not load (code 1). The release that runs did not change.

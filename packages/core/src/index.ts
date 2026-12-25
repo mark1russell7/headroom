@@ -57,6 +57,7 @@ export {
   installLinkRefusal,
   isInside,
   keepAlert,
+  checkoutCommit,
   LINK_CACHE_MS,
   LinkCache,
   linkRefusal,

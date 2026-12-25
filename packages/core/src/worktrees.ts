@@ -1302,16 +1302,35 @@ export interface WorktreeReads {
   dirty(main: string, path: string): Promise<boolean | null>;
 }
 
+/** This function gives a path of a git file as an absolute path. A relative path starts at the folder. */
+function resolveFrom(folder: string, target: string): string {
+  return isAbsolute(target) || /^[a-z]:[\\/]/i.test(target) ? target : join(folder, target);
+}
+
+/**
+ * This function gives the commit of a checkout or of a linked tree from its files, with no git command. It gives `null`
+ * for a folder that is not the top folder of a checkout, or when it cannot read the commit.
+ */
+export function checkoutCommit(path: string, runner: Pick<WorktreeRunner, "readText"> = nodeRunner()): string | null {
+  const git = join(path, ".git");
+  const pointer = runner.readText(git)?.trim() ?? "";
+  const head = headOfGitDir(pointer.startsWith("gitdir:") ? resolveFrom(path, pointer.slice("gitdir:".length).trim()) : git, runner);
+  return head !== null && /^[0-9a-f]{40,64}$/.test(head) ? head : null;
+}
+
 /**
  * This function gives the commit of the HEAD of a linked tree from its files, with no git command. It gives `null` when it
  * cannot read it. It reads the `.git` file of the tree and the `HEAD` file of its git folder. Then it reads the branch in
  * `refs/heads` or in `packed-refs` of the common git folder.
  */
 function headOfTree(path: string, runner: WorktreeRunner): string | null {
-  const resolveFrom = (folder: string, target: string): string => (isAbsolute(target) || /^[a-z]:[\\/]/i.test(target) ? target : join(folder, target));
   const pointer = runner.readText(join(path, ".git"))?.trim() ?? "";
   if (!pointer.startsWith("gitdir:")) return null;
-  const gitDir = resolveFrom(path, pointer.slice("gitdir:".length).trim());
+  return headOfGitDir(resolveFrom(path, pointer.slice("gitdir:".length).trim()), runner);
+}
+
+/** This function gives the commit of the HEAD of a git folder from its files, or `null`. The folder can be the git folder of a linked tree. */
+function headOfGitDir(gitDir: string, runner: Pick<WorktreeRunner, "readText">): string | null {
   const head = runner.readText(join(gitDir, "HEAD"))?.trim() ?? "";
   if (!head.startsWith("ref:")) return head === "" ? null : head;
   const ref = head.slice("ref:".length).trim();

@@ -47,10 +47,14 @@ export interface TelemetryOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** The name of the computer: the attribute `host.name` of the resource. The default is the host name of the operating system. */
   readonly hostName?: string;
+  /** The commit of the code that runs: the attribute `vcs.ref.head.revision` of the resource. `null` or none gives no attribute. */
+  readonly commit?: string | null;
 }
 
 /** The attribute of the resource with the name of the computer, from the semantic conventions of OpenTelemetry. */
 export const HOST_NAME_ATTRIBUTE = "host.name";
+/** The attribute of the resource with the commit of the code that runs, from the semantic conventions of OpenTelemetry. */
+export const COMMIT_ATTRIBUTE = "vcs.ref.head.revision";
 
 /**
  * This function registers the context of the traces of the daemon, with the resource of the service. With a meter provider,
@@ -60,7 +64,7 @@ export const HOST_NAME_ATTRIBUTE = "host.name";
 export function startTelemetry(options: TelemetryOptions): StoppableTelemetry {
   const started: NodeContext = startNodeContext({
     serviceName: SERVICE_NAME,
-    resourceAttributes: { "service.version": options.version, [HOST_NAME_ATTRIBUTE]: options.hostName ?? hostname() },
+    resourceAttributes: { "service.version": options.version, [HOST_NAME_ATTRIBUTE]: options.hostName ?? hostname(), ...(options.commit == null ? {} : { [COMMIT_ATTRIBUTE]: options.commit }) },
     ...(options.spanProcessors === undefined ? {} : { spanProcessors: options.spanProcessors }),
     ...(options.meterProvider === undefined ? {} : { meterProvider: options.meterProvider }),
     ...(options.loggerProvider === undefined ? {} : { loggerProvider: options.loggerProvider }),

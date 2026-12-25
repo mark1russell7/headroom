@@ -170,6 +170,7 @@ import {
 } from "@headroom/core";
 import { localTime } from "@mark1russell7/algebra/clock";
 
+import { codeLine } from "./code-watch.ts";
 import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./cancel-cli.ts";
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
 import { answers, callWithKey, connect, connectTo, isNetworkError, isRequestRefusal, isRestartError, jobTraceEnv, waitForGrant, type AdmittedLease, type Connection } from "./client.ts";
@@ -576,12 +577,15 @@ function printStatus(status: DaemonStatus): void {
   const problems = problemLines(status.leases);
   for (const line of problems) printer.line(line);
   if (status.restart) printer.line(service.pendingLine(status.restart));
+  // H344: the daemon runs older code than the installed code. A daemon of an older version gives no code.
+  const code = codeLine(status.code);
+  if (code !== null) printer.line(code);
   // H34: the planned drain, and a recommendation to reboot. A daemon of an older version gives no reboot budget.
   const drain = status.reboot === undefined ? null : drainLine(status.reboot.drain);
   if (drain !== null) printer.line(drain);
   const advice = status.reboot?.advice;
   if (advice !== undefined && advice.level !== "none") printer.line(`Reboot: ${advice.text}`);
-  if ((status.alerts ?? []).length > 0 || problems.length > 0 || status.restart || drain !== null || (advice !== undefined && advice.level !== "none")) printer.line();
+  if ((status.alerts ?? []).length > 0 || problems.length > 0 || status.restart || code !== null || drain !== null || (advice !== undefined && advice.level !== "none")) printer.line();
   // H33: Mark at the laptop. A daemon of an older version and a computer with no read of the presence give no line.
   const you = presenceLine(status.presence, status.leases);
   if (you !== null) printer.line(you);
