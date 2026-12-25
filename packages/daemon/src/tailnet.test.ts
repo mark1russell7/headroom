@@ -13,38 +13,19 @@ import { context, createTraceState, ROOT_CONTEXT, SpanKind, SpanStatusCode, trac
 import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
-import { Client, HttpTransport } from "@procedures/client";
-import { createProcedureHost, LOCAL_LISTENER_KNOBS, peerHostOptions, type ProcedureHostOptions } from "@procedures/peer";
-import { runProcedureHost } from "@procedures/server";
+import { createProcedureHost, LOCAL_LISTENER_KNOBS, peerHostOptions } from "@procedures/peer";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_PORT, daemonPolicy, daemonRegistry, withFaces } from "./daemon.ts";
+import { call, LOCAL_TOKEN, READINGS, startTailnetHost, TAILNET_TOKEN, type TailnetHost } from "./fixtures/tailnet-host.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { readingsProcedure, type Readings } from "./readings.ts";
 import { TracedStore } from "./spans.ts";
-import { isLocalAddress, isTailnetAddress, loadTailnetSettings, parseTailnetSettings, readTailnetSettings, TAILNET_BASE_PATH, TAILNET_DROPPED_METRIC, TAILNET_FACE, TAILNET_LIMITS, TAILNET_LISTEN_FAILED_EVENT, TAILNET_LISTEN_FAILURES_METRIC, TAILNET_LISTEN_SPAN, TAILNET_REFUSALS_METRIC, TAILNET_REFUSED_SPAN, tailnetFace, tailnetListener, withTailnet, type TailnetLimits, type TailnetListener, type TailnetReaders, type TailnetSettings } from "./tailnet.ts";
-import { startTelemetry, withTraceIds } from "./telemetry.ts";
+import { isLocalAddress, isTailnetAddress, loadTailnetSettings, parseTailnetSettings, readTailnetSettings, TAILNET_BASE_PATH, TAILNET_DROPPED_METRIC, TAILNET_FACE, TAILNET_LIMITS, TAILNET_LISTEN_FAILED_EVENT, TAILNET_LISTEN_FAILURES_METRIC, TAILNET_LISTEN_SPAN, TAILNET_REFUSALS_METRIC, TAILNET_REFUSED_SPAN, tailnetFace, withTailnet, type TailnetReaders, type TailnetSettings } from "./tailnet.ts";
+import { startTelemetry } from "./telemetry.ts";
 
-const LOCAL_TOKEN = "local-token-of-the-daemon-for-the-tailnet-test";
-const TAILNET_TOKEN = "tailnet-token-of-the-test-0123456789abcdef";
 /** The key of the propagation gate: an entry of the W3C `tracestate`. */
 const GATE_KEY = "headroomgate";
-
-const READINGS: Readings = {
-  format: "headroom-readings/1",
-  host: "host-a",
-  at: 0,
-  memory: { totalMb: 32_000, availableMb: 12_000, commitMb: 20_000, commitLimitMb: 40_000 },
-  pressure: null,
-  starts: { perMinute: 0, exact: false },
-  disks: [],
-  leases: { granted: 0, waiting: 0, waitingForCondition: 0 },
-  tree: [],
-  waits: { oldestMs: 0 },
-  guests: null,
-  guestsAt: null,
-  book: null,
-};
 
 /** The loopback interface of a computer, as `networkInterfaces()` gives it. */
 const LOOPBACK = { address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4" as const, mac: "00:00:00:00:00:00", internal: true, cidr: "127.0.0.1/8" };
@@ -110,15 +91,6 @@ async function firstPoint(capture: TelemetryCapture, name: string): Promise<{ va
   const metric = resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics).find((each) => each.descriptor.name === name);
   const point = metric?.dataPoints[0];
   return point === undefined ? null : { value: point.value as number, attributes: { ...point.attributes } };
-}
-
-/** This function calls `path` at `baseUrl` with the bearer token `token`, and gives the last item of the answer. */
-async function call<T>(baseUrl: string, token: string | undefined, path: readonly string[]): Promise<T> {
-  const client = new Client({ transport: new HttpTransport({ baseUrl, defaultHeaders: token === undefined ? {} : { Authorization: `Bearer ${token}` } }) });
-  let last: { value: unknown } | undefined;
-  for await (const item of client.stream({ service: path.slice(0, -1).join("."), operation: path.at(-1) ?? "" }, {})) last = { value: item };
-  if (last === undefined) throw new Error("no answer");
-  return last.value as T;
 }
 
 describe("the addresses of a tailnet", () => {
@@ -316,44 +288,11 @@ describe("the face of the tailnet", () => {
 });
 
 describe("the start of the daemon with the settings of a tailnet", () => {
-  /** A started host: the URL of the procedures on 127.0.0.1, the listener of the tailnet, the lines of the log and the exit codes. */
-  interface Started {
-    readonly local: string;
-    readonly tailnet: TailnetListener | null;
-    readonly lines: readonly string[];
-    readonly exits: readonly number[];
-    readonly stop: () => Promise<void>;
-  }
-
-  /** This function does the steps of `serve` of the daemon: the host on 127.0.0.1 at a free port, and the listener of the tailnet for `settings`. */
-  async function start(settings: TailnetSettings | null, options: { lines?: string[]; limits?: TailnetLimits } = {}): Promise<Started> {
-    const lines = options.lines ?? [];
-    const exits: number[] = [];
-    const log = withTraceIds((line) => void lines.push(line));
-    const peer = peerHostOptions(
-      { id: "headroom-start-test", transports: [{ type: "http", port: 0, host: "127.0.0.1", basePath: "/api" }], registry: daemonRegistry([readingsProcedure(() => READINGS)]), policy: daemonPolicy(LOCAL_TOKEN) },
-      "headroom",
-    );
-    const base: ProcedureHostOptions = { ...peer, listen: [{ port: 0, host: "127.0.0.1", knobs: LOCAL_LISTENER_KNOBS }] };
-    const tailnet = settings === null ? null : tailnetListener(settings, log, options.limits);
-    const started = await runProcedureHost({
-      name: "headroom-start-test",
-      mode: "background",
-      host: settings === null ? base : withTailnet(base, settings, LOCAL_TOKEN),
-      declare: (svc, host) => tailnet?.declare(svc, host),
-      log,
-      run: { process: { on: () => () => undefined, exit: (code: number) => void exits.push(code) } },
-    });
-    const stop = async (): Promise<void> => {
-      await started.life.shutdown("the end of the test", { code: 0 });
-      await started.life.done;
-    };
-    stops.push(stop);
-    expect(started.life.state, started.life.errors.map(String).join("; ")).toBe("running");
-    const endpoints = started.host.info.endpoints().map((each) => each.address);
-    const local = endpoints.find((each) => each.startsWith("http://127.0.0.1:"));
-    expect(local, endpoints.join(", ")).toBeDefined();
-    return { local: local ?? "", tailnet, lines, exits, stop };
+  /** This function starts the host, and stops it after the test. */
+  async function start(settings: TailnetSettings | null, options: Parameters<typeof startTailnetHost>[1] = {}): Promise<TailnetHost> {
+    const started = await startTailnetHost(settings, options);
+    stops.push(started.stop);
+    return started;
   }
 
   /** This function writes a valid `tailnet.json` for 100.64.0.7 and reads it as the daemon does. */
@@ -366,7 +305,7 @@ describe("the start of the daemon with the settings of a tailnet", () => {
   }
 
   /** This function checks that the daemon answers on 127.0.0.1, has no listener on the network and gave one full record of the failure `code`. */
-  async function expectFailedBind(started: Started, capture: TelemetryCapture, code: string): Promise<void> {
+  async function expectFailedBind(started: TailnetHost, capture: TelemetryCapture, code: string): Promise<void> {
     expect(await call<Readings>(started.local, LOCAL_TOKEN, ["readings", "status"])).toEqual(READINGS);
     expect(started.exits).toEqual([]);
     expect(started.tailnet?.endpoint()).toBeNull();
