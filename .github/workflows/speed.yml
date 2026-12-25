@@ -1,0 +1,95 @@
+# The speed gate of the daemon (packages/daemon/bench). It times the readings of 10 and of 1000 leases on the branch and on
+# the base commit. The daemon makes the readings at each collection of the metrics and at each call of `readings.status`.
+# A time on a shared computer tells nothing, thus the gate runs in CI only.
+#
+# The gate: the branch takes at most 1.5 times the time of the base commit in each case. Each arm of each pair is a fresh
+# process. Each run also times a base that is 2 times slower. When the gate does not block that arm, the run is a no read,
+# and a no read is not a pass.
+name: Speed
+
+on:
+  # Each pull request starts this workflow, so its summary check is always there. The job changes skips the
+  # work when the pull request changes no file of the gate (CI.md of the template, "A gate with paths").
+  pull_request:
+  # A person starts a run with another base: gh workflow run speed.yml -f base=<commit>
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The base commit or branch.
+        default: origin/main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speed-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      match: ${{ steps.changes.outputs.match }}
+    steps:
+      - id: changes
+        uses: mark1russell7/template/.github/actions/changes@f05c6eeb35e33a040bdfdcd7d07a1d2c00640f8d # main
+        with:
+          paths: |
+            packages/daemon/src/readings.ts
+            packages/core/src/**
+            !packages/core/src/**/*.test.ts
+            packages/daemon/bench/**
+            .github/workflows/speed.yml
+
+  speed:
+    needs: changes
+    if: needs.changes.outputs.match == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The gate makes a worktree of the base commit.
+          fetch-depth: 0
+      - uses: mark1russell7/template/.github/actions/setup-pnpm@c528052bed3c3abf4f7e9fe39cf212b6ca3946f9 # main
+        with:
+          package-json-file: package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - uses: mark1russell7/template/.github/actions/pnpm-install@c528052bed3c3abf4f7e9fe39cf212b6ca3946f9 # main
+      - uses: mark1russell7/template/.github/actions/gate-record@8bbc0b200d4b11936f795e6bd9a972eeac422fd2 # main
+        with:
+          mode: start
+      - name: Time the readings against the base commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+        run: node packages/daemon/bench/speed-gate.ts --base "$BASE" --dir "$RUNNER_TEMP/speed-base"
+      # The gate record of the read, as the artifact gate-run-*. A read that blocks also keeps its record.
+      - uses: mark1russell7/template/.github/actions/gate-record@8bbc0b200d4b11936f795e6bd9a972eeac422fd2 # main
+        if: always()
+        with:
+          mode: upload
+
+  speed-ok:
+    name: Speed OK
+    if: ${{ !cancelled() }}
+    needs: [changes, speed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: mark1russell7/template/.github/actions/gate-summary@f05c6eeb35e33a040bdfdcd7d07a1d2c00640f8d # main
+        with:
+          needs: ${{ toJSON(needs) }}
