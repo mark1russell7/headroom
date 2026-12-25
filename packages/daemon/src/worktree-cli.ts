@@ -483,7 +483,7 @@ const SCAN_OPTIONS = {
 export const WALK_NOT_STARTED = 75;
 
 /** The options of the guard of a walk. */
-interface GuardValues {
+export interface GuardValues {
   readonly wait?: string | undefined;
   readonly holder?: string | undefined;
   readonly "min-free-mem"?: string | undefined;
@@ -494,7 +494,7 @@ interface GuardValues {
  * it gives the gate to the walk, and it releases the slot at the end. It gives 75 when a wait is longer than `--wait`, and 2
  * for a wrong option.
  */
-async function guarded(command: string, job: string, values: GuardValues, deps: WorktreeDeps, walk: (gate: () => Promise<void>) => Promise<number>): Promise<number> {
+export async function guarded(command: string, job: string, values: GuardValues, deps: GuardDeps, walk: (gate: () => Promise<void>) => Promise<number>): Promise<number> {
   let waitMs = WALK_WAIT_MS;
   let minFreeMb = WORKTREE_MIN_FREE_MB;
   try {
@@ -846,8 +846,11 @@ export interface WorktreeDeps {
   readonly repositories?: (() => readonly string[]) | undefined;
 }
 
+/** The parts that the guard of a walk uses. */
+export type GuardDeps = Pick<WorktreeDeps, "output" | "cwd" | "memory" | "pool" | "connect" | "holder" | "outerLease" | "sleep">;
+
 /** This function gives the parts of this computer. */
-function systemDeps(): WorktreeDeps {
+export function systemDeps(): WorktreeDeps {
   return {
     output: CONSOLE,
     runner: systemRunner(),

@@ -6,7 +6,9 @@
 
 import { describe, expect, it } from "vitest";
 import { Broker, type Lease } from "./broker.ts";
-import { LEASE_ROOT_SLACK_MS, LeaseRoots } from "./lease-roots.ts";
+import { leaseOfMark } from "./job-mark.ts";
+import { leaseMemoryMb } from "./lease-containers.ts";
+import { adoptMarked, LEASE_ROOT_SLACK_MS, LeaseRoots } from "./lease-roots.ts";
 import { leasesOf, type Owners } from "./resources.ts";
 import { StartTracker } from "./starts.ts";
 import { TraceBook, type TraceEvent } from "./trace.ts";
@@ -188,5 +190,54 @@ describe("a process ID in use again gives no starts to the old lease (the probe)
     book.root(1, { pid: 30, name: "node.exe", owner: "session:client", kind: "session", lease: "L1" }, 5 * S, 5 * S);
     book.prune([p(30, 1, "node.exe", 5 * S)], 30 * S);
     expect(book.covers(30)).toBe(true);
+  });
+});
+
+describe("a process of a job that lost its parent", () => {
+  const processes = [
+    p(1, 0, "systemd", 1 * S),
+    p(9, 1, "systemd", 2 * S),
+    p(30, 9, "node", 5 * S),
+    p(31, 30, "sh", 6 * S),
+    // Each of these lost its parent: the user manager, the system manager or no process is above it.
+    p(40, 9, "server", 7 * S),
+    p(41, 40, "worker", 8 * S),
+    p(42, 1, "server", 7 * S),
+    p(43, 777, "server", 7 * S),
+    // An ended lease, a detached job, no mark, and a child of a program outside the job.
+    p(50, 9, "old", 7 * S),
+    p(51, 9, "detached", 7 * S),
+    p(52, 9, "unmarked", 7 * S),
+    p(60, 9, "editor", 3 * S),
+    p(61, 60, "tool", 7 * S),
+  ];
+  const marks = new Map([[30, "L1:stop"], [40, "L1:stop"], [41, "L1:stop"], [42, "L1:keep"], [43, "L1:stop"], [50, "L0:stop"], [51, "outside"], [61, "L1:stop"]]);
+  const jobLease = ({ pid }: { readonly pid: number }): string | null => leaseOfMark(marks.get(pid) ?? null);
+  const moved = (lease: Lease, list: readonly ProcessInfo[] = processes): readonly number[] => {
+    const adopted = adoptMarked(list, [lease], jobLease);
+    return adopted.filter((info, index) => info.ppid !== list[index]?.ppid).map((info) => info.pid);
+  };
+
+  it("goes back under the client of its lease, while the lease runs", () => {
+    const lease = grantedLease();
+    const adopted = adoptMarked(processes, [lease], jobLease);
+    expect([...leasesOf(adopted, [lease]).keys()].sort((a, b) => a - b)).toEqual([30, 31, 40, 41, 42, 43]);
+    expect(leaseMemoryMb(lease, adopted, undefined, [lease])).toBe(6);
+    // Without the mark, the job has only the processes under its client.
+    expect(leaseMemoryMb(lease, processes, undefined, [lease])).toBe(2);
+  });
+
+  it("keeps its parent when the lease ended, when its client does not run, and with no mark", () => {
+    const lease = grantedLease();
+    expect(moved(lease)).toEqual([40, 42, 43]);
+    expect(moved({ ...lease, state: "released" })).toEqual([]);
+    expect(moved(lease, processes.filter((info) => info.pid !== 30))).toEqual([]);
+    expect(adoptMarked(processes, [lease], undefined)).toBe(processes);
+  });
+
+  it("reads the mark only of a process that lost its parent", () => {
+    const read: number[] = [];
+    adoptMarked(processes, [grantedLease()], (info) => (read.push(info.pid), null));
+    expect(read).toEqual([1, 9, 40, 42, 43, 50, 51, 52, 60]);
   });
 });

@@ -111,7 +111,8 @@ export interface ProcessInfo {
   readonly readBytes?: number | undefined;
   /**
    * The bytes that the process wrote since its start (H20). Windows: `WriteTransferCount`, each write, also to a pipe or a
-   * device. Linux: `write_bytes` of `/proc/<pid>/io`. It is absent when the counter is not readable.
+   * device. Linux: `write_bytes` less `cancelled_write_bytes` of `/proc/<pid>/io`, so a file that goes before the drive gets
+   * it does not count. It is absent when the counter is not readable.
    */
   readonly writeBytes?: number | undefined;
   /**

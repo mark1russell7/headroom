@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
-import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS, startLoop, type OutsideBudgetSettings } from "@headroom/core";
+import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, JOB_MARK_ENV, OUTSIDE_MARK, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS, startLoop, type OutsideBudgetSettings } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -28,7 +28,8 @@ import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { diskReportMetrics } from "./disk-change.ts";
-import { readSummary } from "./disk-report.ts";
+import { readReport, readSummary } from "./disk-report.ts";
+import { DiskReportSchedule, launchReport } from "./disk-schedule.ts";
 import { announceDaemon, removeDiscovery } from "./discovery.ts";
 import { databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, parentPath, readDiscovery, readPlannedStop, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
@@ -159,6 +160,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // Each line in a span (a procedure call or a call of the hook) has the trace ids of the span. Each line is also a log
   // record with the same trace context.
   const log = withDiagnostics(withTraceIds(options.log ?? ((line: string) => printer.line(line))));
+  // A daemon that a job started is not a part of that job. The processes that the daemon starts are not a part of it either.
+  process.env[JOB_MARK_ENV] = OUTSIDE_MARK;
   mkdirSync(headroomHome(), { recursive: true });
   const running = readDiscovery();
   if (running && running.pid !== process.pid && (await answers(running))) {
@@ -498,7 +501,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     if (line !== null) log(line);
   });
   // The end of a client that another process stopped: the daemon stops the processes that the client left.
-  const endedClients = new EndedClients({ stop: async (client) => (await platformOf()?.stopEndedClient(client)) ?? [], log });
+  const endedClients = new EndedClients({ stop: async (client) => (await platformOf()?.stopEndedClient({ ...client, keep: engine.clientPids() })) ?? [], log });
   engine.onChange((changed) => void endedClients.changed(changed));
   // The wait of each lease, and the count of the jobs that end with no run, by cause.
   const queueWaitMetrics = queueMetrics(Date.now());
@@ -634,6 +637,15 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     { name: "worktree-cleanup", everyMs: WORKTREE_CHECK_MS, onError: (error) => log(`The check of the worktree cleanup failed: ${error instanceof Error ? error.message : String(error)}`) },
     () => void worktrees.tick(),
   );
+  // H72: the quick disk report runs in a child process each day, so the growth of a drive has the names of its writers.
+  const diskReports = new DiskReportSchedule({
+    report: () => readReport(diskReportPath()),
+    launch: launchReport(service.node, service.cli),
+    note: (alert, forMs) => engine.note(alert, forMs),
+    endNote: (id) => engine.endNote(id),
+    log,
+  });
+  const diskReportChecks = startLoop({ name: "disk-report", everyMs: WORKTREE_CHECK_MS, onError: (error) => log(`The check of the daily disk report failed: ${error instanceof Error ? error.message : String(error)}`) }, () => void diskReports.tick());
   monitor.start();
   // H336: the canary lease calls this daemon over HTTP, as each job does. A parent of this broker is one more hop when a
   // daemon can reach it.
@@ -698,6 +710,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ticks.stop();
     sweeps.stop();
     worktreeChecks.stop();
+    diskReportChecks.stop();
     monitor.stop();
     // H64: a planned stop gives each waiting job a client, so the job waits for the next daemon. The transports closed
     // in an earlier phase, so a client does not reach this daemon. It waits for the next daemon.

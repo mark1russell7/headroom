@@ -46,7 +46,7 @@ const CHANGES: Readonly<Record<string, (engine: Engine) => unknown>> = {
 
 /** Each other method. It reads, or it changes only the alerts and the state of the engine in memory. */
 const READS = [
-  "conditionWaits", "expiries", "gridNow", "itemClassOf", "itemRanksState", "lowShareOf", "nativeCheckCounts", "nearAmount", "flaggedReaders", "kernelJumps", "networkCost", "nightNow", "leaseless", "onAutoReap", "onInnerStop", "onKindBreak", "holderRuns", "onWorktreeRemoval", "outsideBudgets", "worktreeRemovals", "folderHolders", "onCycle", "onFault", "onHeadHold", "onWaitEnd", "onEngineDifference", "queueEngineView",
+  "conditionWaits", "expiries", "gridNow", "itemClassOf", "itemRanksState", "lowShareOf", "nativeCheckCounts", "nearAmount", "flaggedReaders", "kernelJumps", "networkCost", "nightNow", "leaseless", "clientPids", "onAutoReap", "onInnerStop", "onKindBreak", "holderRuns", "onWorktreeRemoval", "outsideBudgets", "worktreeRemovals", "folderHolders", "onCycle", "onFault", "onHeadHold", "onWaitEnd", "onEngineDifference", "queueEngineView",
   "openFiles", "expectedStartRate", "onPoolForecast", "overNotice", "ownerOf", "reapGate", "reapView", "sessionName", "startCapForecast", "startMisses", "traceCost", "trendReadings", "unownedIo", "unreadProcesses",
   "alertRules", "alerts", "capacity", "close", "config", "drain", "drawOf", "ecoOf", "endNote", "fits", "floorOf", "get", "grantNumber", "grantPool", "grantSources", "headView", "room", "roomReport", "rooms", "startIn",
   "history", "holdView", "innerWaits", "jobs", "leaseTree", "mcpServers", "nativeRefusalCounts", "note", "onCapHold", "onChange", "onSafeStop", "peaks", "peer", "poolTags", "ports", "powerEvent",

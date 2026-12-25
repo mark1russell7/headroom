@@ -6,8 +6,9 @@ import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, stat
 import { homedir, uptime } from "node:os";
 import { basename, dirname } from "node:path";
 import { readCgroupMemory, withinCgroup } from "./container-memory.ts";
+import { leaseOfMark, linuxMark } from "./job-mark.ts";
 import { holdLinuxProcess } from "./linux-pidfd.ts";
-import { linuxReboot, linuxServices } from "./linux-system.ts";
+import { linuxReboot, linuxServices, systemdUnit } from "./linux-system.ts";
 import { CLOCK_TICKS, parseBootTime, readBootTime, ticksToMs } from "./linux-clock.ts";
 import { deviceNumbers, parseBlockStat, type DriveCounters } from "./disk-speed.ts";
 import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
@@ -239,14 +240,23 @@ export function parsePressure(text: string): MemoryPressure | undefined {
   return { someAvg10: some.get("avg10") ?? 0, someAvg60: some.get("avg60") ?? 0, fullAvg10: full?.get("avg10") ?? 0, fullAvg60: full?.get("avg60") ?? 0 };
 }
 
-/** This function reads `read_bytes` and `write_bytes` of `/proc/<pid>/io`. The file of a process of another user is not readable, so it gives no bytes. */
+/**
+ * This function reads the bytes of `/proc/<pid>/io`. The file of a process of another user is not readable, so it gives no
+ * bytes. `write_bytes` counts a page when the process changes it, before the drive gets it. The kernel subtracts nothing
+ * when a program then removes the file: it adds the page to `cancelled_write_bytes`. Thus the writes are the difference.
+ */
 function ioOf(path: string): { readonly readBytes?: number | undefined; readonly writeBytes?: number | undefined } {
   try {
     const io = parseKb(readFileSync(path, "utf8"));
-    return { readBytes: io.get("read_bytes"), writeBytes: io.get("write_bytes") };
+    return { readBytes: io.get("read_bytes"), writeBytes: writtenBytes(io.get("write_bytes"), io.get("cancelled_write_bytes")) };
   } catch {
     return {};
   }
+}
+
+/** This function gives the bytes that go to the drive. A process that removes the files of others can cancel more than it wrote. */
+function writtenBytes(written: number | undefined, cancelled: number | undefined): number | undefined {
+  return written === undefined ? undefined : Math.max(0, written - (cancelled ?? 0));
 }
 
 /**
@@ -413,6 +423,21 @@ export function linuxSampler(root = "/proc", sys = "/sys", alive: (pid: number) 
     };
   }
 
+  /** This function gives the lease of the job mark of a process, from `/proc/<pid>/environ`. A thread of the kernel has none. */
+  function jobLease(info: Pick<ProcessInfo, "pid" | "ppid">): string | null {
+    return info.ppid === KTHREADD ? null : leaseOfMark(linuxMark(info.pid, root));
+  }
+
+  /** This function reads the unit of systemd of a process from `/proc/<pid>/cgroup`. A thread of the kernel has none. */
+  function unitOf(info: Pick<ProcessInfo, "pid" | "ppid">): string | null {
+    if (info.ppid === KTHREADD) return null;
+    try {
+      return systemdUnit(readFileSync(`${root}/${info.pid}/cgroup`, "utf8"));
+    } catch {
+      return null;
+    }
+  }
+
   /** This function reads the command line of a process from `/proc/<pid>/cmdline` (H48). A 0 byte separates the arguments. */
   function commandLine(pid: number): string | null {
     try {
@@ -492,9 +517,11 @@ export function linuxSampler(root = "/proc", sys = "/sys", alive: (pid: number) 
     return starts === undefined ? undefined : before + starts;
   }
 
-  return { memory, processes, processTree, commandLine, processStart, holdProcess: (pid) => holdLinuxProcess(pid, processStart), programPath, stdoutKind, openFiles, disks: () => linuxDisks(), driveCounters: () => linuxDriveCounters(), network, networkCost, tcp, tcpEndpoints, servicesOfProcess, processSequence, startTrace, bootedAt: () => Date.now() - uptime() * 1000, pendingReboot: () => linuxReboot(), close: () => {} };
+  return { memory, processes, processTree, commandLine, unitOf, jobLease, processStart, holdProcess: (pid) => holdLinuxProcess(pid, processStart), programPath, stdoutKind, openFiles, disks: () => linuxDisks(), driveCounters: () => linuxDriveCounters(), network, networkCost, tcp, tcpEndpoints, servicesOfProcess, processSequence, startTrace, bootedAt: () => Date.now() - uptime() * 1000, pendingReboot: () => linuxReboot(), close: () => {} };
 }
 
+/** The process of the kernel that starts each kernel thread. */
+const KTHREADD = 2;
 /** The default dynamic port range of Linux: the ports 32768 to 60999. */
 const LINUX_DYNAMIC_PORTS = { first: 32_768, count: 28_232 };
 

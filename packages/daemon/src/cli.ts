@@ -63,8 +63,12 @@ import {
   cpuRateOf,
   createJob,
   createSampler,
-  countTree,
-  treeCountIo,
+  JOB_MARK_ENV,
+  jobMark,
+  OUTSIDE_MARK,
+  outsideEnv,
+  treeJob,
+  treeJobIo,
   diskLevel,
   diskSize,
   driveSize,
@@ -157,7 +161,6 @@ import {
   type Sampler,
   type ScopeStep,
   type SessionRef,
-  type TreeCount,
   type Status,
   type Suggestion,
   type TcpPorts,
@@ -441,9 +444,10 @@ const HELP = `headroom: the memory and job broker of this computer
   ${PEAKS_USAGE}
                The memory peaks of each process and container of 512 MB or more, by minute, kept 7 days.
                Each holder gives its largest minute, its owner and its lease. --key: the minutes of one holder.
-  headroom disk report [--drive C:] [--deep] [--json]
+  headroom disk report [--drive C:] [--deep] [--guard] [--json]
                What uses the space: the temp folders, the caches, the disk images, node_modules and more.
                It saves the report to ~/.headroom/disk-report.json. --deep: the largest folders, 3 minutes.
+               The daemon runs it each day. --guard: wait for the end of a memory hold, and take the slot files.
   headroom disk clean [--apply] [--json]
                A dry run. --apply deletes only the temp folders of ended jobs, old trace files and,
                when safe, the unused pnpm packages. Each other large place goes to Mark.
@@ -840,7 +844,9 @@ function systemName(): string {
  * mode (H30), and why. On battery, or for a heavy job while Mark is at the laptop (H33), the processes of the job go into
  * EcoQoS, unless --no-eco. The first report comes after 3 seconds.
  *
- * On Linux, `onScope` gets each step of the cgroup of the job (H287).
+ * On Linux, `onScope` gets each step of the cgroup of the job (H287). With no cgroup, the client reads the tree of the command
+ * itself (`tree-job.ts`). Then the job has the count, the peak, the processor time and the pace of the starts. The client
+ * also stops the processes that the command left. The job has no limit. A job with `--keep` gets only the readings.
  *
  * When `stop` aborts, the function stops each process of the job, but not this process (H219). The end of a loan does so.
  *
@@ -870,7 +876,8 @@ async function runEnforced(
     try {
       held = await createJob(limits, process.platform, onScope);
     } catch (error) {
-      printer.error(`headroom: no job object (${error instanceof Error ? error.message : String(error)}). The job runs without one.`);
+      const instead = process.platform === "linux" ? "The client reads the processes of the job itself, and the job has no limit." : "The job runs without one.";
+      printer.error(`headroom: no job object (${error instanceof Error ? error.message : String(error)}). ${instead}`);
     }
     // H23: a refused CPU rate does not stop the job. Only a refused cap needs a word.
     if (held !== null && limits.cpuRate !== undefined) {
@@ -883,19 +890,19 @@ async function runEnforced(
     // H37: a refused cap of the disk rate does not stop the job.
     if (held !== null && limits.disk !== undefined) printer.error(diskCapLine(limits.disk, held, systemName()));
   }
-  const base = held?.peakMb() ?? 0;
-  const job = held;
+  // With no job object, the tree of the command takes its place. A run with no count and no peak teaches the queue nothing.
+  const treeIo = held === null ? treeJobIo() : null;
+  const tree = treeIo === null ? null : treeJob({ lease: env["HEADROOM_LEASE"] ?? null, keep: () => new Set([process.pid, readDiscovery()?.pid ?? 0]) }, treeIo);
+  const job: Job | null = held ?? tree;
+  const base = job?.peakMb() ?? 0;
   const baseProcesses = job?.processes() ?? 0;
   const baseCpuMs = job?.cpuMs() ?? 0;
   const startedAt = Date.now();
-  // With no job object, the count of the tree of the command takes its place. A run with no count teaches the start cap nothing.
-  const treeIo = job === null ? treeCountIo() : null;
-  let tree: TreeCount | null = null;
-  const started = (): number => (job === null ? (tree?.processes() ?? 0) : Math.max(0, job.processes() - baseProcesses));
+  const started = (): number => (job === null ? 0 : Math.max(0, job.processes() - baseProcesses));
   // h245: past the stated start budget, the client suspends the processes of the job between starts. A job with no
   // --starts gets the pace rule of the daemon from its first heartbeat answer (tracker related-tests-start-storm).
   const budget = enforcement.startBudget ?? null;
-  const pacer = job === null ? null : new JobPacer(job, baseProcesses, budget, (line) => printer.error(line));
+  const pacer = job === null || enforcement.keep ? null : new JobPacer(job, baseProcesses, budget, (line) => printer.error(line));
   let eco = false;
   let slowed = false;
   // The processes of the command go under the memory limit of the job. Windows can refuse a move: then the limit holds
@@ -912,9 +919,10 @@ async function runEnforced(
     enclose();
     if (report === undefined) return;
     void report(started()).then((answer) => {
-      // The efficiency mode, the CPU cap and the pace need a job object.
-      if (answer === undefined || job === null) return;
+      if (answer === undefined) return;
       pacer?.answer(answer.pace);
+      // The efficiency mode and the CPU cap need a job object.
+      if (held === null) return;
       // H233 step 3: a job over 2 times its start budget gets a hard CPU cap one time, also with --no-eco. The cap stays
       // until the job ends.
       const slow = answer.slow;
@@ -922,8 +930,8 @@ async function runEnforced(
         slowed = true;
         // A lower cap of --limit stays.
         const rate = cpuRateOf(slow.cores, processors);
-        const lower = job.cpu?.mode === "cap" && job.cpu.rate <= rate;
-        const capped = lower || job.capCpu(rate);
+        const lower = held.cpu?.mode === "cap" && held.cpu.rate <= rate;
+        const capped = lower || held.capCpu(rate);
         if (!lower) printer.error(
           capped
             ? `headroom: ${slow.reason}. The job slows to ${coresText(slow.cores)} until it ends.`
@@ -933,7 +941,7 @@ async function runEnforced(
       if (enforcement.noEco === true) return;
       const on = answer.on;
       try {
-        job.eco(on);
+        held.eco(on);
       } catch {
         return;
       }
@@ -941,37 +949,37 @@ async function runEnforced(
       eco = on;
     });
   };
-  const counts = job !== null || treeIo !== null;
-  const beats = !counts || report === undefined ? null : startLoop({ name: "job-report", everyMs: PROCESS_REPORT_MS }, heartbeat);
-  const first = !counts || report === undefined ? null : setTimeout(heartbeat, FIRST_REPORT_MS);
+  const beats = job === null || report === undefined ? null : startLoop({ name: "job-report", everyMs: PROCESS_REPORT_MS }, heartbeat);
+  const first = job === null || report === undefined ? null : setTimeout(heartbeat, FIRST_REPORT_MS);
   // The timers do not keep this process alive.
   first?.unref();
-  // H219: the processes of the job object, except this process. Without a job object, the stop of the command is the stop.
+  // H219: the processes of the job, except this process. With --keep, the stop of the command is the stop.
   const halt = (): void => {
     // The stop ends the pacer, so no new suspend comes after the stop of the processes.
     pacer?.stop();
-    stopJobProcesses(job?.pids() ?? [], process.pid, (pid) => process.kill(pid));
+    stopJobProcesses(enforcement.keep ? [] : (job?.pids() ?? []), process.pid, (pid) => process.kill(pid));
   };
   stop?.addEventListener("abort", halt, { once: true });
   let end: CommandEnd;
   try {
     end = await runCommand(command, env, log, enforcement.hidden === true, stop, (pid) => {
       enclose();
-      if (treeIo !== null) tree = countTree(pid, treeIo);
+      tree?.follow(pid);
     });
   } finally {
-    (tree as TreeCount | null)?.stop();
+    tree?.rest();
     stop?.removeEventListener("abort", halt);
     pacer?.stop();
     beats?.stop();
     if (first !== null) clearTimeout(first);
   }
   const { code, exit } = end;
-  if (!job) return { code, exit, peakMb: null, processes: tree === null ? null : started(), cpuMs: null, memoryStop: null, limit: null };
+  if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null, memoryStop: null, limit: null };
   // H262: a process that the command left, for example a child of a git hook, can hold files of the job. The job object
   // stops it only at the exit of this process. Thus the client stops each such process after the drain.
   const ranMs = Math.max(1, Date.now() - startedAt);
-  const leftEnd = await endLeftProcesses(() => job.pids(), process.pid);
+  // With --keep, the processes stay on purpose.
+  const leftEnd = enforcement.keep ? { stopped: 0, forced: 0, alive: 0 } : await endLeftProcesses(() => job.pids(), process.pid);
   const left = leftEnd.stopped === 0 ? {} : { left: leftEnd };
   const peakMb = Math.max(0, job.peakMb() - base);
   const processes = started();
@@ -1284,6 +1292,8 @@ async function run(argv: string[]): Promise<number> {
   // H202: an adopted client (H64) takes the relay too. The children of the daemon have the jobs of the daemon, for example
   // the job of the scheduled task. A restart of the daemon ends that job, and before this change it also ended the client.
   const startDetached = async (client: string): Promise<number> => {
+    // This process only starts the client. The client is not a part of the job that runs this process.
+    process.env[JOB_MARK_ENV] = OUTSIDE_MARK;
     const launch = process.platform === "win32" ? windowsRelayLaunch({ underShell: startUnderShell, outsideJob: startOutsideJob }, process.cwd()) : null;
     const { start, route } = await startDetachedClient(import.meta.filename, clientArgs(argv, detachAt, values.holder ?? (await holderOf()), client), client, { launch });
     const where = routeLine(job, route);
@@ -1453,7 +1463,7 @@ async function run(argv: string[]): Promise<number> {
     const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
     const waitMs = detachedWaitMs(values.wait);
     const requeue = requeueCommand(argv, holder, values.holder !== undefined);
-    const start = { args, cwd: process.cwd(), env, ...(waitMs === undefined ? {} : { waitMs }) };
+    const start = { args, cwd: process.cwd(), env: outsideEnv(env), ...(waitMs === undefined ? {} : { waitMs }) };
     const deferred = await callWithKey<Lease>(connection, ["resources", "defer"], { ...withoutProcess, log, ...(requeue === undefined ? {} : { requeue }), start })
       .catch((error: unknown) => {
         // H215: a refusal of the floor ends the run here. A detached client gets the same refusal, so it does not start.
@@ -1575,7 +1585,7 @@ async function run(argv: string[]): Promise<number> {
   try {
     // H62: a compose file can give its containers the label `headroom.lease` from this variable.
     // The job gets the span of its job start as TRACEPARENT, so its work joins the trace of its lease.
-    result = await runEnforced(positionals, { ...enforcement, learnedMb }, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, ...(item === null ? {} : { [ITEM_ENV]: item }), ...jobTraceEnv(lease) }, sink, report, loanStop.signal, (step) => scope.add(step));
+    result = await runEnforced(positionals, { ...enforcement, learnedMb }, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, [JOB_MARK_ENV]: jobMark(lease.id, keep), ...(item === null ? {} : { [ITEM_ENV]: item }), ...jobTraceEnv(lease) }, sink, report, loanStop.signal, (step) => scope.add(step));
   } finally {
     unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);

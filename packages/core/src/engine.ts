@@ -231,7 +231,7 @@ import { leaseTreeOrder, liveTempIds } from "@mark1russell7/scheduler/lease-tree
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
 import { heatOwners, ThermalTracker, type ThermalRead, type ThermalStatus } from "./thermal.ts";
 import { TraceBook, traceCovers, traceKindsText, withTrace, type StartTrace } from "./trace.ts";
-import { LEASE_ROOT_SLACK_MS, LeaseRoots, type LeaseRoot } from "./lease-roots.ts";
+import { adoptMarked, LEASE_ROOT_SLACK_MS, LeaseRoots, type LeaseRoot } from "./lease-roots.ts";
 import { LeaselessProcesses, NO_LEASELESS, type Leaseless } from "./leaseless.ts";
 import { startLoop } from "./loops.ts";
 import { diskSize } from "./units.ts";
@@ -1580,7 +1580,7 @@ export class Engine {
       const sinceMs = now - this.#processesAt;
       this.#processesAt = now;
       this.#previous = this.#processes;
-      this.#processes = this.#sampler.processes();
+      this.#processes = adoptMarked(this.#sampler.processes(), this.#broker.leases(), this.#sampler.jobLease?.bind(this.#sampler));
       // H205: a session file whose ID is in use by another process is not a session: not an owner, not kept out of a reap.
       this.#sessions = liveSessions(readSessions(this.#sessionsDir), this.#processes);
       this.#rememberSessions();
@@ -1618,7 +1618,7 @@ export class Engine {
       // H23: the tracker keeps the processor time of each leased job and of each process tree.
       this.#groups = cpuGroups(this.#processes, this.#ownership);
       // A detached job and a system service have no session above them, so their bytes go to the lease or to the service.
-      const io = ioOwners(this.#processes, this.#ownership, this.#broker.leases());
+      const io = ioOwners(this.#processes, this.#ownership, this.#broker.leases(), this.#sampler.unitOf?.bind(this.#sampler));
       this.#counters.read(now, this.#processes, io.ownerOf, io.kindOf, this.#groups);
       this.#readOpenFiles(now, io.ownerOf);
       this.#writes = this.#counters.writes(now);
@@ -2683,6 +2683,11 @@ export class Engine {
    * runs, so the client can look like an orphan. `headroom cancel <id>` stops the job and ends its lease.
    */
   #headroomPids(): ReadonlySet<number> {
+    return this.clientPids();
+  }
+
+  /** This function gives the process of the daemon and the client of each active lease. */
+  clientPids(): ReadonlySet<number> {
     const pids = new Set([process.pid]);
     for (const lease of this.#broker.leases()) if (isActive(lease) && lease.pid !== null) pids.add(lease.pid);
     return pids;

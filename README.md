@@ -114,7 +114,7 @@ Services: docker ok (12 ms), local-site ok (3 ms), mcp:vex ok, mcp:loom idle.
 
 The line `Starts of the daemon itself` names the path of the daemon for each start. The budget is 5 starts a minute, as the mean of 10 minutes. The starts that a session asked for (a detached job, a server of the MCP gateway) are not in the budget. Over the budget, headroom shows an alert and writes a line to its log.
 
-- The writes come from the write counter of each process: `WriteTransferCount` on Windows, and `write_bytes` of `/proc/<pid>/io` on Linux. The line names the 5 owners above 10 MB.
+- The writes come from the write counter of each process: `WriteTransferCount` on Windows, and `write_bytes` less `cancelled_write_bytes` of `/proc/<pid>/io` on Linux. The line names the 5 owners above 10 MB.
 - The Windows counter counts each write of a process, also to a pipe or a device. The counters do not name the drive, so the amount of an owner is for all the drives together.
 - A write is not always new space. A file that a job writes again uses no new space.
 - The process `System` writes the file cache and the pages of mapped files to the drives. Thus one write can count for its process and for the owner `system`.
@@ -303,7 +303,7 @@ A lease also waits while the computer starts too many processes. All 5 bugchecks
 - **The sum.** The starts of the computer in the last 2 minutes, plus the expected rate of this job. Each new lease also adds the part of its starts that the window does not hold yet.
 - **The cap.** The default is 3,500 starts a minute, and 1,822 in the first hour after a boot. `headroom config start-cap 2000@0,3000@60m` sets other steps. `off` turns the cap off, and `--clear` sets the default again.
 - **The expected rate.** The learned peak of the job (H47). A job with no runs counts as the 90th percentile of the last 200 first runs of other jobs. A stated `--starts N` bounds that value (H328). When no run of the computer has a count, such a job counts as 600 a minute.
-- **The count of a run.** It comes from the job object of the run. On Linux, a run with no scope counts the tree of its command, so its next run has a learned rate.
+- **The count of a run.** It comes from the job object of the run. On Linux, a run with no scope reads the tree of its command, so its next run has a learned rate. See [the job with no scope](docs/PLATFORM.md#the-job-with-no-scope).
 - **No wait.** A light job, at most 1 % of the cap, does not wait. After 10 minutes, a lease stops counting its own rate. Then it starts when the computer and the new leases are under the cap.
 - **A bound on the wait (H294).** The oldest lease that waited 5 minutes for the cap gets a pass and starts. The passes come one at a time, 2 minutes apart. With k leases in the line, each one starts at most 5 + 2 (k - 1) minutes after its wait started. No pass comes while the kernel pools are at the level of the automatic drain.
 - **A foreground run that cannot start in time.** The client asks the forecast of its wait for the cap. When the forecast is longer than `--wait`, the run ends at once with exit 75. Its line gives the forecast, the place in the line and the same command with `--detach`. A detached run keeps its place.
@@ -562,6 +562,8 @@ headroom disk speed --rated-tb 600       # how busy each drive is, and the use o
 - Each drive has the part of its growth that the places name (H72). The target is 90 %. The gauge `headroom.disk.report.named_ratio` has the same value.
 - The gauges `headroom.disk.place.size`, `headroom.disk.report.change` and `headroom.disk.report.written` give the same numbers from the saved report.
 - The quick report has 30 seconds, and `--deep` has 3 minutes. A place whose time runs out gets a lower limit, marked `partial`.
+- The daemon starts the quick report 24 hours after the last one, in a child process with `--guard`. The guard waits for the end of a memory hold and takes the slot `files`. The log of the daemon then has the growth of each drive.
+- When a drive lost 1 GB or more and its places name less than 90 % of the growth, the status has the note `disk:unnamed:<drive>`.
 - The report saves itself to `~/.headroom/disk-report.json`. The dashboard shows its time and its largest places. `--json` gives the full report.
 
 `headroom disk clean` is a dry run. With `--apply`, it deletes only 3 kinds of data:

@@ -108,7 +108,7 @@ Each kind reads one counter of the processes:
 | Kind | Counter | Windows | Linux |
 |---|---|---|---|
 | `memory` | The private bytes | `SystemProcessInformation`, `PagefileUsage` (H49) | `RssAnon` of `/proc/<pid>/status` (today) |
-| `disk` | The bytes that the process wrote | `GetProcessIoCounters`, `WriteTransferCount` | `write_bytes` of `/proc/<pid>/io` |
+| `disk` | The bytes that the process wrote | `GetProcessIoCounters`, `WriteTransferCount` | `write_bytes` less `cancelled_write_bytes` of `/proc/<pid>/io` |
 | `cpu` | The processor time | `GetProcessTimes`, the kernel time and the user time | `utime` and `stime` of `/proc/<pid>/stat` |
 | `handles` | The open handles (H48) | `SystemProcessInformation`, `HandleCount` | None |
 
@@ -580,7 +580,7 @@ The write counters have limits. headroom tells them in the dashboard and in the 
 
 H21 shipped in one change. These parts are as built.
 
-**The report.** `headroom disk report [--drive C:] [--deep] [--json]` runs in the process of the command. A tick of the daemon does not start it. It sizes a fixed list of places, the cheap ones first:
+**The report.** `headroom disk report [--drive C:] [--deep] [--json]` runs in the process of the command. The daemon starts it one time each day, in a child process (`disk-schedule.ts`). It sizes a fixed list of places, the cheap ones first:
 
 - The free space of each fixed drive, from `statfs`.
 - The disk images of Docker Desktop (each `.vhdx` under `%LOCALAPPDATA%\Docker\wsl`, and under its custom folder) and of WSL (`BasePath` of each key under `HKCU\...\Lxss`). The report reads only their size.
@@ -602,6 +602,14 @@ The walk uses `fs.promises.opendir` and `lstat`, 4 folders at the same time:
 
 - The size of a line is `oneLinkMb`: the files with one link. A delete of the place gives back this size. `mb` is the size of all the files, and the difference is the mark `hard links`.
 - `disk-change.ts` compares a new report with the saved one. For each drive it gives the lost free space, the growth of each place (from `mb`) and the rest that no place explains.
+
+**The daily report (H72).** A growth has a name only against an earlier report, so the daemon makes one each day:
+
+- `disk-schedule.ts` looks each 5 minutes. A run starts 24 hours after the last report, also after a report of a person.
+- The child process has the guard of the worktree walks (`walk-guard.ts`). It waits while a memory hold is on or the non-paged pool is above its warning level. It also takes the slot `files`.
+- A run with no new report starts again after 1 hour. The span `disk report` and the metric `headroom.disk.report.runs` have the outcome: `written`, `held` or `failed`.
+- After a report, the log has the growth of each drive. A drive that lost 1 GB or more with a named part under 90 % gets the note `disk:unnamed:<drive>`.
+- A report of one drive (`--drive`) takes the place of the saved report. The next daily report then has no growth, because its drives are different.
 
 The comparison makes no walk of its own. A walk of a full drive raised the non-paged pool from 1.8 to 3.8 GB on 2026-11-07. A place that is partial in one of the reports has no growth.
 
@@ -1715,10 +1723,14 @@ Thus "GPU memory counts against memory" was already true. The free part of `memo
 
 ### The bytes and the open files of a holder
 
-- The owner `other` held most of the bytes in the lists `Status.writes` and `Status.reads`. Two facts give a better owner:
+- The owner `other` held most of the bytes in the lists `Status.writes` and `Status.reads`. Three facts give a better owner:
   - A process of a job tree under a granted lease goes to the holder of the lease, for example a detached job.
   - A child of `services.exe` goes to `service:<program>`, with the kind `system`. The alert of the readers still examines it.
-- The owners of the memory do not change. The owners of the processor time use the same two facts.
+  - On Linux, a process keeps its systemd unit when its parent ends. A process that lost its parents goes to the session of its unit, when the unit has one session. Each other process of a service goes to `service:<unit>`, also the daemon itself.
+- The owners of the memory do not change. The owners of the processor time use the same three facts.
+- On Linux, `write_bytes` counts each page that a program changed. It also counts the pages of a file that goes before the drive gets them. The kernel counts these pages in `cancelled_write_bytes`, so headroom subtracts them. On 2026-12-25, one session had 20.6 GB in `write_bytes`, and 18.3 GB of them did not go to the drive.
+- Before this rule, `other` was the largest writer and reader of a Linux computer with many workers. It wrote 77 GB in 24 hours, 2 times the next owner. Two samplers then read the same computer side by side for 6 minutes. The part of `other` in the writes went from 5.8 % to 0 %, and in the reads from 2.4 % to 0 %.
+- A process that lost its parent while its job runs stays in the lease of its job mark. Thus its memory, its bytes and its open files go to the holder of the lease. A process of an ended lease and a detached process do not.
 - `Status.unownedIo` gives the part of the bytes of the last hour that stays with `other`. The target is less than 10 %. The metric `headroom.io.unowned_ratio` has the same value.
 - Each 5 minutes, the table `open_files` gets the 20 processes with the most open files, with their owner and the holder of their lease. The count is the handles on Windows and the file descriptors on Linux. The procedure `resources.openFiles` gives the samples.
 - An ETW trace of the distinct paths is not in this version. It waits for the proof that the pools do not give the memory of closed files back.

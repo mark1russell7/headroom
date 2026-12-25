@@ -20,6 +20,16 @@ import type { Sampler } from "./sampler.ts";
 /** The operating systems that headroom supports. */
 export type PlatformName = "win32" | "linux";
 
+/** A client of `headroom run` that ended with no stop of its processes. */
+export interface EndedClient {
+  /** The process ID of the client, or `null` when another process has it. */
+  readonly pid: number | null;
+  /** The lease of the client. */
+  readonly lease: string;
+  /** The processes that do not get the stop, for example the daemon and the clients of the active leases. */
+  readonly keep: ReadonlySet<number>;
+}
+
 /** The parts of headroom that differ by operating system. */
 export interface Platform {
   /** The name of the operating system, as `process.platform` gives it. */
@@ -30,9 +40,10 @@ export interface Platform {
   createJob(limits: JobLimits, onStep?: (step: ScopeStep) => void): Promise<Job | null>;
   /**
    * This function stops the processes that a client of `headroom run` left when another process stopped it. On Windows, the
-   * job object of the client did so, and the function finds nothing.
+   * job object of the client did so, and the function finds nothing. On Linux, it reads the scope of the client, and the
+   * job mark of each process for a job with no scope.
    */
-  stopEndedClient(client: number): Promise<readonly ClientStop[]>;
+  stopEndedClient(client: EndedClient): Promise<readonly ClientStop[]>;
   /** This function starts a command line outside the limits of the current process. It throws on a platform that has no such start. */
   startOutsideJob(commandLine: string, cwd: string | null): Promise<StartedProcess>;
   /** This function starts a command line with the shell of the desktop as its parent process (H190), or tells why it cannot. */
@@ -71,8 +82,9 @@ const linuxPlatform: Platform = {
     return createLinuxJob(limits, linuxCgroupHost(), onStep);
   },
   async stopEndedClient(client) {
-    const { linuxCgroupHost, stopEndedClient } = await import("./cgroup.ts");
-    return stopEndedClient(client, process.getuid?.() ?? 0, linuxCgroupHost());
+    const [{ linuxCgroupHost, stopEndedClient }, { linuxMarkIo, stopMarked }] = await Promise.all([import("./cgroup.ts"), import("./job-mark.ts")]);
+    const scoped = client.pid === null ? [] : stopEndedClient(client.pid, process.getuid?.() ?? 0, linuxCgroupHost());
+    return [...scoped, ...stopMarked(client.lease, client.keep, linuxMarkIo())];
   },
   startOutsideJob: async () => {
     throw new Error("startOutsideJob is for Windows, not linux");

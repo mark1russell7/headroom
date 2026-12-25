@@ -1,7 +1,8 @@
 /**
  * The command `headroom disk` (H21).
  *
- * - `headroom disk report [--drive C:] [--deep] [--json]` sizes the known places of each drive, and saves the report.
+ * - `headroom disk report [--drive C:] [--deep] [--json]` sizes the known places of each drive, and saves the report. With
+ *   `--guard`, it waits for the end of a memory hold and takes the slot `files` first. The daemon starts it so each day.
  * - `headroom disk clean [--apply] [--json]` removes only the data that is disposable by definition. Without `--apply`, it is a dry run.
  * - `headroom disk speed [--rated-tb 600] [--rated-years 5] [--json]` gives the use of each drive and of its write life (H37).
  *
@@ -35,8 +36,9 @@ import {
 import { diskCleanLogPath, diskReportPath } from "./paths.ts";
 import { printer } from "./print.ts";
 import type { DaemonStatus, DiskSpeedAnswer } from "./procedures.ts";
+import { guarded, systemDeps, type GuardDeps } from "./worktree-cli.ts";
 
-export const DISK_USAGE = "headroom disk report [--drive C:] [--deep] [--json] | headroom disk clean [--apply] [--json] | headroom disk speed [--rated-tb 600] [--rated-years 5] [--json]";
+export const DISK_USAGE = "headroom disk report [--drive C:] [--deep] [--guard [--holder <name>] [--wait 30m] [--min-free-mem 2g]] [--json] | headroom disk clean [--apply] [--json] | headroom disk speed [--rated-tb 600] [--rated-years 5] [--json]";
 
 /** The outputs of the command. The tests replace them. */
 export interface DiskOutput {
@@ -116,17 +118,24 @@ export async function makeReport(mode: "quick" | "deep", drive: string | null, c
 }
 
 /** This function gives the output of `headroom disk report`, and its exit code. */
-async function reportCommand(argv: readonly string[], connection: Connection | null, output: DiskOutput): Promise<number> {
-  const { values } = parseArgs({ args: [...argv], options: { drive: { type: "string" }, deep: { type: "boolean" }, json: { type: "boolean" } } });
+async function reportCommand(argv: readonly string[], connection: Connection | null, output: DiskOutput, guardDeps: Partial<GuardDeps>): Promise<number> {
+  const { values } = parseArgs({
+    args: [...argv],
+    options: { drive: { type: "string" }, deep: { type: "boolean" }, json: { type: "boolean" }, guard: { type: "boolean" }, holder: { type: "string" }, wait: { type: "string" }, "min-free-mem": { type: "string" } },
+  });
   const drive = parseDrive(values.drive);
   if (drive === undefined) {
     output.err(`headroom disk report --drive needs a drive letter, for example C: or D:, not ${values.drive ?? ""}.`);
     return 2;
   }
-  const { report, saved } = await makeReport(values.deep === true ? "deep" : "quick", drive, connection);
-  if (values.json === true) output.out(JSON.stringify(report, null, 2));
-  else for (const line of reportLines(report, saved)) output.out(line);
-  return 0;
+  const run = async (): Promise<number> => {
+    const { report, saved } = await makeReport(values.deep === true ? "deep" : "quick", drive, connection);
+    if (values.json === true) output.out(JSON.stringify(report, null, 2));
+    else for (const line of reportLines(report, saved)) output.out(line);
+    return 0;
+  };
+  // H72: the daily report of the daemon has the guard of the worktree walks, so it does not start in a memory hold.
+  return values.guard === true ? guarded("headroom disk report", "disk report", values, { ...systemDeps(), ...guardDeps, output, connect: () => connection }, run) : run();
 }
 
 /** This function gives the output of `headroom disk clean`, and its exit code. */
@@ -196,9 +205,9 @@ async function speedCommand(argv: readonly string[], connection: Connection | nu
 }
 
 /** This function gives the output of `headroom disk report|clean|speed`, and its exit code. */
-export async function diskCommand(argv: readonly string[], connection: Connection | null, output: DiskOutput = CONSOLE): Promise<number> {
+export async function diskCommand(argv: readonly string[], connection: Connection | null, output: DiskOutput = CONSOLE, guardDeps: Partial<GuardDeps> = {}): Promise<number> {
   const [action, ...rest] = argv;
-  if (action === "report") return reportCommand(rest, connection, output);
+  if (action === "report") return reportCommand(rest, connection, output, guardDeps);
   if (action === "clean") return cleanCommand(rest, connection, output);
   if (action === "speed") return speedCommand(rest, connection, output);
   output.err(`Usage: ${DISK_USAGE}`);
