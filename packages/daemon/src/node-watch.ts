@@ -7,7 +7,7 @@
  * - Each change gives one span, one log record in that span and one line in the log.
  */
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
-import { BAD_SETTINGS, bookDifferences, BOOK_DIFFERENCE_KINDS, bookEntryOf, readHypervisor, type Book, type BookDifference, type Guest, type HypervisorRead } from "@headroom/core";
+import { bookDifferences, BOOK_DIFFERENCE_KINDS, bookEntryOf, readHypervisor, settingsFault, type Book, type BookDifference, type Guest, type HypervisorRead } from "@headroom/core";
 import { errorMessage } from "@mark1russell7/text";
 import { logs, metrics, SeverityNumber, trace, type BatchObservableResult, type Meter } from "@opentelemetry/api";
 import { readFileSync } from "node:fs";
@@ -68,7 +68,7 @@ export function loadBook(path: string): Book | Error | null {
   } catch (error) {
     if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT") return null;
     // The text goes to the readings, so it names the file, not the folder of the user.
-    return withErrorKind(new Error(`the book ${basename(path)} is not readable: ${errorMessage(error)}`), BAD_SETTINGS);
+    return withErrorKind(new Error(`the book ${basename(path)} is not readable: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
   }
 }
 

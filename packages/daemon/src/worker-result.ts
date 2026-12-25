@@ -23,9 +23,10 @@ function errorOf(error: unknown): WorkerError {
   return { error: error instanceof Error ? error.message : String(error), code: typeof code === "string" ? code : undefined, fault: faultOf(error) };
 }
 
-/** This function makes the error again from its message. An error that no rule knows is a fault of the program. */
+/** This function makes the error again from its message. An error that no rule knows gets no kind, as in the thread of the daemon. */
 function thrownOf({ error, code, fault }: WorkerError): Error {
-  const thrown = withErrorKind(new Error(error), fault ?? "bug");
+  const plain = new Error(error);
+  const thrown = fault === undefined ? plain : withErrorKind(plain, fault);
   return code === undefined ? thrown : Object.assign(thrown, { code });
 }
 

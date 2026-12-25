@@ -6,7 +6,7 @@
  */
 import { faultOf, grantNumberText, itemClassText, PeakFloorError, PERSON_PRIORITY, Store, type Lease, type StartBudget } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
-import type { CommonErrorKind, ErrorFault } from "@mark1russell7/otel-ts/error-kind";
+import { failSpan as markFailed, type CommonErrorKind, type ErrorFault } from "@mark1russell7/otel-ts/error-kind";
 import { context, defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { memoryStopOf } from "./memory-stop.ts";
@@ -100,9 +100,9 @@ export function errorAttributes(error: unknown): Attributes {
  */
 export function failSpan(span: Span, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
-  span.recordException(error instanceof Error ? error : message);
   span.setAttributes({ ...errorAttributes(error), "exception.message": message });
-  span.setStatus({ code: SpanStatusCode.ERROR, message });
+  // The function of otel-ts keeps the `error.type` that the span has. It gives no message for a value that is not an error.
+  markFailed(span, error instanceof Error ? error : new Error(message));
 }
 
 /**

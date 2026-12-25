@@ -15,13 +15,18 @@ const sources = ["../../core/src/", "./"].flatMap((path) => {
     .map((file) => ({ file: `${path}${file}`, text: readFileSync(new URL(file, folder), "utf8") }));
 });
 
+/** The two lines that make an error again from the text of another error. The kind is that of the first error, and it can be absent. */
+const COPIES = ["const plain = new Error(error);", "markFailed(span, error instanceof Error ? error : new Error(message));"];
+
 describe("the error kinds", () => {
   it("are on each error that the core and the daemon make", () => {
     const missing = sources.flatMap(({ file, text }) =>
-      text.split("\n").flatMap((line, index) => (/^\s*(?:\*|\/\/)/.test(line) || !/(?<!withErrorKind\()\bnew (?:Error|RangeError|TypeError)\(/.test(line) ? [] : [`${file}:${index + 1}`])),
+      text.split("\n").flatMap((line, index) => (/^\s*(?:\*|\/\/)/.test(line) || COPIES.includes(line.trim()) || !/(?<!withErrorKind\()\bnew (?:Error|RangeError|TypeError)\(/.test(line) ? [] : [`${file}:${index + 1}`])),
     );
     expect(sources.length).toBeGreaterThan(200);
     expect(missing).toEqual([]);
+    const lines = sources.flatMap(({ text }) => text.split("\n").map((line) => line.trim()));
+    expect(COPIES.map((copy) => lines.filter((line) => line === copy).length)).toEqual([1, 1]);
   });
 
   it("are on each error class", () => {

@@ -18,7 +18,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { noteOwnStart, ownStartPath, startLoop, type McpServerSpec } from "@headroom/core";
+import { faultOf, noteOwnStart, ownStartPath, startLoop, type McpServerSpec } from "@headroom/core";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -367,7 +367,7 @@ class Upstream {
       if (transport.pid !== null) killTree(transport.pid);
       await client.close().catch(() => undefined);
       this.#fail(error, "start");
-      throw withErrorKind(new Error(`The MCP server ${this.name} did not start: ${message(error)}`), "unavailable");
+      throw withErrorKind(new Error(`The MCP server ${this.name} did not start: ${message(error)}`, { cause: error }), faultOf(error) ?? "unavailable");
     }
     this.#info = {
       capabilities: client.getServerCapabilities() ?? {},

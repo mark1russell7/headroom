@@ -60,6 +60,14 @@ describe("the kind of a thrown value", () => {
     for (const value of [new Error("x"), coded("NO_USER"), "a text", null, undefined, 4]) expect(faultOf(value)).toBeUndefined();
   });
 
+  it("is the kind of the cause for a TypeError of a failed fetch, and not a fault of the program", () => {
+    const failed = (code: string): Error => new TypeError("fetch failed", { cause: coded(code) });
+    expect(faultOf(failed("CERT_HAS_EXPIRED"))).toEqual(BAD_CERTIFICATE);
+    for (const code of ["UND_ERR_CLOSED", "UND_ERR_DESTROYED"]) expect(faultOf(failed(code)), code).toEqual({ kind: "unavailable", action: "retry" });
+    expect(faultOf(failed("UND_ERR_OTHER"))).toBeUndefined();
+    expect(faultOf(new Error("no report", { cause: new TypeError("x") }))).toEqual({ kind: "bug", action: "report" });
+  });
+
   it("ends at a chain of causes that is a circle", () => {
     const error = new Error("x");
     error.cause = error;

@@ -11,13 +11,15 @@ import { BAD_CERTIFICATE, BAD_SETTINGS, SYSTEM_CALL } from "./error-kinds.ts";
 /** The longest chain of causes that `faultOf` reads. */
 const MAX_CAUSES = 8;
 
-/** The codes that `errorKind` does not know, with their common kinds. */
+/** The codes that `errorKind` of the installed otel-ts does not know, with their common kinds. The next version of its table has them, so this map goes with the next raise. */
 const CODES: ReadonlyMap<string, CommonErrorKind> = new Map([
   ["EADDRINUSE", "conflict"],
   ["EADDRNOTAVAIL", "unavailable"],
   ["ENFILE", "exhausted"],
   ["EDQUOT", "exhausted"],
   ["ERR_WORKER_OUT_OF_MEMORY", "exhausted"],
+  ["UND_ERR_CLOSED", "unavailable"],
+  ["UND_ERR_DESTROYED", "unavailable"],
 ]);
 
 /** The code of an error of the operating system, for example `EIO`. A code of Node starts with `ERR_`. */
@@ -37,21 +39,21 @@ function databaseFault({ kind, action }: SqliteFault): ErrorFault {
   return kind === "full" || kind === "no-memory" ? common("exhausted") : SYSTEM_CALL;
 }
 
-/** This function gives the kind of one error from its code or its class, without its causes. */
-function ownFault(error: unknown): ErrorFault | undefined {
+/** This function gives the kind of one error from its code, without its causes. */
+function codeFault(error: unknown): ErrorFault | undefined {
   const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
   if (typeof code === "string") {
     const kind = CODES.get(code);
     if (kind !== undefined) return common(kind);
     if (code === "ERR_SYSTEM_ERROR" || SYSTEM_CODE.test(code)) return SYSTEM_CALL;
   }
-  if (typeof code === "string" && CERTIFICATE_CODE.test(code)) return BAD_CERTIFICATE;
-  return error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError ? common("bug") : undefined;
+  return typeof code === "string" && CERTIFICATE_CODE.test(code) ? BAD_CERTIFICATE : undefined;
 }
 
 /**
  * This function gives the kind and the action of a thrown value, or `undefined` when no rule knows it. A kind of
- * `withErrorKind` comes first, also in a cause. Then come a fault of SQLite, a code of the operating system and a fault of the program.
+ * `withErrorKind` comes first, also in a cause. Then come a fault of SQLite, a code of the operating system and a fault of the
+ * program. An error class is a fault of the program only for the first cause: `fetch` throws a `TypeError` for a fault of the network.
  */
 export function faultOf(error: unknown): ErrorFault | undefined {
   const known = errorKind(error);
@@ -60,9 +62,11 @@ export function faultOf(error: unknown): ErrorFault | undefined {
   if (database !== undefined) return databaseFault(database);
   let value = error;
   for (let depth = 0; depth < MAX_CAUSES && value !== undefined && value !== null; depth++) {
-    const fault = ownFault(value);
+    const fault = codeFault(value);
     if (fault !== undefined) return fault;
-    value = (value as { cause?: unknown }).cause;
+    const cause = (value as { cause?: unknown }).cause;
+    if (cause === undefined || cause === null) return value instanceof TypeError || value instanceof RangeError || value instanceof ReferenceError ? common("bug") : undefined;
+    value = cause;
   }
   return undefined;
 }

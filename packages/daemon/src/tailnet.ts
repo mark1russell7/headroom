@@ -187,7 +187,7 @@ export function loadTailnetSettings(path: string, readers: TailnetReaders = {}):
     return withErrorKind(new Error(`the network interfaces of this computer cannot be read: ${errorMessage(error)}`, { cause: error }), faultOf(error) ?? SYSTEM_CALL);
   }
   if (!isLocalAddress(parsed.address, interfaces)) {
-    return withErrorKind(new Error(`no network interface of this computer has the address ${parsed.address} of ${path}. Start \`headroom service restart\` after the tailnet is up`), BAD_SETTINGS);
+    return withErrorKind(new Error(`no network interface of this computer has the address ${parsed.address} of ${path}. Start \`headroom service restart\` after the tailnet is up`), "unavailable");
   }
   return parsed;
 }

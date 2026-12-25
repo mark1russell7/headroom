@@ -167,11 +167,11 @@ describe("the settings of the face of the tailnet", () => {
     expect(String(loadTailnetSettings("/tailnet.json", off))).toMatch(/no network interface of this computer has the address 100\.64\.0\.7/);
     const broken = { readText, interfaces: () => { throw new Error("no interfaces"); } };
     expect(String(loadTailnetSettings("/tailnet.json", broken))).toMatch(/network interfaces of this computer cannot be read/);
-    // A fault of a read keeps its kind and its cause. Only a wrong text or a wrong address is a fault of the settings.
+    // A fault of a read keeps its kind and its cause. Only a wrong text is a fault of the settings: an address that is not up yet can come later.
     expect(errorKind(loadTailnetSettings("/locked", on))).toEqual({ kind: "refused", action: "stop" });
     expect(loadTailnetSettings("/locked", on)).toHaveProperty("cause.code", "EACCES");
     expect(errorKind(loadTailnetSettings("/tailnet.json", broken))).toEqual(SYSTEM_CALL);
-    expect(errorKind(loadTailnetSettings("/tailnet.json", off))).toEqual(BAD_SETTINGS);
+    expect(errorKind(loadTailnetSettings("/tailnet.json", off))).toEqual({ kind: "unavailable", action: "retry" });
     files["/far.json"] = JSON.stringify({ address: "100.64.0.7", port: 4732, tokenFile: "/locked" });
     expect(errorKind(loadTailnetSettings("/far.json", on))).toEqual({ kind: "refused", action: "stop" });
     files["/none.json"] = JSON.stringify({ address: "100.64.0.7", port: 4732, tokenFile: "/no-token" });
