@@ -68,6 +68,8 @@ describe.runIf(process.platform === "linux" && treeJobIo() !== null)("a job with
     const { HEADROOM_LEASE: _lease, HEADROOM_JOB: _mark, TRACEPARENT: _trace, ...own } = process.env;
     env = { ...own, HEADROOM_HOME: home, HEADROOM_HOLDER: "tests", XDG_RUNTIME_DIR: join(home, "none"), DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(home, "none")}` };
     daemon = await startTestDaemon({ cli, home, env, args: ["--reserve", "0m"] });
+    // Other work on the computer starts processes too, so the start cap can stop a job of this test.
+    await connectTo(daemon.discovery).call(["config", "set"], { startCap: [] });
   }, 60_000);
 
   afterAll(async () => {
@@ -113,6 +115,12 @@ describe.runIf(process.platform === "linux" && treeJobIo() !== null)("a job with
     client.kill("SIGKILL");
     expect(await rest(pids)).toEqual([]);
     expect(readFileSync(join(home, "daemon.log"), "utf8")).toMatch(/The client of the job tree-stopped of tests .* ended with no release, so headroom stopped 3 processes that it left\./);
+  });
+
+  it("leaves no process after a cancel of the job", async () => {
+    const { pids } = await start("tree-cancelled", command("setTimeout(() => {}, 60000);"));
+    await connectTo(daemon.discovery).call(["resources", "cancel"], { job: "tree-cancelled", by: "tests" });
+    expect(await rest(pids)).toEqual([]);
   });
 
   it("keeps the processes of a job with --keep, and gives its peak", async () => {
