@@ -18,7 +18,7 @@ import { LIGHT_KINDS, redactCommand, type JobKey, type JobKind, type Suggestion 
 import { findUp, isInside, toPosix } from "@mark1russell7/files";
 import { canonicalJson, sha256Hex } from "@mark1russell7/rigor-generators";
 import { callOfCommand, callText, callWords, type JobCall } from "./job-call.ts";
-import { ASSIGNMENT, autoSlots, PART_END, programName, VALUE_OPTIONS } from "./slots.ts";
+import { ASSIGNMENT, autoSlots, BROWSER_SLOT, PART_END, programName, VALUE_OPTIONS } from "./slots.ts";
 
 /** The facts of the folder of a command, from its files. A fact that the folder does not have is `null`. */
 export interface FolderFacts {
@@ -286,7 +286,7 @@ function nameKind(name: string): JobKind {
  */
 export function kindOf(text: string): JobKind {
   const script = scriptOf(text);
-  if (autoSlots(script).length > 0) return "browser";
+  if (autoSlots(script).includes(BROWSER_SLOT)) return "browser";
   const light = lightKind(script);
   if (light !== null) return light;
   const kinds = script.split(PART_END).map(partKind);

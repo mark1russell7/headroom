@@ -1269,6 +1269,8 @@ export class Engine {
       floorOf: (lease) => this.#leaseFloor(lease.id),
       // A young lease of a known kind holds the peak of its kind times the margin.
       kindPeakOf: (lease, id) => (id === MEMORY && lease.kind !== undefined ? this.#kindPeakOf(lease.kind) : null),
+      // The start of the process of a silent client tells if another process got its process ID.
+      processStart: this.#sampler.processStart?.bind(this.#sampler),
       // The part of a granted lease that its job uses. With `null`, the lease keeps its amount (H187).
       used: (lease, id) => this.#usedNow(lease, id),
       // H47: a spawn-heavy lease and a lease with the slot browser do not run at the same time.
@@ -4625,7 +4627,7 @@ export class Engine {
       notices: this.#capNotices,
       sources: cap === null ? [] : startCapSources(this.#starts.owners, cap),
     };
-    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting: waits.length, prior: Math.round(facts.prior), forecast, cap, pass };
+    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting: waits.length, prior: Math.round(facts.prior), priorFrom: this.#firstRunRate(facts.now) === null ? "limit" : "first-runs", forecast, cap, pass };
   }
 
   /**

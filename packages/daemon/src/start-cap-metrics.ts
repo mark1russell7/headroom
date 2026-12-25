@@ -23,6 +23,10 @@ export const START_CAP_OLDEST_WAIT_METRIC = "headroom.start_cap.oldest_wait";
 export const START_CAP_PASSES_METRIC = "headroom.start_cap.passes";
 /** The notices of the start cap to the sources of the starts since the start of the daemon. */
 export const START_CAP_NOTICES_METRIC = "headroom.start_cap.notices";
+/** The start rate that the cap expects of a job with no counted run. */
+export const START_CAP_PRIOR_METRIC = "headroom.start_cap.prior";
+/** 1 when that rate comes from counted first runs. 0 when no run has a count, so the rate is the limit of a spawn-heavy job. */
+export const START_CAP_PRIOR_LEARNED_METRIC = "headroom.start_cap.prior.learned";
 /** The wait of each hold of the start cap, in seconds, with the outcome and the largest source of the starts. */
 export const START_CAP_HOLD_METRIC = "headroom.start_cap.hold.duration";
 /** The error of the expected start rate of each lease, in starts a minute over the window of the cap. */
@@ -56,10 +60,12 @@ export function startCapMetrics(read: () => StartCapStatus | null, expected: (le
   const oldest = meter.createObservableGauge(START_CAP_OLDEST_WAIT_METRIC, { description: "The longest wait for the start cap of a waiting lease", unit: "s" });
   const passes = meter.createObservableCounter(START_CAP_PASSES_METRIC, { description: "The grants with a pass of the start cap", unit: "{pass}" });
   const notices = meter.createObservableCounter(START_CAP_NOTICES_METRIC, { description: "The notices of the start cap to the sources of the starts", unit: "{notice}" });
+  const prior = meter.createObservableGauge(START_CAP_PRIOR_METRIC, { description: "The start rate that the cap expects of a job with no counted run", unit: "{process}/min" });
+  const learned = meter.createObservableGauge(START_CAP_PRIOR_LEARNED_METRIC, { description: "1 when the rate of a job with no counted run comes from counted first runs, else 0", unit: "1" });
   const holds = meter.createHistogram(START_CAP_HOLD_METRIC, { description: "The wait of each hold of the start cap", unit: "s" });
   const rateErrors = meter.createHistogram(START_CAP_RATE_ERROR_METRIC, { description: "The expected start rate of a lease against the rate of its run", unit: "{process}/min" });
   const poolErrors = meter.createHistogram(START_CAP_POOL_ERROR_METRIC, { description: "The forecast growth of the kernel pools in one hour against the real growth", unit: "MB" });
-  const observables = [waiting, oldest, passes, notices];
+  const observables = [waiting, oldest, passes, notices, prior, learned];
   // The expected rate of each granted lease. A lease leaves the map at its end, so the map holds only the granted leases.
   const rates = new Map<string, { readonly rate: number; readonly known: boolean }>();
   const side = (error: number): string => (error < 0 ? "under" : "over");
@@ -72,6 +78,8 @@ export function startCapMetrics(read: () => StartCapStatus | null, expected: (le
     }
     if (status === null) return;
     result.observe(waiting, status.waiting);
+    result.observe(prior, status.prior);
+    if (status.priorFrom !== undefined) result.observe(learned, status.priorFrom === "first-runs" ? 1 : 0);
     if (status.pass === undefined) return;
     result.observe(oldest, (status.pass.oldestMs ?? 0) / 1000);
     result.observe(passes, status.pass.passes);

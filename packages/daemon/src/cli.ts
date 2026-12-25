@@ -63,6 +63,8 @@ import {
   cpuRateOf,
   createJob,
   createSampler,
+  countTree,
+  treeCountIo,
   diskLevel,
   diskSize,
   driveSize,
@@ -155,6 +157,7 @@ import {
   type Sampler,
   type ScopeStep,
   type SessionRef,
+  type TreeCount,
   type Status,
   type Suggestion,
   type TcpPorts,
@@ -208,7 +211,7 @@ import { JobPacer } from "./start-pace.ts";
 import { windowsCommand } from "./winshell.ts";
 import { worktreeCommand } from "./worktree-cli.ts";
 import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
-import { autoSlots, BROWSER_SLOT } from "./slots.ts";
+import { autoSlots, BROWSER_SLOT, DOCKER_SLOT } from "./slots.ts";
 import { callText, parseCall } from "./job-call.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
 import { endLeftProcesses, type LeftEnd } from "./job-left.ts";
@@ -312,7 +315,8 @@ const HELP = `headroom: the memory and job broker of this computer
                user manager needs the io controller. Without it, one line tells the reason, and the job runs with no cap.
                With a temp root (headroom config job-temp), the job gets its own TEMP folder,
                and the run removes it at the end. --keep-temp: keep the folder.
-               A browser test (playwright test, e2e) takes the slot browser. --no-auto-slot: not.
+               A browser test (playwright test, e2e) takes the slot browser, and a command
+               that starts containers (docker run, docker compose up) the slot docker. --no-auto-slot: not.
                For vitest and jest, the word e2e gives no slot, unless the command has --browser, or --project or --config names e2e.
                A job whose past runs start more than 600 processes a minute is spawn-heavy:
                it does not run beside a browser test. --spawn-heavy: say so for a new job.
@@ -884,7 +888,10 @@ async function runEnforced(
   const baseProcesses = job?.processes() ?? 0;
   const baseCpuMs = job?.cpuMs() ?? 0;
   const startedAt = Date.now();
-  const started = (): number => Math.max(0, (job?.processes() ?? 0) - baseProcesses);
+  // With no job object, the count of the tree of the command takes its place. A run with no count teaches the start cap nothing.
+  const treeIo = job === null ? treeCountIo() : null;
+  let tree: TreeCount | null = null;
+  const started = (): number => (job === null ? (tree?.processes() ?? 0) : Math.max(0, job.processes() - baseProcesses));
   // h245: past the stated start budget, the client suspends the processes of the job between starts. A job with no
   // --starts gets the pace rule of the daemon from its first heartbeat answer (tracker related-tests-start-storm).
   const budget = enforcement.startBudget ?? null;
@@ -903,9 +910,10 @@ async function runEnforced(
   };
   const heartbeat = (): void => {
     enclose();
-    if (job === null || report === undefined) return;
+    if (report === undefined) return;
     void report(started()).then((answer) => {
-      if (answer === undefined) return;
+      // The efficiency mode, the CPU cap and the pace need a job object.
+      if (answer === undefined || job === null) return;
       pacer?.answer(answer.pace);
       // H233 step 3: a job over 2 times its start budget gets a hard CPU cap one time, also with --no-eco. The cap stays
       // until the job ends.
@@ -933,8 +941,9 @@ async function runEnforced(
       eco = on;
     });
   };
-  const beats = job === null || report === undefined ? null : startLoop({ name: "job-report", everyMs: PROCESS_REPORT_MS }, heartbeat);
-  const first = job === null || report === undefined ? null : setTimeout(heartbeat, FIRST_REPORT_MS);
+  const counts = job !== null || treeIo !== null;
+  const beats = !counts || report === undefined ? null : startLoop({ name: "job-report", everyMs: PROCESS_REPORT_MS }, heartbeat);
+  const first = !counts || report === undefined ? null : setTimeout(heartbeat, FIRST_REPORT_MS);
   // The timers do not keep this process alive.
   first?.unref();
   // H219: the processes of the job object, except this process. Without a job object, the stop of the command is the stop.
@@ -946,15 +955,19 @@ async function runEnforced(
   stop?.addEventListener("abort", halt, { once: true });
   let end: CommandEnd;
   try {
-    end = await runCommand(command, env, log, enforcement.hidden === true, stop, enclose);
+    end = await runCommand(command, env, log, enforcement.hidden === true, stop, (pid) => {
+      enclose();
+      if (treeIo !== null) tree = countTree(pid, treeIo);
+    });
   } finally {
+    (tree as TreeCount | null)?.stop();
     stop?.removeEventListener("abort", halt);
     pacer?.stop();
     beats?.stop();
     if (first !== null) clearTimeout(first);
   }
   const { code, exit } = end;
-  if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null, memoryStop: null, limit: null };
+  if (!job) return { code, exit, peakMb: null, processes: tree === null ? null : started(), cpuMs: null, memoryStop: null, limit: null };
   // H262: a process that the command left, for example a child of a git hook, can hold files of the job. The job object
   // stops it only at the exit of this process. Thus the client stops each such process after the drain.
   const ranMs = Math.max(1, Date.now() - startedAt);
@@ -1183,6 +1196,8 @@ async function run(argv: string[]): Promise<number> {
     if (amounts[slot] !== undefined) continue;
     amounts[slot] = 1;
     if (slot === BROWSER_SLOT && !detach) printer.error(`headroom: this job runs browser tests, so it takes the slot "${BROWSER_SLOT}": one browser test job at a time.`);
+    // H10: the daemon of Docker does the work of a build or of a container outside the lease.
+    if (slot === DOCKER_SLOT && !detach) printer.error(`headroom: this job starts containers, so it takes the slot "${DOCKER_SLOT}": one such job at a time. --no-auto-slot: not.`);
   }
   // A layer of typed procedures sends the call of the job. Then the name and the key come from the call, not from the command.
   const call = parseCall(values.key);

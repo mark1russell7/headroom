@@ -311,7 +311,7 @@ describe("the start cap in the engine (H197)", () => {
       state: "waiting",
       reason: `${START_CAP_WAIT_START}: the computer starts 900 a minute and this job adds 600. The sum of 1,500 is above the cap of 1,000. A lease that waits 5 minutes for the cap starts with a pass, the oldest first, one each 2 minutes.`,
     });
-    expect(engine.status().startCap).toEqual({ steps: [{ afterMs: 0, perMinute: 1000 }], sinceBootMs: 3 * 3_600_000 + 120_000, machine: 900, waiting: 1, prior: 600, forecast: null, cap: 1000, pass: { boundMs: 300_000, gapMs: 120_000, oldestMs: 0, lastPassAt: null, passes: 0, notices: 0, sources: [] } });
+    expect(engine.status().startCap).toEqual({ steps: [{ afterMs: 0, perMinute: 1000 }], sinceBootMs: 3 * 3_600_000 + 120_000, machine: 900, waiting: 1, prior: 600, priorFrom: "limit", forecast: null, cap: 1000, pass: { boundMs: 300_000, gapMs: 120_000, oldestMs: 0, lastPassAt: null, passes: 0, notices: 0, sources: [] } });
     // The burst stops. Each quiet read takes 75 off the rate of the last 2 minutes.
     reads(6, 0);
     expect(engine.get(e2e.id)?.state).toBe("waiting");

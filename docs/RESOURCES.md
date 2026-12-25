@@ -1675,6 +1675,8 @@ A gate with no data gives `no read`, not a pass. The store keeps its samples for
 
 **The metrics.** `headroom.start_cap.hold.duration` also has the largest source of the starts at the end of the hold. The attribute `headroom.start_cap.source` is `jobs` or the kind of an owner. The attribute `headroom.start_cap.source.programs` is a pair of programs, for example `bash.exe > git.exe`. Two histograms give the errors of the forecast:
 
+- `headroom.start_cap.prior` is the rate that the cap expects of a job with no counted run, in processes a minute.
+- `headroom.start_cap.prior.learned` is 1 when that rate comes from counted first runs. It is 0 when no run has a count. The cap then expects 600 of each new job, and small jobs wait in line.
 - `headroom.start_cap.rate.error` is the error of the expected rate of each lease, in processes a minute.
 - `headroom.start_cap.pool_forecast.error` is the error of the forecast of the kernel pools in one hour, in MB.
 

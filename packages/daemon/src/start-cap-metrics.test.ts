@@ -8,6 +8,8 @@ import {
   START_CAP_OLDEST_WAIT_METRIC,
   START_CAP_PASSES_METRIC,
   START_CAP_POOL_ERROR_METRIC,
+  START_CAP_PRIOR_LEARNED_METRIC,
+  START_CAP_PRIOR_METRIC,
   START_CAP_PROGRAMS_ATTRIBUTE,
   START_CAP_RATE_ERROR_METRIC,
   START_CAP_SIDE_ATTRIBUTE,
@@ -59,6 +61,22 @@ async function collect(reader: TestReader): Promise<{ values: Map<string, number
 }
 
 describe("the metrics of the start cap (H294)", () => {
+  it("gives the rate of a job with no counted run, with its source", async () => {
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    let status: StartCapStatus = { ...STATUS, priorFrom: "limit" };
+    const stats = startCapMetrics(() => status, () => 0, provider.getMeter("test"));
+    const read = async (): Promise<unknown[]> => {
+      const { values } = await collect(reader);
+      return [values.get(START_CAP_PRIOR_METRIC), values.get(START_CAP_PRIOR_LEARNED_METRIC)];
+    };
+    expect(await read()).toEqual([600, 0]);
+    status = { ...STATUS, prior: 40, priorFrom: "first-runs" };
+    expect(await read()).toEqual([40, 1]);
+    stats.stop();
+    await provider.shutdown();
+  });
+
   it("observes the waiting leases, the longest wait, the passes and the notices, and records the wait of each hold", async () => {
     const reader = new TestReader();
     const provider = new MeterProvider({ readers: [reader] });
@@ -69,6 +87,7 @@ describe("the metrics of the start cap (H294)", () => {
     metrics.hold({ ...HOLD, leaseId: "b", until: null, outcome: null });
     const first = await collect(reader);
     expect(Object.fromEntries(first.values)).toEqual({
+      [START_CAP_PRIOR_METRIC]: 600,
       [START_CAP_WAITING_METRIC]: 3,
       [START_CAP_OLDEST_WAIT_METRIC]: 420,
       [START_CAP_PASSES_METRIC]: 2,

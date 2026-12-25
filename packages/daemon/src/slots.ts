@@ -5,6 +5,8 @@
  * - `browser`: browser tests start many browser processes. Two such jobs at the same time can make process starts
  *   fail (0xC0000142), even with free memory. Thus one browser test job runs at a time. A spawn-heavy job does not run
  *   beside a browser test either (H47).
+ * - `docker`: a command that builds an image or starts containers. The daemon of Docker does the work outside the lease,
+ *   so the memory of the job does not show it. Thus one such command runs at a time (H10).
  *
  * The rating reads the command words of each part of the line (H55). A false slot costs a wait, and a missing slot
  * risks failed process starts. Thus only three cases give no slot, each for a program that is known to start no browser:
@@ -73,6 +75,11 @@ export function programName(word: string): string {
 
 /** This function gives the program that a part of a line runs, after its variables and its launchers (`pnpm exec`, `npx`). */
 export function runnerOf(part: string): string {
+  return commandOf(part).runner;
+}
+
+/** This function gives the program that a part of a line runs, and the words after it. */
+function commandOf(part: string): { readonly runner: string; readonly args: readonly string[] } {
   const words = part.trim().split(/\s+/);
   let launched = false;
   for (let at = 0; at < words.length; at++) {
@@ -83,10 +90,10 @@ export function runnerOf(part: string): string {
       continue;
     }
     const name = programName(word);
-    if (!LAUNCHERS.has(name)) return name;
+    if (!LAUNCHERS.has(name)) return { runner: name, args: words.slice(at + 1) };
     launched = true;
   }
-  return "";
+  return { runner: "", args: [] };
 }
 
 /**
@@ -101,7 +108,53 @@ function runsBrowserTests(part: string): boolean {
   return BROWSER_TESTS.test(filterWord ? part.replace(E2E_WORD, "") : part);
 }
 
+/** The slot of the commands that build images or start containers (H10). */
+export const DOCKER_SLOT = "docker";
+
+/** The programs of containers with the commands of Docker. */
+const CONTAINER_PROGRAMS: ReadonlySet<string> = new Set(["docker", "podman", "nerdctl"]);
+
+/** The programs that have only the commands of `docker compose`. */
+const COMPOSE_PROGRAMS: ReadonlySet<string> = new Set(["docker-compose", "podman-compose"]);
+
+/** The options before the command word that take the next word as their value, for Docker and for Compose. */
+const CONTAINER_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  ...["-H", "--host", "-c", "--context", "--config", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey", "-n", "--namespace"],
+  ...["-f", "--file", "-p", "--project-name", "--project-directory", "--profile", "--env-file", "--parallel", "--progress", "--ansi"],
+]);
+
+/** The commands that build an image or start containers. A group, for example `container`, takes a command of its own after it. */
+const CONTAINER_STARTS: ReadonlySet<string> = new Set(["run", "start", "restart", "build", "bake", "up"]);
+const CONTAINER_GROUPS: ReadonlySet<string> = new Set(["container", "image", "buildx", "builder", "compose"]);
+
+/** An option that gives only help. */
+const HELP_ONLY = /(?:^|\s)--help(?=\s|$)/;
+
+/**
+ * This function tells if one part of a line builds an image or starts containers: `docker run`, `docker compose up`,
+ * `docker buildx build` or `kind create cluster`. A command that only reads or stops does not, for example `docker ps`.
+ * The words after the command word go to the container, so they do not count.
+ */
+function startsContainers(part: string): boolean {
+  const { runner, args } = commandOf(part.replace(/^\s*sudo\s+/, ""));
+  if (runner === "kind") return args[0] === "create" && args[1] === "cluster" && !HELP_ONLY.test(part);
+  const compose = COMPOSE_PROGRAMS.has(runner);
+  if (!compose && !CONTAINER_PROGRAMS.has(runner)) return false;
+  for (let at = 0; at < args.length; at++) {
+    const word = args[at] ?? "";
+    if (word === "--help") return false;
+    if (word.startsWith("-")) {
+      if (CONTAINER_VALUE_OPTIONS.has(word)) at++;
+      continue;
+    }
+    if (!compose && CONTAINER_GROUPS.has(word)) continue;
+    return CONTAINER_STARTS.has(word) && args[at + 1] !== "--help";
+  }
+  return false;
+}
+
 /** This function gives the slots that a command takes by itself. */
 export function autoSlots(command: string): string[] {
-  return command.split(PART_END).some(runsBrowserTests) ? [BROWSER_SLOT] : [];
+  const parts = command.split(PART_END);
+  return [...(parts.some(runsBrowserTests) ? [BROWSER_SLOT] : []), ...(parts.some(startsContainers) ? [DOCKER_SLOT] : [])];
 }

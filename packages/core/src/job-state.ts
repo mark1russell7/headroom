@@ -38,7 +38,7 @@ export interface JobState {
   readonly ranMs: number | null;
   /** The peak memory of the job in MB, or `null`. */
   readonly peakMb: number | null;
-  /** The processes that the job started so far, from its job object (H29), or `null` for a job with no job object. */
+  /** The processes that the job started so far, from its job object (H29) or from the tree of its command. It is `null` with no count. */
   readonly processes: number | null;
   /** The highest count of process starts in one minute, over a window of 30 seconds (H47), or `null` without two counts. */
   readonly peakStartsPerMin: number | null;

@@ -10,7 +10,7 @@
  * from the global meter provider. With no provider, the API records nothing.
  */
 
-import { EXITED_REASON, type ClientStop, type Lease } from "@headroom/core";
+import { EXITED_REASON, MEMORY, type ClientStop, type Lease } from "@headroom/core";
 import { context, logs, metrics, SeverityNumber, SpanKind, SpanStatusCode, trace, type Attributes, type Context } from "@opentelemetry/api";
 import { processesText } from "./loan.ts";
 import { SERVICE_NAME } from "./spans.ts";
@@ -32,6 +32,13 @@ export const LEFT_BY_ATTRIBUTE = "headroom.left.by";
 export const LEFT_EVENT = "headroom.lease.left";
 /** The name of the span of a stop by the daemon. */
 export const LEFT_SPAN = "ended client stop";
+
+/** The clients that ended with no release, with the attribute `headroom.client.end`. */
+export const CLIENT_ENDS_METRIC = "headroom.lease.client.ends";
+/** The end of such a client: `gone`, `uncollected` for a zombie, or `reused` for a process ID that another process has. */
+export const CLIENT_END_ATTRIBUTE = "headroom.client.end";
+/** The event name of the log record of a client that a check with `kill` takes for a live process. */
+export const CLIENT_END_EVENT = "headroom.lease.client_end";
 
 /** The counts of the processes that a command left. */
 export interface LeftEnd {
@@ -118,6 +125,27 @@ export function clientEnded(lease: Lease): lease is Lease & { readonly pid: numb
   return lease.state === "expired" && lease.reason === EXITED_REASON && lease.grantedAt !== null && lease.pid !== null;
 }
 
+/**
+ * This function counts the end of a client with no release. A zombie, and a process ID that another process has, also give
+ * a log record. The function gives the text of that record, or `null` for the usual end.
+ */
+export function countClientEnd(lease: Lease): string | null {
+  const end = lease.clientEnd ?? "gone";
+  metrics.getMeter(SERVICE_NAME).createCounter(CLIENT_ENDS_METRIC, { description: "The clients that ended with no release, by their end", unit: "{client}" }).add(1, { [CLIENT_END_ATTRIBUTE]: end });
+  if (end === "gone") return null;
+  const memoryMb = lease.amounts[MEMORY] ?? 0;
+  const why = end === "uncollected" ? "is a zombie, because its parent did not read its exit" : "ended, and another process has its process ID";
+  const body = `The client ${lease.pid} of the job ${lease.job.slice(0, 120)} of ${lease.holder} ${why}. headroom ended the lease ${lease.id} and its hold of ${memoryMb} MB.`;
+  logs.getLogger(SERVICE_NAME).emit({
+    eventName: CLIENT_END_EVENT,
+    severityNumber: SeverityNumber.WARN,
+    severityText: "WARN",
+    body,
+    attributes: { "headroom.lease.id": lease.id, "process.pid": lease.pid ?? 0, [CLIENT_END_ATTRIBUTE]: end, "headroom.lease.memory_mb": memoryMb },
+  });
+  return body;
+}
+
 /** The parts of the daemon that `EndedClients` uses. */
 export interface EndedClientsOptions {
   /** This function stops the processes that a client left, and gives the stops. */
@@ -136,7 +164,11 @@ export class EndedClients {
   /** This function reads the changed leases. A failure of a stop goes to the log and to the span. */
   async changed(leases: readonly Lease[]): Promise<void> {
     for (const lease of leases) {
-      if (clientEnded(lease)) await this.#stop(lease, lease.pid);
+      if (!clientEnded(lease)) continue;
+      const line = countClientEnd(lease);
+      if (line !== null) this.#options.log(line);
+      // The process that has the process ID now can be the client of another job. A stop would end that job.
+      if (lease.clientEnd !== "reused") await this.#stop(lease, lease.pid);
     }
   }
 

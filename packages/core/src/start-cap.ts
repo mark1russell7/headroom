@@ -484,7 +484,13 @@ export interface StartCapStatus {
   readonly sinceBootMs: number;
   readonly machine: number | null;
   readonly waiting: number;
+  /** The rate that the cap expects of a job with no counted run. */
   readonly prior: number;
+  /**
+   * The source of `prior`. With `first-runs`, it comes from the first runs of other jobs. With `limit`, no run has a count,
+   * so it is the limit of a spawn-heavy job. A daemon of an older version gives no source.
+   */
+  readonly priorFrom?: "first-runs" | "limit" | undefined;
   /** The rate of the forecast of the kernel pools (H233 step 3), or `null` with no forecast. */
   readonly forecast: number | null;
   /** The cap at this time: the cap of the step, or the cap of the forecast when it is lower. `null` when the cap is off. */
