@@ -14,6 +14,7 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, re
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { placeLease, type MachineOffer, type Place } from "@headroom/core";
+import { retry } from "@mark1russell7/service";
 import { errorMessage } from "@mark1russell7/text";
 import { SpanStatusCode, trace, type Span } from "@opentelemetry/api";
 import { z } from "zod";
@@ -40,6 +41,10 @@ export const OFFER_LIMIT_MS = 5000;
 const CALL_LIMIT_MS = 30_000;
 /** The time in which the caller tries a call again, when the worker gives no answer. */
 export const LOST_MS = 120_000;
+/** The longest wait before a call goes to the worker again. */
+const AGAIN_MS = 1000;
+/** The event of the run span for each lost answer, with the name of the call. */
+export const REMOTE_LOST_EVENT = "headroom.remote.answer_lost";
 /** The speed of the link to a worker with no `mbps`, in Mbit/s. */
 export const LINK_MBPS = 100;
 /** The exit code of a job whose end the caller does not know. */
@@ -234,15 +239,19 @@ async function patient<T>(options: RemoteRunOptions, worker: WorkerEntry, name: 
   const lostMs = options.lostMs ?? LOST_MS;
   // The time starts at the first lost answer. A read waits seconds for new output, so its own time does not count.
   let until: number | undefined;
-  for (;;) {
-    try {
-      return await callWithin<T>(worker.connection, ["remote", name], input, CALL_LIMIT_MS);
-    } catch (error) {
+  return retry(() => callWithin<T>(worker.connection, ["remote", name], input, CALL_LIMIT_MS), {
+    // The time ends the tries, not their count.
+    tries: Number.MAX_SAFE_INTEGER,
+    base: Math.min(AGAIN_MS, lostMs / 10),
+    factor: 1,
+    // A stop does not cut the wait: one more call can still get its answer, and then the run ends as a stop.
+    retryable: (error) => {
+      if (!isSilence(error) || options.stop?.aborted === true) return false;
+      trace.getActiveSpan()?.addEvent(REMOTE_LOST_EVENT, { "rpc.method": name });
       until ??= Date.now() + lostMs;
-      if (!isSilence(error) || Date.now() >= until || options.stop?.aborted === true) throw error;
-      await new Promise((resolve) => setTimeout(resolve, Math.min(1000, lostMs / 10)));
-    }
-  }
+      return Date.now() < until;
+    },
+  });
 }
 
 /** This function gives the value of a call, or `null` as soon as the caller stops. A read waits seconds for new output. */

@@ -1665,7 +1665,7 @@ On the worker, the daemon and `headroom worker serve` run side by side. The file
 
 A job can do what the user of the worker can do. Use a virtual machine with no secret as a worker. A worker needs Linux or macOS.
 
-The spans `remote place` and `remote run` of the caller and `remote prepare` and `remote job` of the worker are one trace. The metrics are `headroom.remote.jobs`, `headroom.remote.jobs.open`, `headroom.remote.prepare.duration` and `headroom.remote.pack.size`. Each end gives a log record `headroom.remote.job_ended`.
+The spans `remote place` and `remote run` of the caller and `remote prepare` and `remote job` of the worker are one trace. The metrics are `headroom.remote.jobs`, `headroom.remote.jobs.open`, `headroom.remote.prepare.duration` and `headroom.remote.pack.size`. Each end gives a log record `headroom.remote.job_ended`. Each lost answer of the worker is an event `headroom.remote.answer_lost` on the span `remote run`. The look for idle and late jobs is the loop `remote-sweep` in the `loop.*` metrics. A round that fails gives a line in the log, and the worker continues.
 
 ### The comparison of the picks of two queues
 
