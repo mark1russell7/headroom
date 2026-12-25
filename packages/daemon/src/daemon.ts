@@ -5,16 +5,15 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
 import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, JOB_MARK_ENV, OUTSIDE_MARK, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS, startLoop, type OutsideBudgetSettings } from "@headroom/core";
-import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
-import { withConnection } from "./caller.ts";
 import { Canary, canaryProcedure, type CanaryHop } from "./canary.ts";
 import { answers, connectTo } from "./client.ts";
 import { codeMetrics, codeStartLines, CodeWatch } from "./code-watch.ts";
+import { compileCacheLines } from "./compile-cache.ts";
 import { CLIENT_TITLE, DeferredStarts, launchClient } from "./deferred.ts";
 import { DeferredFiles } from "./deferred-files.ts";
 import { dashboardFace } from "./dashboard.ts";
@@ -76,47 +75,18 @@ import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { reportProcedures } from "./reports.ts";
 import { startLagCheck } from "./start-lag-check.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
+import { daemonPolicy, daemonRegistry, DEFAULT_PORT, SLEEP_GAP_MS, type ServeOptions } from "./serve-parts.ts";
 import { SLOW_SAMPLE_IDS } from "./starts-cli.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
 import { defaultRoots, readWorktreePlan, readWorktreeRecord, worktreeRulesKey } from "./worktree-cli.ts";
 import { ownBudgetCheck, ownStartMetrics } from "./own-start-metrics.ts";
 import { launchClean, WorktreeSchedule } from "./worktree-schedule.ts";
 
-/** The default port of the daemon. */
-export const DEFAULT_PORT = 4730;
-
-/** A time between two ticks that counts as a sleep of the computer, also with no resume event (H30). The daemon ticks every 2 seconds. */
-export const SLEEP_GAP_MS = 60_000;
-
 /** The time between two sweeps of the temp folders of the ended leases (H19). */
 const SWEEP_EVERY_MS = 10 * 60_000;
 
 /** The time between two checks of the schedule of the worktree cleanup (H175). The first check comes after this time too. */
 const WORKTREE_CHECK_MS = 5 * 60_000;
-
-/**
- * This function gives the registry of the daemon: the procedures of the daemon and `procedure.manifest`. The manifest lists
- * each procedure that the policy of the host exposes, with its schemas and effects. A procedures server reads it, and
- * forwards each call of a daemon procedure to the daemon over HTTP (`peerModule` of `@procedures/client`). The manifest
- * only reads the registry.
- */
-export function daemonRegistry(procedures: readonly AnyProcedure[]): ProcedureRegistry {
-  const registry = new ProcedureRegistry();
-  registerModules(registry, [
-    defineModule("@headroom/daemon", [...procedures]),
-    defineModule("@headroom/manifest", withEffects(REGISTRY_READ_EFFECTS, [manifestProcedure])),
-  ]);
-  return registry;
-}
-
-/**
- * This function gives the policy of the host of the daemon: the token, and a span for each procedure call. The span continues
- * the trace of the `traceparent` of the caller, and the handler runs in it. With no context of OpenTelemetry, the interceptor
- * makes no span of the API. The principal of each call has the ports of its connection, so a handler can prove its caller.
- */
-export function daemonPolicy(token: string): HostPolicy {
-  return hostPolicy({ token, principalOf: withConnection, interceptors: [tracingInterceptor({ onSpan: () => undefined })] });
-}
 
 /** This function adds faces to the options of the host, and puts each of them on each listener of the host (H194). */
 export function withFaces(base: ProcedureHostOptions, faces: Readonly<Record<string, HostFaceFactory>>): ProcedureHostOptions {
@@ -126,24 +96,6 @@ export function withFaces(base: ProcedureHostOptions, faces: Readonly<Record<str
     faces: { ...base.faces, ...faces },
     listen: base.listen?.map((listener) => ({ ...listener, faces: [...(listener.faces ?? []), ...names] })),
   };
-}
-
-/** The options of `serve()`. */
-export interface ServeOptions {
-  /**
-   * The port of the daemon. The default is `DEFAULT_PORT`. The port 0 gives a free port: the early listener binds it, and
-   * the procedure host and the discovery file use the same port.
-   */
-  readonly port?: number | undefined;
-  /** The time between two ticks of the engine. The default is 2 seconds. */
-  readonly tickMs?: number | undefined;
-  /** The memory that the broker keeps free, in MB. The default is 1024. */
-  readonly reserveMb?: number | undefined;
-  /** `foreground` in a terminal: a second Ctrl-C exits at once. `background` for a service. */
-  readonly mode?: "foreground" | "background" | undefined;
-  readonly log?: ((line: string) => void) | undefined;
-  /** The time between two rounds of the canary lease, in ms. The default is `CANARY_EVERY_MS`, and 0 turns the canary off. */
-  readonly canaryMs?: number | undefined;
 }
 
 /** The pause between the answer of `service.stop` and the start of the clean stop, in milliseconds (h291). */
@@ -566,7 +518,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   }
   await announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);
-  for (const line of codeStartLines(code.status())) log(line);
+  for (const line of [...codeStartLines(code.status()), ...compileCacheLines()]) log(line);
   const seconds = (value: number): string => `${value.toFixed(1)} s`;
   log(
     `The start took ${seconds(process.uptime())} from the start of the process: the early listener at ${early instanceof Error ? "no bind" : seconds(earlyAt)}, the engine at ${seconds(engineAt)}, the close of the early listener at ${closedAt === null ? "no close" : seconds(closedAt)}.`,
@@ -730,42 +682,4 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // A lifecycle with a process port that does not exit (a test) comes here. The work runs one time only.
   await stopWork();
   return started.life.errors.length > 0 ? 1 : 0;
-}
-
-/** The size at which the log file moves to `<file>.1`. */
-const LOG_LIMIT = 1024 * 1024;
-
-/** This function gives the size of a file, or 0 when the file does not exist. */
-function sizeOf(path: string): number {
-  try {
-    return statSync(path).size;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * This function gives a log that adds each line to a file, with the time. At `limit` bytes, the file moves to `<file>.1`.
- * When the move fails, the log reads the real size of the file and writes the line all the same.
- */
-export function fileLog(path: string, limit: number = LOG_LIMIT): (line: string) => void {
-  let size = sizeOf(path);
-  return (line) => {
-    const text = `${new Date().toISOString()} ${line}\n`;
-    try {
-      if (size + text.length > limit) {
-        try {
-          renameSync(path, `${path}.1`);
-          size = 0;
-        } catch {
-          // Another process removed the file, moved it or holds it open.
-          size = sizeOf(path);
-        }
-      }
-      appendFileSync(path, text);
-      size += text.length;
-    } catch {
-      // A log that cannot write does not stop the daemon.
-    }
-  };
 }

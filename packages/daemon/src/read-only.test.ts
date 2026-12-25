@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { connectTo } from "./client.ts";
-import { daemonRegistry } from "./daemon.ts";
+import { daemonRegistry } from "./serve-parts.ts";
 import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
 import { startTestSink, type TestSink } from "./fixtures/test-sink.ts";
 import { BOOK_FORMAT, DIFFERENCE_OPENED } from "./node-watch.ts";

@@ -2189,13 +2189,25 @@ One minute after its start, a daemon had 133 MB in RAM:
 The store counts the private memory, not the RAM. The same daemon had 153 MB there.
 
 - The new target is less than 160 MB of private memory one minute after the start. The target of the growth is 0 MB a day.
-- The stripper of the types is the largest part that a change can remove. A process that strips all sources of headroom grows by 40 MB. The compile cache of Node (`NODE_COMPILE_CACHE`) keeps the result. In a daemon, a warm cache saved 8 MB and 0.3 s of the start. The daemon does not use it at this time.
+- The stripper of the types is the largest part that a change can remove. A process that strips all sources of headroom grows by 40 MB. The compile cache of Node keeps the result. The entry `cli.ts` turns it on, in the folder `node_modules/.cache/headroom/compile` of the checkout. The load of the modules then takes 0.5 s of processor time, not 0.9 s.
+
+The read-only daemon has a lower target: less than 100 MB of private memory after its start. Its first value was 127 MB. The table gives the steps:
+
+| Step | RAM | Private memory |
+| --- | --- | --- |
+| The modules of the full daemon | 191 MB | 127 MB |
+| Only the modules that the read-only daemon needs | 173 MB | 110 MB |
+| At most 1 MB for each half of the space for new objects | 146 MB | 83 MB |
+
+- V8 reads the size of that space only at its start. So `headroom serve --read-only` replaces its process one time with `execve`, and the process ID stays. Windows has no such call, so the daemon keeps the usual size there.
+- The first target of 60 MB is not practical here too. The core and the host of the procedures alone need 120 MB in RAM.
+- The gate is `read-only-memory.linux.test.ts`: it reads the private memory of a real start, and it examines the imports of each entry.
 
 The read stays available:
 
 - `headroom service memory` and the procedure `daemon.memory` give the parts and the samples of a window.
 - The dashboard has the card "The daemon itself", with a chart of the samples.
-- The gauge `headroom.daemon.memory` gives each part, with the attribute `headroom.daemon.memory.part`.
+- The gauge `headroom.daemon.memory` gives each part, with the attribute `headroom.daemon.memory.part`. The read-only daemon has it too.
 
 ## Decisions
 

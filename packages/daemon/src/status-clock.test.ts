@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Engine, type ServiceHealth, type Status } from "@headroom/core";
 import { createProcedureHost, peerHostOptions } from "@procedures/peer";
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./daemon.ts";
+import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./serve-parts.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { TracedStore } from "./spans.ts";
 
@@ -142,8 +142,8 @@ describe("the clock of the status text", () => {
 
 describe("the one place of the clock", () => {
   it("is clock-text.ts: no other source writes the hours of a time by itself", () => {
-    // `whenText` of `cli.ts` shows the local clock of `--at`. The tables of `history-cli.ts` and `starts-cli.ts` name UTC in their heads.
-    const known = new Set(["clock-text.ts", "cli.ts", "history-cli.ts", "starts-cli.ts"]);
+    // `whenText` of `main.ts` shows the local clock of `--at`. The tables of `history-cli.ts` and `starts-cli.ts` name UTC in their heads.
+    const known = new Set(["clock-text.ts", "main.ts", "history-cli.ts", "starts-cli.ts"]);
     const found: string[] = [];
     for (const dir of [import.meta.dirname, join(import.meta.dirname, "..", "..", "core", "src")]) {
       for (const name of readdirSync(dir)) {

@@ -5,7 +5,7 @@ import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { createProcedureHost, peerHostOptions } from "@procedures/peer";
 import { afterEach, describe, expect, it } from "vitest";
 import { connectTo, type Connection } from "./client.ts";
-import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./daemon.ts";
+import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./serve-parts.ts";
 import { diskCommand } from "./disk-cli.ts";
 import { DISK_IO_METRIC, DISK_IO_TIME_METRIC, diskSpeedMetrics } from "./disk-speed-metrics.ts";
 import { diskProcedures, type DiskSpeedAnswer } from "./procedures.ts";

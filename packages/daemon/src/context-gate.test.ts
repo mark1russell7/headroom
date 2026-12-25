@@ -33,7 +33,7 @@ import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { Client, HttpTransport } from "@procedures/client";
 import { createProcedureHost, peerHostOptions } from "@procedures/peer";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./daemon.ts";
+import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./serve-parts.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { readingsProcedure, type Readings } from "./readings.ts";
 import { TracedStore } from "./spans.ts";

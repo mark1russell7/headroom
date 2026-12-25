@@ -1515,12 +1515,13 @@ Each minute, the daemon sends a small lease through the broker, as a job does. T
 
 ### The read-only daemon of a hypervisor node
 
-`headroom serve --read-only` gives the readings of a computer. It changes nothing on the computer, apart from its own folder: it writes only the samples in `headroom.db`, `daemon.json` and `daemon.log` there. It is for a computer whose jobs headroom does not control, for example a Proxmox node.
+`headroom serve --read-only` gives the readings of a computer. It changes nothing on the computer, apart from its own folder: it writes only the samples in `headroom.db`, `daemon.json` and `daemon.log` there. Node also keeps its compiled modules in `node_modules/.cache/headroom` of the checkout. It is for a computer whose jobs headroom does not control, for example a Proxmox node.
 
 - It grants no lease. The engine refuses each method that changes a lease, a setting, a process or a file.
 - It stops no process. The safe stop does not run, and the daemon starts no child process.
 - It has the procedures `readings.status` and `procedure.manifest` only, and the procedures of the rooms with `rooms.json`. It has no hook, no dashboard and no MCP gateway.
 - It listens on `127.0.0.1`. With `tailnet.json`, it also serves `readings.status` on the address of the tailnet.
+- It uses approximately 83 MB of private memory after its start. The gauge `headroom.daemon.memory` gives each part of the memory.
 
 On a Proxmox node, the readings also have the guests. Each virtual machine and each container has its size, its state and the memory that it uses. The daemon reads them from files, so it needs no API token. The files are `/etc/pve/qemu-server/*.conf`, `/etc/pve/lxc/*.conf` and the cgroup of each guest. The group `www-data` can read the files in `/etc/pve`.
 

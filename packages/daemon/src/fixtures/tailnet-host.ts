@@ -2,7 +2,7 @@
 import { Client, HttpTransport } from "@procedures/client";
 import { LOCAL_LISTENER_KNOBS, peerHostOptions, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
-import { daemonPolicy, daemonRegistry } from "../daemon.ts";
+import { daemonPolicy, daemonRegistry } from "../serve-parts.ts";
 import { readingsProcedure, type Readings } from "../readings.ts";
 import { tailnetListener, withTailnet, type TailnetLimits, type TailnetListener, type TailnetSettings } from "../tailnet.ts";
 import { withTraceIds } from "../telemetry.ts";

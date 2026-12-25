@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { NoAnswer } from "./call-limit.ts";
 import { BOX_HEADER } from "./caller.ts";
 import type { Connection } from "./client.ts";
-import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./daemon.ts";
+import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./serve-parts.ts";
 import { boxTokens, expectBoxes, loadRooms, parseRooms, ROOMS_FORMAT, type NodeRooms } from "./node-rooms.ts";
 import { readOnlyEngine, readOnlyProcedures } from "./read-only.ts";
 import type { Readings } from "./readings.ts";

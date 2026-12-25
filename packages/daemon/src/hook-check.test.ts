@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_PORT } from "./daemon.ts";
+import { DEFAULT_PORT } from "./serve-parts.ts";
 import { claudeConfigDir, hookCheck, hookProbe, installedPluginsPath, installProblem, readPluginInstalls } from "./hook-check.ts";
 import { serviceChecks } from "./health.ts";
 

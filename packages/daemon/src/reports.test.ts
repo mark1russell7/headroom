@@ -10,7 +10,7 @@ import type { AnyProcedure } from "@procedures/client";
 import { createProcedureHost, peerHostOptions } from "@procedures/peer";
 import { afterEach, describe, expect, it } from "vitest";
 import { connectTo, type Connection } from "./client.ts";
-import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./daemon.ts";
+import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./serve-parts.ts";
 import { poolReportLines, type PoolReport } from "./pool-report.ts";
 import { diskProcedures } from "./procedures.ts";
 import { REPORT_OUTCOME_ATTRIBUTE } from "./report-run.ts";

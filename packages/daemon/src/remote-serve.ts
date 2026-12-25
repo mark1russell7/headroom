@@ -12,7 +12,7 @@ import { peerHostOptions, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
 import { z } from "zod";
 import { connect } from "./client.ts";
-import { daemonPolicy, daemonRegistry } from "./daemon.ts";
+import { daemonPolicy, daemonRegistry } from "./serve-parts.ts";
 import { headroomHome, otelEnvPath, workerPath } from "./paths.ts";
 import { AppendInput, JobInput, OfferInput, OpenInput, parseWorker, ReadInput, RemoteWorker, ResultInput, type WorkerSettings } from "./remote-worker.ts";
 import { daemonVersion, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
