@@ -55,6 +55,15 @@
           "@headroom/daemon"
         ],
         "reason": "Both packages run in the daemon, and neither has the entry src/main.ts that the rule looks for. Each background loop goes through packages/core/src/loops.ts."
+      },
+      "metric-plan": {
+        "packages": [
+          "@headroom/daemon"
+        ],
+        "ignore": [
+          "packages/daemon/src/report-run.ts"
+        ],
+        "reason": "The daemon makes each metric of headroom, so its table must exist. The file report-run.ts makes the metrics of the three reports with names from a parameter. The table has a row for each of them."
       }
     }
   }

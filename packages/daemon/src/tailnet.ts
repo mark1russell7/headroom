@@ -208,21 +208,21 @@ export function readTailnetSettings(path: string, log: (line: string) => void, r
 const counters = new WeakMap<Meter, Map<string, Counter>>();
 
 /**
- * This function gives the counter `name` of the meter of the telemetry at this time. Thus a count uses the meter provider of
- * the telemetry, also when the face starts before the telemetry.
+ * This function gives the counter `name` of the meter of the telemetry at this time, and `make` makes it one time. Thus a
+ * count uses the meter provider of the telemetry, also when the face starts before the telemetry.
  */
-function counterOf(name: string, description: string, unit: string): Counter {
+function counterOf(name: string, make: (meter: Meter) => Counter): Counter {
   const meter = metrics.getMeter(SERVICE_NAME);
   const ofMeter = counters.get(meter) ?? new Map<string, Counter>();
   counters.set(meter, ofMeter);
-  const counter = ofMeter.get(name) ?? meter.createCounter(name, { description, unit });
+  const counter = ofMeter.get(name) ?? make(meter);
   ofMeter.set(name, counter);
   return counter;
 }
 
 /** This function adds 1 to the count of the refusals. */
 export function recordTailnetRefusal(): void {
-  counterOf(TAILNET_REFUSALS_METRIC, "The requests that the auth check of the face of the tailnet refused", "{request}").add(1);
+  counterOf(TAILNET_REFUSALS_METRIC, (meter) => meter.createCounter(TAILNET_REFUSALS_METRIC, { description: "The requests that the auth check of the face of the tailnet refused", unit: "{request}" })).add(1);
 }
 
 /** The token of one box of this host. */
@@ -347,7 +347,7 @@ export function tailnetListener(settings: Pick<TailnetSettings, "address" | "por
   /** This function records a failure: a count, a log record and a line in the log. */
   const failed = (what: string, error: unknown): void => {
     const type = errorType(error);
-    counterOf(TAILNET_LISTEN_FAILURES_METRIC, "The failures of the listener of the tailnet", "{failure}").add(1, { "error.type": type });
+    counterOf(TAILNET_LISTEN_FAILURES_METRIC, (meter) => meter.createCounter(TAILNET_LISTEN_FAILURES_METRIC, { description: "The failures of the listener of the tailnet", unit: "{failure}" })).add(1, { "error.type": type });
     const body = `${what}: ${errorMessage(error)}`;
     logs.getLogger(SERVICE_NAME).emit({ eventName: TAILNET_LISTEN_FAILED_EVENT, severityNumber: SeverityNumber.ERROR, severityText: "ERROR", body, attributes: { ...address, "error.type": type } });
     log(`${body}.`);
@@ -358,7 +358,11 @@ export function tailnetListener(settings: Pick<TailnetSettings, "address" | "por
     if (server.listening) failed(`The listener of the tailnet at ${shown}:${settings.port} had an error`, error);
   });
 
-  server.on("drop", () => counterOf(TAILNET_DROPPED_METRIC, "The connections that the listener of the tailnet closed above its count of connections", "{connection}").add(1));
+  server.on("drop", () =>
+    counterOf(TAILNET_DROPPED_METRIC, (meter) =>
+      meter.createCounter(TAILNET_DROPPED_METRIC, { description: "The connections that the listener of the tailnet closed above its count of connections", unit: "{connection}" }),
+    ).add(1),
+  );
 
   const endpoint = (): string | null => (server.listening ? `http://${shown}:${(server.address() as AddressInfo).port}${TAILNET_BASE_PATH}` : null);
 
