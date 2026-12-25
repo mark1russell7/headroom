@@ -25,13 +25,14 @@ export interface ProcessStateIo {
   readonly stat: ((pid: number) => string) | null;
 }
 
-const systemIo: ProcessStateIo = {
+/** The reads of this computer. The function runs at the first check, because a page of the site loads this module with no `process`. */
+const systemIo = (): ProcessStateIo => ({
   kill: (pid, signal) => process.kill(pid, signal),
   stat: process.platform === "linux" ? (pid) => readFileSync(`/proc/${pid}/stat`, "utf8") : null,
-};
+});
 
 /** This function asks the operating system for the state of a process. A state that is not readable counts as `runs`. */
-export function processState(pid: number, io: ProcessStateIo = systemIo): ProcessState {
+export function processState(pid: number, io: ProcessStateIo = systemIo()): ProcessState {
   try {
     io.kill(pid, 0);
   } catch (error) {

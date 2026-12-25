@@ -41,7 +41,7 @@ async function statusWhen(connection: Connection, accept: (status: StatusRow) =>
   }
 }
 
-describe.runIf(treeCountIo() !== null)("a burst of small jobs with no job object", () => {
+describe.runIf(process.platform === "linux" && treeCountIo() !== null)("a burst of small jobs with no job object", () => {
   it("starts together, because the first run of a job has a count", async () => {
     const home = mkdtempSync(join(tmpdir(), "headroom-burst-"));
     const env = { ...process.env, HEADROOM_HOME: home, HEADROOM_HOLDER: "tests" };

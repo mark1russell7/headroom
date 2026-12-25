@@ -76,7 +76,7 @@ describe("the count of the tree of a command", () => {
   });
 });
 
-describe.runIf(treeCountIo() !== null)("the count of a real command", () => {
+describe.runIf(process.platform === "linux" && treeCountIo() !== null)("the count of a real command", () => {
   it("finds the short children of a shell", async () => {
     const io = treeCountIo();
     if (io === null) return;

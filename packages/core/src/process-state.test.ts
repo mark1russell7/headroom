@@ -1,6 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Broker, EXITED_REASON, type Capacity, type Lease } from "./broker.ts";
 import { processIsAlive, processState, REUSED_PID_SLACK_MS, type ProcessState, type ProcessStateIo } from "./process-state.ts";
+
+describe("the broker in a browser", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("loads with no process object, because the site runs it in a page", async () => {
+    vi.resetModules();
+    vi.stubGlobal("process", undefined);
+    const loaded = await import("./broker.ts");
+    vi.unstubAllGlobals();
+    expect(loaded.Broker).toBeTypeOf("function");
+  });
+});
 
 const statOf = (state: string): string => `42 (node (x) y) ${state} 1 42 42 0 -1 4194304 0 0 0 0 100 200 0 0 20 0 1 0 5000 1000 200`;
 const error = (code: string): Error => Object.assign(new Error(code), { code });
