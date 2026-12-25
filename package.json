@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@mark1russell7/api-report": "^0.5.0",
-    "@mark1russell7/conventions": "^0.70.0",
+    "@mark1russell7/conventions": "^0.74.9",
     "@mark1russell7/cue": "^7.0.0",
     "@mark1russell7/rigor-mutation": "^0.2.34",
     "@mark1russell7/ste-lint": "^0.12.0",

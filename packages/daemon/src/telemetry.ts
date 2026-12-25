@@ -12,13 +12,12 @@
  * - Each procedure call is a span of the host (`tracingInterceptor` of `@procedures/client`, in `daemonPolicy`).
  * - Each call of the hook is a span (`runInIncomingSpan` of `@mark1russell7/otel-ts`), in the trace of the `traceparent` header of its caller.
  * - In a span of the host, a lease decision, a job start and a write of a lease row are child spans (`spans.ts`).
- * - Each line of the log of the daemon in a span gets the trace id and the span id of that span (`withTraceIds`).
+ * - Each line of the log of the daemon in a span gets the trace id and the span id of that span (`withTraceWords` of `@mark1russell7/otel-ts/trace-words`).
  * - The resource has the attribute `host.name`, so the sink keeps the spans and the metrics of each computer apart.
  * - A test gives a span processor with the exporter of its capture.
  */
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { isSpanContextValid, trace } from "@opentelemetry/api";
 import { diagnostics } from "@mark1russell7/otel-ts/log";
 import { startNodeContext, type NodeContext, type NodeContextOptions } from "@mark1russell7/otel-ts/node/context";
 import { loadOtelEnv, loggerProviderFromEnv, meterProviderFromEnv, spanProcessorsFromEnv, withRuntimeMetrics, type StoppableTelemetry } from "@mark1russell7/otel-ts/node/env";
@@ -114,17 +113,6 @@ export async function exportProcessors(file: string, env: NodeJS.ProcessEnv = pr
 /** This function gives the names of the signals that the daemon exports, for the line of its start. */
 export function exportedSignals(signals: SpanExport): string {
   return ["spans", ...(signals.meterProvider === undefined ? [] : ["metrics"]), ...(signals.loggerProvider === undefined ? [] : ["log records"])].join(" and ");
-}
-
-/** This function gives the trace ids of the active span as words for the end of a line. With no active span, it gives "". */
-export function traceWords(): string {
-  const ids = trace.getActiveSpan()?.spanContext();
-  return ids !== undefined && isSpanContextValid(ids) ? ` trace_id=${ids.traceId} span_id=${ids.spanId}` : "";
-}
-
-/** This function gives a log that writes each line with the trace ids of the active span. A line with no span does not change. */
-export function withTraceIds(log: (line: string) => void): (line: string) => void {
-  return (line) => log(`${line}${traceWords()}`);
 }
 
 /** The name of the scope of the log records of the daemon. */

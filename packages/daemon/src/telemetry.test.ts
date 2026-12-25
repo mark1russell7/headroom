@@ -17,7 +17,8 @@ import { startTestSink } from "./fixtures/test-sink.ts";
 import { diskProcedures } from "./procedures.ts";
 import { HOOK_GATE_SPAN } from "./spans.ts";
 import { MEMORY_TOTAL_METRIC, readingMetrics, readingsOf } from "./readings.ts";
-import { COMMIT_ATTRIBUTE, daemonVersion, exportProcessors, HOST_NAME_ATTRIBUTE, SERVICE_NAME, startTelemetry, traceWords, withDiagnostics, withTraceIds } from "./telemetry.ts";
+import { traceWords, withTraceWords } from "@mark1russell7/otel-ts/trace-words";
+import { COMMIT_ATTRIBUTE, daemonVersion, exportProcessors, HOST_NAME_ATTRIBUTE, SERVICE_NAME, startTelemetry, withDiagnostics } from "./telemetry.ts";
 
 /** The trace of the caller, in the `traceparent` header of a call of the hook. */
 const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -57,7 +58,7 @@ function capturedLogContext(): TelemetryCapture {
  * links of the hook refuses each command, and it writes a line to `lines` through the log of the daemon.
  */
 async function startHost(lines: string[]): Promise<number> {
-  const log = withDiagnostics(withTraceIds((line) => lines.push(line)));
+  const log = withDiagnostics(withTraceWords((line) => lines.push(line)));
   const base = peerHostOptions(
     {
       id: "headroom-test",
@@ -180,7 +181,7 @@ describe("the traces of the daemon", () => {
   it("leaves a line with no span as it is", () => {
     capturedContext();
     const lines: string[] = [];
-    withTraceIds((line) => lines.push(line))("The daemon starts.");
+    withTraceWords((line) => lines.push(line))("The daemon starts.");
     expect(lines).toEqual(["The daemon starts."]);
     expect(traceWords()).toBe("");
   });
