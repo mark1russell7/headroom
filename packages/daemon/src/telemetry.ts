@@ -107,6 +107,11 @@ export async function exportProcessors(file: string, env: NodeJS.ProcessEnv = pr
   }
 }
 
+/** This function gives the names of the signals that the daemon exports, for the line of its start. */
+export function exportedSignals(signals: SpanExport): string {
+  return ["spans", ...(signals.meterProvider === undefined ? [] : ["metrics"]), ...(signals.loggerProvider === undefined ? [] : ["log records"])].join(" and ");
+}
+
 /** This function gives the trace ids of the active span as words for the end of a line. With no active span, it gives "". */
 export function traceWords(): string {
   const ids = trace.getActiveSpan()?.spanContext();

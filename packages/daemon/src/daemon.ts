@@ -68,7 +68,7 @@ import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { selfMemoryMetrics } from "./self-memory.ts";
 import { stoppedMetrics, StoppedNotices } from "./stopped-notices.ts";
-import { daemonVersion, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
+import { daemonVersion, exportedSignals, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures, startsProcedures, type RefusalLog } from "./procedures.ts";
 import { READ_SOURCE_ATTRIBUTE, type ReadFailureReport } from "./read-failures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
@@ -337,8 +337,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const spanExport = await exportProcessors(otelEnvPath());
   if (spanExport.problem !== undefined) log(`headroom does not export its spans: the settings file ${otelEnvPath()} is bad: ${spanExport.problem}`);
   if (spanExport.endpoint !== undefined) {
-    const signals = ["spans", ...(spanExport.meterProvider === undefined ? [] : ["metrics"]), ...(spanExport.loggerProvider === undefined ? [] : ["log records"])];
-    log(`headroom exports its ${signals.join(" and ")} to ${spanExport.endpoint}`);
+    log(`headroom exports its ${exportedSignals(spanExport)} to ${spanExport.endpoint}`);
   }
   // The face of the tailnet: `readings.status` for the other hosts, from `tailnet.json`. With no file, the daemon serves only
   // 127.0.0.1. A settings file that cannot be read, bad settings or an address that is on no network interface of this

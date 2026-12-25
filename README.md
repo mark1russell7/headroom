@@ -1550,7 +1550,7 @@ A pool is a group of virtual machines of one size that start and stop. The diffe
 | `pool-slots` | More guests of a pool operate than the book permits. |
 | `book`, `hypervisor` | The daemon cannot read the book or the guests. |
 
-The gauge `headroom.book.differences` gives the count of each kind. The gauges `headroom.guest.memory.limit` and `headroom.guest.memory.used` give the memory of the guests, by the names of the book. The start and the end of a difference each give a span, a log record and a line in the log.
+The gauge `headroom.book.differences` gives the count of each kind. The gauges `headroom.guest.memory.limit` and `headroom.guest.memory.used` give the memory of the guests, by the names of the book. The start and the end of a difference each give a span, a log record and a line in the log. With the export of `otel.env`, the log records go over OTLP to the sink with the spans and the metrics. Each other line of the log is also a log record.
 
 #### The rooms of the boxes
 

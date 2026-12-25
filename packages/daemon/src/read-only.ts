@@ -31,7 +31,7 @@ import { boxProcedures, roomMetrics } from "./rooms.ts";
 import { DAEMON_TITLE } from "./service.ts";
 import { TracedStore } from "./spans.ts";
 import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
-import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
+import { daemonVersion, exportedSignals, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
 
 /** The time between two reads of the guests. The engine reads the processes in the same time. */
 export const NODE_CHECK_MS = 10_000;
@@ -56,7 +56,9 @@ export function readOnlyProcedures(read: () => Readings, boxes: Parameters<typeo
 
 /** This function runs the read-only daemon until a signal stops it. It gives the exit code. */
 export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
-  const log = withTraceIds(options.log);
+  const print = withTraceIds(options.log);
+  // Each line is also a log record, as in the full daemon. The export of `otel.env` sends the records to the sink.
+  const log = withDiagnostics(print);
   mkdirSync(headroomHome(), { recursive: true });
   const running = readDiscovery();
   if (running && running.pid !== process.pid && (await answers(running))) {
@@ -87,7 +89,7 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
   const engine = readOnlyEngine({ sampler, store: new TracedStore(databasePath()), sleepGapMs: SLEEP_GAP_MS, ...(rooms === null ? {} : { grantsRooms: true, reserveMb: rooms.reserveMb }) });
   const book = loadBook(bookPath());
   if (book instanceof Error) log(`headroom cannot compare the node with its book: ${book.message}.`);
-  const watch = new NodeWatch({ book, log });
+  const watch = new NodeWatch({ book, log, print });
   const read = (): Readings => readingsOf(engine.status(), computer, watch.readings());
 
   const token = randomBytes(32).toString("hex");
@@ -97,7 +99,7 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
   );
   const spanExport = await exportProcessors(otelEnvPath());
   if (spanExport.problem !== undefined) log(`headroom does not export its readings: the settings file ${otelEnvPath()} is bad: ${spanExport.problem}`);
-  if (spanExport.endpoint !== undefined) log(`headroom exports its spans${spanExport.meterProvider === undefined ? "" : " and metrics"} to ${spanExport.endpoint}`);
+  if (spanExport.endpoint !== undefined) log(`headroom exports its ${exportedSignals(spanExport)} to ${spanExport.endpoint}`);
   const tailnetPart = tailnet === null ? null : tailnetListener(tailnet, log);
 
   let stopWork = async (): Promise<void> => undefined;
@@ -116,6 +118,7 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
         hostName: computer,
         spanProcessors: spanExport.spanProcessors,
         ...(spanExport.meterProvider === undefined ? {} : { meterProvider: spanExport.meterProvider }),
+        ...(spanExport.loggerProvider === undefined ? {} : { loggerProvider: spanExport.loggerProvider }),
       }),
   });
   if (started.life.state !== "running") {

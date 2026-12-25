@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { connectTo } from "./client.ts";
 import { DEFAULT_PORT, daemonPolicy, daemonRegistry, withFaces } from "./daemon.ts";
 import { HOOK_CLIENT, HOOK_HEADER, HOOK_PATH, hookFace } from "./hook-face.ts";
+import { startTestSink } from "./fixtures/test-sink.ts";
 import { diskProcedures } from "./procedures.ts";
 import { HOOK_GATE_SPAN } from "./spans.ts";
 import { MEMORY_TOTAL_METRIC, readingMetrics, readingsOf } from "./readings.ts";
@@ -223,24 +224,14 @@ describe("the export of the spans", () => {
 
   it("sends the spans, the runtime metrics and the readings to the endpoint of the settings file, as OTLP JSON with the resource of the daemon", async () => {
     for (const name of EXPORT_VARIABLES) expect(process.env[name], `the environment of the test has ${name}`).toBeUndefined();
-    const posts: { path: string; type: string; body: string }[] = [];
-    const server = createServer((req, res) => {
-      const chunks: Buffer[] = [];
-      req.on("data", (chunk: Buffer) => chunks.push(chunk));
-      req.on("end", () => {
-        posts.push({ path: req.url ?? "", type: req.headers["content-type"] ?? "", body: Buffer.concat(chunks).toString("utf8") });
-        res.setHeader("content-type", "application/json");
-        res.end("{}");
-      });
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    stops.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const sink = await startTestSink();
+    stops.push(sink.stop);
+    const { endpoint, posts } = sink;
     const folder = mkdtempSync(join(tmpdir(), "headroom-otel-"));
     stops.push(async () => {
       for (const name of EXPORT_VARIABLES) delete process.env[name];
       rmSync(folder, { recursive: true, force: true });
     });
-    const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const settings = join(folder, "otel.env");
     writeFileSync(settings, `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/json\nHEADROOM_OTHER=1\n`);
 

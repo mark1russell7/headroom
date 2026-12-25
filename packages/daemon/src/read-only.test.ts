@@ -2,11 +2,12 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { connectTo } from "./client.ts";
 import { daemonRegistry } from "./daemon.ts";
 import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
-import { BOOK_FORMAT } from "./node-watch.ts";
+import { startTestSink, type TestSink } from "./fixtures/test-sink.ts";
+import { BOOK_FORMAT, DIFFERENCE_OPENED } from "./node-watch.ts";
 import { ROOMS_FORMAT } from "./node-rooms.ts";
 import { readOnlyProcedures } from "./read-only.ts";
 import type { Readings } from "./readings.ts";
@@ -14,10 +15,13 @@ import type { Readings } from "./readings.ts";
 const cli = join(import.meta.dirname, "cli.ts");
 const dirs: string[] = [];
 let daemon: TestDaemon | null = null;
+let sink: TestSink | null = null;
 
 afterEach(async () => {
   await daemon?.stop();
   daemon = null;
+  await sink?.stop();
+  sink = null;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -50,6 +54,33 @@ describe("headroom serve --read-only", () => {
     expect(answer).toMatchObject({ verdict: "attached", order: { box: "a", attach: "x", limitMb: 2 } });
     await expect(client.call(["resources", "lease"], { holder: "t", job: "t", amounts: {} })).rejects.toThrow();
     expect(readFileSync(join(home, "daemon.log"), "utf8")).toContain("headroom grants the rooms of 1 boxes. It has no face on the tailnet, so no box can report.");
+  }, 60_000);
+
+  it("sends its log records over OTLP: a difference has one record in the trace of its span, and each line of the log has a record", async () => {
+    sink = await startTestSink();
+    const home = mkdtempSync(join(tmpdir(), "headroom-read-only-"));
+    dirs.push(home);
+    // This computer has not 1 MB of memory, so the first check finds a difference.
+    writeFileSync(join(home, "book.json"), JSON.stringify({ format: BOOK_FORMAT, memoryMb: 1, guests: [], pools: [] }));
+    writeFileSync(join(home, "otel.env"), `OTEL_EXPORTER_OTLP_ENDPOINT=${sink.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/json\nOTEL_BSP_SCHEDULE_DELAY=100\nOTEL_BLRP_SCHEDULE_DELAY=100\n`);
+    daemon = await startTestDaemon({ cli, home, env: { ...process.env, HEADROOM_HOME: home, HEADROOM_SETTINGS: home }, args: ["--read-only"] });
+    const { span, records } = await vi.waitFor(
+      () => {
+        const found = sink!.spans().find((each) => each.name === DIFFERENCE_OPENED);
+        const logs = sink!.logRecords();
+        expect(found).toBeDefined();
+        expect(logs.some((each) => each.eventName === DIFFERENCE_OPENED)).toBe(true);
+        expect(logs.some((each) => each.body?.stringValue?.startsWith("headroom only reads on this computer"))).toBe(true);
+        return { span: found!, records: logs };
+      },
+      { timeout: 20_000, interval: 100 },
+    );
+    const opened = records.filter((each) => each.body?.stringValue?.startsWith("The book and the node differ:"));
+    // The line of the text file is the same event, so it gives no second record.
+    expect(opened.length).toBeGreaterThan(0);
+    for (const each of opened) expect(each.eventName).toBe(DIFFERENCE_OPENED);
+    expect(opened).toContainEqual(expect.objectContaining({ severityText: "WARN", traceId: span.traceId, spanId: span.spanId }));
+    expect(readFileSync(join(home, "daemon.log"), "utf8")).toContain(`headroom exports its spans and metrics and log records to ${sink.endpoint}`);
   }, 60_000);
 
   it("refuses --reserve, because it grants nothing", () => {
