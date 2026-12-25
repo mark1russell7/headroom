@@ -1491,7 +1491,7 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 - On a Linux VM with 16 processors on 2026-12-08, the read of the rows and the links took approximately 6 ms, with 262 processes. A call with a fresh read of the processes took approximately 23 ms.
 - H273 adds two reads of `stat` and one more read of each link for each holder, and one read of `/proc/stat`. H274 adds one read of the link `exe` for each process of the walk below Claude Code.
 
-**The refusals.** Each refusal of `resources.peer` has a reason. The counter `headroom.peer.refusals` has the reason in the attribute `headroom.peer.refusal` and the code in `error.type`. The span of the call has the same two attributes. The ports and the process IDs are in the message only.
+**The refusals.** Each refusal of `resources.peer` has a reason. The counter `headroom.peer.refusals` has the reason in the attribute `headroom.peer.refusal` and the error kind in `error.type` (`not-found`, `conflict` or `not-supported`). The span of the call has the same two attributes. The ports and the process IDs are in the message only.
 
 | Reason | Code | Cause |
 | --- | --- | --- |

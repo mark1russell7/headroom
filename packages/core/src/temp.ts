@@ -6,6 +6,7 @@
  * folders directly under the temp root, and they do not follow a link or a junction.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { lstatSync, readdirSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { basename, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import type { JobSetup } from "./resources.ts";
@@ -48,15 +49,15 @@ export function isLeaseId(name: string): boolean {
  * because the sweep of the daemon reads the folders directly under it.
  */
 export function checkJobTemp(path: string): string {
-  if (!isAbsolute(path)) throw new Error(`The temp root must be an absolute path, not ${path}`);
+  if (!isAbsolute(path)) throw withErrorKind(new Error(`The temp root must be an absolute path, not ${path}`), "invalid");
   const full = resolve(path);
-  if (parse(full).root === full) throw new Error(`The temp root must be a folder, not the root of a drive (${full})`);
+  if (parse(full).root === full) throw withErrorKind(new Error(`The temp root must be a folder, not the root of a drive (${full})`), "invalid");
   return full;
 }
 
 /** This function gives the temp folder of a lease: `<root>\<lease id>`. It refuses a lease id that is not a folder name. */
 export function jobTempFolder(root: string, leaseId: string): string {
-  if (!isLeaseId(leaseId)) throw new Error(`The lease id ${JSON.stringify(leaseId)} is not a folder name`);
+  if (!isLeaseId(leaseId)) throw withErrorKind(new Error(`The lease id ${JSON.stringify(leaseId)} is not a folder name`), "invalid");
   return join(checkJobTemp(root), leaseId);
 }
 

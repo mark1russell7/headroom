@@ -50,6 +50,7 @@
  * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <name|id>`, `headroom resume-plan`.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { spawn, type StdioOptions } from "node:child_process";
 import { appendFileSync, closeSync, createWriteStream, mkdirSync, openSync, realpathSync } from "node:fs";
 import { availableParallelism, homedir, userInfo } from "node:os";
@@ -1645,7 +1646,7 @@ async function watchAlerts(): Promise<number> {
   let connection = connect();
   const look = async (): Promise<void> => {
     try {
-      if (!connection) throw Object.assign(new Error("headroom does not run"), { code: "NETWORK_ERROR" });
+      if (!connection) throw Object.assign(withErrorKind(new Error("headroom does not run"), "unavailable"), { code: "NETWORK_ERROR" });
       const { active } = await connection.call<Alerts>(["resources", "alerts"], {});
       const ids = new Set(active.map((alert) => alert.id));
       for (const alert of active) if (!seen.has(alert.id)) printer.line(`${utcClock(Date.now())} ALERT ${alert.message}`);

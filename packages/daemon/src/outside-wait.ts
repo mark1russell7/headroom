@@ -6,6 +6,7 @@
  * At the end of the command, the lease takes its amounts back when they fit, and `headroom wait` returns only then. The
  * part of the job after the wait thus has its memory again. With no lease or no daemon, the command runs alone.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { parseArgs } from "node:util";
 import type { Lease } from "@headroom/core";
 import { createPrinter } from "@mark1russell7/text/print";
@@ -44,7 +45,7 @@ export async function waitCommand(argv: readonly string[], connection: Connectio
   let command: string[];
   try {
     const { values, positionals } = parseArgs({ args: [...argv], allowPositionals: true, options: { for: { type: "string" }, wait: { type: "string" } } });
-    if (positionals.length === 0) throw new Error("headroom wait needs a command after --.");
+    if (positionals.length === 0) throw withErrorKind(new Error("headroom wait needs a command after --."), "invalid");
     reason = (values.for ?? "an outside result").slice(0, 200) || "an outside result";
     waitMs = parseTime(values.wait ?? RUN_WAIT_DEFAULT);
     command = positionals;

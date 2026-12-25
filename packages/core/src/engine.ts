@@ -3,6 +3,8 @@
  * calls `tick()` every few seconds, and after each request and each release.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { SYSTEM_CALL } from "./error-kinds.ts";
 import { randomUUID } from "node:crypto";
 import type { HeadHold } from "./head-holds.ts";
 import { GRID_CACHE_MS, GRID_UNSET, gridAt, readGrid, type GridFacts, type GridNow } from "./grid.ts";
@@ -372,6 +374,7 @@ export class ReadOnlyError extends Error {
   constructor(operation: string) {
     super(`headroom only reads on this computer, so it refuses "${operation}".`);
     this.name = "ReadOnlyError";
+    withErrorKind(this, "refused");
   }
 }
 
@@ -2101,7 +2104,7 @@ export class Engine {
   attachRoom(parent: string, box: string): RoomReport {
     this.#changes("attachRoom");
     const room = this.#broker.room();
-    if (room !== null && (room.parent !== parent || room.box !== box)) throw new RangeError(`This broker is the box ${room.box} of ${room.parent}. Detach it first.`);
+    if (room !== null && (room.parent !== parent || room.box !== box)) throw withErrorKind(new RangeError(`This broker is the box ${room.box} of ${room.parent}. Detach it first.`), "conflict");
     if (room === null) this.#broker.attachRoom(parent, box, randomUUID());
     return this.roomReport() as RoomReport;
   }
@@ -2345,8 +2348,8 @@ export class Engine {
     const id = query.id?.trim() ?? "";
     const job = query.job ?? "";
     const reference = query.query?.trim() ?? "";
-    if ([id, job, reference].filter((each) => each !== "").length !== 1) throw new RangeError("Give the id of a lease or the name of a job, not both");
-    if (id !== "" && id.length < MIN_ID_PREFIX) throw new RangeError(`Give the full id of the lease or its first ${MIN_ID_PREFIX} characters or more`);
+    if ([id, job, reference].filter((each) => each !== "").length !== 1) throw withErrorKind(new RangeError("Give the id of a lease or the name of a job, not both"), "invalid");
+    if (id !== "" && id.length < MIN_ID_PREFIX) throw withErrorKind(new RangeError(`Give the full id of the lease or its first ${MIN_ID_PREFIX} characters or more`), "invalid");
     const ofQuery = (lease: Lease): boolean =>
       (id === "" ? lease.job === job : lease.id.startsWith(id)) && (query.holder === undefined || lease.holder === query.holder);
     const leases = this.#broker.leases().filter(isActive);
@@ -2373,7 +2376,7 @@ export class Engine {
   raise(id: string, priority: number): RaiseResult {
     this.#changes("raise");
     this.#clock();
-    if (id.length < MIN_ID_PREFIX) throw new RangeError(`Give the full id of the lease or its first ${MIN_ID_PREFIX} characters or more`);
+    if (id.length < MIN_ID_PREFIX) throw withErrorKind(new RangeError(`Give the full id of the lease or its first ${MIN_ID_PREFIX} characters or more`), "invalid");
     const active = this.#broker.leases().filter((lease) => isActive(lease) && lease.id.startsWith(id));
     const match = active.find((lease) => lease.state === "waiting") ?? active[0] ?? this.#store.leasesByPrefix(id, 1)[0];
     if (match === undefined) return { lease: null, before: 0, raised: false };
@@ -2421,7 +2424,7 @@ export class Engine {
     this.#changes("releaseByHand");
     this.#clock();
     const reference = query.query.trim();
-    if (reference === "") throw new RangeError("Give the id of a lease or the name of a job");
+    if (reference === "") throw withErrorKind(new RangeError("Give the id of a lease or the name of a job"), "invalid");
     const matches = matchLeases(leaseSource(this.#broker.leases().filter(isActive)), reference, { holder: query.holder });
     if (matches.length === 0) {
       return { released: null, running: [], matches: matchLeases(this.#store, reference, { holder: query.holder, limit: 1 }).filter((lease) => lease.id.startsWith(reference)) };
@@ -3268,57 +3271,57 @@ export class Engine {
     const health = change.health === undefined || change.health === null ? change.health : JSON.stringify(checkHealth(change.health));
     const expiry = change.expiry === undefined || change.expiry === null ? change.expiry : JSON.stringify(checkExpiry(change.expiry));
     const limit = change.spawnHeavy;
-    if (typeof limit === "number" && !(Number.isInteger(limit) && limit > 0)) throw new RangeError("The limit of spawn-heavy must be a whole number above 0");
+    if (typeof limit === "number" && !(Number.isInteger(limit) && limit > 0)) throw withErrorKind(new RangeError("The limit of spawn-heavy must be a whole number above 0"), "invalid");
     const floor = change.batteryFloor;
-    if (typeof floor === "number" && !(Number.isInteger(floor) && floor >= 0 && floor <= 100)) throw new RangeError("The battery floor must be a whole number from 0 to 100");
+    if (typeof floor === "number" && !(Number.isInteger(floor) && floor >= 0 && floor <= 100)) throw withErrorKind(new RangeError("The battery floor must be a whole number from 0 to 100"), "invalid");
     const usageFile = change.usageFile;
-    if (typeof usageFile === "string" && !isAbsolute(usageFile)) throw new RangeError(`The usage file must be an absolute path: ${usageFile}`);
+    if (typeof usageFile === "string" && !isAbsolute(usageFile)) throw withErrorKind(new RangeError(`The usage file must be an absolute path: ${usageFile}`), "invalid");
     const roles = change.rolesFile;
-    if (typeof roles === "string" && !isAbsolute(roles)) throw new RangeError(`The roles file must be an absolute path: ${roles}`);
+    if (typeof roles === "string" && !isAbsolute(roles)) throw withErrorKind(new RangeError(`The roles file must be an absolute path: ${roles}`), "invalid");
     const itemsFile = change.itemsFile;
-    if (typeof itemsFile === "string" && !isAbsolute(itemsFile)) throw new RangeError(`The items file must be an absolute path: ${itemsFile}`);
+    if (typeof itemsFile === "string" && !isAbsolute(itemsFile)) throw withErrorKind(new RangeError(`The items file must be an absolute path: ${itemsFile}`), "invalid");
     const asks = change.asksFolder;
-    if (typeof asks === "string" && !isAbsolute(asks)) throw new RangeError(`The folder of the asks must be an absolute path: ${asks}`);
+    if (typeof asks === "string" && !isAbsolute(asks)) throw withErrorKind(new RangeError(`The folder of the asks must be an absolute path: ${asks}`), "invalid");
     const reserve = change.cpuReserve;
     if (typeof reserve === "number" && !(Number.isFinite(reserve) && reserve >= 0 && reserve <= this.#processors)) {
-      throw new RangeError(`The CPU reserve must be a number from 0 to ${this.#processors}, the count of processors`);
+      throw withErrorKind(new RangeError(`The CPU reserve must be a number from 0 to ${this.#processors}, the count of processors`), "invalid");
     }
     const memoryReserve = change.memoryReserveMb;
     if (typeof memoryReserve === "number" && !(Number.isInteger(memoryReserve) && memoryReserve >= 0 && memoryReserve <= this.#memory.totalMb)) {
-      throw new RangeError(`The memory reserve must be a whole number of MB from 0 to ${this.#memory.totalMb}, the memory of the computer`);
+      throw withErrorKind(new RangeError(`The memory reserve must be a whole number of MB from 0 to ${this.#memory.totalMb}, the memory of the computer`), "invalid");
     }
     const presence = this.#checkPresence(change);
     const autoDrain = change.autoDrainMb;
     if (typeof autoDrain === "number" && !isAutoDrainLevel(autoDrain)) {
-      throw new RangeError(`The level of the automatic drain must be 0 (off) or a whole number of MB from ${AUTO_DRAIN_MIN_MB} to ${AUTO_DRAIN_MAX_MB}`);
+      throw withErrorKind(new RangeError(`The level of the automatic drain must be 0 (off) or a whole number of MB from ${AUTO_DRAIN_MIN_MB} to ${AUTO_DRAIN_MAX_MB}`), "invalid");
     }
     const autoClean = change.worktreeAutoClean;
-    if (autoClean !== undefined && autoClean !== null && typeof autoClean !== "boolean") throw new RangeError("The automatic worktree cleanup must be true, false or null");
+    if (autoClean !== undefined && autoClean !== null && typeof autoClean !== "boolean") throw withErrorKind(new RangeError("The automatic worktree cleanup must be true, false or null"), "invalid");
     const reapAuto = change.reapAuto;
-    if (reapAuto !== undefined && reapAuto !== null && typeof reapAuto !== "boolean") throw new RangeError("The automatic reap must be true, false or null");
+    if (reapAuto !== undefined && reapAuto !== null && typeof reapAuto !== "boolean") throw withErrorKind(new RangeError("The automatic reap must be true, false or null"), "invalid");
     const learnedLimit = change.learnedLimit;
-    if (learnedLimit !== undefined && learnedLimit !== null && typeof learnedLimit !== "boolean") throw new RangeError("The learned memory limit must be true, false or null");
+    if (learnedLimit !== undefined && learnedLimit !== null && typeof learnedLimit !== "boolean") throw withErrorKind(new RangeError("The learned memory limit must be true, false or null"), "invalid");
     const night = change.night === undefined || change.night === null ? change.night : checkNight(change.night);
     const nightCores = change.nightCores;
     const gridFile = change.gridFile;
-    if (typeof gridFile === "string" && !isAbsolute(gridFile)) throw new RangeError(`The grid file must be an absolute path: ${gridFile}`);
+    if (typeof gridFile === "string" && !isAbsolute(gridFile)) throw withErrorKind(new RangeError(`The grid file must be an absolute path: ${gridFile}`), "invalid");
     const outsideBudgets = change.outsideBudgets === undefined || change.outsideBudgets === null ? change.outsideBudgets : checkOutsideBudgets(change.outsideBudgets);
     if (typeof nightCores === "number" && !(Number.isFinite(nightCores) && nightCores > 0 && nightCores <= this.#processors)) {
-      throw new RangeError(`The cores of the night must be a number above 0 and up to ${this.#processors}, the count of processors`);
+      throw withErrorKind(new RangeError(`The cores of the night must be a number above 0 and up to ${this.#processors}, the count of processors`), "invalid");
     }
     const safeStopImages = change.safeStopImages === undefined || change.safeStopImages === null ? change.safeStopImages : checkSafeStopImages(change.safeStopImages);
     const safeStopDryRun = change.safeStopDryRun;
-    if (safeStopDryRun !== undefined && safeStopDryRun !== null && typeof safeStopDryRun !== "boolean") throw new RangeError("The dry run of the safe stop must be true, false or null");
+    if (safeStopDryRun !== undefined && safeStopDryRun !== null && typeof safeStopDryRun !== "boolean") throw withErrorKind(new RangeError("The dry run of the safe stop must be true, false or null"), "invalid");
     const startTrace = change.startTrace === undefined || change.startTrace === null ? change.startTrace : traceKindsText(change.startTrace);
     const startTraceHold = change.startTraceHold === undefined || change.startTraceHold === null ? change.startTraceHold : traceKindsText(change.startTraceHold);
     const startCap = change.startCap === undefined || change.startCap === null ? change.startCap : checkStartCap(change.startCap);
     const grantPolicy = change.grantPolicy;
     if (grantPolicy !== undefined && grantPolicy !== null && !isGrantPolicy(grantPolicy)) {
-      throw new RangeError("The grant policy must be the holds, or pooled with a level above 0.5 and below 1");
+      throw withErrorKind(new RangeError("The grant policy must be the holds, or pooled with a level above 0.5 and below 1"), "invalid");
     }
     const queueEngine = change.queueEngine;
     if (queueEngine !== undefined && queueEngine !== null && !isQueueEngine(queueEngine)) {
-      throw new RangeError(`The engine of the queue must be one of ${QUEUE_ENGINES.join(", ")}`);
+      throw withErrorKind(new RangeError(`The engine of the queue must be one of ${QUEUE_ENGINES.join(", ")}`), "invalid");
     }
     const personHolders = change.personHolders === undefined || change.personHolders === null ? change.personHolders : checkPersonHolders(change.personHolders);
     // The check is the last one, because its refusal is an event. It reads the stored folder of the asks, not the folder of this change.
@@ -3720,7 +3723,7 @@ export class Engine {
   waitFor(id: string, options: { readonly signal?: AbortSignal | undefined; readonly timeoutMs?: number | undefined; readonly until?: ((lease: Lease) => boolean) | undefined } = {}): Promise<Lease> {
     return new Promise((resolve, reject) => {
       const known = this.#broker.get(id);
-      if (!known) return reject(new Error(`No lease has the id ${id}`));
+      if (!known) return reject(withErrorKind(new Error(`No lease has the id ${id}`), "not-found"));
       const lease = isActive(known) ? (this.renew(id) ?? known) : known;
       const ready = options.until ?? ((each: Lease): boolean => each.state !== "waiting");
       if (ready(lease) || options.signal?.aborted) return resolve(lease);
@@ -4341,13 +4344,13 @@ export class Engine {
   #checkPresence(change: ConfigChange): boolean {
     const { awayAfterMs, busyWaitMs, presentReserve } = change;
     if (typeof awayAfterMs === "number" && !(Number.isInteger(awayAfterMs) && awayAfterMs >= AWAY_AFTER_MIN_MS && awayAfterMs <= PRESENCE_TIME_MAX_MS)) {
-      throw new RangeError("The time for away must be a whole number of ms from 30 seconds to one day");
+      throw withErrorKind(new RangeError("The time for away must be a whole number of ms from 30 seconds to one day"), "invalid");
     }
     if (typeof busyWaitMs === "number" && !(Number.isInteger(busyWaitMs) && busyWaitMs >= 0 && busyWaitMs <= PRESENCE_TIME_MAX_MS)) {
-      throw new RangeError("The busy wait must be a whole number of ms from 0 to one day");
+      throw withErrorKind(new RangeError("The busy wait must be a whole number of ms from 0 to one day"), "invalid");
     }
     if (typeof presentReserve === "number" && !(Number.isFinite(presentReserve) && presentReserve >= 0 && presentReserve <= this.#processors)) {
-      throw new RangeError(`The present reserve must be a number from 0 to ${this.#processors}, the count of processors`);
+      throw withErrorKind(new RangeError(`The present reserve must be a number from 0 to ${this.#processors}, the count of processors`), "invalid");
     }
     return change.presence !== undefined || awayAfterMs !== undefined || busyWaitMs !== undefined || presentReserve !== undefined;
   }
@@ -4767,15 +4770,15 @@ export class Engine {
   setDrain(at: number, until: number | null = null): DrainStatus {
     this.#changes("setDrain");
     const now = this.#clock();
-    if (!Number.isFinite(at)) throw new RangeError("The time of the drain must be a time in milliseconds since the epoch");
-    if (until !== null && !(Number.isFinite(until) && until > at && until > now)) throw new RangeError("The end of the drain must come after its start and after the current time");
+    if (!Number.isFinite(at)) throw withErrorKind(new RangeError("The time of the drain must be a time in milliseconds since the epoch"), "invalid");
+    if (until !== null && !(Number.isFinite(until) && until > at && until > now)) throw withErrorKind(new RangeError("The end of the drain must come after its start and after the current time"), "invalid");
     this.#saveDrain({ at, until, setAt: now, startedAt: null, readyAt: null });
     this.#drainBefore(now);
     this.#facts = null;
     this.#persist(this.#broker.tick(this.capacity()));
     this.#drainAfter(now);
     const drain = this.drain();
-    if (drain === null) throw new RangeError("The drain ended at once");
+    if (drain === null) throw withErrorKind(new RangeError("The drain ended at once"), "conflict");
     return drain;
   }
 
@@ -4973,7 +4976,7 @@ export class Engine {
     const failure = this.#traceFailure();
     if (failure === null || this.#traceFaulted) return;
     this.#traceFaulted = true;
-    for (const listener of this.#faultListeners) listener({ operation: "starts.trace", error: new Error(failure), repeat: false });
+    for (const listener of this.#faultListeners) listener({ operation: "starts.trace", error: withErrorKind(new Error(failure), SYSTEM_CALL), repeat: false });
   }
 
   /** This function gives the reason why the start trace does not operate, or `null`. */

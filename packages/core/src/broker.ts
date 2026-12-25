@@ -7,6 +7,7 @@
  * the measured capacity and the liveness of the processes, and calls `tick()` after each change.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { randomUUID } from "node:crypto";
 import { HeadHolds, type HeadHold } from "./head-holds.ts";
 import { leaseConditions, type LeaseConditions, type UnmetCondition } from "./conditions.ts";
@@ -1038,7 +1039,7 @@ export class Broker {
     this.#ratios = options.ratios ?? (() => null);
     this.#deadlockMs = options.deadlockMs ?? DEADLOCK_GRACE_DEFAULT_MS;
     const epoch = options.epoch ?? 0;
-    if (!(Number.isSafeInteger(epoch) && epoch >= 0)) throw new RangeError("The epoch must be a whole number of 0 or more");
+    if (!(Number.isSafeInteger(epoch) && epoch >= 0)) throw withErrorKind(new RangeError("The epoch must be a whole number of 0 or more"), "invalid");
     this.#epoch = epoch;
   }
 
@@ -1073,7 +1074,7 @@ export class Broker {
 
   /** This function applies an order of the parent (H333). A broker with no parent throws. The next tick uses the new room. */
   applyRoom(order: RoomOrder): RoomAnswer {
-    if (this.#grantedRoom === null) throw new RangeError("This broker has no parent, so no order applies");
+    if (this.#grantedRoom === null) throw withErrorKind(new RangeError("This broker has no parent, so no order applies"), "conflict");
     const heldMb = this.roomHeldMb();
     const { state, verdict } = applyRoomOrder(this.#grantedRoom, order, heldMb);
     this.#grantedRoom = state;
@@ -1233,15 +1234,15 @@ export class Broker {
    */
   request(request: LeaseRequest, spawn?: SpawnClass): Lease {
     for (const [name, amount] of Object.entries(request.amounts)) {
-      if (!Number.isFinite(amount) || amount < 0) throw new RangeError(`The amount of ${name} must be a number of 0 or more`);
+      if (!Number.isFinite(amount) || amount < 0) throw withErrorKind(new RangeError(`The amount of ${name} must be a number of 0 or more`), "invalid");
     }
-    if (request.cpuCap !== undefined && !(Number.isFinite(request.cpuCap) && request.cpuCap > 0)) throw new RangeError("The CPU cap must be a number above 0");
-    if (request.loanMs !== undefined && !(Number.isFinite(request.loanMs) && request.loanMs > 0)) throw new RangeError("The time limit of a loan must be a number above 0");
-    if (request.startBudget !== undefined && !(Number.isInteger(request.startBudget) && request.startBudget > 0)) throw new RangeError("The start budget must be a whole number above 0");
-    if (request.claim !== undefined && !(Number.isFinite(request.claim) && request.claim > 0)) throw new RangeError("The claim must be a number of MB above 0");
-    if (request.waitedMs !== undefined && !(Number.isFinite(request.waitedMs) && request.waitedMs >= 0)) throw new RangeError("The time that the job waited must be a number of 0 or more");
-    if (request.item !== undefined && !isItemId(request.item)) throw new RangeError("The item must have the form <group>/<id>");
-    if (request.kind !== undefined && !(request.kind.trim().length > 0 && request.kind.length <= KIND_MAX_LENGTH)) throw new RangeError(`The kind must be a text of 1 to ${KIND_MAX_LENGTH} characters`);
+    if (request.cpuCap !== undefined && !(Number.isFinite(request.cpuCap) && request.cpuCap > 0)) throw withErrorKind(new RangeError("The CPU cap must be a number above 0"), "invalid");
+    if (request.loanMs !== undefined && !(Number.isFinite(request.loanMs) && request.loanMs > 0)) throw withErrorKind(new RangeError("The time limit of a loan must be a number above 0"), "invalid");
+    if (request.startBudget !== undefined && !(Number.isInteger(request.startBudget) && request.startBudget > 0)) throw withErrorKind(new RangeError("The start budget must be a whole number above 0"), "invalid");
+    if (request.claim !== undefined && !(Number.isFinite(request.claim) && request.claim > 0)) throw withErrorKind(new RangeError("The claim must be a number of MB above 0"), "invalid");
+    if (request.waitedMs !== undefined && !(Number.isFinite(request.waitedMs) && request.waitedMs >= 0)) throw withErrorKind(new RangeError("The time that the job waited must be a number of 0 or more"), "invalid");
+    if (request.item !== undefined && !isItemId(request.item)) throw withErrorKind(new RangeError("The item must have the form <group>/<id>"), "invalid");
+    if (request.kind !== undefined && !(request.kind.trim().length > 0 && request.kind.length <= KIND_MAX_LENGTH)) throw withErrorKind(new RangeError(`The kind must be a text of 1 to ${KIND_MAX_LENGTH} characters`), "invalid");
     const conditions = leaseConditions(request.when, request.timing, request.batteryOk, request.duringDrain, request.ignorePresence, request.download, request.force);
     const now = this.#now();
     const item = request.item ?? (request.parent === undefined ? undefined : this.#leases.get(request.parent)?.item);

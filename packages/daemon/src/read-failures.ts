@@ -6,7 +6,7 @@
  */
 import { context, ROOT_CONTEXT, SpanKind, trace, type Meter } from "@opentelemetry/api";
 import { errorRecord, reportError, type ErrorRecord } from "@mark1russell7/otel-ts/error";
-import { SERVICE_NAME } from "./spans.ts";
+import { errorType, SERVICE_NAME } from "./spans.ts";
 
 /** The failed reads of the gauges, with the attributes `headroom.metrics.source` and `error.type`. */
 export const READ_FAILURES_METRIC = "headroom.metrics.read_failures";
@@ -27,7 +27,7 @@ export function readFailures(source: string, meter: Meter, report?: ReadFailureR
   const kinds = new Set<string>();
   return (error) => {
     const { name, code } = errorRecord(error);
-    failures.add(1, { [READ_SOURCE_ATTRIBUTE]: source, "error.type": name });
+    failures.add(1, { [READ_SOURCE_ATTRIBUTE]: source, "error.type": errorType(error) });
     const kind = JSON.stringify([name, code]);
     if (kinds.has(kind)) return;
     kinds.add(kind);

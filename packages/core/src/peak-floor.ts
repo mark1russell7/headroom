@@ -14,6 +14,8 @@
  * report leases` gives it from the leases of its window. Thus the backtest and the daemon use the same rule.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { PEAK_FLOOR } from "./error-kinds.ts";
 import type { JobKey } from "./predict.ts";
 
 /** The factor of the floor over the peak of the last run of a signature (H215). */
@@ -132,5 +134,6 @@ export class PeakFloorError extends Error {
     this.name = "PeakFloorError";
     this.floor = floor;
     this.statedMb = statedMb;
+    withErrorKind(this, PEAK_FLOOR);
   }
 }

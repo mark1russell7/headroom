@@ -9,6 +9,8 @@
  * The FFI of koffi loads at the first change, so a program that changes no junction does not load it.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { SYSTEM_CALL } from "./error-kinds.ts";
 import { createRequire } from "node:module";
 import { win32 } from "node:path";
 
@@ -73,7 +75,7 @@ function windowsCalls(): JunctionCalls {
  */
 export function junctionData(target: string): Buffer {
   const path = win32.resolve(target);
-  if (!/^[a-z]:\\/i.test(path)) throw new Error(`A junction has a target on a drive of this computer, and ${target} is not on one`);
+  if (!/^[a-z]:\\/i.test(path)) throw withErrorKind(new Error(`A junction has a target on a drive of this computer, and ${target} is not on one`), "invalid");
   const opened = Buffer.from(`\\??\\${path}`, "utf16le");
   const shown = Buffer.from(path, "utf16le");
   const zero = Buffer.alloc(2);
@@ -83,7 +85,7 @@ export function junctionData(target: string): Buffer {
   head.writeUInt16LE(opened.length + zero.length, 12);
   head.writeUInt16LE(shown.length, 14);
   const data = Buffer.concat([head, opened, zero, shown, zero]);
-  if (data.length > MAX_BYTES) throw new Error(`The path of the target has ${path.length} characters, and that is too long for a junction`);
+  if (data.length > MAX_BYTES) throw withErrorKind(new Error(`The path of the target has ${path.length} characters, and that is too long for a junction`), "invalid");
   data.writeUInt16LE(data.length - HEADER_BYTES, 4);
   return data;
 }
@@ -94,5 +96,5 @@ export function junctionData(target: string): Buffer {
  */
 export function retargetJunction(junction: string, target: string, calls: JunctionCalls = windowsCalls()): void {
   const error = calls.setReparsePoint(win32.resolve(junction), junctionData(target));
-  if (error !== 0) throw new Error(`Windows did not change the target of ${junction}, because ${CAUSES[error] ?? `it gave the error ${error}`}`);
+  if (error !== 0) throw withErrorKind(new Error(`Windows did not change the target of ${junction}, because ${CAUSES[error] ?? `it gave the error ${error}`}`), SYSTEM_CALL);
 }

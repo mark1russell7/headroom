@@ -9,6 +9,7 @@
  *   secret in a command line. The metrics count the reads by their outcome and measure their time.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { existsSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { matchStarts, openStartLog } from "@headroom/core";
@@ -79,7 +80,7 @@ export function readStartsMatchInWorker(input: StartsMatchInput): Promise<Starts
     let settled = false;
     worker.once("message", (message: StartsMatchMessage) => {
       settled = true;
-      if ("error" in message) reject(new Error(message.error));
+      if ("error" in message) reject(withErrorKind(new Error(message.error), "bug"));
       else resolve(message.answer);
     });
     worker.once("error", (error) => {
@@ -87,7 +88,7 @@ export function readStartsMatchInWorker(input: StartsMatchInput): Promise<Starts
       reject(error);
     });
     worker.once("exit", (code) => {
-      if (!settled) reject(new Error(`The worker of the starts that match a text ended with the code ${code} and no result.`));
+      if (!settled) reject(withErrorKind(new Error(`The worker of the starts that match a text ended with the code ${code} and no result.`), "bug"));
     });
   });
 }

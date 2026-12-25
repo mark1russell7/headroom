@@ -10,6 +10,7 @@
  * - The module of the face loads at the first request. Thus a daemon with no such session does not pay its memory.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { HostFace, HostFaceFactory } from "@procedures/peer";
 import { errorMessage } from "@mark1russell7/text";
@@ -63,7 +64,7 @@ export function toolsFace(options: ToolsFaceOptions): HostFaceFactory {
       loaded ??= load();
       loaded.then(
         (face) => {
-          if (face.handler?.(req, res) !== true) failed(res, new Error("The MCP face did not take the request."));
+          if (face.handler?.(req, res) !== true) failed(res, withErrorKind(new Error("The MCP face did not take the request."), "bug"));
         },
         (error: unknown) => {
           // The next request loads the module again.

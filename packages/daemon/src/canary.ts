@@ -13,6 +13,7 @@
  * - The metrics have the time of each step, the rounds by result, the held memory and the unheld leases.
  * - A held hop and an unheld lease each give an alert. Their start and their end give a log record in the span.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import {
   CANARY_HOLDER,
   CANARY_JOB,
@@ -294,7 +295,7 @@ export class Canary {
 
   #stateOf(hop: CanaryHop): HopState {
     const state = this.#states.get(hop.name);
-    if (state === undefined) throw new Error(`The canary has no hop ${hop.name}`);
+    if (state === undefined) throw withErrorKind(new Error(`The canary has no hop ${hop.name}`), "bug");
     return state;
   }
 

@@ -3,6 +3,7 @@
  * procedures during the read.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { parentPort, Worker, workerData } from "node:worker_threads";
 
 /** The message of a worker: its result, or the text of its error. */
@@ -23,7 +24,7 @@ export function workerResult<T>(module: URL, input: unknown, options: WorkerResu
     let settled = false;
     worker.once("message", (message: WorkerMessage<T>) => {
       settled = true;
-      if ("error" in message) reject(new Error(message.error));
+      if ("error" in message) reject(withErrorKind(new Error(message.error), "bug"));
       else resolve(message.result);
     });
     worker.once("error", (error) => {
@@ -31,7 +32,7 @@ export function workerResult<T>(module: URL, input: unknown, options: WorkerResu
       reject(error);
     });
     worker.once("exit", (code) => {
-      if (!settled) reject(new Error(`The worker of ${options.name} ended with the code ${code} and no result.`));
+      if (!settled) reject(withErrorKind(new Error(`The worker of ${options.name} ended with the code ${code} and no result.`), "bug"));
     });
   });
 }

@@ -10,6 +10,7 @@
  * - Keep awake: on AC power, while a lease runs, the daemon keeps the computer out of sleep.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import type { OwnerCores } from "./counters.ts";
 import { GUID_SESSION_DISPLAY_STATUS, GUID_SESSION_USER_PRESENCE, sessionEvent, type PresenceEvent } from "./presence.ts";
 import type { BatteryRead, OwnerKind, PowerMeters } from "./types.ts";
@@ -61,7 +62,7 @@ export const PBT_APMRESUMEAUTOMATIC = 18;
  */
 export function guidBytes(text: string): Buffer {
   const hex = text.replace(/[{}-]/g, "");
-  if (!/^[0-9a-fA-F]{32}$/.test(hex)) throw new RangeError(`${text} is not a GUID`);
+  if (!/^[0-9a-fA-F]{32}$/.test(hex)) throw withErrorKind(new RangeError(`${text} is not a GUID`), "invalid");
   const bytes = Buffer.alloc(16);
   bytes.writeUInt32LE(Number.parseInt(hex.slice(0, 8), 16), 0);
   bytes.writeUInt16LE(Number.parseInt(hex.slice(8, 12), 16), 4);

@@ -6,6 +6,8 @@
  * calls are the same on each processor.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { SYSTEM_CALL } from "./error-kinds.ts";
 import { closeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { getSystemErrorName } from "node:util";
@@ -52,13 +54,13 @@ function systemCalls(): PidfdCalls {
 export function holdLinuxProcess(pid: number, startOf: (pid: number) => number | undefined, calls: PidfdCalls = systemCalls()): HeldProcess | undefined {
   const fd = calls.open(pid);
   if (fd === "ESRCH") return undefined;
-  if (typeof fd === "string") throw new Error(`pidfd_open gave ${fd}`);
+  if (typeof fd === "string") throw withErrorKind(new Error(`pidfd_open gave ${fd}`), SYSTEM_CALL);
   return {
     start: () => startOf(pid),
     stop: () => {
       const result = calls.signal(fd, SIGTERM);
       if (result === "ESRCH") return false;
-      if (result !== 0) throw new Error(`pidfd_send_signal gave ${result}`);
+      if (result !== 0) throw withErrorKind(new Error(`pidfd_send_signal gave ${result}`), SYSTEM_CALL);
       return true;
     },
     close: () => calls.close(fd),

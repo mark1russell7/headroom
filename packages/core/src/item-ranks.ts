@@ -1,3 +1,5 @@
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { BAD_SETTINGS } from "./error-kinds.ts";
 import { readFileSync, statSync } from "node:fs";
 
 /**
@@ -70,7 +72,7 @@ function countOf(value: unknown): number | null {
  */
 export function parseItemRanks(json: string): ItemRanks {
   const data: unknown = JSON.parse(json);
-  if (typeof data !== "object" || data === null || Array.isArray(data)) throw new TypeError("The rank file must hold a JSON object");
+  if (typeof data !== "object" || data === null || Array.isArray(data)) throw withErrorKind(new TypeError("The rank file must hold a JSON object"), BAD_SETTINGS);
   const root = fieldsOf(data);
   const items = new Map<string, ItemRank>();
   for (const [id, value] of Object.entries(fieldsOf(root["items"]))) {

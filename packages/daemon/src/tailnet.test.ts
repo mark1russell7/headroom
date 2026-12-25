@@ -391,7 +391,7 @@ describe("the start of the daemon with the settings of a tailnet", () => {
     expect(servers).toHaveLength(1);
     // A failed accept gives this event, for example when the process has no free file descriptor.
     servers[0]?.emit("error", Object.assign(new Error("accept EMFILE"), { code: "EMFILE" }));
-    expect(await firstPoint(capture, TAILNET_LISTEN_FAILURES_METRIC)).toEqual({ value: 1, attributes: { "error.type": "EMFILE" } });
+    expect(await firstPoint(capture, TAILNET_LISTEN_FAILURES_METRIC)).toEqual({ value: 1, attributes: { "error.type": "exhausted" } });
     expect(started.lines.join("\n")).toMatch(/had an error: accept EMFILE/);
     expect(await call<Readings>(url, TAILNET_TOKEN, ["readings", "status"])).toEqual(READINGS);
   });

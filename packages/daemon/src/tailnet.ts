@@ -25,6 +25,8 @@
  * - When no network interface of this computer has the address, the daemon logs the cause and makes no listener. For example,
  *   Tailscale starts after headroom at boot. Start `headroom service restart` after the tailnet is up.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { BAD_SETTINGS } from "@headroom/core";
 import { readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { BlockList, isIP, type AddressInfo } from "node:net";
@@ -38,7 +40,7 @@ import { httpFace, LOCAL_LISTENER_KNOBS, type HostFaceFactory, type ProcedureHos
 import { BOX_HEADER } from "./caller.ts";
 import { READINGS_PATH } from "./readings.ts";
 import { BOX_REPORT_PATH } from "./rooms.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { errorType, SERVICE_NAME } from "./spans.ts";
 
 /** The name of the face and of the listener of the tailnet. */
 export const TAILNET_FACE = "tailnet";
@@ -112,22 +114,22 @@ export function parseTailnetSettings(text: string, readText: (path: string) => s
   try {
     value = JSON.parse(text);
   } catch (error) {
-    return new Error(`the file is not JSON: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`the file is not JSON: ${errorMessage(error)}`), BAD_SETTINGS);
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return new Error("the file is not a JSON object");
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return withErrorKind(new Error("the file is not a JSON object"), BAD_SETTINGS);
   const { address, port, tokenFile } = value as Record<string, unknown>;
   if (typeof address !== "string" || !isTailnetAddress(address)) {
-    return new Error(`the address ${JSON.stringify(address)} is not an address of a tailnet (100.64.0.0/10 or fd7a:115c:a1e0::/48)`);
+    return withErrorKind(new Error(`the address ${JSON.stringify(address)} is not an address of a tailnet (100.64.0.0/10 or fd7a:115c:a1e0::/48)`), BAD_SETTINGS);
   }
-  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) return new Error(`the port ${JSON.stringify(port)} is not a port from 1 to 65535`);
-  if (typeof tokenFile !== "string" || tokenFile.length === 0) return new Error("the settings have no tokenFile");
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) return withErrorKind(new Error(`the port ${JSON.stringify(port)} is not a port from 1 to 65535`), BAD_SETTINGS);
+  if (typeof tokenFile !== "string" || tokenFile.length === 0) return withErrorKind(new Error("the settings have no tokenFile"), BAD_SETTINGS);
   let token: string;
   try {
     token = readText(tokenFile).trim();
   } catch (error) {
-    return new Error(`the token file cannot be read: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`the token file cannot be read: ${errorMessage(error)}`), BAD_SETTINGS);
   }
-  if (token.length < TAILNET_TOKEN_MIN) return new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`);
+  if (token.length < TAILNET_TOKEN_MIN) return withErrorKind(new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`), BAD_SETTINGS);
   return { address, port, token };
 }
 
@@ -174,18 +176,18 @@ export function loadTailnetSettings(path: string, readers: TailnetReaders = {}):
     text = readText(path);
   } catch (error) {
     if (isMissing(error)) return null;
-    return new Error(`the settings file ${path} cannot be read: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`the settings file ${path} cannot be read: ${errorMessage(error)}`), BAD_SETTINGS);
   }
   const parsed = parseTailnetSettings(text, readText);
-  if (parsed instanceof Error) return new Error(`the settings file ${path} is bad: ${parsed.message}`);
+  if (parsed instanceof Error) return withErrorKind(new Error(`the settings file ${path} is bad: ${parsed.message}`), BAD_SETTINGS);
   let interfaces: NetworkInterfaces;
   try {
     interfaces = (readers.interfaces ?? networkInterfaces)();
   } catch (error) {
-    return new Error(`the network interfaces of this computer cannot be read: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`the network interfaces of this computer cannot be read: ${errorMessage(error)}`), BAD_SETTINGS);
   }
   if (!isLocalAddress(parsed.address, interfaces)) {
-    return new Error(`no network interface of this computer has the address ${parsed.address} of ${path}. Start \`headroom service restart\` after the tailnet is up`);
+    return withErrorKind(new Error(`no network interface of this computer has the address ${parsed.address} of ${path}. Start \`headroom service restart\` after the tailnet is up`), BAD_SETTINGS);
   }
   return parsed;
 }
@@ -258,16 +260,16 @@ function boxOfToken(boxes: readonly BoxToken[], bearer: string | undefined): str
 
 /** This function gives the face of the tailnet: the auth check, then the HTTP face of `readings.status` or of the reports of the boxes. */
 export function tailnetFace(options: TailnetFaceOptions): HostFaceFactory {
-  if (options.token.length === 0 || options.token === options.localToken) throw new Error("the token of the tailnet is empty or the same as the token of the daemon");
+  if (options.token.length === 0 || options.token === options.localToken) throw withErrorKind(new Error("the token of the tailnet is empty or the same as the token of the daemon"), BAD_SETTINGS);
   const boxes = options.boxes ?? [];
   const tokens = [options.token, options.localToken, ...boxes.map((each) => each.token)];
-  if (tokens.includes("") || new Set(tokens).size !== tokens.length) throw new Error("the token of a box is empty or the same as another token");
+  if (tokens.includes("") || new Set(tokens).size !== tokens.length) throw withErrorKind(new Error("the token of a box is empty or the same as another token"), BAD_SETTINGS);
   return (faceContext) => {
     const faceOf = (path: readonly string[]): ReturnType<HostFaceFactory> => httpFace({ basePath: TAILNET_BASE_PATH, expose: [path.join(".")], bodyLimit: options.bodyBytes ?? TAILNET_LIMITS.bodyBytes })(faceContext);
     const inner = faceOf(READINGS_PATH);
     const handle = inner.handler;
     const handleBox = boxes.length === 0 ? undefined : faceOf(BOX_REPORT_PATH).handler;
-    if (handle === undefined || (boxes.length > 0 && handleBox === undefined)) throw new Error("the HTTP face gave no request handler");
+    if (handle === undefined || (boxes.length > 0 && handleBox === undefined)) throw withErrorKind(new Error("the HTTP face gave no request handler"), "bug");
     const handler = (request: IncomingMessage, response: Parameters<typeof handle>[1]): boolean => {
       if (!underBase(request)) return false;
       // Only this face writes the header, so a caller cannot take the name of a box.
@@ -310,12 +312,6 @@ export function withTailnet(base: ProcedureHostOptions, settings: TailnetSetting
     faces: { ...(base.faces ?? { http: true }), [TAILNET_FACE]: tailnetFace({ token: settings.token, localToken, boxes }) },
     listen: (base.listen ?? []).map((listener) => ({ ...listener, faces: listener.faces ?? Object.keys(base.faces ?? { http: true }) })),
   };
-}
-
-/** This function gives the value of `error.type` for a failure of the listener: the code of the system, or `_OTHER`. */
-function errorType(error: unknown): string {
-  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
-  return typeof code === "string" ? code : "_OTHER";
 }
 
 /** The listener of the tailnet as a part of the service of the daemon. */

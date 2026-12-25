@@ -6,6 +6,8 @@
  * and examines each command and each line.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { COMMAND_FAILED } from "@headroom/core";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { StartedProcess } from "@headroom/core";
@@ -226,7 +228,7 @@ export function systemdUserManager(host: ServiceHost): ServiceManager {
       const result = systemctl(["--no-block", "restart", unit], true);
       if (result.code === 0) return false;
       host.unplanStop();
-      throw new Error(`systemctl did not restart the unit: ${result.out}`);
+      throw withErrorKind(new Error(`systemctl did not restart the unit: ${result.out}`), COMMAND_FAILED);
     },
     stop() {
       return systemctl(["stop", unit], false).code;

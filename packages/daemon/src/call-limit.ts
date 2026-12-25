@@ -2,11 +2,16 @@
  * A call to a daemon with a time limit. The canary and the link to the parent use it: a daemon that hangs must not hold
  * their next round.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { isNetworkError, type Connection } from "./client.ts";
 
 /** A call that got no answer in its limit. */
 export class NoAnswer extends Error {
   override readonly name = "NoAnswer";
+  constructor(message: string) {
+    super(message);
+    withErrorKind(this, "timeout");
+  }
 }
 
 /** The codes of a daemon that starts or stops at this time. */

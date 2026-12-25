@@ -13,6 +13,7 @@
  * record keeps the path of the file, and the alert tells each change.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord, textOf } from "@mark1russell7/optional/read";
@@ -80,6 +81,7 @@ export class SafeStopAskError extends Error {
   constructor(images: readonly string[], reason: string) {
     super(`The safe stop cannot get ${images.join(", ")}: ${reason}. A stop loses unsaved work, so only the owner of the computer adds a program. Give the ID of an answered ask in which the owner approves it: --ask <id>.`);
     this.images = images;
+    withErrorKind(this, "refused");
   }
 }
 

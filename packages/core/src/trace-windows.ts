@@ -9,6 +9,8 @@
  * - `own` sends the owners of the starts to the reader on a second port, because the reader does not read the messages of the thread.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { SYSTEM_CALL } from "./error-kinds.ts";
 import { MessageChannel, Worker } from "node:worker_threads";
 import koffi from "koffi";
 import { START_LOG_WRITE_EVERY_MS, type StartLogStats } from "./start-log.ts";
@@ -65,7 +67,7 @@ function totalProcesses(job: number): number | null {
 /** This function starts the trace: it makes the completion port and starts the reader thread. With `logPath`, the reader writes the start log (H193). */
 export function windowsStartTrace(options: StartTraceOptions = {}): StartTrace {
   const port = Number(createPort(INVALID_HANDLE_VALUE, 0, 0, 1));
-  if (port === 0) throw new Error("Windows did not make the completion port of the start trace");
+  if (port === 0) throw withErrorKind(new Error("Windows did not make the completion port of the start trace"), SYSTEM_CALL);
   const jobs = new Map<number, number>();
   const missed = new MissCounter();
   const totalOf = (key: number): number | null => {

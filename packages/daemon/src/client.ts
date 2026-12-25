@@ -2,6 +2,7 @@
  * The client of the daemon: it finds the daemon through its discovery file and calls its procedures.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { FORCE_REFUSED_CODE, PEAK_FLOOR_CODE, processIsAlive, type JobKey, type Lease, type NearAmount } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, trace } from "@opentelemetry/api";
@@ -82,7 +83,7 @@ export function connectTo(discovery: Discovery, env: NodeJS.ProcessEnv = process
       const method = { service: path.slice(0, -1).join("."), operation: path[path.length - 1] ?? "" };
       let last: { value: unknown } | undefined;
       for await (const item of client.stream(method, input, { metadata: { traceparent: callerTraceparent(env) } })) last = { value: item };
-      if (!last) throw new Error(`headroom gave no answer to ${path.join(".")}`);
+      if (!last) throw withErrorKind(new Error(`headroom gave no answer to ${path.join(".")}`), "unavailable");
       return last.value as T;
     },
   };

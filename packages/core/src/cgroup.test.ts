@@ -1,3 +1,4 @@
+import { errorKind } from "@mark1russell7/otel-ts/error-kind";
 import { describe, expect, it } from "vitest";
 import {
   CGROUP_ROOT,
@@ -10,6 +11,7 @@ import {
   innerFiles,
   OWN_GROUP,
   pidsOf,
+  ScopeError,
   scopeProperties,
   startScopeArgs,
   usageMsOf,
@@ -229,6 +231,12 @@ describe("createLinuxJob", () => {
     await expect(createLinuxJob({}, fakeHost({ moves: false }).host)).rejects.toThrow("the process did not move into the scope headroom-job-4242-lfls.scope");
     // Only a refusal of OOMPolicy starts a second call.
     expect(refused.steps.filter((step) => step.startsWith("busctl"))).toHaveLength(1);
+  });
+
+  it("gives the error of a refused scope its refusal as the kind, and no retry", async () => {
+    const error = await createLinuxJob({}, fakeHost({ busctl: { code: 3, err: "" } }).host).then(() => undefined, (thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(ScopeError);
+    expect(errorKind(error)).toEqual({ kind: (error as ScopeError).refusal, action: "stop" });
   });
 
   it("gives each run of a program and the result of the start as steps (H287)", async () => {

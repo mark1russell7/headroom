@@ -5,6 +5,7 @@
  * - The CPU limit of the night: the leases get fewer cores, and their jobs run in efficiency mode, so the fans stay quiet.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { inWindow, nextBoundary, windowProblems, type TimeWindow } from "@mark1russell7/algebra/clock";
 
 /** The quiet hours at one time. */
@@ -39,7 +40,7 @@ export function parseNight(text: string, zone: string = localZone()): TimeWindow
 /** This function gives the text of the quiet hours that the store keeps, or throws a `RangeError` for a wrong text. */
 export function checkNight(text: string): string {
   const window = parseNight(text);
-  if (window === null) throw new RangeError(`The quiet hours must be two different local times, for example 22:00-07:00: ${text}`);
+  if (window === null) throw withErrorKind(new RangeError(`The quiet hours must be two different local times, for example 22:00-07:00: ${text}`), "invalid");
   return `${window.start}-${window.end}`;
 }
 

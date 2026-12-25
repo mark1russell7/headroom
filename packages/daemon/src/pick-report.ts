@@ -12,6 +12,7 @@
  * - An inner lease is not in the history, because the peak of its outer lease has its use.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { parseArgs } from "node:util";
 import {
   Broker,
@@ -184,7 +185,7 @@ export async function pickReportCommand(argv: readonly string[], printer: Pick<P
     const { values } = parseArgs({ args: [...argv], options: { days: { type: "string" }, json: { type: "boolean" } } });
     json = values.json === true;
     days = Number(values.days ?? 7);
-    if (!(Number.isInteger(days) && days >= 1 && days <= PICK_REPORT_MAX_DAYS)) throw new RangeError(`--days takes a whole number from 1 to ${PICK_REPORT_MAX_DAYS}, not "${values.days}".`);
+    if (!(Number.isInteger(days) && days >= 1 && days <= PICK_REPORT_MAX_DAYS)) throw withErrorKind(new RangeError(`--days takes a whole number from 1 to ${PICK_REPORT_MAX_DAYS}, not "${values.days}".`), "invalid");
   } catch (error) {
     printer.error(`${errorMessage(error)}\nUsage: ${PICK_REPORT_USAGE}`);
     return 2;

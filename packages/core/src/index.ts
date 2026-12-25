@@ -1082,4 +1082,5 @@ export type {
 export { driveTrend } from "./forecast.ts";
 export { hourLow, hourLows, robustTrend, swingOf } from "./robust-trend.ts";
 export type { HourLow, Reading, RobustTrend, Swing } from "./robust-trend.ts";
+export { BAD_ANSWER, BAD_SETTINGS, COMMAND_FAILED, NOT_SUPPORTED, PEAK_FLOOR, SYSTEM_CALL } from "./error-kinds.ts";
 export { utcClock, utcDayClock, utcMinutes, utcNear } from "./clock-text.ts";

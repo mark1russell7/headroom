@@ -10,10 +10,11 @@
  *
  * A changed file whose name looks like a secret stops the transfer. An ignored file is not in the pack.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { randomUUID } from "node:crypto";
 import { rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { githubRepoOf, looksSecret, snapshotTree, type WorktreeRunner } from "@headroom/core";
+import { COMMAND_FAILED, githubRepoOf, looksSecret, snapshotTree, type WorktreeRunner } from "@headroom/core";
 import { toPosix } from "@mark1russell7/files";
 
 /** The name space of the refs of the packs. It is outside `refs/heads`, so a push does not send it. */
@@ -55,6 +56,10 @@ export interface JobSource {
 /** A reason that the files of a job cannot leave this computer. */
 export class FilesRefused extends Error {
   override readonly name = "FilesRefused";
+  constructor(message: string) {
+    super(message);
+    withErrorKind(this, "refused");
+  }
 }
 
 const COMMIT = /^[0-9a-f]{40,64}$/;
@@ -74,7 +79,7 @@ export function repositoryId(url: string): string | null {
 export async function gitText(runner: GitRunner, folder: string, args: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<string> {
   const result = await runner.git(["-C", folder, ...args], { env });
   if (result.code === 0) return result.stdout.trim();
-  throw new Error(`git ${args[0] ?? ""} failed: ${result.stderr.trim().split("\n").at(-1) ?? `code ${result.code}`}`);
+  throw withErrorKind(new Error(`git ${args[0] ?? ""} failed: ${result.stderr.trim().split("\n").at(-1) ?? `code ${result.code}`}`), COMMAND_FAILED);
 }
 
 /** This function reads the source of a job in the folder `cwd`. It throws `FilesRefused` when the files cannot leave this computer. */

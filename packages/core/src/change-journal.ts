@@ -11,6 +11,9 @@
  *   the result is `partial`: each size is a lower limit.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { BAD_ANSWER } from "./error-kinds.ts";
+
 /** The reasons of a record. */
 const DATA_EXTEND = 0x2;
 const FILE_CREATE = 0x100;
@@ -74,6 +77,10 @@ export interface ChangeJournal {
 /** The journal dropped the record at the position of the read. */
 export class JournalGapError extends Error {
   override readonly name = "JournalGapError";
+  constructor(message: string) {
+    super(message);
+    withErrorKind(this, "not-found");
+  }
 }
 
 /** The written files of one folder. */
@@ -113,12 +120,12 @@ export interface JournalLimits {
  * or 3. It throws for a record that does not fit in the answer. It skips a record of another version.
  */
 export function parseJournalRecords(bytes: Buffer): { next: bigint; records: JournalRecord[] } {
-  if (bytes.length < 8) throw new RangeError("The answer of the change journal has no position");
+  if (bytes.length < 8) throw withErrorKind(new RangeError("The answer of the change journal has no position"), BAD_ANSWER);
   const records: JournalRecord[] = [];
   let at = 8;
   while (at < bytes.length) {
     const length = at + 8 <= bytes.length ? bytes.readUInt32LE(at) : 0;
-    if (length < 8 || at + length > bytes.length) throw new RangeError(`The record of the change journal at byte ${at} does not fit in the answer`);
+    if (length < 8 || at + length > bytes.length) throw withErrorKind(new RangeError(`The record of the change journal at byte ${at} does not fit in the answer`), BAD_ANSWER);
     const version = bytes.readUInt16LE(at + 4);
     if (version === 2 && length >= 60) {
       records.push({ id: bytes.readBigUInt64LE(at + 8), wide: false, reason: bytes.readUInt32LE(at + 40), folder: (bytes.readUInt32LE(at + 52) & ATTRIBUTE_DIRECTORY) !== 0 });

@@ -12,6 +12,8 @@
  * The survey of each Windows function and its Linux form is in `platform-survey.ts` and in `docs/PLATFORM.md`.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { NOT_SUPPORTED } from "./error-kinds.ts";
 import { environmentBlock } from "./environment-block.ts";
 import type { ClientStop, ScopeStep } from "./cgroup.ts";
 import type { Job, JobLimits, ShellStart, StartedProcess } from "./jobs.ts";
@@ -87,7 +89,7 @@ const linuxPlatform: Platform = {
     return [...scoped, ...stopMarked(client.lease, client.keep, linuxMarkIo())];
   },
   startOutsideJob: async () => {
-    throw new Error("startOutsideJob is for Windows, not linux");
+    throw withErrorKind(new Error("startOutsideJob is for Windows, not linux"), NOT_SUPPORTED);
   },
   startUnderShell: async () => ({ kind: "unavailable", reason: "the start under the shell is for Windows, not linux" }),
 };

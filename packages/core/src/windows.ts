@@ -28,6 +28,8 @@
  * Only `createSampler()` on Windows imports this file.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { SYSTEM_CALL } from "./error-kinds.ts";
 import { execFileSync } from "node:child_process";
 import { statfsSync } from "node:fs";
 import koffi from "koffi";
@@ -121,7 +123,7 @@ interface ProcessEntry {
 /** This function reads the memory of the computer. */
 function memory(): SystemMemory {
   const info = {} as PerformanceInformation;
-  if (getPerformanceInfo(info, performanceSize) === 0) throw new Error("K32GetPerformanceInfo failed");
+  if (getPerformanceInfo(info, performanceSize) === 0) throw withErrorKind(new Error("K32GetPerformanceInfo failed"), SYSTEM_CALL);
   const page = Number(info.PageSize);
   const mb = (pages: number | bigint): number => Math.round((Number(pages) * page) / MB);
   return {
@@ -173,7 +175,7 @@ function processes(): ProcessInfo[] {
   // The newest process can end in a moment, so its sequence number comes first.
   sequence = newestSequence(totals);
   const snapshot = Number(createSnapshot(TH32CS_SNAPPROCESS, 0));
-  if (snapshot === -1 || snapshot === 0) throw new Error("CreateToolhelp32Snapshot failed");
+  if (snapshot === -1 || snapshot === 0) throw withErrorKind(new Error("CreateToolhelp32Snapshot failed"), SYSTEM_CALL);
   const list: ProcessInfo[] = [];
   try {
     const entry = { dwSize: entrySize } as ProcessEntry;
@@ -318,7 +320,7 @@ function poolTags(): PoolTag[] {
       tagBuffer = Buffer.alloc(Math.max(tagBuffer.length * 2, (returned[0] ?? 0) + 64 * 1024));
       continue;
     }
-    if (status !== 0) throw new Error(`NtQuerySystemInformation failed with the status 0x${(status >>> 0).toString(16)}`);
+    if (status !== 0) throw withErrorKind(new Error(`NtQuerySystemInformation failed with the status 0x${(status >>> 0).toString(16)}`), SYSTEM_CALL);
     const count = tagBuffer.readUInt32LE(0);
     const tags: PoolTag[] = [];
     for (let index = 0; index < count; index++) {
@@ -331,7 +333,7 @@ function poolTags(): PoolTag[] {
     }
     return tags;
   }
-  throw new Error("NtQuerySystemInformation: the buffer stays too small");
+  throw withErrorKind(new Error("NtQuerySystemInformation: the buffer stays too small"), SYSTEM_CALL);
 }
 
 const user32 = koffi.load("user32.dll");
@@ -510,7 +512,7 @@ function tcp(): TcpTable {
  */
 function processTree(): ProcessLink[] {
   const snapshot = Number(createSnapshot(TH32CS_SNAPPROCESS, 0));
-  if (snapshot === -1 || snapshot === 0) throw new Error("CreateToolhelp32Snapshot failed");
+  if (snapshot === -1 || snapshot === 0) throw withErrorKind(new Error("CreateToolhelp32Snapshot failed"), SYSTEM_CALL);
   const list: { pid: number; ppid: number; name: string }[] = [];
   try {
     const entry = { dwSize: entrySize } as ProcessEntry;
@@ -564,7 +566,7 @@ function holdProcess(pid: number): HeldProcess | undefined {
   if (handle === 0) {
     const error = Number(getLastError());
     if (error === ERROR_INVALID_PARAMETER) return undefined;
-    throw new Error(`OpenProcess gave the error ${error}`);
+    throw withErrorKind(new Error(`OpenProcess gave the error ${error}`), SYSTEM_CALL);
   }
   return {
     start: () => startOfHandle(handle),
@@ -573,7 +575,7 @@ function holdProcess(pid: number): HeldProcess | undefined {
       const error = Number(getLastError());
       // Windows refuses a stop of a process that ended. The exit time shows it.
       if (startOfHandle(handle) === undefined) return false;
-      throw new Error(`TerminateProcess gave the error ${error}`);
+      throw withErrorKind(new Error(`TerminateProcess gave the error ${error}`), SYSTEM_CALL);
     },
     close: () => void closeHandle(handle),
   };

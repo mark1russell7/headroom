@@ -8,6 +8,8 @@
  * - The reader makes no read of its own. A test of the condition or a call of a person starts one, at most one in a minute.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { BAD_ANSWER } from "./error-kinds.ts";
 import { numberOf, recordOf } from "@mark1russell7/optional/read";
 import { utcClock } from "./clock-text.ts";
 import { KeptRead, type KeptFacts } from "./kept-read.ts";
@@ -52,7 +54,7 @@ export function parseRateLimit(text: string): GithubBudgets {
     const record = recordOf(resources, name);
     const field = (key: string): number => {
       const value = numberOf(record, key);
-      if (value === undefined || !Number.isFinite(value)) throw new TypeError(`The answer of GitHub has no resources.${name}.${key}`);
+      if (value === undefined || !Number.isFinite(value)) throw withErrorKind(new TypeError(`The answer of GitHub has no resources.${name}.${key}`), BAD_ANSWER);
       return value;
     };
     return { limit: field("limit"), left: field("remaining"), resetsAt: field("reset") * 1000 };

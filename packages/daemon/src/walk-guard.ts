@@ -17,6 +17,7 @@
  * With no daemon, the walk takes no lease, but it still waits for the end of a hold.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { trace } from "@opentelemetry/api";
 import { WAIT_ENDED_REASON, type Lease, type PoolLevel } from "@headroom/core";
 import { waitForGrant, type Connection } from "./client.ts";
@@ -36,6 +37,10 @@ export const HOLD_CHECK_MS = 10_000;
 /** The error of a walk that waited longer than its wait for the end of a hold or for its lease. The walk changed nothing. */
 export class WalkHeldError extends Error {
   override readonly name = "WalkHeldError";
+  constructor(message: string) {
+    super(message);
+    withErrorKind(this, "busy");
+  }
 }
 
 /** The options of the guard of one walk. */

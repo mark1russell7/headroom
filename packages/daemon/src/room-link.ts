@@ -17,8 +17,9 @@
  * Each round is a trace, and each call carries the trace to the parent. The metrics have the rounds by outcome, the time of
  * each call and the time with no answer. The start and the end of a silence or of a refusal give a log record.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { errorMessage } from "@mark1russell7/text";
-import { startLoop, type BackgroundLoop, type Alert, type Engine, type ReportAnswer, type ReportVerdict } from "@headroom/core";
+import { BAD_SETTINGS, startLoop, type BackgroundLoop, type Alert, type Engine, type ReportAnswer, type ReportVerdict } from "@headroom/core";
 import { logs, metrics, SeverityNumber, SpanStatusCode, trace, type BatchObservableResult, type Counter, type Histogram, type Meter } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { readFileSync } from "node:fs";
@@ -80,14 +81,14 @@ export function isTailnetUrl(text: string): boolean {
 /** This function reads the settings of the parent from the text of `parent.json`. It throws with the cause when they are bad. */
 export function parseParent(text: string, readText: (path: string) => string = (path) => readFileSync(path, "utf8")): ParentSettings {
   const { tokenFile, ...parent } = parentSchema.parse(JSON.parse(text));
-  if (!isTailnetUrl(parent.endpoint)) throw new Error("the endpoint is not an http URL with an address of a tailnet");
+  if (!isTailnetUrl(parent.endpoint)) throw withErrorKind(new Error("the endpoint is not an http URL with an address of a tailnet"), BAD_SETTINGS);
   let token: string;
   try {
     token = readText(tokenFile).trim();
   } catch (error) {
-    throw new Error(`the token file cannot be read: ${errorMessage(error)}`, { cause: error });
+    throw withErrorKind(new Error(`the token file cannot be read: ${errorMessage(error)}`, { cause: error }), BAD_SETTINGS);
   }
-  if (token.length < TAILNET_TOKEN_MIN) throw new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`);
+  if (token.length < TAILNET_TOKEN_MIN) throw withErrorKind(new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`), BAD_SETTINGS);
   return { ...parent, token };
 }
 
@@ -97,7 +98,7 @@ export function loadParent(path: string, readText: (path: string) => string = (f
     return parseParent(readText(path), readText);
   } catch (error) {
     if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT") return null;
-    return new Error(`${basename(path)} is not usable: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`${basename(path)} is not usable: ${errorMessage(error)}`), BAD_SETTINGS);
   }
 }
 

@@ -165,3 +165,7 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `system.filesystem.usage` | gauge | `By` | `system.filesystem.mountpoint`, `system.filesystem.state` | The free space of a drive (the state is free) |
 | `system.memory.limit` | gauge | `By` | none | The memory of the computer |
 | `system.memory.linux.available` | gauge | `By` | none | The memory that a new process can get |
+
+## The error kinds
+
+The value of `error.type` is the kind of an error. The [README of the core](../core/README.md) has the table of the kinds and their actions.

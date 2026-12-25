@@ -20,6 +20,8 @@
  * also go into the job of headroom. Only `createJob()`, `startOutsideJob()` and `startUnderShell()` on Windows load this file.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { SYSTEM_CALL } from "./error-kinds.ts";
 import koffi from "koffi";
 import { ACCOUNTING_SIZE, accountingCpuMs, applyCpuControl, cpuControlOf, type CpuControl, type CpuRateBinding } from "./cpu.ts";
 import { EcoTracker } from "./power.ts";
@@ -246,7 +248,7 @@ export interface Job {
  */
 export function createWindowsJob(limits: JobLimits = {}): Job {
   const handle = Number(createJobObject(null, null));
-  if (handle === 0) throw new Error(`CreateJobObjectW failed with the error ${getLastError()}`);
+  if (handle === 0) throw withErrorKind(new Error(`CreateJobObjectW failed with the error ${getLastError()}`), SYSTEM_CALL);
   const limitMb = limits.memoryMb !== undefined && limits.memoryMb > 0 ? Math.ceil(limits.memoryMb) : null;
   // The limit of the processes that the holder starts: the limit of the job less the part of the holder.
   const commandMb = limitMb === null ? null : Math.max(1, limitMb - Math.ceil(Math.max(0, limits.holderMb ?? 0)));
@@ -254,7 +256,7 @@ export function createWindowsJob(limits: JobLimits = {}): Job {
   if (!setMemoryLimit(handle, null)) {
     const error = getLastError();
     closeHandle(handle);
-    throw new Error(`SetInformationJobObject failed with the error ${error}`);
+    throw withErrorKind(new Error(`SetInformationJobObject failed with the error ${error}`), SYSTEM_CALL);
   }
   // The inner job holds the processes that the holder starts, under the memory limit. Windows nests it in the outer job at
   // the first move of a process into it.
@@ -263,7 +265,7 @@ export function createWindowsJob(limits: JobLimits = {}): Job {
     const error = getLastError();
     if (inner !== 0) closeHandle(inner);
     closeHandle(handle);
-    throw new Error(`the memory limit of the job failed with the error ${error}`);
+    throw withErrorKind(new Error(`the memory limit of the job failed with the error ${error}`), SYSTEM_CALL);
   }
   // A refused CPU rate does not stop the job: the job runs without it, and the holder says so.
   const asked = cpuControlOf(limits);
@@ -281,7 +283,7 @@ export function createWindowsJob(limits: JobLimits = {}): Job {
     const error = getLastError();
     if (inner !== 0) closeHandle(inner);
     closeHandle(handle);
-    throw new Error(`AssignProcessToJobObject failed with the error ${error}`);
+    throw withErrorKind(new Error(`AssignProcessToJobObject failed with the error ${error}`), SYSTEM_CALL);
   }
   let open = true;
   // After a refused move, the outer job takes the limit of the job, with the part of the holder, as before the inner job.
@@ -463,7 +465,7 @@ export function startWindowsProcess(commandLine: string, cwd: string | null = nu
   const outside = attempt(base | CREATE_BREAKAWAY_FROM_JOB);
   if (outside !== null) return { pid: outside, breakaway: true, jobFlags };
   const inside = attempt(base);
-  if (inside === null) throw new Error(`CreateProcessW failed with the error ${getLastError()}`);
+  if (inside === null) throw withErrorKind(new Error(`CreateProcessW failed with the error ${getLastError()}`), SYSTEM_CALL);
   return { pid: inside, breakaway: false, jobFlags };
 }
 

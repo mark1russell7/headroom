@@ -19,6 +19,7 @@
  * rollback stops the daemon, puts the copy of the store back and starts the daemon again.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -193,7 +194,7 @@ function isLink(path: string): boolean {
  * moves it on the old one. Windows refuses a move on a junction, so there the function writes the new target in it.
  */
 export function pointLink(link: string, target: string): void {
-  if (existsSync(link) && !isLink(link)) throw new Error(`${link} is a folder, not a link. Move it, then deploy again.`);
+  if (existsSync(link) && !isLink(link)) throw withErrorKind(new Error(`${link} is a folder, not a link. Move it, then deploy again.`), "conflict");
   if (process.platform === "win32" && isLink(link)) return retargetJunction(link, resolve(target));
   const next = `${link}.${process.pid}.next`;
   if (isLink(next)) removeLink(next);

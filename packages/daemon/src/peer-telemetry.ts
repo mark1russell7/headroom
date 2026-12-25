@@ -4,7 +4,7 @@
  */
 import { metrics, trace, type Attributes, type Counter, type Meter } from "@opentelemetry/api";
 import { PeerError, type Peer } from "@headroom/core";
-import { SERVICE_NAME } from "./spans.ts";
+import { errorType, SERVICE_NAME } from "./spans.ts";
 
 /** The refusals of `resources.peer`, with the attributes `headroom.peer.refusal` and `error.type`. */
 export const PEER_REFUSALS_METRIC = "headroom.peer.refusals";
@@ -25,7 +25,7 @@ export function recordPeer(lookup: () => Peer, meter: Meter = metrics.getMeter(S
       counter = meter.createCounter(PEER_REFUSALS_METRIC, { description: "The refusals of the peer lookup, by reason", unit: "{refusal}" });
       counters.set(meter, counter);
     }
-    const words: Attributes = { [PEER_REFUSAL_ATTRIBUTE]: error.reason, "error.type": error.code };
+    const words: Attributes = { [PEER_REFUSAL_ATTRIBUTE]: error.reason, "error.type": errorType(error) };
     counter.add(1, words);
     trace.getActiveSpan()?.setAttributes(words);
     throw error;

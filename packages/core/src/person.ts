@@ -12,6 +12,8 @@
  * not a security boundary.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+
 /** The most names in the setting `personHolders`. */
 export const PERSON_HOLDERS_MAX = 20;
 
@@ -24,6 +26,7 @@ export class ForceRefusedError extends Error {
   constructor(holder: string) {
     super(`--force uses the memory reserve, so it is only for a person. ${holder} is not in the setting person-holders. Start the job without --force.`);
     this.name = "ForceRefusedError";
+    withErrorKind(this, "refused");
   }
 }
 
@@ -35,11 +38,11 @@ export function isPersonHolder(holder: string, persons: readonly string[]): bool
 
 /** This function checks a list of person holders, and gives it with no double name. It refuses an empty name. */
 export function checkPersonHolders(names: readonly string[]): string[] {
-  if (names.length > PERSON_HOLDERS_MAX) throw new RangeError(`The person holders can have at most ${PERSON_HOLDERS_MAX} names`);
+  if (names.length > PERSON_HOLDERS_MAX) throw withErrorKind(new RangeError(`The person holders can have at most ${PERSON_HOLDERS_MAX} names`), "invalid");
   const list: string[] = [];
   for (const each of names) {
     const name = each.trim();
-    if (name === "") throw new RangeError("A person holder must have a name");
+    if (name === "") throw withErrorKind(new RangeError("A person holder must have a name"), "invalid");
     if (!isPersonHolder(name, list)) list.push(name);
   }
   return list;

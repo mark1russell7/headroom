@@ -7,6 +7,7 @@
  * move also give a log record with the trace context of the call. The gauges give the limits, the counted memory and the
  * free memory. The metrics and the log records come from the global providers. With no provider, the API records nothing.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { logs, metrics, SeverityNumber, type Attributes, type BatchObservableResult, type Meter } from "@opentelemetry/api";
 import { grantNumberText, type BoxChange, type Engine, type ReportAnswer, type RoomAnswer, type RoomOrder, type RoomReport, type RoomSharesView, type RoomState, type ShareChange } from "@headroom/core";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
@@ -143,6 +144,7 @@ export class OtherBoxError extends Error {
   readonly code = "FORBIDDEN";
   constructor(caller: string, box: string) {
     super(`The box ${caller} can report only for itself, not for ${box}.`);
+    withErrorKind(this, "refused");
   }
 }
 

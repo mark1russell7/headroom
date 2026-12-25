@@ -16,12 +16,13 @@
  * The jobs of one worker run as one user, so a job can read the files of the other jobs. The boundary is the machine: use a
  * virtual machine that holds no secret.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { startLoop, type BackgroundLoop, type MachineOffer } from "@headroom/core";
+import { BAD_SETTINGS, startLoop, type BackgroundLoop, type MachineOffer } from "@headroom/core";
 import { isInside } from "@mark1russell7/files";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { median } from "@mark1russell7/rigor-statistics";
@@ -137,8 +138,8 @@ const workerSchema = z
 export function parseWorker(text: string, readText: (path: string) => string = (path) => readFileSync(path, "utf8"), interfaces: () => NetworkInterfaces = networkInterfaces): WorkerSettings {
   const { tokenFile, ...settings } = workerSchema.parse(JSON.parse(text));
   const token = readText(tokenFile).trim();
-  if (token.length < TAILNET_TOKEN_MIN) throw new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`);
-  if (!isLocalAddress(settings.address, interfaces())) throw new Error(`no network interface of this computer has the address ${settings.address}`);
+  if (token.length < TAILNET_TOKEN_MIN) throw withErrorKind(new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`), BAD_SETTINGS);
+  if (!isLocalAddress(settings.address, interfaces())) throw withErrorKind(new Error(`no network interface of this computer has the address ${settings.address}`), BAD_SETTINGS);
   return { ...settings, token };
 }
 
@@ -466,9 +467,9 @@ export class RemoteWorker {
   /** This function opens a job. It throws when the worker does not take it. */
   open(input: OpenInput): { readonly id: string } {
     const { settings } = this.#options;
-    if (!settings.repositories.some((each) => each.id === input.repository)) throw new Error(`the worker does not serve ${input.repository}`);
-    if (this.#jobs.size >= settings.maxJobs) throw new Error(`the worker holds ${this.#jobs.size} of ${settings.maxJobs} jobs`);
-    if (input.packBytes > settings.maxPackMb * MB) throw new Error(`the pack has ${Math.ceil(input.packBytes / MB)} MB, and the worker takes at most ${settings.maxPackMb} MB`);
+    if (!settings.repositories.some((each) => each.id === input.repository)) throw withErrorKind(new Error(`the worker does not serve ${input.repository}`), "refused");
+    if (this.#jobs.size >= settings.maxJobs) throw withErrorKind(new Error(`the worker holds ${this.#jobs.size} of ${settings.maxJobs} jobs`), "busy");
+    if (input.packBytes > settings.maxPackMb * MB) throw withErrorKind(new Error(`the pack has ${Math.ceil(input.packBytes / MB)} MB, and the worker takes at most ${settings.maxPackMb} MB`), "invalid");
     const id = randomUUID();
     const folder = this.#path("jobs", id);
     mkdirSync(join(folder, "home"), { recursive: true });
@@ -482,7 +483,7 @@ export class RemoteWorker {
   /** This function gives an open job, and it marks a call of its caller. */
   #heard(id: string): Job {
     const job = this.#jobs.get(id);
-    if (job === undefined) throw new Error(`the worker has no job ${id}`);
+    if (job === undefined) throw withErrorKind(new Error(`the worker has no job ${id}`), "not-found");
     job.heardAt = this.#now();
     return job;
   }
@@ -490,11 +491,11 @@ export class RemoteWorker {
   /** This function adds a chunk to the pack of a job. A chunk that came before changes nothing, so a caller can send it again. */
   append(input: AppendInput): { readonly offset: number } {
     const job = this.#heard(input.id);
-    if (job.state !== "receiving") throw new Error("the job has its files");
+    if (job.state !== "receiving") throw withErrorKind(new Error("the job has its files"), "conflict");
     const bytes = Buffer.from(input.data, "base64");
     if (input.offset + bytes.length <= job.received) return { offset: job.received };
-    if (input.offset !== job.received) throw new Error(`the next chunk starts at ${job.received}, not at ${input.offset}`);
-    if (job.received + bytes.length > job.input.packBytes) throw new Error("the pack is larger than its stated size");
+    if (input.offset !== job.received) throw withErrorKind(new Error(`the next chunk starts at ${job.received}, not at ${input.offset}`), "conflict");
+    if (job.received + bytes.length > job.input.packBytes) throw withErrorKind(new Error("the pack is larger than its stated size"), "invalid");
     appendFileSync(join(job.folder, "pack.bundle"), bytes);
     job.received += bytes.length;
     return { offset: job.received };
@@ -504,7 +505,7 @@ export class RemoteWorker {
   begin(id: string): { readonly state: RemoteRead["state"] } {
     const job = this.#heard(id);
     if (job.state !== "receiving") return { state: job.state };
-    if (job.received !== job.input.packBytes) throw new Error(`the pack has ${job.received} of ${job.input.packBytes} bytes`);
+    if (job.received !== job.input.packBytes) throw withErrorKind(new Error(`the pack has ${job.received} of ${job.input.packBytes} bytes`), "invalid");
     job.state = "preparing";
     void this.#run(job);
     return { state: job.state };
@@ -525,7 +526,7 @@ export class RemoteWorker {
   result(input: ResultInput): { readonly data: string; readonly offset: number } {
     const job = this.#heard(input.id);
     const found = job.results.find((each) => each.path === input.path);
-    if (found === undefined || found.bytes === null) throw new Error(`the job has no result ${input.path}`);
+    if (found === undefined || found.bytes === null) throw withErrorKind(new Error(`the job has no result ${input.path}`), "not-found");
     const bytes = readPart(realpathSync.native(join(job.tree, input.path)), input.offset, found.bytes);
     return { data: bytes.toString("base64"), offset: input.offset + bytes.length };
   }

@@ -10,6 +10,8 @@
  * - `/proc/spl/kstat/zfs/arcstats` gives the largest size of the disk cache of ZFS.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { BAD_ANSWER } from "./error-kinds.ts";
 import { readFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { MB } from "./sampler.ts";
@@ -93,7 +95,7 @@ export function parseGuestConfig(text: string, kind: GuestKind): GuestConfig {
   }
   const memory = values.get("memory");
   const size = memory === undefined ? DEFAULT_GUEST_MB : Number(/^(?:current=)?(\d+)(?:,|$)/.exec(memory)?.[1]);
-  if (!Number.isFinite(size)) throw new Error(`the memory "${memory}" is not a size`);
+  if (!Number.isFinite(size)) throw withErrorKind(new Error(`the memory "${memory}" is not a size`), BAD_ANSWER);
   return { name: values.get(kind === "vm" ? "name" : "hostname") ?? null, memoryMb: size, template: values.get("template") === "1" };
 }
 

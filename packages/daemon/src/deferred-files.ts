@@ -9,6 +9,7 @@
  * - A file exists only while its job waits. The daemon deletes it before it starts the client.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Seal } from "@headroom/core";
@@ -64,7 +65,7 @@ export class DeferredFiles implements StartKeeper {
 
   /** This function writes a temporary file first and then renames it. Thus a crash does not leave half a file under the ID. */
   save(kept: KeptStart): void {
-    if (!ID.test(kept.id)) throw new Error("the ID of the lease cannot name a file");
+    if (!ID.test(kept.id)) throw withErrorKind(new Error("the ID of the lease cannot name a file"), "invalid");
     const plain = Buffer.from(JSON.stringify(kept));
     const bytes = this.#seal === null ? plain : this.#seal.seal(plain);
     mkdirSync(this.#dir, { recursive: true, mode: FOLDER_MODE });

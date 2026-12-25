@@ -8,6 +8,8 @@
  * Only `createSampler()` on Windows imports this file.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { SYSTEM_CALL } from "./error-kinds.ts";
 import koffi from "koffi";
 import { programOfCommand } from "./owners.ts";
 import type { WindowsService } from "./types.ts";
@@ -79,7 +81,7 @@ function listServices(manager: number, state: number): { readonly name: string; 
       const ok = enumServices(manager, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, state, buffer, bytes, needed, returned, resume, null);
       if (ok === 0) {
         const error = getLastError();
-        if (error !== ERROR_MORE_DATA) throw new Error(`EnumServicesStatusExW failed with the error ${error}`);
+        if (error !== ERROR_MORE_DATA) throw withErrorKind(new Error(`EnumServicesStatusExW failed with the error ${error}`), SYSTEM_CALL);
         // The list did not fit. The next call reads the whole list again, into a buffer of the size that Windows needs.
         bytes = (needed[0] ?? 0) + bytes;
         continue;
@@ -95,7 +97,7 @@ function listServices(manager: number, state: number): { readonly name: string; 
       koffi.free(buffer);
     }
   }
-  throw new Error("EnumServicesStatusExW gave a longer list at each call");
+  throw withErrorKind(new Error("EnumServicesStatusExW gave a longer list at each call"), SYSTEM_CALL);
 }
 
 /** This function gives the program and the account of the configuration of one service, or `null` when Windows refuses. */
@@ -127,7 +129,7 @@ function configOf(manager: number, name: string): { readonly program: string | n
 export function servicesOfProcess(pid: number): WindowsService[] {
   if (pid === 0) return [];
   const manager = Number(openManager(null, null, SC_MANAGER_ENUMERATE_SERVICE));
-  if (manager === 0) throw new Error(`OpenSCManagerW failed with the error ${getLastError()}`);
+  if (manager === 0) throw withErrorKind(new Error(`OpenSCManagerW failed with the error ${getLastError()}`), SYSTEM_CALL);
   try {
     const services: WindowsService[] = [];
     for (const entry of listServices(manager, SERVICE_ACTIVE)) {
@@ -147,7 +149,7 @@ export function servicesOfProcess(pid: number): WindowsService[] {
  */
 export function servicePrograms(): string[] {
   const manager = Number(openManager(null, null, SC_MANAGER_ENUMERATE_SERVICE));
-  if (manager === 0) throw new Error(`OpenSCManagerW failed with the error ${getLastError()}`);
+  if (manager === 0) throw withErrorKind(new Error(`OpenSCManagerW failed with the error ${getLastError()}`), SYSTEM_CALL);
   try {
     const programs = new Set<string>();
     for (const { name } of listServices(manager, SERVICE_STATE_ALL)) {
