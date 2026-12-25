@@ -7,7 +7,7 @@ import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-log
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { afterEach, describe, expect, it } from "vitest";
-import { clientEnded, EndedClients, endLeftProcesses, LEFT_EVENT, LEFT_GRACE_MS, LEFT_LIMIT_MS, LEFT_PROCESSES_METRIC, LEFT_SPAN, type LeftIo } from "./job-left.ts";
+import { CLIENT_END_ATTRIBUTE, CLIENT_END_EVENT, CLIENT_ENDS_METRIC, clientEnded, EndedClients, endLeftProcesses, LEFT_EVENT, LEFT_GRACE_MS, LEFT_LIMIT_MS, LEFT_PROCESSES_METRIC, LEFT_SPAN, type LeftIo } from "./job-left.ts";
 import { leftText } from "./loan.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { startTelemetry } from "./telemetry.ts";
@@ -131,9 +131,9 @@ function capturing() {
     loggerProvider: (resource) => new LoggerProvider({ resource, processors: [new SimpleLogRecordProcessor({ exporter: capture.logExporter })] }),
   });
   stops.push(() => telemetry.shutdown());
-  const counts = async (): Promise<Record<string, unknown>> => {
+  const counts = async (name: string = LEFT_PROCESSES_METRIC): Promise<Record<string, unknown>> => {
     const { resourceMetrics } = await reader.collect();
-    const metric = resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics).find((each) => each.descriptor.name === LEFT_PROCESSES_METRIC);
+    const metric = resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics).find((each) => each.descriptor.name === name);
     return Object.fromEntries((metric?.dataPoints ?? []).map((point) => [Object.values(point.attributes).join(" "), point.value]));
   };
   return { capture, counts };
@@ -192,7 +192,7 @@ describe("the telemetry of the processes that a job left", () => {
 });
 
 describe("the end of a client that another process stopped", () => {
-  const lease = (over: Partial<Lease> = {}): Lease => ({ id: "lease-1", holder: "shop", job: "shop e2e", state: "expired", reason: EXITED_REASON, grantedAt: 1, pid: 700, ...over }) as Lease;
+  const lease = (over: Partial<Lease> = {}): Lease => ({ id: "lease-1", holder: "shop", job: "shop e2e", state: "expired", reason: EXITED_REASON, grantedAt: 1, pid: 700, amounts: { memory: 1024 }, ...over }) as Lease;
   const LEFT: ClientStop = { unit: "headroom-job-700-a1.scope", pids: [701, 702] };
 
   /** This function gives the changed leases to the stop, and gives the clients that it stopped and the lines of the log. */
@@ -222,6 +222,22 @@ describe("the end of a client that another process stopped", () => {
     expect((await change([lease()], async () => [])).lines).toEqual([]);
     expect(await counts()).toEqual({});
     expect((await capture.spans()).filter((each) => each.name === LEFT_SPAN)).toEqual([]);
+  });
+
+  it("counts how each client ended, and tells a zombie and a reused process ID in the log", async () => {
+    const { capture, counts } = capturing();
+    const over = { amounts: { memory: 2048 } };
+    const { clients, lines } = await change([lease(over), lease({ ...over, id: "lease-2", pid: 800, clientEnd: "uncollected" }), lease({ ...over, id: "lease-3", pid: 900, clientEnd: "reused" })], async () => []);
+    // The process 900 is not the client of the lease, so its processes do not get a stop.
+    expect(clients).toEqual([700, 800]);
+    expect(lines).toEqual([
+      "The client 800 of the job shop e2e of shop is a zombie, because its parent did not read its exit. headroom ended the lease lease-2 and its hold of 2048 MB.",
+      "The client 900 of the job shop e2e of shop ended, and another process has its process ID. headroom ended the lease lease-3 and its hold of 2048 MB.",
+    ]);
+    expect(await counts(CLIENT_ENDS_METRIC)).toEqual({ gone: 1, uncollected: 1, reused: 1 });
+    const records = (await capture.logRecords()).filter((each) => each.eventName === CLIENT_END_EVENT);
+    expect(records.map((each) => each.body)).toEqual(lines);
+    expect(records[0]?.attributes).toEqual({ "headroom.lease.id": "lease-2", "process.pid": 800, [CLIENT_END_ATTRIBUTE]: "uncollected", "headroom.lease.memory_mb": 2048 });
   });
 
   it("does not stop a job that waits, that released its lease, or whose lease ended for another reason", async () => {

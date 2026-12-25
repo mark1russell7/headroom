@@ -14,6 +14,7 @@ import type { LeaseEnd } from "./ends.ts";
 import type { JobUsage, ResourceId, Room } from "./resources.ts";
 import type { SpawnClass } from "./spawn.ts";
 import type { JobKey } from "./predict.ts";
+import { processState, REUSED_PID_SLACK_MS, type ClientEnd, type ProcessState } from "./process-state.ts";
 import { addGrowth, EMPTY_POOL, growthOf, HOLDS_POLICY, POOLED_LEVEL, poolMargin, type GrantPolicy, type Growth, type PoolSums, type RatioTable } from "./pool.ts";
 import { nextPick, type EngineRun, type EngineWaiter, type QueueEngine, type QueuePlace } from "./queue-engine.ts";
 import { growthRatio, HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, peakWindow, type LongHoldRule } from "./long-hold.ts";
@@ -406,6 +407,8 @@ export interface Lease {
    * the outer lease holds its memory, that part is no new memory of the box.
    */
   readonly chainMb?: Readonly<Record<string, number>> | undefined;
+  /** How the client of the lease ended with no release. The store does not keep it. Each other lease has none. */
+  readonly clientEnd?: ClientEnd | undefined;
 }
 
 /** This function gives the time that sets the place of a lease in the queue: the time of its old place, or of its request. */
@@ -478,8 +481,15 @@ export type GroupConflict = (lease: Lease, granted: readonly Lease[], before: re
 export interface BrokerOptions {
   readonly now?: (() => number) | undefined;
   readonly newId?: (() => string) | undefined;
-  /** This function tells if a process runs. The default asks the operating system. */
+  /** This function tells if a process runs. With it, the broker does not use `processState`. */
   readonly isAlive?: ((pid: number) => boolean) | undefined;
+  /** This function gives the state of a process. The default asks the operating system. */
+  readonly processState?: ((pid: number) => ProcessState) | undefined;
+  /**
+   * This function gives the start of a live process, as a time. With it, the broker finds a process that got the process ID
+   * of an ended client. Without it, such a process keeps the lease.
+   */
+  readonly processStart?: ((pid: number) => number | undefined) | undefined;
   /** This function gives the memory, in MB, that the processes of a granted lease use at this time. It is the memory case of `used`. */
   readonly usedMb?: ((lease: Lease) => number) | undefined;
   /**
@@ -889,23 +899,15 @@ export function isActive(lease: Lease): boolean {
   return ACTIVE.has(lease.state);
 }
 
-/** This function asks the operating system if a process runs. */
-export function processIsAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM: the process runs, but it belongs to another user.
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 /** The broker of the leases. */
 export class Broker {
   readonly #leases = new Map<string, Lease>();
   readonly #now: () => number;
   readonly #newId: () => string;
-  readonly #isAlive: (pid: number) => boolean;
+  readonly #stateOf: (pid: number) => ProcessState;
+  readonly #processStart: ((pid: number) => number | undefined) | undefined;
+  /** The last heartbeat of each lease from the store, before `restore()` moved it, until its client calls again. */
+  readonly #heardAt = new Map<string, number>();
   readonly #used: (lease: Lease, id: ResourceId) => number | null;
   readonly #longRunMs: number;
   readonly #holdMargin: (id: ResourceId) => number;
@@ -1003,7 +1005,9 @@ export class Broker {
     this.#options = options;
     this.#now = options.now ?? Date.now;
     this.#newId = options.newId ?? randomUUID;
-    this.#isAlive = options.isAlive ?? processIsAlive;
+    const { isAlive } = options;
+    this.#stateOf = isAlive === undefined ? (options.processState ?? ((pid) => processState(pid))) : (pid) => (isAlive(pid) ? "runs" : "gone");
+    this.#processStart = options.processStart;
     const usedMb = options.usedMb ?? (() => 0);
     this.#used = options.used ?? ((lease, id) => (id === MEMORY ? usedMb(lease) : null));
     this.#longRunMs = options.longRunMs ?? 1_800_000;
@@ -1178,6 +1182,7 @@ export class Broker {
         continue;
       }
       if (lease.state === "waiting") this.#rejoin.add(lease.id);
+      this.#heardAt.set(lease.id, lease.heartbeatAt);
       this.#leases.set(lease.id, { ...lease, heartbeatAt: Math.max(lease.heartbeatAt, now) });
     }
     this.#childIndex = null;
@@ -1420,6 +1425,7 @@ export class Broker {
     const lease = this.#leases.get(id);
     if (!lease || !isActive(lease)) return lease;
     this.#rejoin.delete(id);
+    this.#heardAt.delete(id);
     return this.#set({ ...lease, pid, heartbeatAt: this.#now() });
   }
 
@@ -1428,6 +1434,7 @@ export class Broker {
     const lease = this.#leases.get(id);
     if (!lease || !isActive(lease)) return lease;
     this.#rejoin.delete(id);
+    this.#heardAt.delete(id);
     return this.#set({ ...lease, heartbeatAt: this.#now(), ...processesOf(lease, processes) });
   }
 
@@ -1845,6 +1852,8 @@ export class Broker {
       if (!isActive(lease)) continue;
       const reason = this.#endOf(lease, now);
       if (reason === null) continue;
+      const clientEnd = reason === EXITED_REASON ? this.#clientEndOf(lease) : null;
+      this.#heardAt.delete(lease.id);
       this.#held.delete(lease.id);
       // H202: the client wrote the end of its job, and the daemon did not answer its release. The lease ends as released.
       const end = reason === EXITED_REASON ? this.#recordedEnd(lease) : null;
@@ -1852,7 +1861,7 @@ export class Broker {
         changed.push(this.#set(endedLease(lease, end, now)));
         continue;
       }
-      changed.push(this.#set({ ...lease, state: "expired", endedAt: now, reason }));
+      changed.push(this.#set({ ...lease, state: "expired", endedAt: now, reason, ...(clientEnd === null ? {} : { clientEnd }) }));
     }
     // h321: the end of an outer lease, in this tick or before it, ends its inner leases.
     changed.push(...this.#endInner(now));
@@ -2357,19 +2366,34 @@ export class Broker {
 
   /**
    * This function tells why an active lease ends at a time, or gives `null`. A lease with a process ends when the process
-   * exits. A lease without a process ends when no heartbeat comes in its limit. A lease that waited at a restart of
-   * the daemon also ends when its client does not call in that limit.
+   * exits, also when no process read the exit. A lease without a process ends when no heartbeat comes in its limit. A lease
+   * that waited at a restart of the daemon also ends when its client does not call in that limit. After the limit, a lease
+   * also ends when another process has the process ID of its client.
    */
   #endOf(lease: Lease, now: number): string | null {
-    if (lease.pid !== null && !this.#isAlive(lease.pid)) return EXITED_REASON;
+    if (lease.pid !== null && this.#stateOf(lease.pid) !== "runs") return EXITED_REASON;
     if (now - lease.heartbeatAt <= lease.ttlMs) return null;
     if (this.#rejoin.has(lease.id)) return NO_REJOIN_REASON;
-    return lease.pid === null ? NO_HEARTBEAT_REASON : null;
+    if (lease.pid === null) return NO_HEARTBEAT_REASON;
+    return this.#clientEndOf(lease) === null ? null : EXITED_REASON;
+  }
+
+  /**
+   * This function tells how the client of a lease ended, or gives `null` for a client that runs. A process that started after
+   * the last heartbeat is not the client. The system gave it the process ID, for example after a restart of the computer.
+   */
+  #clientEndOf(lease: Lease): ClientEnd | null {
+    if (lease.pid === null) return null;
+    const state = this.#stateOf(lease.pid);
+    if (state !== "runs") return state;
+    const startedAt = this.#processStart?.(lease.pid);
+    const heardAt = this.#heardAt.get(lease.id) ?? lease.heartbeatAt;
+    return startedAt !== undefined && startedAt > heardAt + REUSED_PID_SLACK_MS ? "reused" : null;
   }
 
   /** This function tells if the process of a lease runs. A lease without a process gives false. */
   clientRuns(lease: Lease): boolean {
-    return lease.pid !== null && this.#isAlive(lease.pid);
+    return lease.pid !== null && this.#stateOf(lease.pid) === "runs";
   }
 
   #rank(lease: Lease, now: number): number {

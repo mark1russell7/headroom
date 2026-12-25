@@ -39,6 +39,21 @@ The client gives its counts to the daemon in the field `left` of `resources.rele
 | Span | `ended client stop` | `headroom.lease.id`, `process.pid`, `headroom.scope.unit`, `headroom.left.forced` |
 | Log record | `headroom.lease.left` | the attributes of the span |
 
+## The end of a client with no release
+
+A client that gets SIGKILL gives no release. The daemon looks at the process of the client at each tick, and ends the lease when that process ended:
+
+- `gone`: the system does not know the process ID.
+- `uncollected`: the process is a zombie. On Linux, an ended process stays in the process table until its parent reads its exit. `kill(pid, 0)` finds it, so headroom also reads its state in `/proc/<pid>/stat`.
+- `reused`: another process has the process ID, for example after a restart of the computer. The lease ends when no heartbeat came in its limit and that process started after the last heartbeat.
+
+The daemon does not stop a process with a reused process ID, because it can be the client of another job.
+
+| Signal | Name | Attributes |
+| --- | --- | --- |
+| Counter | `headroom.lease.client.ends` | `headroom.client.end` (`gone`, `uncollected` or `reused`) |
+| Log record, not for `gone` | `headroom.lease.client_end` | `headroom.lease.id`, `process.pid`, `headroom.client.end`, `headroom.lease.memory_mb` |
+
 ## The survey
 
 The table gives each part that differs by operating system: the Windows call and its file, the Linux form, and the state on Linux. The states:
