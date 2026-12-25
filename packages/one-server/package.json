@@ -13,7 +13,7 @@
   },
   "devDependencies": {
     "@headroom/daemon": "workspace:*",
-    "@mark1russell7/cue": "^6.0.0",
+    "@mark1russell7/cue": "^7.0.0",
     "@mark1russell7/service": "^0.15.1",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@procedures/mcp-dev-tools": "^0.75.1",
