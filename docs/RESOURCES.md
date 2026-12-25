@@ -605,11 +605,11 @@ The walk uses `fs.promises.opendir` and `lstat`, 4 folders at the same time:
 
 **The daily report (H72).** A growth has a name only against an earlier report, so the daemon makes one each day:
 
-- `disk-schedule.ts` looks each 5 minutes. A run starts 24 hours after the last report, also after a report of a person.
+- `disk-schedule.ts` looks each 5 minutes. A run starts 24 hours after the last report of all the drives, also after such a report of a person.
 - The child process has the guard of the worktree walks (`walk-guard.ts`). It waits while a memory hold is on or the non-paged pool is above its warning level. It also takes the slot `files`.
 - A run with no new report starts again after 1 hour. The span `disk report` and the metric `headroom.disk.report.runs` have the outcome: `written`, `held` or `failed`.
 - After a report, the log has the growth of each drive. A drive that lost 1 GB or more with a named part under 90 % gets the note `disk:unnamed:<drive>`.
-- A report of one drive (`--drive`) takes the place of the saved report. The next daily report then has no growth, because its drives are different.
+- A report of one drive (`--drive D:`) has a file of its own, `disk-report-d.json`. It has a growth against the last report of the same drive, and the daily report keeps its own.
 
 The comparison makes no walk of its own. A walk of a full drive raised the non-paged pool from 1.8 to 3.8 GB on 2026-11-07. A place that is partial in one of the reports has no growth.
 

@@ -447,6 +447,7 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom disk report [--drive C:] [--deep] [--guard] [--json]
                What uses the space: the temp folders, the caches, the disk images, node_modules and more.
                It saves the report to ~/.headroom/disk-report.json. --deep: the largest folders, 3 minutes.
+               --drive D: saves to disk-report-d.json, so the next daily report keeps its growth.
                The daemon runs it each day. --guard: wait for the end of a memory hold, and take the slot files.
   headroom disk clean [--apply] [--json]
                A dry run. --apply deletes only the temp folders of ended jobs, old trace files and,
