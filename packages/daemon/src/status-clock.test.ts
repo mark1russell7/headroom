@@ -142,8 +142,8 @@ describe("the clock of the status text", () => {
 
 describe("the one place of the clock", () => {
   it("is clock-text.ts: no other source writes the hours of a time by itself", () => {
-    // `whenText` of `main.ts` shows the local clock of `--at`. The tables of `history-cli.ts` and `starts-cli.ts` name UTC in their heads.
-    const known = new Set(["clock-text.ts", "main.ts", "history-cli.ts", "starts-cli.ts"]);
+    // `whenText` of `commands.ts` shows the local clock of `--at`. The tables of `history-cli.ts` and `starts-cli.ts` name UTC in their heads.
+    const known = new Set(["clock-text.ts", "commands.ts", "history-cli.ts", "starts-cli.ts"]);
     const found: string[] = [];
     for (const dir of [import.meta.dirname, join(import.meta.dirname, "..", "..", "core", "src")]) {
       for (const name of readdirSync(dir)) {

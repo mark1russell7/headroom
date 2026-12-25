@@ -70,9 +70,9 @@ describe("the modules of a start", () => {
     // The walk reads the real imports: the parts that the read-only daemon needs are in it.
     expect(readOnly).toContain("serve-parts.ts");
     expect(readOnly).toContain("tailnet.ts");
-    for (const each of ["daemon.ts", "main.ts", "reports.ts", "worktree-cli.ts", "mcp-face.ts"]) expect(readOnly).not.toContain(each);
-    expect(loadedWith("main.ts")).toContain("client.ts");
-    expect(loadedWith("main.ts")).not.toContain("daemon.ts");
+    for (const each of ["daemon.ts", "commands.ts", "reports.ts", "worktree-cli.ts", "mcp-face.ts"]) expect(readOnly).not.toContain(each);
+    expect(loadedWith("commands.ts")).toContain("client.ts");
+    expect(loadedWith("commands.ts")).not.toContain("daemon.ts");
   });
 });
 
