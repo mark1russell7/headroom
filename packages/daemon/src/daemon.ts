@@ -28,7 +28,8 @@ import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { diskReportMetrics } from "./disk-change.ts";
-import { readSummary } from "./disk-report.ts";
+import { readReport, readSummary } from "./disk-report.ts";
+import { DiskReportSchedule, launchReport } from "./disk-schedule.ts";
 import { announceDaemon, removeDiscovery } from "./discovery.ts";
 import { databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, parentPath, readDiscovery, readPlannedStop, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
@@ -636,6 +637,15 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     { name: "worktree-cleanup", everyMs: WORKTREE_CHECK_MS, onError: (error) => log(`The check of the worktree cleanup failed: ${error instanceof Error ? error.message : String(error)}`) },
     () => void worktrees.tick(),
   );
+  // H72: the quick disk report runs in a child process each day, so the growth of a drive has the names of its writers.
+  const diskReports = new DiskReportSchedule({
+    report: () => readReport(diskReportPath()),
+    launch: launchReport(service.node, service.cli),
+    note: (alert, forMs) => engine.note(alert, forMs),
+    endNote: (id) => engine.endNote(id),
+    log,
+  });
+  const diskReportChecks = startLoop({ name: "disk-report", everyMs: WORKTREE_CHECK_MS, onError: (error) => log(`The check of the daily disk report failed: ${error instanceof Error ? error.message : String(error)}`) }, () => void diskReports.tick());
   monitor.start();
   // H336: the canary lease calls this daemon over HTTP, as each job does. A parent of this broker is one more hop when a
   // daemon can reach it.
@@ -700,6 +710,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ticks.stop();
     sweeps.stop();
     worktreeChecks.stop();
+    diskReportChecks.stop();
     monitor.stop();
     // H64: a planned stop gives each waiting job a client, so the job waits for the next daemon. The transports closed
     // in an earlier phase, so a client does not reach this daemon. It waits for the next daemon.

@@ -30,7 +30,7 @@ const KEEP_MAX = 5000;
 export const ASKED_PATHS = ["detached job", "tool server", "GitHub quota"] as const;
 
 /** The paths of the daemon that start a process with no request. */
-export const BACKGROUND_PATHS = ["worktree cleanup", "restart", "port range", "Actions minutes"] as const;
+export const BACKGROUND_PATHS = ["worktree cleanup", "disk report", "restart", "port range", "Actions minutes"] as const;
 
 /** The name of a path of the daemon that starts a process. */
 export type OwnStartPath = (typeof ASKED_PATHS)[number] | (typeof BACKGROUND_PATHS)[number];

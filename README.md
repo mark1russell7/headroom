@@ -562,6 +562,8 @@ headroom disk speed --rated-tb 600       # how busy each drive is, and the use o
 - Each drive has the part of its growth that the places name (H72). The target is 90 %. The gauge `headroom.disk.report.named_ratio` has the same value.
 - The gauges `headroom.disk.place.size`, `headroom.disk.report.change` and `headroom.disk.report.written` give the same numbers from the saved report.
 - The quick report has 30 seconds, and `--deep` has 3 minutes. A place whose time runs out gets a lower limit, marked `partial`.
+- The daemon starts the quick report 24 hours after the last one, in a child process with `--guard`. The guard waits for the end of a memory hold and takes the slot `files`. The log of the daemon then has the growth of each drive.
+- When a drive lost 1 GB or more and its places name less than 90 % of the growth, the status has the note `disk:unnamed:<drive>`.
 - The report saves itself to `~/.headroom/disk-report.json`. The dashboard shows its time and its largest places. `--json` gives the full report.
 
 `headroom disk clean` is a dry run. With `--apply`, it deletes only 3 kinds of data:

@@ -444,9 +444,10 @@ const HELP = `headroom: the memory and job broker of this computer
   ${PEAKS_USAGE}
                The memory peaks of each process and container of 512 MB or more, by minute, kept 7 days.
                Each holder gives its largest minute, its owner and its lease. --key: the minutes of one holder.
-  headroom disk report [--drive C:] [--deep] [--json]
+  headroom disk report [--drive C:] [--deep] [--guard] [--json]
                What uses the space: the temp folders, the caches, the disk images, node_modules and more.
                It saves the report to ~/.headroom/disk-report.json. --deep: the largest folders, 3 minutes.
+               The daemon runs it each day. --guard: wait for the end of a memory hold, and take the slot files.
   headroom disk clean [--apply] [--json]
                A dry run. --apply deletes only the temp folders of ended jobs, old trace files and,
                when safe, the unused pnpm packages. Each other large place goes to Mark.
