@@ -48,6 +48,7 @@ jobs:
             !packages/core/src/**/*.test.ts
             packages/daemon/bench/**
             .github/workflows/speed.yml
+            pnpm-lock.yaml
 
   speed:
     needs: changes
