@@ -99,7 +99,8 @@ describe.runIf(enabled)("the processes that a job leaves, in a real scope", { ti
     const { client, pids } = await start("stopped", "setTimeout(() => {}, 60000);");
     client.kill("SIGKILL");
     expect(await rest(pids)).toEqual([]);
-    expect(readFileSync(join(home, "daemon.log"), "utf8")).toMatch(/The client of the job stopped of tests .* ended with no release, so headroom stopped \d+ processes that it left\./);
+    // The daemon writes the line after the last process ended.
+    await expect.poll(() => readFileSync(join(home, "daemon.log"), "utf8"), { timeout: 10_000 }).toMatch(/The client of the job stopped of tests .* ended with no release, so headroom stopped \d+ processes that it left\./);
     expect(alive(other.pid ?? 0)).toBe(true);
   });
 });
