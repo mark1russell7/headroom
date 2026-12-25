@@ -27,6 +27,7 @@ import { availableParallelism } from "node:os";
 import type { CpuControl } from "./cpu.ts";
 import type { DiskCap, Job, JobLimits } from "./jobs.ts";
 import { startLoop } from "./loops.ts";
+import { COUNT_STEP_MS } from "./tree-count.ts";
 
 const MB = 1024 * 1024;
 
@@ -48,9 +49,6 @@ const EMPTY_TRIES = 50;
 /** The count of reads of `/proc/<pid>/cgroup` while the process moves into its scope, and the time between two reads. */
 const MOVE_READS = 100;
 const MOVE_STEP_MS = 20;
-
-/** The time between two reads of `cgroup.procs` that count the processes of a job. */
-const COUNT_STEP_MS = 250;
 
 /** The weight of a job in efficiency mode: the lowest `CPUWeight`. */
 const ECO_WEIGHT = 1;

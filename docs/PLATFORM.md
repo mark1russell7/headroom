@@ -39,6 +39,14 @@ The client gives its counts to the daemon in the field `left` of `resources.rele
 | Span | `ended client stop` | `headroom.lease.id`, `process.pid`, `headroom.scope.unit`, `headroom.left.forced` |
 | Log record | `headroom.lease.left` | the attributes of the span |
 
+## The count of the processes with no scope
+
+A user with no user manager of systemd gets no scope, and a job with `--keep` has none either. The client then counts the tree of its command. It reads `/proc/<pid>/task/<tid>/children` each 250 ms, the same time as the count of a scope. A process that starts and ends between two reads does not count. A kernel with no such file gives no count.
+
+Before this count, no run on such a computer had a count. Thus the start cap expected 600 starts a minute of each job, and one small job started at a time. Three small jobs that came together started after 0.5, 130 and 302 seconds, under a cap of 1,000 on a computer with 30 starts a minute. With the count, the three started within 0.8 seconds.
+
+The tree gives only the count. A run with no scope still has no peak memory, no processor time and no limit.
+
 ## The end of a client with no release
 
 A client that gets SIGKILL gives no release. The daemon looks at the process of the client at each tick, and ends the lease when that process ended:

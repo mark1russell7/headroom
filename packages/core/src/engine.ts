@@ -4627,7 +4627,7 @@ export class Engine {
       notices: this.#capNotices,
       sources: cap === null ? [] : startCapSources(this.#starts.owners, cap),
     };
-    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting: waits.length, prior: Math.round(facts.prior), forecast, cap, pass };
+    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting: waits.length, prior: Math.round(facts.prior), priorFrom: this.#firstRunRate(facts.now) === null ? "limit" : "first-runs", forecast, cap, pass };
   }
 
   /**
