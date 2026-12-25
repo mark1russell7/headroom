@@ -5,12 +5,14 @@
  * - The client of `headroom run` stops these processes after the end of its command: `endLeftProcesses()`.
  * - When another process stopped the client, the client stops nothing. On Windows, the job object of the client stops the
  *   processes. On Linux, the daemon does so when it sees the end of the client: `EndedClients`.
+ * - A cancel of a running job stops the tree of its client. A process that lost its parent is not in that tree, so the
+ *   daemon looks for the processes of the job after the cancel too.
  *
  * The client has no exporter, so the release of the lease carries the counts, and the daemon records them. The metrics come
  * from the global meter provider. With no provider, the API records nothing.
  */
 
-import { EXITED_REASON, MEMORY, type ClientStop, type Lease } from "@headroom/core";
+import { EXITED_REASON, MEMORY, type ClientStop, type EndedClient, type Lease } from "@headroom/core";
 import { context, logs, metrics, SeverityNumber, SpanKind, SpanStatusCode, trace, type Attributes, type Context } from "@opentelemetry/api";
 import { processesText } from "./loan.ts";
 import { SERVICE_NAME } from "./spans.ts";
@@ -125,6 +127,11 @@ export function clientEnded(lease: Lease): lease is Lease & { readonly pid: numb
   return lease.state === "expired" && lease.reason === EXITED_REASON && lease.grantedAt !== null && lease.pid !== null;
 }
 
+/** This function tells if a cancel ended a job that ran. Its processes got the stop of the cancel, except those that lost their parent. */
+export function jobCancelled(lease: Lease): lease is Lease & { readonly pid: number } {
+  return lease.state === "cancelled" && lease.grantedAt !== null && lease.pid !== null;
+}
+
 /**
  * This function counts the end of a client with no release. A zombie, and a process ID that another process has, also give
  * a log record. The function gives the text of that record, or `null` for the usual end.
@@ -146,10 +153,15 @@ export function countClientEnd(lease: Lease): string | null {
   return body;
 }
 
+/** This function names the job of a lease in a line of the log. */
+function jobText(lease: Lease): string {
+  return `the job ${lease.job.slice(0, 120)} of ${lease.holder} (lease ${lease.id})`;
+}
+
 /** The parts of the daemon that `EndedClients` uses. */
 export interface EndedClientsOptions {
   /** This function stops the processes that a client left, and gives the stops. */
-  readonly stop: (client: number) => Promise<readonly ClientStop[]>;
+  readonly stop: (client: Omit<EndedClient, "keep">) => Promise<readonly ClientStop[]>;
   readonly log: (line: string) => void;
 }
 
@@ -164,20 +176,21 @@ export class EndedClients {
   /** This function reads the changed leases. A failure of a stop goes to the log and to the span. */
   async changed(leases: readonly Lease[]): Promise<void> {
     for (const lease of leases) {
+      if (jobCancelled(lease)) await this.#stop(lease, lease.pid, `A cancel ended ${jobText(lease)}`);
       if (!clientEnded(lease)) continue;
       const line = countClientEnd(lease);
       if (line !== null) this.#options.log(line);
-      // The process that has the process ID now can be the client of another job. A stop would end that job.
-      if (lease.clientEnd !== "reused") await this.#stop(lease, lease.pid);
+      await this.#stop(lease, lease.pid, `The client of ${jobText(lease)} ended with no release`);
     }
   }
 
-  async #stop(lease: Lease, client: number): Promise<void> {
+  async #stop(lease: Lease, client: number, why: string): Promise<void> {
     const at = Date.now();
     let stops: readonly ClientStop[] = [];
     let failure: string | null = null;
     try {
-      stops = await this.#options.stop(client);
+      // The process that has the process ID now can be the client of another job. Then only the lease names the processes.
+      stops = await this.#options.stop({ pid: lease.clientEnd === "reused" ? null : client, lease: lease.id });
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     }
@@ -188,10 +201,7 @@ export class EndedClients {
     const span = trace.getTracer(SERVICE_NAME).startSpan(LEFT_SPAN, { kind: SpanKind.INTERNAL, startTime: at, attributes });
     if (failure !== null) span.setStatus({ code: SpanStatusCode.ERROR, message: failure });
     addLeft("daemon", { term: 0, kill: count, alive: 0 });
-    const job = `the job ${lease.job.slice(0, 120)} of ${lease.holder} (lease ${lease.id})`;
-    const body = failure === null
-      ? `The client of ${job} ended with no release, so headroom stopped ${processesText(count)} that it left.`
-      : `The client of ${job} ended with no release, and the stop of its processes failed: ${failure}.`;
+    const body = failure === null ? `${why}, so headroom stopped ${processesText(count)} that it left.` : `${why}, and the stop of its processes failed: ${failure}.`;
     // The tick of the engine has no span, so the record gets the span of the stop.
     leftRecord(body, attributes, trace.setSpan(context.active(), span));
     span.end();

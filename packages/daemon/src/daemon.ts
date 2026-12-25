@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { hostname, uptime as systemUptime } from "node:os";
-import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS, startLoop, type OutsideBudgetSettings } from "@headroom/core";
+import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, JOB_MARK_ENV, OUTSIDE_MARK, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS, startLoop, type OutsideBudgetSettings } from "@headroom/core";
 import { defineModule, hostPolicy, manifestProcedure, ProcedureRegistry, REGISTRY_READ_EFFECTS, registerModules, tracingInterceptor, withEffects, type AnyProcedure, type HostPolicy } from "@procedures/client";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
@@ -159,6 +159,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // Each line in a span (a procedure call or a call of the hook) has the trace ids of the span. Each line is also a log
   // record with the same trace context.
   const log = withDiagnostics(withTraceIds(options.log ?? ((line: string) => printer.line(line))));
+  // A daemon that a job started is not a part of that job. The processes that the daemon starts are not a part of it either.
+  process.env[JOB_MARK_ENV] = OUTSIDE_MARK;
   mkdirSync(headroomHome(), { recursive: true });
   const running = readDiscovery();
   if (running && running.pid !== process.pid && (await answers(running))) {
@@ -498,7 +500,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     if (line !== null) log(line);
   });
   // The end of a client that another process stopped: the daemon stops the processes that the client left.
-  const endedClients = new EndedClients({ stop: async (client) => (await platformOf()?.stopEndedClient(client)) ?? [], log });
+  const endedClients = new EndedClients({ stop: async (client) => (await platformOf()?.stopEndedClient({ ...client, keep: engine.clientPids() })) ?? [], log });
   engine.onChange((changed) => void endedClients.changed(changed));
   // The wait of each lease, and the count of the jobs that end with no run, by cause.
   const queueWaitMetrics = queueMetrics(Date.now());

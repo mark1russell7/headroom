@@ -10,7 +10,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { treeCountIo, type StartCapStatus } from "@headroom/core";
+import { treeJobIo, type StartCapStatus } from "@headroom/core";
 import { describe, expect, it } from "vitest";
 import { connectTo, type Connection } from "./client.ts";
 import { endChild, removeFolder, withCleanup } from "./fixtures/test-cleanup.ts";
@@ -41,7 +41,7 @@ async function statusWhen(connection: Connection, accept: (status: StatusRow) =>
   }
 }
 
-describe.runIf(process.platform === "linux" && treeCountIo() !== null)("a burst of small jobs with no job object", () => {
+describe.runIf(process.platform === "linux" && treeJobIo() !== null)("a burst of small jobs with no job object", () => {
   it("starts together, because the first run of a job has a count", async () => {
     const home = mkdtempSync(join(tmpdir(), "headroom-burst-"));
     const env = { ...process.env, HEADROOM_HOME: home, HEADROOM_HOLDER: "tests" };

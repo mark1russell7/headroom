@@ -2683,6 +2683,11 @@ export class Engine {
    * runs, so the client can look like an orphan. `headroom cancel <id>` stops the job and ends its lease.
    */
   #headroomPids(): ReadonlySet<number> {
+    return this.clientPids();
+  }
+
+  /** This function gives the process of the daemon and the client of each active lease. */
+  clientPids(): ReadonlySet<number> {
     const pids = new Set([process.pid]);
     for (const lease of this.#broker.leases()) if (isActive(lease) && lease.pid !== null) pids.add(lease.pid);
     return pids;

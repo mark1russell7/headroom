@@ -27,7 +27,7 @@ import { availableParallelism } from "node:os";
 import type { CpuControl } from "./cpu.ts";
 import type { DiskCap, Job, JobLimits } from "./jobs.ts";
 import { startLoop } from "./loops.ts";
-import { COUNT_STEP_MS } from "./tree-count.ts";
+import { COUNT_STEP_MS } from "./tree-job.ts";
 
 const MB = 1024 * 1024;
 
@@ -476,7 +476,7 @@ function clientOf(name: string): number | null {
 
 /** The stop of the processes in the cgroup of a client that ended. */
 export interface ClientStop {
-  /** The name of the cgroup, for example `headroom-job-4242-lfls.scope`. */
+  /** The name of the cgroup, for example `headroom-job-4242-lfls.scope`. A stop by the job mark has the name `MARK_UNIT`. */
   readonly unit: string;
   /** The processes that got the stop. */
   readonly pids: readonly number[];

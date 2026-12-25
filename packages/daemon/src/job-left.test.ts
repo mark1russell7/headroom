@@ -196,10 +196,10 @@ describe("the end of a client that another process stopped", () => {
   const LEFT: ClientStop = { unit: "headroom-job-700-a1.scope", pids: [701, 702] };
 
   /** This function gives the changed leases to the stop, and gives the clients that it stopped and the lines of the log. */
-  async function change(leases: readonly Lease[], stop: (client: number) => Promise<readonly ClientStop[]> = async () => [LEFT]) {
-    const clients: number[] = [];
+  async function change(leases: readonly Lease[], stop: (client: number | null) => Promise<readonly ClientStop[]> = async () => [LEFT]) {
+    const clients: string[] = [];
     const lines: string[] = [];
-    await new EndedClients({ stop: (client) => (clients.push(client), stop(client)), log: (line) => lines.push(line) }).changed(leases);
+    await new EndedClients({ stop: ({ pid, lease: id }) => (clients.push(`${id} ${pid}`), stop(pid)), log: (line) => lines.push(line) }).changed(leases);
     return { clients, lines };
   }
 
@@ -207,7 +207,7 @@ describe("the end of a client that another process stopped", () => {
     const { capture, counts } = capturing();
     const { clients, lines } = await change([lease()]);
     const text = "The client of the job shop e2e of shop (lease lease-1) ended with no release, so headroom stopped 2 processes that it left.";
-    expect(clients).toEqual([700]);
+    expect(clients).toEqual(["lease-1 700"]);
     expect(lines).toEqual([text]);
     expect(await counts()).toEqual({ "daemon kill": 2 });
     const [span] = (await capture.spans()).filter((each) => each.name === LEFT_SPAN);
@@ -228,8 +228,8 @@ describe("the end of a client that another process stopped", () => {
     const { capture, counts } = capturing();
     const over = { amounts: { memory: 2048 } };
     const { clients, lines } = await change([lease(over), lease({ ...over, id: "lease-2", pid: 800, clientEnd: "uncollected" }), lease({ ...over, id: "lease-3", pid: 900, clientEnd: "reused" })], async () => []);
-    // The process 900 is not the client of the lease, so its processes do not get a stop.
-    expect(clients).toEqual([700, 800]);
+    // The process 900 is not the client of the lease, so the stop gets only the lease and reads the job mark.
+    expect(clients).toEqual(["lease-1 700", "lease-2 800", "lease-3 null"]);
     expect(lines).toEqual([
       "The client 800 of the job shop e2e of shop is a zombie, because its parent did not read its exit. headroom ended the lease lease-2 and its hold of 2048 MB.",
       "The client 900 of the job shop e2e of shop ended, and another process has its process ID. headroom ended the lease lease-3 and its hold of 2048 MB.",
@@ -246,13 +246,22 @@ describe("the end of a client that another process stopped", () => {
     expect((await change(others)).clients).toEqual([]);
   });
 
+  it("stops what a cancel of a running job left, and does not count it as an end of a client", async () => {
+    const { counts } = capturing();
+    const { clients, lines } = await change([lease({ state: "cancelled", reason: "cancelled by shop" }), lease({ state: "cancelled", grantedAt: null })]);
+    expect(clients).toEqual(["lease-1 700"]);
+    expect(lines).toEqual(["A cancel ended the job shop e2e of shop (lease lease-1), so headroom stopped 2 processes that it left."]);
+    expect(await counts()).toEqual({ "daemon kill": 2 });
+    expect(await counts(CLIENT_ENDS_METRIC)).toEqual({});
+  });
+
   it("puts a failure in the log and on the span, and continues with the next lease", async () => {
     const { capture } = capturing();
     const { clients, lines } = await change([lease(), lease({ id: "lease-2", pid: 800 })], async (client) => {
       if (client === 700) throw new Error("no read");
       return [LEFT];
     });
-    expect(clients).toEqual([700, 800]);
+    expect(clients).toEqual(["lease-1 700", "lease-2 800"]);
     expect(lines[0]).toBe("The client of the job shop e2e of shop (lease lease-1) ended with no release, and the stop of its processes failed: no read.");
     const spans = (await capture.spans()).filter((each) => each.name === LEFT_SPAN);
     expect(spans.map((each) => each.status.code)).toEqual([SpanStatusCode.ERROR, SpanStatusCode.UNSET]);
@@ -262,8 +271,8 @@ describe("the end of a client that another process stopped", () => {
     const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
     const engine = new Engine({ sampler, store: new Store(":memory:"), sessionsDir: "/nowhere" });
     stops.push(() => engine.close());
-    const clients: number[] = [];
-    const ended = new EndedClients({ stop: async (client) => (clients.push(client), []), log: () => undefined });
+    const clients: (number | null)[] = [];
+    const ended = new EndedClients({ stop: async ({ pid }) => (clients.push(pid), []), log: () => undefined });
     engine.onChange((changed) => void ended.changed(changed));
     engine.tick();
     expect(engine.request({ holder: "shop", job: "e2e", amounts: { memory: 100 }, pid: child.pid ?? 0 }).state).toBe("granted");
