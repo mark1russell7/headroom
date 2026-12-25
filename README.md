@@ -516,7 +516,7 @@ headroom tells the time until each resource reaches a limit, so the sessions act
 - **Alerts** (kind `forecast`): a warning before a limit. A drive reaches its critical level within 24 hours, or the commit charge 90% within 30 minutes. The two kernel pools together reach the level of the automatic drain within 2 hours (H279). The forecast of one pool to its warning level gives no alert.
 - The message names the rate and the time, for example `Drive C: loses 4.1 GiB an hour (interval: 3.9 GiB to 4.4 GiB an hour). At this rate, it has 5 GiB free in 3 h 10 min, at 06:40 UTC.` A drive message ends with the hint of H21.
 - A drive swings with the temporary files of the builds. So its forecast does not use the last minutes. It uses the lowest use of each hour, over 3 to 6 hours, and it gives nothing before 4 hours of readings. Thus space that comes back after some minutes gives no time to full.
-- The forecast alert of the non-paged pool names the owners with the most process starts. A pool alert names the pool tags that grow and do not fall back. A commit alert names the owners with the most private memory.
+- The forecast alert of the non-paged pool names the owners with the most process starts. A pool alert has one line for each pool tag that grows and does not fall back, with its driver and what to do. A commit alert names the owners with the most private memory.
 - An active forecast alert ends past 1.25 times its horizon, so a small change of the rate does not end it and start it again.
 
 ### The alert limits (H179)
@@ -1515,12 +1515,13 @@ Each minute, the daemon sends a small lease through the broker, as a job does. T
 
 ### The read-only daemon of a hypervisor node
 
-`headroom serve --read-only` gives the readings of a computer. It changes nothing on the computer, apart from its own folder: it writes only the samples in `headroom.db`, `daemon.json` and `daemon.log` there. It is for a computer whose jobs headroom does not control, for example a Proxmox node.
+`headroom serve --read-only` gives the readings of a computer. It changes nothing on the computer, apart from its own folder: it writes only the samples in `headroom.db`, `daemon.json` and `daemon.log` there. Node also keeps its compiled modules in `node_modules/.cache/headroom` of the checkout. It is for a computer whose jobs headroom does not control, for example a Proxmox node.
 
 - It grants no lease. The engine refuses each method that changes a lease, a setting, a process or a file.
 - It stops no process. The safe stop does not run, and the daemon starts no child process.
 - It has the procedures `readings.status` and `procedure.manifest` only, and the procedures of the rooms with `rooms.json`. It has no hook, no dashboard and no MCP gateway.
 - It listens on `127.0.0.1`. With `tailnet.json`, it also serves `readings.status` on the address of the tailnet.
+- It uses approximately 83 MB of private memory after its start. The gauge `headroom.daemon.memory` gives each part of the memory.
 
 On a Proxmox node, the readings also have the guests. Each virtual machine and each container has its size, its state and the memory that it uses. The daemon reads them from files, so it needs no API token. The files are `/etc/pve/qemu-server/*.conf`, `/etc/pve/lxc/*.conf` and the cgroup of each guest. The group `www-data` can read the files in `/etc/pve`.
 
@@ -1550,7 +1551,7 @@ A pool is a group of virtual machines of one size that start and stop. The diffe
 | `pool-slots` | More guests of a pool operate than the book permits. |
 | `book`, `hypervisor` | The daemon cannot read the book or the guests. |
 
-The gauge `headroom.book.differences` gives the count of each kind. The gauges `headroom.guest.memory.limit` and `headroom.guest.memory.used` give the memory of the guests, by the names of the book. The start and the end of a difference each give a span, a log record and a line in the log.
+The gauge `headroom.book.differences` gives the count of each kind. The gauges `headroom.guest.memory.limit` and `headroom.guest.memory.used` give the memory of the guests, by the names of the book. The start and the end of a difference each give a span, a log record and a line in the log. With the export of `otel.env`, the log records go over OTLP to the sink with the spans and the metrics. Each other line of the log is also a log record.
 
 #### The rooms of the boxes
 
@@ -1614,6 +1615,8 @@ The listener answers with these codes:
 | 408 | The headers or the request take too long (5 seconds for the headers, 10 seconds for the request). |
 | 413 | The body has more than 16 KiB. |
 
+This read has a target for a window of 3 days: 99.5 % of the calls are good. Also, 95 % of the calls end in 100 ms or less. The error budget is thus 0.5 % of the calls. A request with a wrong token is a fault of its caller, so it does not use the budget. The target is data in `readings-slo.ts`. The file [`docs/data/readings-slo.json`](docs/data/readings-slo.json) has the same target with two PromQL queries for the sink. The first query gives the part of the budget that is left. The second query gives the 95th percentile. Both queries use the histogram `rpc.server.call.duration` of the daemon.
+
 The guest names are in the answer. The reader of the tailnet needs the token, and the site that reads them applies its own team cut before it shows a name. The listener has no other limit on the names.
 
 The settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json`, `parent.json`, `worker.json` and `workers.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
@@ -1662,7 +1665,7 @@ On the worker, the daemon and `headroom worker serve` run side by side. The file
 
 A job can do what the user of the worker can do. Use a virtual machine with no secret as a worker. A worker needs Linux or macOS.
 
-The spans `remote place` and `remote run` of the caller and `remote prepare` and `remote job` of the worker are one trace. The metrics are `headroom.remote.jobs`, `headroom.remote.jobs.open`, `headroom.remote.prepare.duration` and `headroom.remote.pack.size`. Each end gives a log record `headroom.remote.job_ended`.
+The spans `remote place` and `remote run` of the caller and `remote prepare` and `remote job` of the worker are one trace. The metrics are `headroom.remote.jobs`, `headroom.remote.jobs.open`, `headroom.remote.prepare.duration` and `headroom.remote.pack.size`. Each end gives a log record `headroom.remote.job_ended`. Each lost answer of the worker is an event `headroom.remote.answer_lost` on the span `remote run`. The look for idle and late jobs is the loop `remote-sweep` in the `loop.*` metrics. A round that fails gives a line in the log, and the worker continues.
 
 ### The comparison of the picks of two queues
 
@@ -1707,6 +1710,8 @@ When a step fails, the link does not change, and the CLI of the release that run
 - `headroom deploy --rollback` points the link to the previous release. When the current release migrated a store, the rollback stops the daemon, puts the copy of that store back and starts the daemon. The changes in that store after the deploy are not in the copy.
 - `headroom deploy --status [--json]` gives the link, the previous release and the kept releases, the newest first. The marks `(current)` and `(previous)` show the two releases of the link.
 - `--no-restart` keeps the daemon on the old code until the next restart.
+
+The daemon keeps its code until its next restart, also when a deploy or a pull changes the files. `headroom status` then has a line with the commit that runs and the installed commit (H344). The field `code` of `resources.status` has the same two commits. The gauge `headroom.daemon.code.behind` is 1 while they differ. The resource of the telemetry has the running commit in `vcs.ref.head.revision`. The daemon does not restart itself for this line.
 
 ```text
 headroom: the release folder of 4e092b9a1c3d is D:/git/headroom-releases/4e092b9a1c3d.

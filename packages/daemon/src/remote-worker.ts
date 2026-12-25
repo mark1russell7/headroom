@@ -21,7 +21,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { isAbsolute, join } from "node:path";
-import type { MachineOffer } from "@headroom/core";
+import { startLoop, type BackgroundLoop, type MachineOffer } from "@headroom/core";
 import { isInside } from "@mark1russell7/files";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { median } from "@mark1russell7/rigor-statistics";
@@ -384,7 +384,7 @@ export class RemoteWorker {
   readonly #prepared = new Map<string, number[]>();
   #instruments: Instruments | null = null;
   #stopGauge = (): void => undefined;
-  #timer: NodeJS.Timeout | null = null;
+  #sweeps: BackgroundLoop | null = null;
 
   constructor(options: RemoteWorkerOptions) {
     this.#options = options;
@@ -419,13 +419,13 @@ export class RemoteWorker {
     this.#stopGauge();
     gauge.addCallback(observe);
     this.#stopGauge = () => gauge.removeCallback(observe);
-    this.#timer ??= setInterval(() => void this.sweep(), everyMs);
+    this.#sweeps ??= startLoop({ name: "remote-sweep", everyMs, onError: (error) => this.#options.log(`The look for idle and late jobs failed: ${errorMessage(error)}`) }, () => this.sweep());
   }
 
   /** This function stops each job and removes its folder. */
   async close(): Promise<void> {
-    if (this.#timer !== null) clearInterval(this.#timer);
-    this.#timer = null;
+    this.#sweeps?.stop();
+    this.#sweeps = null;
     await Promise.all([...this.#jobs.values()].map((job) => this.#remove(job, { outcome: "stopped", code: null, reason: "the worker stops" })));
     this.#stopGauge();
   }

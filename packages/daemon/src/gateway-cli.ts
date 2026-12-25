@@ -11,7 +11,7 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { answers, connectTo, type Connection } from "./client.ts";
-import { DEFAULT_PORT } from "./daemon.ts";
+import { DEFAULT_PORT } from "./serve-parts.ts";
 import { GATEWAY_PATH } from "./gateway.ts";
 import { parseTime } from "./parse.ts";
 import { readDiscovery } from "./paths.ts";

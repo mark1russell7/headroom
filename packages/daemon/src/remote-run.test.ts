@@ -10,12 +10,12 @@ import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-log
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { createProcedureHost } from "@procedures/peer";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { NoAnswer } from "./call-limit.ts";
 import { NOT_STARTED } from "./cancel-cli.ts";
 import { connectTo, type Connection } from "./client.ts";
 import { startTestDaemon } from "./fixtures/test-daemon.ts";
-import { loadPool, parseWorkers, REMOTE_PLACE_SPAN, REMOTE_RUN_SPAN, runRemote, type Pool, type RemoteRunOptions } from "./remote-run.ts";
+import { loadPool, parseWorkers, REMOTE_LOST_EVENT, REMOTE_PLACE_SPAN, REMOTE_RUN_SPAN, runRemote, type Pool, type RemoteRunOptions } from "./remote-run.ts";
 import { leaseCommand, workerHost } from "./remote-serve.ts";
 import { parseWorker, REMOTE_ENDED_EVENT, REMOTE_JOB_SPAN, REMOTE_JOBS_METRIC, REMOTE_OPEN_METRIC, REMOTE_PACK_METRIC, REMOTE_PREPARE_METRIC, REMOTE_PREPARE_SPAN, RemoteWorker, type OpenInput, type RemoteWorkerOptions } from "./remote-worker.ts";
 import { remoteOption } from "./run-options.ts";
@@ -293,6 +293,45 @@ describe.skipIf(process.platform === "win32")("a run on a worker", () => {
     const lost = await runFrom(app, lossy, "console.log(1); setTimeout(() => {}, 60_000)");
     expect(lost.code).toBe(1);
     expect(lost.said).toContain("is not known");
+  });
+
+  it("puts each lost answer on the span of the run, with the name of the call", async () => {
+    const capture = capturedContext();
+    const { root, app } = repo();
+    const { pool } = await serve(root);
+    const real = pool.workers[0]?.connection as Connection;
+    let lost = 0;
+    const once = {
+      call: async <T>(path: readonly string[], input: unknown): Promise<T> => {
+        if (path[1] === "start" && lost++ < 2) throw new NoAnswer("lost");
+        return real.call<T>(path, input);
+      },
+    };
+    expect(await runFrom(app, { ...pool, workers: [{ name: "w1", mbps: 100, connection: once }] }, "console.log(1)")).toMatchObject({ code: 0, output: "1\n" });
+    const run = (await capture.spans()).find((span) => span.name === REMOTE_RUN_SPAN);
+    const events = run?.events.filter((event) => event.name === REMOTE_LOST_EVENT) ?? [];
+    expect(events.map((event) => event.attributes)).toEqual([{ "rpc.method": "start" }, { "rpc.method": "start" }]);
+  });
+
+  it("counts the rounds of its look for idle jobs, and stays up when one round fails", async () => {
+    const capture = capturedContext();
+    const { root } = repo();
+    let broken = false;
+    const { pool, worker, lines } = await serve(root, {
+      now: () => {
+        if (broken) throw new Error("no clock");
+        return Date.now();
+      },
+    });
+    const connection = pool.workers[0]?.connection as Connection;
+    worker.start(20);
+    broken = true;
+    await vi.waitFor(() => expect(lines).toContain("The look for idle and late jobs failed: no clock"), 5000);
+    broken = false;
+    const head = "a".repeat(40);
+    await expect(connection.call(["remote", "open"], { repository: REPOSITORY, commit: head, head, packBytes: 0, folder: "", command: ["true"], job: "j", amounts: {} })).resolves.toHaveProperty("id");
+    const loops = (await capture.metricPoints()).filter((point) => point.attributes["loop.name"] === "remote-sweep");
+    expect(loops.map((point) => point.name)).toEqual(expect.arrayContaining(["loop.rounds", "loop.failures"]));
   });
 
   it("tries again after a slow call that lost its answer, because the time starts at the first lost answer", async () => {

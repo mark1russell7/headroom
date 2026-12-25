@@ -7,7 +7,7 @@ import { Engine, type ReapResult, type Sampler, type TcpEndpoints } from "@headr
 import { createProcedureHost, peerHostOptions } from "@procedures/peer";
 import { afterEach, describe, expect, it } from "vitest";
 import { connectTo } from "./client.ts";
-import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./daemon.ts";
+import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./serve-parts.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { TracedStore } from "./spans.ts";
 

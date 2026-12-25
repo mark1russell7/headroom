@@ -1,0 +1,12 @@
+{
+  "format": "headroom-slo/1",
+  "service": "headroom",
+  "method": "readings.status",
+  "objective": 0.995,
+  "p95Ms": 100,
+  "windowHours": 72,
+  "queries": {
+    "budgetLeft": "1 - (sum(increase({\"rpc.server.call.duration_count\", service=\"headroom\", rpc_method=\"readings.status\", rpc_status_code!=\"OK\"}[72h])) or vector(0)) / (sum(increase({\"rpc.server.call.duration_count\", service=\"headroom\", rpc_method=\"readings.status\"}[72h])) * 0.005)",
+    "p95Seconds": "histogram_quantile(0.95, sum by (le) (increase({\"rpc.server.call.duration_bucket\", service=\"headroom\", rpc_method=\"readings.status\"}[72h])))"
+  }
+}

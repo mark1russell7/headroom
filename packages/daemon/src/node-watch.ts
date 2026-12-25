@@ -97,6 +97,8 @@ export interface NodeWatchOptions {
   /** The book of the node, the cause of a book that is not readable, or `null` with no book. */
   readonly book: Book | Error | null;
   readonly log: (line: string) => void;
+  /** The text log for a line that already has a log record of its own. With `log`, that line gives a second record. The default is `log`. */
+  readonly print?: ((line: string) => void) | undefined;
   /** This function reads the guests. The default reads the files of Proxmox. */
   readonly read?: (() => HypervisorRead | Promise<HypervisorRead>) | undefined;
   /** The deadline of a read, in milliseconds. The default is `GUEST_READ_DEADLINE_MS`. */
@@ -107,6 +109,7 @@ export interface NodeWatchOptions {
 export class NodeWatch {
   readonly #book: Book | Error | null;
   readonly #log: (line: string) => void;
+  readonly #print: (line: string) => void;
   readonly #read: () => HypervisorRead | Promise<HypervisorRead>;
   readonly #deadlineMs: number;
   /** The read that has not ended. Only one read is open at a time, so a hung read does not use a thread for each tick. */
@@ -120,6 +123,7 @@ export class NodeWatch {
   constructor(options: NodeWatchOptions) {
     this.#book = options.book;
     this.#log = options.log;
+    this.#print = options.print ?? options.log;
     this.#read = options.read ?? (() => readHypervisor());
     this.#deadlineMs = options.deadlineMs ?? GUEST_READ_DEADLINE_MS;
   }
@@ -227,7 +231,7 @@ export class NodeWatch {
         body,
         attributes,
       });
-      this.#log(body);
+      this.#print(body);
       span.end();
     });
   }

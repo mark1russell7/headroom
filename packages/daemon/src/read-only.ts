@@ -20,7 +20,8 @@ import type { AnyProcedure } from "@procedures/client";
 import { peerHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
 import { answers } from "./client.ts";
-import { DEFAULT_PORT, daemonPolicy, daemonRegistry, SLEEP_GAP_MS, type ServeOptions } from "./daemon.ts";
+import { codeMetrics, codeStartLines, CodeWatch } from "./code-watch.ts";
+import { compileCacheLines } from "./compile-cache.ts";
 import { openEarlyListener } from "./early-listener.ts";
 import { loadBook, NodeWatch } from "./node-watch.ts";
 import { boxTokens, expectBoxes, loadRooms } from "./node-rooms.ts";
@@ -28,10 +29,12 @@ import { announceDaemon, removeDiscovery } from "./discovery.ts";
 import { bookPath, databasePath, headroomHome, otelEnvPath, readDiscovery, roomsPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure, type Readings } from "./readings.ts";
 import { boxProcedures, roomMetrics } from "./rooms.ts";
-import { DAEMON_TITLE } from "./service.ts";
+import { selfMemoryMetrics } from "./self-memory.ts";
+import { daemonPolicy, daemonRegistry, DEFAULT_PORT, SLEEP_GAP_MS, type ServeOptions } from "./serve-parts.ts";
+import { DAEMON_TITLE, serviceCommand } from "./service.ts";
 import { TracedStore } from "./spans.ts";
 import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
-import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
+import { daemonVersion, exportedSignals, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
 
 /** The time between two reads of the guests. The engine reads the processes in the same time. */
 export const NODE_CHECK_MS = 10_000;
@@ -56,7 +59,9 @@ export function readOnlyProcedures(read: () => Readings, boxes: Parameters<typeo
 
 /** This function runs the read-only daemon until a signal stops it. It gives the exit code. */
 export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
-  const log = withTraceIds(options.log);
+  const print = withTraceIds(options.log);
+  // Each line is also a log record, as in the full daemon. The export of `otel.env` sends the records to the sink.
+  const log = withDiagnostics(print);
   mkdirSync(headroomHome(), { recursive: true });
   const running = readDiscovery();
   if (running && running.pid !== process.pid && (await answers(running))) {
@@ -87,17 +92,19 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
   const engine = readOnlyEngine({ sampler, store: new TracedStore(databasePath()), sleepGapMs: SLEEP_GAP_MS, ...(rooms === null ? {} : { grantsRooms: true, reserveMb: rooms.reserveMb }) });
   const book = loadBook(bookPath());
   if (book instanceof Error) log(`headroom cannot compare the node with its book: ${book.message}.`);
-  const watch = new NodeWatch({ book, log });
+  const watch = new NodeWatch({ book, log, print });
   const read = (): Readings => readingsOf(engine.status(), computer, watch.readings());
 
   const token = randomBytes(32).toString("hex");
+  // H344: the commit that runs, and the installed commit.
+  const code = new CodeWatch({ cli: serviceCommand().cli });
   const base = peerHostOptions(
     { id: `headroom-${process.pid}`, transports: [{ type: "http", port, host, basePath: "/api" }], registry: daemonRegistry(readOnlyProcedures(read, rooms === null ? null : engine)), policy: daemonPolicy(token) },
     "headroom",
   );
   const spanExport = await exportProcessors(otelEnvPath());
   if (spanExport.problem !== undefined) log(`headroom does not export its readings: the settings file ${otelEnvPath()} is bad: ${spanExport.problem}`);
-  if (spanExport.endpoint !== undefined) log(`headroom exports its spans${spanExport.meterProvider === undefined ? "" : " and metrics"} to ${spanExport.endpoint}`);
+  if (spanExport.endpoint !== undefined) log(`headroom exports its ${exportedSignals(spanExport)} to ${spanExport.endpoint}`);
   const tailnetPart = tailnet === null ? null : tailnetListener(tailnet, log);
 
   let stopWork = async (): Promise<void> => undefined;
@@ -114,8 +121,10 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
       startTelemetry({
         version: daemonVersion(),
         hostName: computer,
+        commit: code.status().running,
         spanProcessors: spanExport.spanProcessors,
         ...(spanExport.meterProvider === undefined ? {} : { meterProvider: spanExport.meterProvider }),
+        ...(spanExport.loggerProvider === undefined ? {} : { loggerProvider: spanExport.loggerProvider }),
       }),
   });
   if (started.life.state !== "running") {
@@ -156,10 +165,14 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
   engine.tick();
   await check();
   const readingsMetrics = readingMetrics(read);
+  const stopCodeMetrics = codeMetrics(() => code.status());
+  // H341: the parts of the memory of this daemon, as in the full daemon.
+  const stopSelfMemoryMetrics = selfMemoryMetrics();
   const stopNodeMetrics = watch.metrics();
   const roomGauges = rooms === null ? null : roomMetrics(engine);
   await announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, null);
   log(`headroom only reads on this computer${rooms === null ? "" : " and grants the rooms of its boxes"}, at http://${host}:${port}/api (process ${process.pid})`);
+  for (const line of [...codeStartLines(code.status()), ...compileCacheLines()]) log(line);
   const ticks = startLoop({ name: "tick", everyMs: options.tickMs ?? 2000, onError: (error) => log(`The tick failed: ${error instanceof Error ? error.message : String(error)}`) }, tick);
 
   let stopped = false;
@@ -170,6 +183,8 @@ export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
     stopNodeMetrics();
     roomGauges?.stop();
     readingsMetrics.stop();
+    stopCodeMetrics();
+    stopSelfMemoryMetrics();
     engine.close();
     await removeDiscovery();
   };

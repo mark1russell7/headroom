@@ -10,7 +10,7 @@ import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { createProcedureHost, peerHostOptions } from "@procedures/peer";
 import { afterEach, describe, expect, it } from "vitest";
 import { callerTraceparent, connectTo, jobTraceEnv, type AdmittedLease } from "./client.ts";
-import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./daemon.ts";
+import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./serve-parts.ts";
 import { DeferredStarts, withTraceparent, type DeferredStart } from "./deferred.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { HOOK_PATH, hookVerdict } from "./hook-face.ts";

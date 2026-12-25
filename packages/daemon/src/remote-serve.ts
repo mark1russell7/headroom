@@ -12,10 +12,10 @@ import { peerHostOptions, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
 import { z } from "zod";
 import { connect } from "./client.ts";
-import { daemonPolicy, daemonRegistry } from "./daemon.ts";
+import { daemonPolicy, daemonRegistry } from "./serve-parts.ts";
 import { headroomHome, otelEnvPath, workerPath } from "./paths.ts";
 import { AppendInput, JobInput, OfferInput, OpenInput, parseWorker, ReadInput, RemoteWorker, ResultInput, type WorkerSettings } from "./remote-worker.ts";
-import { daemonVersion, exportProcessors, startTelemetry, withTraceIds } from "./telemetry.ts";
+import { daemonVersion, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
 
 /** The holder of the leases of the remote jobs. */
 export const REMOTE_HOLDER = "remote";
@@ -73,7 +73,7 @@ export interface ServeWorkerOptions {
 
 /** This function runs the worker until a signal stops it. It gives the exit code. */
 export async function serveWorker(options: ServeWorkerOptions): Promise<number> {
-  const log = withTraceIds(options.log);
+  const log = withDiagnostics(withTraceIds(options.log));
   if (process.platform === "win32") {
     log("headroom has no worker on Windows: a stop there does not reach each process of a job.");
     return 1;

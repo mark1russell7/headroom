@@ -6,7 +6,8 @@ import { hostPolicy, ProcedureRegistry } from "@procedures/client";
 import { createProcedureHost, peerHostOptions, type HostFaceContext } from "@procedures/peer";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { dashboardFace } from "./dashboard.ts";
-import { DEFAULT_PORT, withFaces } from "./daemon.ts";
+import { withFaces } from "./daemon.ts";
+import { DEFAULT_PORT } from "./serve-parts.ts";
 import { HOOK_CLIENT, HOOK_HEADER, HOOK_PATH, hookAnswer, hookFace, hookVerdict } from "./hook-face.ts";
 import { ARGUMENT_CASES, FALSE_CASES, HEAVY_CASES, LAUNCHER_CASES, LEASE_CASES, RUNNER_CASES, RUNNER_FILE_CASES, VERDICT_COMMANDS } from "./fixtures/hook-commands.ts";
 import {

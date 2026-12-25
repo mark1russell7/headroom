@@ -4,7 +4,7 @@ import { hostPolicy, MANIFEST_FORMAT, type ProcedureManifest } from "@procedures
 import { createProcedureHost, peerHostOptions } from "@procedures/peer";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { connectTo, type Connection } from "./client.ts";
-import { DEFAULT_PORT, daemonRegistry } from "./daemon.ts";
+import { DEFAULT_PORT, daemonRegistry } from "./serve-parts.ts";
 import { diskProcedures } from "./procedures.ts";
 
 describe("the manifest of the daemon", () => {
