@@ -276,19 +276,22 @@ describe("the warm-up of the servers", () => {
 });
 
 describe("a server that does not start", () => {
-  it("gives the kind and the cause of the fault, so a missing command is not a fault to try again", async () => {
+  it("gives the kind and the cause of the fault, so a missing file is not a fault to try again", async () => {
     const missing = { command: join(tmpdir(), "headroom-no-such-command") };
+    const folder = { command: process.execPath, args: [fixture], cwd: join(tmpdir(), "headroom-no-such-folder") };
     const broken = { command: process.execPath, args: ["-e", "process.exit(3)"] };
-    const faulty = new McpGateway({ specs: () => ({ missing, broken }) });
+    const faulty = new McpGateway({ specs: () => ({ missing, folder, broken }) });
     const failureOf = (name: string): Promise<unknown> =>
       faulty.handle(name, { method: "POST", headers: {} } as unknown as IncomingMessage, {} as ServerResponse).then(
         () => null,
         (error: unknown) => error,
       );
     try {
-      const failure = await failureOf("missing");
+      const failure = await failureOf("folder");
       expect(errorKind(failure)?.kind).toBe("not-found");
       expect(failure).toHaveProperty("cause.code", "ENOENT");
+      // On Windows, cmd.exe starts a command that does not exist, and the gateway sees only the end of cmd.exe.
+      expect(errorKind(await failureOf("missing"))?.kind).toBe(process.platform === "win32" ? "unavailable" : "not-found");
       expect(errorKind(await failureOf("broken"))).toEqual({ kind: "unavailable", action: "retry" });
     } finally {
       await faulty.close();
