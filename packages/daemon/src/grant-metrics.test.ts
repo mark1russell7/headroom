@@ -140,7 +140,7 @@ describe.each([
     try {
       // No gauge has a value. The count of the failed reads is the only metric.
       expect(Object.fromEntries(await collect(reader))).toEqual({
-        [READ_FAILURES_METRIC]: { value: 1, attributes: { [READ_SOURCE_ATTRIBUTE]: source, "error.type": "TypeError" } },
+        [READ_FAILURES_METRIC]: { value: 1, attributes: { [READ_SOURCE_ATTRIBUTE]: source, "error.type": "bug" } },
       });
       // The same kind with a different message gives no second record. The count goes on.
       error = new TypeError("bad record 2");

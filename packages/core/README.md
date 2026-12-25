@@ -10,13 +10,16 @@ Each error of the core and of the daemon has a kind and an action. The helper `w
 - `stop`: the same call fails again. Change the call, or continue without the result.
 - `report`: a person must act.
 
-The span of a failed call has the kind as `error.type` and the code of the error as `headroom.error.code`. The metrics with `error.type` have the kind too.
+The span of a failed call has the kind as `error.type` and the code of the error as `headroom.error.code`. The metrics with `error.type` have the kind too. An error that no rule knows has the value `_OTHER`.
 
-The common kinds come from `@mark1russell7/otel-ts`: `busy`, `timeout`, `unavailable`, `refused`, `invalid`, `not-found`, `conflict`, `exhausted` and `bug`. The table has the kinds that only headroom has. The rule `error-kinds` of the conventions check compares it with the source.
+The function `faultOf` of this package gives the kind of a thrown value of any origin. It also reads the faults of SQLite, the error codes of the operating system and the faults of the program.
+
+The common kinds come from `@mark1russell7/otel-ts`: `busy`, `timeout`, `unavailable`, `refused`, `invalid`, `not-found`, `conflict`, `exhausted`, `corrupt`, `aborted` and `bug`. The table has the kinds that only headroom has. The rule `error-kinds` of the conventions check compares it with the source.
 
 | Kind | Action | Meaning |
 | --- | --- | --- |
 | `bad-answer` | `report` | A server or a program gave an answer in a form that headroom does not know |
+| `bad-certificate` | `report` | The certificate of a server is not valid |
 | `bad-settings` | `report` | A settings file or a stored setting is not correct |
 | `command-failed` | `report` | A program that headroom starts (`git`, `gh`, `systemctl`) ended with an error |
 | `inner-refused` | `stop` | The system refused the limits of a lease in a lease |

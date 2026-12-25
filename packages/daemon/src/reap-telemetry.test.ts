@@ -49,6 +49,7 @@ describe("the telemetry of the automatic reap", () => {
     telemetry.record({ at: T0, match: MATCH, outcome: "kept", reason: "a guard", call: null });
     const made = (await spans.spans()).filter((span) => span.name === AUTO_REAP_SPAN);
     expect(made.map((span) => [span.attributes["headroom.reap.outcome"], span.status.code])).toEqual([["stopped", SpanStatusCode.UNSET], ["failed", SpanStatusCode.ERROR], ["kept", SpanStatusCode.UNSET]]);
+    expect(made.map((span) => span.attributes["error.type"])).toEqual([undefined, "system-call", undefined]);
     expect(made[0]?.attributes).toMatchObject({ "process.pid": 27308, "process.executable.name": "grep.exe", "headroom.reap.private_mb": 1536 });
     // A command line can hold private text, so no span has it.
     expect(JSON.stringify(made.map((span) => span.attributes))).not.toContain("secret-text");

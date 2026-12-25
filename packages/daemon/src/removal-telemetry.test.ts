@@ -52,6 +52,7 @@ describe("the telemetry of the worktree removals", () => {
       [SpanStatusCode.UNSET, undefined],
     ]);
     expect(spans[0]?.status.message).toContain("/guard");
+    expect(spans.map((span) => span.attributes["error.type"])).toEqual(["conflict", undefined]);
     expect(spans[0]?.attributes).toMatchObject({
       "process.pid": 400,
       "process.parent_pid": 300,

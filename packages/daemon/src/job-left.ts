@@ -12,10 +12,10 @@
  * from the global meter provider. With no provider, the API records nothing.
  */
 
-import { EXITED_REASON, MEMORY, type ClientStop, type EndedClient, type Lease } from "@headroom/core";
-import { context, logs, metrics, SeverityNumber, SpanKind, SpanStatusCode, trace, type Attributes, type Context } from "@opentelemetry/api";
+import { EXITED_REASON, faultOf, MEMORY, SYSTEM_CALL, type ClientStop, type EndedClient, type Lease } from "@headroom/core";
+import { context, logs, metrics, SeverityNumber, SpanKind, trace, type Attributes, type Context } from "@opentelemetry/api";
 import { processesText } from "./loan.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { failOutcome, SERVICE_NAME } from "./spans.ts";
 
 /** The time from the first signal of a process to its SIGKILL, in ms. */
 export const LEFT_GRACE_MS = 3000;
@@ -188,18 +188,20 @@ export class EndedClients {
     const at = Date.now();
     let stops: readonly ClientStop[] = [];
     let failure: string | null = null;
+    let fault = SYSTEM_CALL;
     try {
       // The process that has the process ID now can be the client of another job. Then only the lease names the processes.
       stops = await this.#options.stop({ pid: lease.clientEnd === "reused" ? null : client, lease: lease.id });
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
+      fault = faultOf(error) ?? SYSTEM_CALL;
     }
     const count = stops.reduce((sum, each) => sum + each.pids.length, 0);
     // A client that left nothing gives no span: that is the usual end.
     if (count === 0 && failure === null) return;
     const attributes: Attributes = { "headroom.lease.id": lease.id, "process.pid": client, "headroom.scope.unit": stops.map((each) => each.unit).join(" "), "headroom.left.forced": count };
     const span = trace.getTracer(SERVICE_NAME).startSpan(LEFT_SPAN, { kind: SpanKind.INTERNAL, startTime: at, attributes });
-    if (failure !== null) span.setStatus({ code: SpanStatusCode.ERROR, message: failure });
+    if (failure !== null) failOutcome(span, fault, failure);
     addLeft("daemon", { term: 0, kill: count, alive: 0 });
     const body = failure === null ? `${why}, so headroom stopped ${processesText(count)} that it left.` : `${why}, and the stop of its processes failed: ${failure}.`;
     // The tick of the engine has no span, so the record gets the span of the stop.

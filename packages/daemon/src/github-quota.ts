@@ -13,13 +13,13 @@ import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { COMMAND_FAILED, NOT_SUPPORTED, budgetLeft, countText, GITHUB_BUDGETS, githubBudgetText, GithubQuotaReader, githubRoom, openStartLog, ownStartPath, programStarts, utcClock, type GithubBudgetName, type GithubFacts, type OwnStartPath, type ProgramOwnerStarts } from "@headroom/core";
 import type { Printer } from "@mark1russell7/text/print";
-import { metrics, SpanKind, SpanStatusCode, trace, type Attributes, type Meter, type ObservableResult } from "@opentelemetry/api";
+import { metrics, SpanKind, trace, type Attributes, type Meter, type ObservableResult } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
 import type { Connection } from "./client.ts";
 import { printer } from "./print.ts";
 import { readFailures, type ReadFailureReport } from "./read-failures.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { failSpan, SERVICE_NAME } from "./spans.ts";
 
 /** The name of the span of one read of the quota. */
 export const GITHUB_READ_SPAN = "github quota read";
@@ -72,7 +72,7 @@ export function tracedRead<A extends readonly unknown[], T>(load: (...args: A) =
       try {
         return await load(...args);
       } catch (error) {
-        span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
+        failSpan(span, error);
         // The meter provider starts after the engine, so the counter comes at the first failure.
         failed ??= readFailures(read.source, metrics.getMeter(SERVICE_NAME), report);
         failed(error);

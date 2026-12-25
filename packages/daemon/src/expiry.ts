@@ -12,10 +12,10 @@ import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { connect as tlsConnect } from "node:tls";
 import { parseArgs } from "node:util";
 import { BAD_ANSWER, certificateAddress, errorText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "@headroom/core";
-import { metrics, SpanKind, SpanStatusCode, trace, type Meter, type ObservableResult } from "@opentelemetry/api";
+import { metrics, SpanKind, trace, type Meter, type ObservableResult } from "@opentelemetry/api";
 import type { Connection } from "./client.ts";
 import { printerOutput } from "./print.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { failSpan, SERVICE_NAME } from "./spans.ts";
 
 /** The time between two good reads of a certificate. */
 export const CERTIFICATE_EVERY_MS: number = 6 * 3_600_000;
@@ -117,8 +117,7 @@ export class CertificateReader {
         span.setAttribute("tls.server.not_after", new Date(endsAt).toISOString());
         return { endsAt, checkedAt: this.#now(), error: null };
       } catch (error) {
-        span.recordException(error instanceof Error ? error : String(error));
-        span.setStatus({ code: SpanStatusCode.ERROR, message: errorText(error) });
+        failSpan(span, error);
         const checkedAt = this.#now();
         return { endsAt: last?.endsAt ?? (hasEnded(error) ? checkedAt : null), checkedAt, error: errorText(error) };
       } finally {

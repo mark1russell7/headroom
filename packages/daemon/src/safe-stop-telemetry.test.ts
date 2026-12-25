@@ -101,6 +101,7 @@ describe("the telemetry of the safe stop", () => {
     const spans = await capture.spans();
     const changes = spans.filter((span) => span.name === SAFE_STOP_LIST_SPAN);
     expect(changes.map((span) => [span.attributes["headroom.safe_stop.list.result"], span.status.code])).toEqual([["refused", SpanStatusCode.ERROR], ["kept", SpanStatusCode.UNSET]]);
+    expect(changes.map((span) => span.attributes["error.type"])).toEqual(["refused", undefined]);
     expect(changes[0]?.attributes).toMatchObject({ "headroom.safe_stop.list.by": "shop", "headroom.safe_stop.list.ask": "absent", "headroom.safe_stop.list.added": ["Widgets.exe"] });
     const parent = spans.find((span) => span.name === "the call")?.spanContext().spanId;
     expect(parent).toBeDefined();
@@ -115,6 +116,7 @@ describe("the telemetry of the safe stop", () => {
     read(8_500_000);
     const spans = (await capture.spans()).filter((span) => span.name === SAFE_STOP_DECISION_SPAN || span.name === SAFE_STOP_SPAN);
     expect(spans.map((span) => span.status.code)).toEqual([SpanStatusCode.ERROR, SpanStatusCode.ERROR]);
+    expect(spans.map((span) => span.attributes["error.type"])).toEqual(["system-call", "system-call"]);
     expect(await collect(reader)).toMatchObject({ [`${SAFE_STOP_OUTCOMES_METRIC} failed`]: 1 });
   });
 });

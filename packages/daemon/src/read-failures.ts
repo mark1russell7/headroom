@@ -19,16 +19,17 @@ export const METRIC_READ_SPAN = "metric read";
 export type ReadFailureReport = (record: ErrorRecord) => void;
 
 /**
- * This function makes the recorder of the failed reads of `source`, and gives the function that records one error. The name
- * and the code of an error are its kind. The message is not part of the kind, because it can change at each read.
+ * This function makes the recorder of the failed reads of `source`, and gives the function that records one error. The name,
+ * the code and the kind of an error tell the failures apart. The message does not, because it can change at each read.
  */
 export function readFailures(source: string, meter: Meter, report?: ReadFailureReport): (error: unknown) => void {
   const failures = meter.createCounter(READ_FAILURES_METRIC, { description: "The failed reads of the gauges", unit: "{read}" });
   const kinds = new Set<string>();
   return (error) => {
     const { name, code } = errorRecord(error);
-    failures.add(1, { [READ_SOURCE_ATTRIBUTE]: source, "error.type": errorType(error) });
-    const kind = JSON.stringify([name, code]);
+    const type = errorType(error);
+    failures.add(1, { [READ_SOURCE_ATTRIBUTE]: source, "error.type": type });
+    const kind = JSON.stringify([name, code, type]);
     if (kinds.has(kind)) return;
     kinds.add(kind);
     const attributes = { [READ_SOURCE_ATTRIBUTE]: source };

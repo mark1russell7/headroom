@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { BAD_ANSWER, BAD_SETTINGS, COMMAND_FAILED, NOT_SUPPORTED, PEAK_FLOOR, PeerError, ReadOnlyError, SYSTEM_CALL } from "@headroom/core";
+import { BAD_ANSWER, BAD_CERTIFICATE, BAD_SETTINGS, COMMAND_FAILED, NOT_SUPPORTED, PEAK_FLOOR, PeerError, ReadOnlyError, SYSTEM_CALL } from "@headroom/core";
 import { errorKind } from "@mark1russell7/otel-ts/error-kind";
 import { describe, expect, it } from "vitest";
 import { NoAnswer } from "./call-limit.ts";
@@ -30,6 +30,10 @@ describe("the error kinds", () => {
     expect(classes.filter((each) => !each.typed)).toEqual([]);
   });
 
+  it("are on each failed span: only the module of the spans sets the status of an error, and it gives the kind", () => {
+    expect(sources.filter(({ text }) => text.includes("SpanStatusCode.ERROR")).map(({ file }) => file)).toEqual(["./spans.ts"]);
+  });
+
   it("tell a caller what to do", () => {
     expect(errorKind(new WalkHeldError("the walk waited too long"))).toEqual({ kind: "busy", action: "retry" });
     expect(errorKind(new NoAnswer("no answer"))).toEqual({ kind: "timeout", action: "retry" });
@@ -42,6 +46,6 @@ describe("the error kinds", () => {
 
   it("have a row in the README of the core, with the same action", () => {
     const readme = readFileSync(new URL("../../core/README.md", import.meta.url), "utf8");
-    for (const { kind, action } of [BAD_ANSWER, BAD_SETTINGS, COMMAND_FAILED, NOT_SUPPORTED, PEAK_FLOOR, SYSTEM_CALL]) expect(readme).toContain(`| \`${kind}\` | \`${action}\` |`);
+    for (const { kind, action } of [BAD_ANSWER, BAD_CERTIFICATE, BAD_SETTINGS, COMMAND_FAILED, NOT_SUPPORTED, PEAK_FLOOR, SYSTEM_CALL]) expect(readme).toContain(`| \`${kind}\` | \`${action}\` |`);
   });
 });

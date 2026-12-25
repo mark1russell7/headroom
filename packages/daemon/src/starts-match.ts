@@ -9,12 +9,11 @@
  *   secret in a command line. The metrics count the reads by their outcome and measure their time.
  */
 
-import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { existsSync } from "node:fs";
-import { Worker } from "node:worker_threads";
 import { matchStarts, openStartLog } from "@headroom/core";
 import { metrics, type Meter } from "@opentelemetry/api";
 import { inChildSpanAsync, SERVICE_NAME } from "./spans.ts";
+import { workerResult } from "./worker-result.ts";
 
 /** The hours of `--match` with no `--hours`. */
 export const MATCH_HOURS_DEFAULT = 24;
@@ -70,27 +69,9 @@ export function readStartsMatch(input: StartsMatchInput): StartsMatchAnswer | nu
   }
 }
 
-/** The message of the worker: the answer, or the text of the error. */
-export type StartsMatchMessage = { readonly answer: StartsMatchAnswer | null } | { readonly error: string };
-
 /** This function runs `readStartsMatch` in a worker thread, so the event loop of the caller stays free during the scan. */
 export function readStartsMatchInWorker(input: StartsMatchInput): Promise<StartsMatchAnswer | null> {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./starts-match-worker.ts", import.meta.url), { workerData: input });
-    let settled = false;
-    worker.once("message", (message: StartsMatchMessage) => {
-      settled = true;
-      if ("error" in message) reject(withErrorKind(new Error(message.error), "bug"));
-      else resolve(message.answer);
-    });
-    worker.once("error", (error) => {
-      settled = true;
-      reject(error);
-    });
-    worker.once("exit", (code) => {
-      if (!settled) reject(withErrorKind(new Error(`The worker of the starts that match a text ended with the code ${code} and no result.`), "bug"));
-    });
-  });
+  return workerResult(new URL("./starts-match-worker.ts", import.meta.url), input, { name: "the starts that match a text" });
 }
 
 /**

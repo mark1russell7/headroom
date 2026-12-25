@@ -90,15 +90,15 @@ describe("the span of a decision that throws", () => {
     expect(span.attributes[LEASE_REFUSAL_ATTRIBUTE]).toBeUndefined();
   });
 
-  it("takes the kind of an error first, then its code and its name, and gives no free text as the kind", async () => {
+  it("gives the kind of each error, and `_OTHER` for an error that no rule knows", async () => {
     const capture = capturedContext();
     const thrown: [string, unknown, string][] = [
       ["kind", withErrorKind(Object.assign(new Error("no user manager"), { code: "NO_USER" }), SYSTEM_CALL), "system-call"],
       ["system", Object.assign(new Error("no space"), { code: "ENOSPC" }), "exhausted"],
       ["cause", new Error("no store", { cause: withErrorKind(new Error("x"), "corrupt") }), "corrupt"],
-      ["code", Object.assign(new Error("the database is locked"), { code: "ERR_SQLITE_ERROR" }), "ERR_SQLITE_ERROR"],
-      ["name", new RangeError("too large"), "RangeError"],
-      ["free code", Object.assign(new Error("x"), { code: "lease 12 of visuals" }), "Error"],
+      ["database", Object.assign(new Error("the database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 }), "busy"],
+      ["class", new RangeError("too large"), "bug"],
+      ["free code", Object.assign(new Error("x"), { code: "lease 12 of visuals" }), "_OTHER"],
       ["no error", "a text", "_OTHER"],
     ];
     for (const [name, error] of thrown) {

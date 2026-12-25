@@ -16,24 +16,24 @@
  * The jobs of one worker run as one user, so a job can read the files of the other jobs. The boundary is the machine: use a
  * virtual machine that holds no secret.
  */
-import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { withErrorKind, type CommonErrorKind, type ErrorFault } from "@mark1russell7/otel-ts/error-kind";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { BAD_SETTINGS, startLoop, type BackgroundLoop, type MachineOffer } from "@headroom/core";
+import { BAD_SETTINGS, COMMAND_FAILED, faultOf, startLoop, type BackgroundLoop, type MachineOffer } from "@headroom/core";
 import { isInside } from "@mark1russell7/files";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
 import { median } from "@mark1russell7/rigor-statistics";
 import { errorMessage } from "@mark1russell7/text";
-import { context, logs, metrics, SeverityNumber, SpanStatusCode, trace, type Counter, type Histogram, type Meter, type Span } from "@opentelemetry/api";
+import { context, logs, metrics, SeverityNumber, trace, type Counter, type Histogram, type Meter, type Span } from "@opentelemetry/api";
 import { z } from "zod";
 import type { Connection } from "./client.ts";
 import { diskAmounts } from "./job.ts";
 import type { FitsAnswer } from "./procedures.ts";
 import { gitText, isCommit, KNOWN_COMMITS, newestKnown, PACK_REF_PREFIX, type GitRunner } from "./remote-files.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { failOutcome, failSpan, SERVICE_NAME } from "./spans.ts";
 import { isLocalAddress, isTailnetAddress, TAILNET_TOKEN_MIN, type NetworkInterfaces } from "./tailnet.ts";
 
 /** The span of the preparation of a job: the pack, the clone and the worktree. */
@@ -251,6 +251,9 @@ export interface RemoteEnd {
   readonly code: number | null;
   readonly reason: string | null;
 }
+
+/** The kind of the fault of each outcome. A job that ended by itself has none, also with an exit code that is not 0. */
+const END_FAULTS: Readonly<Record<RemoteOutcome, CommonErrorKind | ErrorFault | null>> = { done: null, failed: COMMAND_FAILED, stopped: "aborted", late: "timeout", lost: "unavailable" };
 
 /** A named file of a job after its end. `bytes` is null when the file cannot go to the caller, and `reason` tells why. */
 export interface RemoteResult {
@@ -610,10 +613,9 @@ export class RemoteWorker {
         this.#metrics().packs.record(job.input.packBytes);
         await this.#alone(job.input.repository, (clone) => this.#checkout(job, clone));
       } catch (error) {
-        prepare.recordException(error instanceof Error ? error : String(error));
-        prepare.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage(error) });
+        failSpan(prepare, error);
         prepare.end();
-        this.#end(job, { outcome: "failed", code: null, reason: `the files did not become ready: ${errorMessage(error)}` });
+        this.#end(job, { outcome: "failed", code: null, reason: `the files did not become ready: ${errorMessage(error)}` }, faultOf(error));
         return;
       }
       prepare.end();
@@ -686,8 +688,8 @@ export class RemoteWorker {
     this.#wake(job);
   }
 
-  /** This function ends a job one time: it stops the processes and gives the span, the count and the log record. */
-  #end(job: Job, end: RemoteEnd): RemoteEnd {
+  /** This function ends a job one time: it stops the processes and gives the span, the count and the log record. `fault` is the kind of the error that ended the job. */
+  #end(job: Job, end: RemoteEnd, fault?: ErrorFault): RemoteEnd {
     if (job.end !== null) return job.end;
     job.end = end;
     const { process: running } = job;
@@ -697,12 +699,13 @@ export class RemoteWorker {
     }
     if (end.outcome === "done") job.results = job.input.results.map((path) => this.#resultOf(job, path));
     job.state = "ended";
-    const good = end.outcome === "done";
+    const usual = END_FAULTS[end.outcome];
+    const good = usual === null;
     this.#metrics().ended.add(1, { [REMOTE_OUTCOME_ATTRIBUTE]: end.outcome });
     const body = `The remote job ${job.id} ended: ${end.outcome}${end.code === null ? "" : `, exit ${end.code}`}${end.reason === null ? "" : `, ${end.reason}`}.`;
     const span = job.span;
     span?.setAttributes({ [REMOTE_OUTCOME_ATTRIBUTE]: end.outcome, ...(end.code === null ? {} : { "process.exit.code": end.code }) });
-    if (!good) span?.setStatus({ code: SpanStatusCode.ERROR, message: end.reason ?? end.outcome });
+    if (span !== null && usual !== null) failOutcome(span, fault ?? usual, end.reason ?? end.outcome);
     context.with(span === null ? context.active() : trace.setSpan(context.active(), span), () =>
       logs.getLogger(SERVICE_NAME).emit({ eventName: REMOTE_ENDED_EVENT, severityNumber: good ? SeverityNumber.INFO : SeverityNumber.WARN, severityText: good ? "INFO" : "WARN", body, attributes: { [REMOTE_JOB_ATTRIBUTE]: job.id, [REMOTE_OUTCOME_ATTRIBUTE]: end.outcome } }),
     );

@@ -14,10 +14,10 @@ import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { BAD_ANSWER, BAD_SETTINGS, placeLease, type MachineOffer, type Place } from "@headroom/core";
+import { BAD_ANSWER, BAD_SETTINGS, placeLease, settingsFault, type MachineOffer, type Place } from "@headroom/core";
 import { retry } from "@mark1russell7/service";
 import { errorMessage } from "@mark1russell7/text";
-import { SpanStatusCode, trace, type Span } from "@opentelemetry/api";
+import { trace, type Span } from "@opentelemetry/api";
 import { z } from "zod";
 import { callWithin, isSilence } from "./call-limit.ts";
 import { NOT_STARTED } from "./cancel-cli.ts";
@@ -27,7 +27,7 @@ import { FilesRefused, packEstimate, readSource, writePack, type GitRunner, type
 import { CHUNK_BYTES, READ_WAIT_MS, type RemoteEnd, type RemoteOffer, type RemoteRead } from "./remote-worker.ts";
 import { isTailnetUrl } from "./room-link.ts";
 import type { RemoteOption } from "./run-options.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { failSpan, SERVICE_NAME } from "./spans.ts";
 import { TAILNET_TOKEN_MIN } from "./tailnet.ts";
 
 /** The span of the choice of the computer, with the attributes of the result. */
@@ -93,7 +93,7 @@ export function loadPool(path: string, readText: (path: string) => string = (fil
     return parseWorkers(readText(path), readText);
   } catch (error) {
     if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT") return withErrorKind(new Error(`the file ${basename(path)} or a token file of it does not exist`), BAD_SETTINGS);
-    return withErrorKind(new Error(`${basename(path)} is not usable: ${errorMessage(error)}`), BAD_SETTINGS);
+    return withErrorKind(new Error(`${basename(path)} is not usable: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
   }
 }
 
@@ -139,8 +139,7 @@ async function inSpan<T>(name: string, work: (span: Span) => Promise<T>): Promis
     try {
       return await work(span);
     } catch (error) {
-      span.recordException(error instanceof Error ? error : String(error));
-      span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage(error) });
+      failSpan(span, error);
       throw error;
     } finally {
       span.end();

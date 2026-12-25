@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Engine, Store, type Alert, type RoomReport, type Sampler } from "@headroom/core";
+import { BAD_SETTINGS, Engine, Store, type Alert, type RoomReport, type Sampler } from "@headroom/core";
+import { errorKind } from "@mark1russell7/otel-ts/error-kind";
 import { seedOf } from "@mark1russell7/rigor-generators";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
@@ -196,6 +197,8 @@ describe("a parent that gives no answer", () => {
     expect(notes.size).toBe(0);
     expect(box.room()).toMatchObject({ targetMb: 1000 });
     expect(lines).toHaveLength(2);
+    const rounds = (await capture.spans()).filter((span) => span.name === LINK_ROUND_SPAN);
+    expect(rounds.map((span) => span.attributes["error.type"])).toEqual([undefined, "timeout", "timeout", undefined]);
     expect((await capture.logRecords()).map((log) => log.eventName).filter((name) => name?.startsWith("headroom.room.link"))).toEqual([LINK_LOST_EVENT, LINK_BACK_EVENT]);
     const points = await capture.metricPoints();
     expect(points.filter((point) => point.name === LINK_ROUNDS_METRIC).map((point) => point.attributes["headroom.room.link.outcome"]).sort()).toEqual(["settled", "silent"]);
@@ -279,6 +282,7 @@ describe("a parent that gives no answer", () => {
 describe("the settings of the link and of the rooms", () => {
   const files = (path: string): string => {
     const texts: Record<string, string> = { "/a": `${TOKEN_A}\n`, "/b": TOKEN_B, "/short": "short", "/tailnet": TAILNET_TOKEN };
+    if (path === "/busy") throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" });
     const text = texts[path];
     if (text === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
     return text;
@@ -295,7 +299,8 @@ describe("the settings of the link and of the rooms", () => {
     expect(() => parseParent(JSON.stringify({ ...parent, tokenFile: "/none" }), files)).toThrow(/cannot be read/);
     expect(() => parseParent(JSON.stringify({ ...parent, extra: 1 }), files)).toThrow();
     expect(loadParent("/none", files)).toBeNull();
-    expect(loadParent("/a", files)).toBeInstanceOf(Error);
+    expect(errorKind(loadParent("/a", files))).toEqual(BAD_SETTINGS);
+    expect(errorKind(loadParent("/busy", files))).toEqual({ kind: "exhausted", action: "report" });
   });
 
   it("reads the rooms, and refuses a token that two callers have", () => {
@@ -306,8 +311,12 @@ describe("the settings of the link and of the rooms", () => {
     expect(second({ box: "b", memoryMb: 1, tokenFile: "/tailnet" })).toThrow(/also the token/);
     expect(second({ box: "b", memoryMb: 1, tokenFile: "/short" })).toThrow(/fewer than/);
     expect(second({ box: "a", memoryMb: 1 })).toThrow(/same name/);
+    // A read with too many open files is not a fault of the settings, also for the token file of one box.
+    const taken = JSON.stringify({ ...rooms, boxes: [{ box: "a", memoryMb: 100, tokenFile: "/busy" }] });
+    expect(errorKind(loadRooms("/rooms", { readText: (path) => (path === "/rooms" ? taken : files(path)) }))).toEqual({ kind: "exhausted", action: "report" });
     expect(loadRooms("/none", { readText: files })).toBeNull();
-    expect(loadRooms("/a", { readText: files })).toBeInstanceOf(Error);
+    expect(errorKind(loadRooms("/a", { readText: files }))).toEqual(BAD_SETTINGS);
+    expect(errorKind(loadRooms("/busy", { readText: files }))).toEqual({ kind: "exhausted", action: "report" });
   });
 
   it("names a box that does not fit, and a box of the store that the file does not have", () => {

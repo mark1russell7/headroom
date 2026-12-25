@@ -13,6 +13,8 @@ export const COMMAND_FAILED: ErrorFault = { kind: "command-failed", action: "rep
 export const BAD_ANSWER: ErrorFault = { kind: "bad-answer", action: "report" };
 /** A settings file or a stored setting is not correct. */
 export const BAD_SETTINGS: ErrorFault = { kind: "bad-settings", action: "report" };
+/** The certificate of a server is not valid: its end is past, it has another name, or no known authority signed it. */
+export const BAD_CERTIFICATE: ErrorFault = { kind: "bad-certificate", action: "report" };
 /** This computer or this host does not have the function. */
 export const NOT_SUPPORTED: ErrorFault = { kind: "not-supported", action: "stop" };
 /** A request states less memory than the peak floor of its key. */

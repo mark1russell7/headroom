@@ -26,7 +26,7 @@
  *   Tailscale starts after headroom at boot. Start `headroom service restart` after the tailnet is up.
  */
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
-import { BAD_SETTINGS } from "@headroom/core";
+import { BAD_SETTINGS, faultOf, settingsFault, SYSTEM_CALL } from "@headroom/core";
 import { readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { BlockList, isIP, type AddressInfo } from "node:net";
@@ -34,13 +34,13 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { ServiceBuilder } from "@mark1russell7/service";
 import { httpTransport } from "@mark1russell7/service/http";
 import { errorMessage } from "@mark1russell7/text";
-import { context, logs, metrics, SeverityNumber, SpanKind, SpanStatusCode, trace, type Counter, type Meter } from "@opentelemetry/api";
+import { context, logs, metrics, SeverityNumber, SpanKind, trace, type Counter, type Meter } from "@opentelemetry/api";
 import { bearerOf, tokenMatches } from "@procedures/client";
 import { httpFace, LOCAL_LISTENER_KNOBS, type HostFaceFactory, type ProcedureHost, type ProcedureHostOptions } from "@procedures/peer";
 import { BOX_HEADER } from "./caller.ts";
 import { READINGS_PATH } from "./readings.ts";
 import { BOX_REPORT_PATH } from "./rooms.ts";
-import { errorType, SERVICE_NAME } from "./spans.ts";
+import { errorAttributes, errorType, failOutcome, failSpan, SERVICE_NAME } from "./spans.ts";
 
 /** The name of the face and of the listener of the tailnet. */
 export const TAILNET_FACE = "tailnet";
@@ -127,7 +127,7 @@ export function parseTailnetSettings(text: string, readText: (path: string) => s
   try {
     token = readText(tokenFile).trim();
   } catch (error) {
-    return withErrorKind(new Error(`the token file cannot be read: ${errorMessage(error)}`), BAD_SETTINGS);
+    return withErrorKind(new Error(`the token file cannot be read: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
   }
   if (token.length < TAILNET_TOKEN_MIN) return withErrorKind(new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`), BAD_SETTINGS);
   return { address, port, token };
@@ -176,15 +176,15 @@ export function loadTailnetSettings(path: string, readers: TailnetReaders = {}):
     text = readText(path);
   } catch (error) {
     if (isMissing(error)) return null;
-    return withErrorKind(new Error(`the settings file ${path} cannot be read: ${errorMessage(error)}`), BAD_SETTINGS);
+    return withErrorKind(new Error(`the settings file ${path} cannot be read: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
   }
   const parsed = parseTailnetSettings(text, readText);
-  if (parsed instanceof Error) return withErrorKind(new Error(`the settings file ${path} is bad: ${parsed.message}`), BAD_SETTINGS);
+  if (parsed instanceof Error) return withErrorKind(new Error(`the settings file ${path} is bad: ${parsed.message}`, { cause: parsed }), settingsFault(parsed));
   let interfaces: NetworkInterfaces;
   try {
     interfaces = (readers.interfaces ?? networkInterfaces)();
   } catch (error) {
-    return withErrorKind(new Error(`the network interfaces of this computer cannot be read: ${errorMessage(error)}`), BAD_SETTINGS);
+    return withErrorKind(new Error(`the network interfaces of this computer cannot be read: ${errorMessage(error)}`, { cause: error }), faultOf(error) ?? SYSTEM_CALL);
   }
   if (!isLocalAddress(parsed.address, interfaces)) {
     return withErrorKind(new Error(`no network interface of this computer has the address ${parsed.address} of ${path}. Start \`headroom service restart\` after the tailnet is up`), BAD_SETTINGS);
@@ -286,7 +286,7 @@ export function tailnetFace(options: TailnetFaceOptions): HostFaceFactory {
           kind: SpanKind.SERVER,
           attributes: { "http.request.method": request.method ?? "", "url.path": TAILNET_BASE_PATH, "http.response.status_code": 401 },
         });
-        span.setStatus({ code: SpanStatusCode.ERROR, message: "the request has no valid token of the tailnet" });
+        failOutcome(span, "refused", "the request has no valid token of the tailnet");
         span.end();
         recordTailnetRefusal();
         response.statusCode = 401;
@@ -342,10 +342,9 @@ export function tailnetListener(settings: Pick<TailnetSettings, "address" | "por
 
   /** This function records a failure: a count, a log record and a line in the log. */
   const failed = (what: string, error: unknown): void => {
-    const type = errorType(error);
-    counterOf(TAILNET_LISTEN_FAILURES_METRIC, (meter) => meter.createCounter(TAILNET_LISTEN_FAILURES_METRIC, { description: "The failures of the listener of the tailnet", unit: "{failure}" })).add(1, { "error.type": type });
+    counterOf(TAILNET_LISTEN_FAILURES_METRIC, (meter) => meter.createCounter(TAILNET_LISTEN_FAILURES_METRIC, { description: "The failures of the listener of the tailnet", unit: "{failure}" })).add(1, { "error.type": errorType(error) });
     const body = `${what}: ${errorMessage(error)}`;
-    logs.getLogger(SERVICE_NAME).emit({ eventName: TAILNET_LISTEN_FAILED_EVENT, severityNumber: SeverityNumber.ERROR, severityText: "ERROR", body, attributes: { ...address, "error.type": type } });
+    logs.getLogger(SERVICE_NAME).emit({ eventName: TAILNET_LISTEN_FAILED_EVENT, severityNumber: SeverityNumber.ERROR, severityText: "ERROR", body, attributes: { ...address, ...errorAttributes(error) } });
     log(`${body}.`);
   };
 
@@ -376,9 +375,7 @@ export function tailnetListener(settings: Pick<TailnetSettings, "address" | "por
               await transport.start(signal, life, part);
               log(`headroom serves readings.status at ${endpoint()}`);
             } catch (error) {
-              span.recordException(error instanceof Error ? error : String(error));
-              span.setAttribute("error.type", errorType(error));
-              span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage(error) });
+              failSpan(span, error);
               failed(`headroom serves no face on the tailnet, because the listener cannot bind ${shown}:${settings.port}`, error);
             } finally {
               span.end();

@@ -133,7 +133,7 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.safe_stop.decisions` | counter | `{decision}` | `headroom.safe_stop.action`, `headroom.safe_stop.basis` | The new decisions of the safe stop on a listed process |
 | `headroom.safe_stop.list.changes` | counter | `{change}` | `headroom.safe_stop.list.result` | The changes of the list of the safe stop, and the refusals of a new program |
 | `headroom.safe_stop.outcomes` | counter | `{stop}` | `headroom.safe_stop.outcome` | The results of the stop decisions of the safe stop |
-| `headroom.scope.command.duration` | histogram | `s` | `process.executable.name`, `headroom.scope.operation`, `error.type` | The duration of the runs of busctl and systemctl |
+| `headroom.scope.command.duration` | histogram | `s` | `process.executable.name`, `headroom.scope.operation`, `error.type`, `process.exit.code` | The duration of the runs of busctl and systemctl |
 | `headroom.scope.starts` | counter | `{start}` | `headroom.scope.kind`, `headroom.scope.refusal`, `error.type`, `headroom.scope.disk_cap` | The starts of the limits of a lease, by form and by refusal |
 | `headroom.start_cap.hold.duration` | histogram | `s` | `headroom.start_cap.outcome`, `headroom.start_cap.source`, `headroom.start_cap.source.programs` | The wait of each hold of the start cap |
 | `headroom.start_cap.notices` | counter | `{notice}` | none | The notices of the start cap to the sources of the starts |
@@ -168,4 +168,4 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 
 ## The error kinds
 
-The value of `error.type` is the kind of an error. The [README of the core](../core/README.md) has the table of the kinds and their actions.
+The value of `error.type` is the kind of an error. It is `_OTHER` for an error that no rule knows. Each failed span of the daemon has it. The span of a call from the host of the procedures has the code of the failure, for example `UNAUTHORIZED`. A command that failed also has its exit code as `process.exit.code`. The [README of the core](../core/README.md) has the table of the kinds and their actions.

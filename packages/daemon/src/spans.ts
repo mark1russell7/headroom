@@ -4,9 +4,9 @@
  * Only a new decision of the safe stop starts one (`safe-stop-telemetry.ts`). This module loads
  * only the API and the W3C propagator of OpenTelemetry, so a client can import it.
  */
-import { grantNumberText, itemClassText, PeakFloorError, PERSON_PRIORITY, Store, type Lease, type StartBudget } from "@headroom/core";
+import { faultOf, grantNumberText, itemClassText, PeakFloorError, PERSON_PRIORITY, Store, type Lease, type StartBudget } from "@headroom/core";
 import { callTrace } from "@mark1russell7/otel-ts/call-trace";
-import { errorKind, errorType as errorTypeOf } from "@mark1russell7/otel-ts/error-kind";
+import type { CommonErrorKind, ErrorFault } from "@mark1russell7/otel-ts/error-kind";
 import { context, defaultTextMapGetter, isSpanContextValid, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Attributes, type Context, type Span } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { memoryStopOf } from "./memory-stop.ts";
@@ -68,7 +68,7 @@ export function leaseAttributes(lease: Lease): Attributes {
 /** The attribute of the refusal of a request: the code of the rule that refused it, for example `PEAK_FLOOR`. */
 export const LEASE_REFUSAL_ATTRIBUTE = "headroom.lease.refusal";
 
-/** A code or a name of an error that is a fixed token, so it can be the value of `error.type`. */
+/** A code of an error that is a fixed token, so it can be an attribute. */
 const ERROR_TOKEN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 /** The attribute of the code of a failed call, for example `BAD_CONDITION`. A client reads the same code. */
@@ -80,12 +80,18 @@ function errorCode(error: unknown): string | null {
   return typeof code === "string" && ERROR_TOKEN.test(code) ? code : null;
 }
 
-/**
- * This function gives the value of `error.type` for a thrown value: its kind (`@mark1russell7/otel-ts/error-kind`), else its
- * code, else the name of its class. None of them can hold data of a call.
- */
+/** The value of `error.type` for an error that no rule knows. The semantic conventions of OpenTelemetry give this word. */
+const OTHER_KIND = "_OTHER";
+
+/** This function gives the value of `error.type` for a thrown value: its kind from `faultOf`, or `_OTHER`. It does not hold data of a call at any time. */
 export function errorType(error: unknown): string {
-  return errorKind(error)?.kind ?? errorCode(error) ?? errorTypeOf(error);
+  return faultOf(error)?.kind ?? OTHER_KIND;
+}
+
+/** This function gives the kind of an error as `error.type`, and its code as `headroom.error.code` when it has one. */
+export function errorAttributes(error: unknown): Attributes {
+  const code = errorCode(error);
+  return { "error.type": errorType(error), ...(code === null ? {} : { [ERROR_CODE_ATTRIBUTE]: code }) };
 }
 
 /**
@@ -95,8 +101,16 @@ export function errorType(error: unknown): string {
 export function failSpan(span: Span, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   span.recordException(error instanceof Error ? error : message);
-  const code = errorCode(error);
-  span.setAttributes({ "error.type": errorType(error), "exception.message": message, ...(code === null ? {} : { [ERROR_CODE_ATTRIBUTE]: code }) });
+  span.setAttributes({ ...errorAttributes(error), "exception.message": message });
+  span.setStatus({ code: SpanStatusCode.ERROR, message });
+}
+
+/**
+ * This function gives a span the status `error` for work that ended badly, with the kind of the fault as `error.type`. Use it when
+ * a result tells the fault, and `failSpan` for a thrown error. Only this module sets the status, so each failed span has a kind.
+ */
+export function failOutcome(span: Span, fault: CommonErrorKind | ErrorFault, message: string): void {
+  span.setAttribute("error.type", typeof fault === "string" ? fault : fault.kind);
   span.setStatus({ code: SpanStatusCode.ERROR, message });
 }
 

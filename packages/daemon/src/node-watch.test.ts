@@ -98,7 +98,7 @@ describe("the watch of a node", () => {
     const spans = await capture.spans();
     expect(spans.map((span) => span.name)).toEqual([DIFFERENCE_OPENED, DIFFERENCE_CLOSED]);
     expect(spans[0]?.status.code).toBe(SpanStatusCode.ERROR);
-    expect(spans[0]?.attributes[DIFFERENCE_KIND_ATTRIBUTE]).toBe("guest-size");
+    expect(spans[0]?.attributes).toMatchObject({ [DIFFERENCE_KIND_ATTRIBUTE]: "guest-size", "error.type": "conflict" });
     // The processor gives a record to its exporter after the attributes of the resource are there.
     const records = await vi.waitFor(async () => {
       const found = await capture.logRecords();

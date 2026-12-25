@@ -102,6 +102,7 @@ describe("the daily disk report", () => {
     expect(points.map((point) => point.attributes[DISK_REPORT_OUTCOME_ATTRIBUTE]).sort()).toEqual(["failed", "held", "written"]);
     const spans = (await own.spans()).filter((span) => span.name === DISK_REPORT_SPAN);
     expect(spans.map((span) => span.attributes[DISK_REPORT_OUTCOME_ATTRIBUTE])).toEqual(outcomes);
+    expect(spans.map((span) => span.attributes["error.type"])).toEqual([undefined, "command-failed", "system-call", undefined]);
     unregister();
     await own.shutdown();
   });

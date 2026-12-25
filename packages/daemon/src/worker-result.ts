@@ -3,11 +3,31 @@
  * procedures during the read.
  */
 
-import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { faultOf } from "@headroom/core";
+import { withErrorKind, type ErrorFault } from "@mark1russell7/otel-ts/error-kind";
 import { parentPort, Worker, workerData } from "node:worker_threads";
 
-/** The message of a worker: its result, or the text of its error. */
-export type WorkerMessage<T> = { readonly result: T } | { readonly error: string };
+/** The error of a worker. The copy between two threads keeps no kind of an error and no class, so the message has the kind and the code. */
+export interface WorkerError {
+  readonly error: string;
+  readonly code?: string | undefined;
+  readonly fault?: ErrorFault | undefined;
+}
+
+/** The message of a worker: its result, or its error. */
+export type WorkerMessage<T> = { readonly result: T } | WorkerError;
+
+/** This function gives the message of a thrown value. */
+function errorOf(error: unknown): WorkerError {
+  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  return { error: error instanceof Error ? error.message : String(error), code: typeof code === "string" ? code : undefined, fault: faultOf(error) };
+}
+
+/** This function makes the error again from its message. An error that no rule knows is a fault of the program. */
+function thrownOf({ error, code, fault }: WorkerError): Error {
+  const thrown = withErrorKind(new Error(error), fault ?? "bug");
+  return code === undefined ? thrown : Object.assign(thrown, { code });
+}
 
 /** The options of `workerResult`. */
 export interface WorkerResultOptions {
@@ -17,14 +37,14 @@ export interface WorkerResultOptions {
   readonly heapMb?: number | undefined;
 }
 
-/** This function starts the worker of a module with an input, and gives its result. An error of the worker rejects the promise. */
+/** This function starts the worker of a module with an input, and gives its result. An error of the worker rejects the promise, with its kind. */
 export function workerResult<T>(module: URL, input: unknown, options: WorkerResultOptions): Promise<T> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(module, { workerData: input, ...(options.heapMb === undefined ? {} : { resourceLimits: { maxOldGenerationSizeMb: options.heapMb } }) });
     let settled = false;
     worker.once("message", (message: WorkerMessage<T>) => {
       settled = true;
-      if ("error" in message) reject(withErrorKind(new Error(message.error), "bug"));
+      if ("error" in message) reject(thrownOf(message));
       else resolve(message.result);
     });
     worker.once("error", (error) => {
@@ -43,7 +63,7 @@ export function answerFromWorker<I, T>(work: (input: I) => T): void {
   try {
     message = { result: work(workerData as I) };
   } catch (error) {
-    message = { error: error instanceof Error ? error.message : String(error) };
+    message = errorOf(error);
   }
   parentPort?.postMessage(message);
 }

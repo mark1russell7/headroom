@@ -164,7 +164,7 @@ describe("the telemetry of the budgets (H10)", () => {
     const spans = (await capture.spans()).filter((span) => span.name === OUTSIDE_READ_SPAN);
     expect(spans.map((span) => span.status.code)).toEqual([SpanStatusCode.ERROR, SpanStatusCode.ERROR]);
     expect(reports).toEqual(["npm answered with the status 503"]);
-    expect(await points(capture, READ_FAILURES_METRIC)).toEqual([{ value: 2, attributes: { [READ_SOURCE_ATTRIBUTE]: "npm publishes of today", "error.type": "Error" } }]);
+    expect(await points(capture, READ_FAILURES_METRIC)).toEqual([{ value: 2, attributes: { [READ_SOURCE_ATTRIBUTE]: "npm publishes of today", "error.type": "_OTHER" } }]);
   });
 });
 

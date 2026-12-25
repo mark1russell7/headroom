@@ -13,7 +13,7 @@
  * - The metrics have the time of each step, the rounds by result, the held memory and the unheld leases.
  * - A held hop and an unheld lease each give an alert. Their start and their end give a log record in the span.
  */
-import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { withErrorKind, type CommonErrorKind, type ErrorFault } from "@mark1russell7/otel-ts/error-kind";
 import {
   CANARY_HOLDER,
   CANARY_JOB,
@@ -30,15 +30,16 @@ import {
   type UnheldLease,
   startLoop,
   type BackgroundLoop,
+  faultOf,
 } from "@headroom/core";
 import { errorMessage } from "@mark1russell7/text";
-import { logs, metrics, SeverityNumber, SpanStatusCode, trace, type Attributes, type BatchObservableResult, type Histogram, type Counter, type Meter } from "@opentelemetry/api";
+import { logs, metrics, SeverityNumber, trace, type Attributes, type BatchObservableResult, type Histogram, type Counter, type Meter } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
 import { callWithin } from "./call-limit.ts";
 import { isNetworkError, type Connection } from "./client.ts";
 import type { LinkReading } from "./room-link.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { failOutcome, SERVICE_NAME } from "./spans.ts";
 
 /** The span of a round over all hops. */
 export const CANARY_ROUND_SPAN = "canary round";
@@ -128,6 +129,8 @@ export interface CanaryOptions {
 interface CanaryPass {
   readonly outcome: CanaryOutcome;
   readonly problem: string | null;
+  /** The kind of the problem. It is null when there is no problem. */
+  readonly fault: CommonErrorKind | ErrorFault | null;
   readonly book: Status | null;
 }
 
@@ -135,10 +138,10 @@ interface CanaryPass {
 async function passLink(hop: CanaryLinkHop, steps: Partial<Record<CanaryStep, number>>): Promise<CanaryPass> {
   const reading = await hop.round();
   if (reading.answerMs !== null) steps.claim = reading.answerMs;
-  if (reading.outcome === "silent" || reading.outcome === "refused") return { outcome: "held", problem: reading.problem ?? "the host gave no order", book: null };
-  if (reading.outcome !== "settled") return { outcome: "waiting", problem: null, book: null };
+  if (reading.outcome === "silent" || reading.outcome === "refused") return { outcome: "held", problem: reading.problem ?? "the host gave no order", fault: reading.outcome === "silent" ? "unavailable" : "refused", book: null };
+  if (reading.outcome !== "settled") return { outcome: "waiting", problem: null, fault: null, book: null };
   steps.grant = reading.roundMs;
-  return { outcome: "ok", problem: null, book: null };
+  return { outcome: "ok", problem: null, fault: null, book: null };
 }
 
 /** The state of a hop between two rounds. */
@@ -227,7 +230,7 @@ export class Canary {
         for (const [step, ms] of Object.entries(steps)) this.#durations.record(ms / 1000, { [CANARY_HOP_ATTRIBUTE]: hop.name, [CANARY_STEP_ATTRIBUTE]: step });
         this.#rounds.add(1, { [CANARY_HOP_ATTRIBUTE]: hop.name, [CANARY_OUTCOME_ATTRIBUTE]: outcome });
         span.setAttribute(CANARY_OUTCOME_ATTRIBUTE, outcome);
-        if (result.problem !== null) span.setStatus({ code: SpanStatusCode.ERROR, message: result.problem });
+        if (result.problem !== null && result.fault !== null) failOutcome(span, result.fault, result.problem);
         this.#seeHeld(hop, state, result.problem);
         if (result.book !== null && !("round" in hop)) this.#seeUnheld(hop, state, result.book);
         const reading: CanaryReading = {
@@ -251,9 +254,9 @@ export class Canary {
 
   /** This function takes a canary lease through a hop, and then reads the book. It writes the time of each step in `steps`. */
   async #pass(hop: CanaryDaemonHop, steps: Partial<Record<CanaryStep, number>>): Promise<CanaryPass> {
-    const held = (problem: string, book: Status | null = null): CanaryPass => ({ outcome: "held", problem, book });
+    const held = (problem: string, fault: CommonErrorKind | ErrorFault, book: Status | null = null): CanaryPass => ({ outcome: "held", problem, fault, book });
     const connection = hop.connect();
-    if (connection === null) return held("no daemon is there");
+    if (connection === null) return held("no daemon is there", "unavailable");
     const timed = async <T>(step: CanaryStep, work: () => Promise<T>): Promise<T> => {
       const from = this.#now();
       const answer = await work();
@@ -270,7 +273,7 @@ export class Canary {
       granted = lease.state === "granted";
       if (granted) {
         const renewed = await timed("start", () => this.#call<Lease>(connection, "renew", { id: lease.id }));
-        if (renewed.state !== "granted") return held(`the lease of the canary is ${renewed.state} after its grant`);
+        if (renewed.state !== "granted") return held(`the lease of the canary is ${renewed.state} after its grant`, "conflict");
       } else {
         delete steps.grant;
       }
@@ -279,12 +282,13 @@ export class Canary {
       const book = await this.#call<Status>(connection, "status", {});
       const left = book.leases.filter((each) => each.holder === CANARY_HOLDER);
       for (const each of left) await this.#call<Lease>(connection, "release", { id: each.id, reason: "A canary of an earlier round" });
-      if (left.some((each) => each.id === lease.id)) return held("the lease of the canary is in the book after its release", book);
-      return { outcome: granted ? "ok" : "waiting", problem: null, book };
+      if (left.some((each) => each.id === lease.id)) return held("the lease of the canary is in the book after its release", "bug", book);
+      return { outcome: granted ? "ok" : "waiting", problem: null, fault: null, book };
     } catch (error) {
       // The release has its own try: the hop can answer again. If not, the heartbeat limit of the lease ends it.
       if (id !== null) await this.#call<Lease>(connection, "release", { id, reason: "The canary got no answer" }).catch(() => undefined);
-      return held(isNetworkError(error) ? `no answer: ${errorMessage(error)}` : errorMessage(error));
+      const silent = isNetworkError(error);
+      return held(silent ? `no answer: ${errorMessage(error)}` : errorMessage(error), faultOf(error) ?? (silent ? "unavailable" : "refused"));
     }
   }
 

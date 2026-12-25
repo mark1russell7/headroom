@@ -8,9 +8,9 @@
  * call gets the same words. Each stop that failed also gives a log record in the trace of the call. The process ID is an
  * attribute of the span and of the record only, because a count for each process ID grows with no limit.
  */
-import type { AutoReapEvent, ReapGate, ReapResult } from "@headroom/core";
-import { logs, metrics, ROOT_CONTEXT, SeverityNumber, SpanKind, SpanStatusCode, trace, type Attributes, type BatchObservableResult, type Counter, type Logger, type Meter } from "@opentelemetry/api";
-import { SERVICE_NAME } from "./spans.ts";
+import { SYSTEM_CALL, type AutoReapEvent, type ReapGate, type ReapResult } from "@headroom/core";
+import { logs, metrics, ROOT_CONTEXT, SeverityNumber, SpanKind, trace, type Attributes, type BatchObservableResult, type Counter, type Logger, type Meter } from "@opentelemetry/api";
+import { failOutcome, SERVICE_NAME } from "./spans.ts";
 
 /** The name of the span of one result of the automatic reap. */
 export const AUTO_REAP_SPAN = "automatic reap";
@@ -56,7 +56,7 @@ export function reapTelemetry(reads: { reapGate(): ReapGate }, meter: Meter = me
         },
         ROOT_CONTEXT,
       );
-      if (outcome === "failed") span.setStatus({ code: SpanStatusCode.ERROR, message: reason });
+      if (outcome === "failed") failOutcome(span, SYSTEM_CALL, reason);
       span.end(new Date(call?.to ?? at));
       results.add(1, { [REAP_OUTCOME_ATTRIBUTE]: outcome });
     },

@@ -108,7 +108,7 @@ describe("the telemetry of the limits of a lease on Linux (H287)", () => {
     const words = { [SCOPE_KIND_ATTRIBUTE]: "scope", [SCOPE_REFUSAL_ATTRIBUTE]: "no-user-manager", "error.type": "no-user-manager" };
     expect(start?.status.code).toBe(SpanStatusCode.ERROR);
     expect(start?.attributes).toMatchObject(words);
-    expect(spans.find((span) => span.name === "busctl")?.attributes).toMatchObject({ "process.exit.code": 1, "error.type": "1" });
+    expect(spans.find((span) => span.name === "busctl")?.attributes).toMatchObject({ "process.exit.code": 1, "error.type": "command-failed" });
     expect((await capture.metricPoints()).filter((point) => point.name === SCOPE_STARTS_METRIC).map((point) => point.attributes)).toEqual([words]);
     const records = await capture.logRecords();
     expect(records.map((record) => [record.eventName, record.body, record.attributes?.["headroom.lease.id"], record.spanContext?.traceId])).toEqual([

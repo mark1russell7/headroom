@@ -4,7 +4,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { nodeRunner } from "@headroom/core";
+import { BAD_SETTINGS, nodeRunner } from "@headroom/core";
+import { errorKind } from "@mark1russell7/otel-ts/error-kind";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
@@ -209,6 +210,7 @@ describe.skipIf(process.platform === "win32")("a run on a worker", () => {
   });
 
   it("stops each process of the job when the caller stops, and when the caller is gone", async () => {
+    const capture = capturedContext();
     const { root, app } = repo();
     let now = Date.now();
     const { pool, worker, folder, lines } = await serve(root, { now: () => now, idleMs: 60_000 });
@@ -249,9 +251,11 @@ describe.skipIf(process.platform === "win32")("a run on a worker", () => {
     expect(jobsOf(folder)).toEqual([]);
     expect(lines.at(-1)).toMatch(/ended: lost, the caller read nothing/);
     await expect(connection.call(["remote", "read"], { id, offset: 0 })).rejects.toThrow(/has no job/);
+    expect((await capture.spans()).filter((span) => span.name === REMOTE_JOB_SPAN).flatMap((span) => span.attributes["error.type"] ?? [])).toEqual(["aborted", "unavailable"]);
   });
 
   it("ends a job at the run limit, cuts a long output, and gives no file outside the folder of the job", async () => {
+    const capture = capturedContext();
     const { root, app } = repo();
     symlinkSync("/etc/hostname", join(app, "link.txt"));
     let now = Date.now();
@@ -266,6 +270,7 @@ describe.skipIf(process.platform === "win32")("a run on a worker", () => {
     const ended = await running.finally(() => clearInterval(late));
     expect(ended.code).toBe(1);
     expect(ended.said).toContain("ran longer than 1 minutes");
+    expect((await capture.spans()).filter((span) => span.name === REMOTE_JOB_SPAN).flatMap((span) => span.attributes["error.type"] ?? [])).toEqual(expect.arrayContaining(["timeout"]));
   });
 
   it("continues after lost answers, and tells an unknown end when the worker stays away", async () => {
@@ -355,6 +360,7 @@ describe.skipIf(process.platform === "win32")("a run on a worker", () => {
   });
 
   it("refuses a caller with no token, a path out of the tree, a wrong chunk and a pack over its limit", async () => {
+    const capture = capturedContext();
     const { root, app } = repo();
     const { endpoint, pool, folder } = await serve(root);
     const head = git(app, "rev-parse", "HEAD");
@@ -379,6 +385,9 @@ describe.skipIf(process.platform === "win32")("a run on a worker", () => {
     await connection.call(["remote", "stop"], { id });
     expect(jobsOf(folder)).toHaveLength(1);
     expect(await runFrom(app, pool, "process.exit(0)")).toMatchObject({ code: 0 });
+    const failed = (await capture.spans()).filter((span) => span.attributes["error.type"] !== undefined);
+    // Git gives an error for the pack, so the span of the files and the span of the job have the same kind.
+    expect(failed.map((span) => [span.name, span.attributes["error.type"]])).toEqual(expect.arrayContaining([[REMOTE_PREPARE_SPAN, "command-failed"], [REMOTE_JOB_SPAN, "command-failed"]]));
   });
 
   it("gives one trace from the caller to the job, the metrics of the worker and a record for each end", async () => {
@@ -462,6 +471,11 @@ describe("the settings of the pool", () => {
     expect(parse([{ ...worker, name: "auto" }])).toThrow(/not a name/);
     expect(loadPool(join(tmpdir(), "headroom-no-such-folder", "workers.json"))).toMatchObject({ message: expect.stringContaining("does not exist") });
     expect(loadPool("workers.json", () => "{")).toMatchObject({ message: expect.stringContaining("workers.json is not usable") });
+    expect(errorKind(loadPool("workers.json", () => "{"))).toEqual(BAD_SETTINGS);
+    const locked = (): string => {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    };
+    expect(errorKind(loadPool("workers.json", locked))).toEqual({ kind: "refused", action: "stop" });
   });
 
   it("reads the options of a remote run", () => {
