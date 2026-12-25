@@ -36,6 +36,19 @@ describe("the Linux sampler with a fixture of /proc", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it("counts only the written bytes that go to the drive, not the pages of a file that the program removed", () => {
+    const io = (written: number, cancelled: string): void => writeFileSync(join(root, "4242", "io"), `rchar: 1\nwchar: 1\nread_bytes: 4096\nwrite_bytes: ${written}\n${cancelled}`);
+    writeFileSync(join(root, "4242", "status"), "Name:\tgrep\n");
+    const read = (): ProcessInfo | undefined => linuxSampler(root, root).processes().find((each) => each.pid === 4242);
+    io(20_000, "cancelled_write_bytes: 18000\n");
+    expect(read()).toMatchObject({ readBytes: 4096, writeBytes: 2000 });
+    // A program that removes the files of others cancels more than it wrote.
+    io(1000, "cancelled_write_bytes: 18000\n");
+    expect(read()?.writeBytes).toBe(0);
+    io(1000, "");
+    expect(read()?.writeBytes).toBe(1000);
+  });
+
   it("reads the start of a live process from the field 22 and the start of the computer (H183)", () => {
     const sampler = linuxSampler(root, root);
     expect(sampler.processStart?.(4242)).toBe(BOOT_S * 1000 + 3_600_000);

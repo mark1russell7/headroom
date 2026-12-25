@@ -114,7 +114,31 @@ describe.runIf(process.platform === "linux" && treeJobIo() !== null)("a job with
     const { client, pids } = await start("tree-stopped", command("setTimeout(() => {}, 60000);"));
     client.kill("SIGKILL");
     expect(await rest(pids)).toEqual([]);
-    expect(readFileSync(join(home, "daemon.log"), "utf8")).toMatch(/The client of the job tree-stopped of tests .* ended with no release, so headroom stopped 3 processes that it left\./);
+    // The daemon writes the line after the last process ended.
+    await expect.poll(() => readFileSync(join(home, "daemon.log"), "utf8"), { timeout: 10_000 }).toMatch(/The client of the job tree-stopped of tests .* ended with no release, so headroom stopped 3 processes that it left\./);
+  });
+
+  it("keeps the memory of a process that lost its parent in its lease while the job runs", async () => {
+    // The shell starts a server in the background and ends, so the user manager becomes the parent of the server.
+    const server = `globalThis.held = Buffer.alloc(${HELD_MB} * 1024 * 1024, 1); setTimeout(() => {}, 60000);`;
+    const script = `
+const run = require("node:child_process").spawnSync("sh", ["-c", '"$0" -e "$1" > /dev/null 2>&1 & echo $!', process.execPath, ${JSON.stringify(server)}], { encoding: "utf8" });
+require("node:fs").writeSync(1, "left " + run.stdout.trim() + " " + process.pid + "\\n");
+setTimeout(() => {}, 60000);
+`;
+    const { client, pids } = await start("tree-moves", script);
+    const [moved = 0] = pids;
+    expect(Number(/^PPid:\t(\d+)/m.exec(readFileSync(`/proc/${moved}/status`, "utf8"))?.[1])).not.toBe(pids[1]);
+    const limit = Date.now() + 40_000;
+    let used = 0;
+    while (used < HELD_MB && Date.now() < limit) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const { leaseUse = [] } = await connectTo(daemon.discovery).call<{ leaseUse?: { job: string; usedMb: number | null }[] }>(["resources", "status"], {});
+      used = leaseUse.find((each) => each.job === "tree-moves")?.usedMb ?? 0;
+    }
+    expect(used).toBeGreaterThan(HELD_MB);
+    client.kill("SIGKILL");
+    expect(await rest(pids)).toEqual([]);
   });
 
   it("leaves no process after a cancel of the job", async () => {

@@ -14,7 +14,7 @@
  */
 
 import type { Lease } from "./broker.ts";
-import { sameStart } from "./owners.ts";
+import { parentOf, sameStart } from "./owners.ts";
 import type { ProcessInfo } from "./types.ts";
 
 /** The root process of a lease: its ID and its start, or `undefined` when the reads have no start. */
@@ -74,4 +74,39 @@ function rootMatches(seen: Seen, startedAt: number | undefined): boolean {
   if (startedAt > seen.seenAt + LEASE_ROOT_SLACK_MS) return false;
   seen.startedAt = startedAt;
   return true;
+}
+
+/** The part of the sampler that gives the lease of the job mark of a process, or `null`. */
+export type JobLeaseOf = (info: Pick<ProcessInfo, "pid" | "ppid">) => string | null;
+
+/** The programs that get a process whose parent ended: the system manager and the managers of the users. */
+const MANAGERS: ReadonlySet<string> = new Set(["systemd", "init"]);
+
+/**
+ * This function gives the processes of a read, and puts each process that lost its parent back under the client of its
+ * lease. A process of a job can lose its parent while the job runs, for example a server that a test starts in the
+ * background. Then no process tree has it, and its memory counts for no lease.
+ *
+ * `jobLease` gives the lease of the job mark of such a process. The process gets the client of the lease as its parent, so
+ * the memory, the owner and the alerts see one tree. It keeps its parent when the lease is not granted, or when its client
+ * does not run. `jobLease` is absent on Windows.
+ */
+export function adoptMarked(processes: readonly ProcessInfo[], leases: readonly Lease[], jobLease: JobLeaseOf | undefined): readonly ProcessInfo[] {
+  if (jobLease === undefined) return processes;
+  const byPid = new Map(processes.map((info) => [info.pid, info]));
+  const clients = new Map<string, number>();
+  for (const lease of leases) if (lease.state === "granted" && lease.pid !== null && byPid.has(lease.pid)) clients.set(lease.id, lease.pid);
+  if (clients.size === 0) return processes;
+  const held = new Set(clients.values());
+  return processes.map((info) => {
+    if (held.has(info.pid) || !lostParent(info, byPid)) return info;
+    const client = clients.get(jobLease(info) ?? "");
+    return client === undefined ? info : { ...info, ppid: client };
+  });
+}
+
+/** This function tells if a process can have lost its parent: no process is its parent, or a manager is. */
+function lostParent(info: ProcessInfo, byPid: ReadonlyMap<number, ProcessInfo>): boolean {
+  const parent = parentOf(info, byPid);
+  return parent === undefined || parent.pid === 1 || MANAGERS.has(parent.name);
 }

@@ -40,6 +40,16 @@ export interface Sampler {
    */
   commandLine?(pid: number): string | null;
   /**
+   * This function gives the unit of systemd of a process, for example `backup.service`, or `null`. The owners of the bytes
+   * use it for a process with no session above it. Only Linux has units: Windows has the service manager as the parent.
+   */
+  unitOf?(info: Pick<ProcessInfo, "pid" | "ppid">): string | null;
+  /**
+   * This function gives the lease of the job mark of a process, or `null`. The engine reads it only for a process that lost
+   * its parent, so the process stays in its lease while the job runs. Only Linux gives the environment of a process.
+   */
+  jobLease?(info: Pick<ProcessInfo, "pid" | "ppid">): string | null;
+  /**
    * This function reads the kind of the standard output of one process (H183): a file, a pipe, a terminal, the null device
    * or a socket. The shadow log of the reap rule reads it only for a process that matches the other parts of the rule.
    * Windows gives only a file, a pipe or `unknown`.

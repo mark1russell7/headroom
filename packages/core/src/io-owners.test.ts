@@ -58,6 +58,55 @@ describe("the owners of the bytes", () => {
     }
   });
 
+  it("gives the bytes of a process with no parent to its unit of systemd, so little stays with no owner on Linux", () => {
+    // 1 is the system manager, 9 the manager of a user. Each other process has its unit.
+    const rows: readonly (readonly [pid: number, ppid: number, owner: string, unit: string | null])[] = [
+      [1, 0, "other", null],
+      [9, 1, "other", null],
+      // A worker: the unit has one session. The tool 13 and its child 14 lost their parents.
+      [10, 9, "other", "worker-a.service"],
+      [11, 10, "session:a", "worker-a.service"],
+      [12, 11, "session:a", "worker-a.service"],
+      [13, 9, "other", "worker-a.service"],
+      [14, 13, "other", "worker-a.service"],
+      // A starter of two sessions: an orphan of the unit can be of each one.
+      [20, 9, "other", "starter.service"],
+      [21, 20, "session:b", "starter.service"],
+      [22, 20, "session:c", "starter.service"],
+      [23, 9, "other", "starter.service"],
+      // A starter with one session: its own tool is not a part of the session.
+      [30, 9, "other", "relay.service"],
+      [31, 30, "session:d", "relay.service"],
+      [32, 30, "other", "relay.service"],
+      // A service with no session, a scope with no session, and a process with no unit.
+      [40, 1, "other", "backup.service"],
+      [41, 9, "other", "app-editor.scope"],
+      [42, 9, "other", null],
+    ];
+    const processes = rows.map(([pid, ppid]): ProcessInfo => ({ pid, ppid, name: "node", privateMb: 1, workingMb: 1 }));
+    const ownerOf = new Map(rows.map(([pid, , owner]) => [pid, owner]));
+    const kindOf = new Map(rows.map(([, , owner]) => [owner, owner === "other" ? ("other" as const) : ("session" as const)]));
+    const units = new Map(rows.map(([pid, , , unit]) => [pid, unit]));
+    const reads: number[] = [];
+    const unitOf = ({ pid }: { readonly pid: number }): string | null => (reads.push(pid), units.get(pid) ?? null);
+    const io = ioOwners(processes, { ownerOf, kindOf, leaseOf: new Map([[14, "l"]]) }, [{ id: "l", holder: "shop" }], unitOf);
+    const changed = [...io.ownerOf].filter(([pid, owner]) => owner !== ownerOf.get(pid));
+    expect(changed).toEqual([
+      [10, "service:worker-a"],
+      [13, "session:a"],
+      [14, "session:shop"],
+      [20, "service:starter"],
+      [23, "service:starter"],
+      [30, "service:relay"],
+      [32, "service:relay"],
+      [40, "service:backup"],
+    ]);
+    expect([io.kindOf.get("service:backup"), io.kindOf.get("session:a")]).toEqual(["system", "session"]);
+    // Each unit is read one time, and only the top process of a session is read.
+    expect(reads).toHaveLength(new Set(reads).size);
+    expect(reads).not.toContain(12);
+  });
+
   it("changes only the owner other", () => {
     const processes = [1, 2].map((pid): ProcessInfo => ({ pid, ppid: 0, name: "node.exe", privateMb: 1, workingMb: 1 }));
     const owners = { ownerOf: new Map([[1, "session:kestrel"], [2, "other"]]), kindOf: new Map([["session:kestrel", "session" as const]]), leaseOf: new Map([[1, "a"], [2, "a"]]) };

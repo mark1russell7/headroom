@@ -18,14 +18,20 @@ import type { WindowsService } from "./types.ts";
  * - A service can make groups under its own unit. Their names have no effect, because the unit comes first.
  */
 export function systemServiceOf(text: string): string | null {
+  const unit = cgroupPath(text).split("/").slice(1).find((part) => !part.endsWith(".slice"));
+  if (unit === undefined || !/^[^/]+\.service$/.test(unit) || /^user@[^/]*\.service$/.test(unit)) return null;
+  return unitName(unit);
+}
+
+/** This function gives the path of systemd from the text of `/proc/<pid>/cgroup`. */
+function cgroupPath(text: string): string {
   const paths = new Map(text.split("\n").map((line) => /^\d+:([^:]*):(\/.*)$/.exec(line)).flatMap((match) => (match === null ? [] : [[match[1] ?? "", match[2] ?? ""] as const])));
   const unified = paths.get("") ?? "/";
-  const path = unified === "/" ? (paths.get("name=systemd") ?? "/") : unified;
-  const unit = path.split("/").slice(1).find((part) => !part.endsWith(".slice"));
-  if (unit === undefined || !/^[^/]+\.service$/.test(unit) || /^user@[^/]*\.service$/.test(unit)) return null;
-  // systemd writes "_" before a name that the kernel uses for its own files.
-  return unit.replace(/^_/, "");
+  return unified === "/" ? (paths.get("name=systemd") ?? "/") : unified;
 }
+
+/** This function gives the name of a unit from its folder. systemd writes "_" before a name that the kernel uses for its own files. */
+const unitName = (folder: string): string => folder.replace(/^_/, "");
 
 /** This function gives the account of a process from `/proc/<pid>/status`: `root`, or `uid 1001`. */
 export function accountOf(status: string): string | null {
@@ -68,4 +74,14 @@ export function linuxReboot(files = "/"): WindowsReboot | null {
   if (packages.length === 0) return { system: "Linux", pending: true, sources: ["/var/run/reboot-required"] };
   const more = packages.length - MAX_PACKAGES;
   return { system: "Linux", pending: true, sources: more > 0 ? [...packages.slice(0, MAX_PACKAGES), `${more} more`] : packages };
+}
+
+/**
+ * This function gives the unit of systemd from the text of `/proc/<pid>/cgroup`: the deepest service or scope of the path.
+ * The unit of the user manager and the scope of a login hold the programs of a person, so they give no unit. A program of
+ * the user can make a unit with any name. Thus the name is good for a reading, and `systemServiceOf` is for trust.
+ */
+export function systemdUnit(text: string): string | null {
+  const unit = cgroupPath(text).split("/").findLast((part) => part.endsWith(".service") || part.endsWith(".scope"));
+  return unit === undefined || /^(user@\d+\.service|session-[^/]+\.scope|init\.scope)$/.test(unit) ? null : unitName(unit);
 }

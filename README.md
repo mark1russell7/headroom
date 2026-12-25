@@ -114,7 +114,7 @@ Services: docker ok (12 ms), local-site ok (3 ms), mcp:vex ok, mcp:loom idle.
 
 The line `Starts of the daemon itself` names the path of the daemon for each start. The budget is 5 starts a minute, as the mean of 10 minutes. The starts that a session asked for (a detached job, a server of the MCP gateway) are not in the budget. Over the budget, headroom shows an alert and writes a line to its log.
 
-- The writes come from the write counter of each process: `WriteTransferCount` on Windows, and `write_bytes` of `/proc/<pid>/io` on Linux. The line names the 5 owners above 10 MB.
+- The writes come from the write counter of each process: `WriteTransferCount` on Windows, and `write_bytes` less `cancelled_write_bytes` of `/proc/<pid>/io` on Linux. The line names the 5 owners above 10 MB.
 - The Windows counter counts each write of a process, also to a pipe or a device. The counters do not name the drive, so the amount of an owner is for all the drives together.
 - A write is not always new space. A file that a job writes again uses no new space.
 - The process `System` writes the file cache and the pages of mapped files to the drives. Thus one write can count for its process and for the owner `system`.

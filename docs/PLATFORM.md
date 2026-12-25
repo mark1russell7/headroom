@@ -58,6 +58,8 @@ A process can leave the tree: its parent ends, or the client gets SIGKILL. The v
 - `<lease>:keep`: the job has `--keep`, so its processes stay.
 - `outside`: the process is not a part of a job. A detached job and the daemon get this value.
 
+While the job runs, the daemon reads the mark of each process whose parent ended. Thus a server that a test starts in the background stays in the measured memory of its lease.
+
 At the end of a client, the daemon reads `/proc/<pid>/environ` of the processes of its user. It stops the processes with the mark of that lease. It keeps the clients of the other leases, and the processes below them. A process with no mark, for example of an old client, stays as before. A program that clears its environment also loses the mark.
 
 Without the count, the start cap expected 600 starts a minute of each job, and one small job started at a time. Three small jobs that came together started after 0.5, 130 and 302 seconds, under a cap of 1,000 on a computer with 30 starts a minute. With the count, the three started within 0.8 seconds.
@@ -101,6 +103,8 @@ After a change to the data, write the output of `platformTable()` between the tw
 | sampler | `memory` | K32GetPerformanceInfo, NtQuerySystemInformation | `core/src/windows.ts` | /proc/meminfo, the lowest memory.max above the process in a container, and the memory stalls of /proc/pressure/memory (PSI), which Windows does not give | done | - |
 | sampler | `processes` | NtQuerySystemInformation (SystemProcessInformation) | `core/src/windows.ts` | /proc/\<pid\>/stat and status | done | - |
 | sampler | `commandLine` | NtQueryInformationProcess | `core/src/windows.ts` | /proc/\<pid\>/cmdline | done | - |
+| sampler | `unitOf` | - | - | the systemd unit in /proc/\<pid\>/cgroup. On Windows, the parent services.exe names a service | done | - |
+| sampler | `jobLease` | - | - | the variable HEADROOM_JOB in /proc/\<pid\>/environ. On Windows, the job object of the client holds the processes | done | - |
 | sampler | `stdoutKind` | NtQueryInformationProcess, ReadProcessMemory, DuplicateHandle, ReOpenFile, GetFileType | `core/src/windows-process-facts.ts` | /proc/\<pid\>/fd/1 | done | - |
 | sampler | `processSequence` | NtQuerySystemInformation (the start sequence of each process) | `core/src/windows.ts` | the count of the start trace. The processes line of /proc/stat counts each new thread too, so it is no count of starts | done | - |
 | sampler | `startTrace` | CreateIoCompletionPort and a job object for each start | `core/src/trace-windows.ts` | the process connector of netlink (trace-linux.ts). Linux before 6.6 needs CAP_NET_ADMIN | done | - |

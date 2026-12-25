@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { accountOf, linuxReboot, systemServiceOf } from "./linux-system.ts";
+import { accountOf, linuxReboot, systemServiceOf, systemdUnit } from "./linux-system.ts";
 import { linuxSampler } from "./linux.ts";
 import { rebootBudget, rebootLines } from "./reboot.ts";
 
@@ -54,6 +54,30 @@ describe("the systemd service of a process", () => {
     expect(sampler.servicesOfProcess?.(42)).toEqual([]);
     // An ended process gives an error and not an empty answer, so the peer cache keeps nothing.
     expect(() => sampler.servicesOfProcess?.(43)).toThrow(/ENOENT/);
+  });
+});
+
+describe("the unit of a process", () => {
+  it.each([
+    ["a unit of a user", "0::/user.slice/user-1001.slice/user@1001.service/app.slice/backup.service\n", "backup.service"],
+    ["a service of the system", "0::/system.slice/tailscaled.service\n", "tailscaled.service"],
+    ["a group below a service", "0::/system.slice/tailscaled.service/worker\n", "tailscaled.service"],
+    ["a scope", "0::/user.slice/user-1001.slice/user@1001.service/app.slice/headroom-job-7-1.scope\n", "headroom-job-7-1.scope"],
+    ["the login of a person", "0::/user.slice/user-1001.slice/session-3.scope\n", null],
+    ["the user manager", "0::/user.slice/user-1001.slice/user@1001.service/init.scope\n", null],
+    ["a kernel thread", "0::/\n", null],
+    ["a hybrid computer", "4:memory:/x\n1:name=systemd:/system.slice/cron.service\n0::/\n", "cron.service"],
+  ])("gives the unit of %s", (_name, text, unit) => {
+    expect(systemdUnit(text)).toBe(unit);
+  });
+
+  it("comes from the files of /proc, and not for a kernel thread or an ended process", () => {
+    mkdirSync(join(root, "44"));
+    writeFileSync(join(root, "44", "cgroup"), "0::/system.slice/cron.service\n");
+    const sampler = linuxSampler(root, root);
+    expect(sampler.unitOf?.({ pid: 44, ppid: 1 })).toBe("cron.service");
+    expect(sampler.unitOf?.({ pid: 44, ppid: 2 })).toBeNull();
+    expect(sampler.unitOf?.({ pid: 45, ppid: 1 })).toBeNull();
   });
 });
 

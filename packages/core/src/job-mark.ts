@@ -54,6 +54,11 @@ export function linuxMark(pid: number, root = "/proc"): string | null {
   }
 }
 
+/** This function gives the lease in a mark, or `null` for no mark and for a process outside. */
+export function leaseOfMark(mark: string | null): string | null {
+  return /^(.+):(?:stop|keep)$/.exec(mark ?? "")?.[1] ?? null;
+}
+
 /** This function gives each process of this user with the mark `mark`. */
 export function linuxMarked(mark: string, root = "/proc"): number[] {
   return readdirSync(root)
