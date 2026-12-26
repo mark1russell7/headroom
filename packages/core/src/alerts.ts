@@ -63,6 +63,7 @@
  * order of the kinds, and adds no text of its own. The Docker alerts come last, from `dockerAlerts()` in `docker.ts`.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import type { Lease } from "./broker.ts";
 import type { StartBudget } from "./start-budget.ts";
 import type { StartCapReading } from "./start-cap.ts";
@@ -352,17 +353,17 @@ export type AlertRulesChange = { readonly [K in keyof AlertRules]?: number | nul
  * past its critical level. With an unknown name or a bad number, it gives a `RangeError` and changes nothing.
  */
 export function changeAlertRules(current: Partial<AlertRules>, change: unknown, base: AlertRules = DEFAULT_ALERT_RULES): Partial<AlertRules> {
-  if (typeof change !== "object" || change === null || Array.isArray(change)) throw new RangeError("A change of the alert limits must be an object of names and numbers");
+  if (typeof change !== "object" || change === null || Array.isArray(change)) throw withErrorKind(new RangeError("A change of the alert limits must be an object of names and numbers"), "invalid");
   const next: Record<string, number> = { ...current };
   for (const [name, value] of Object.entries(change)) {
-    if (!Object.hasOwn(base, name)) throw new RangeError(`${name} is not an alert limit. The limits are: ${Object.keys(base).join(", ")}`);
+    if (!Object.hasOwn(base, name)) throw withErrorKind(new RangeError(`${name} is not an alert limit. The limits are: ${Object.keys(base).join(", ")}`), "invalid");
     if (value === null || value === undefined) {
       delete next[name];
       continue;
     }
-    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new RangeError(`The alert limit ${name} must be a value of 0 or more`);
-    if (name.endsWith("Ratio") && value > 1) throw new RangeError(`The alert limit ${name} is a part of the whole: a number from 0 to 1`);
-    if (name.endsWith("Percent") && value > 100) throw new RangeError(`The alert limit ${name} is a percent: a number from 0 to 100`);
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw withErrorKind(new RangeError(`The alert limit ${name} must be a value of 0 or more`), "invalid");
+    if (name.endsWith("Ratio") && value > 1) throw withErrorKind(new RangeError(`The alert limit ${name} is a part of the whole: a number from 0 to 1`), "invalid");
+    if (name.endsWith("Percent") && value > 100) throw withErrorKind(new RangeError(`The alert limit ${name} is a percent: a number from 0 to 100`), "invalid");
     next[name] = value;
   }
   const merged: AlertRules = { ...base, ...next };
@@ -370,7 +371,7 @@ export function changeAlertRules(current: Partial<AlertRules>, change: unknown, 
     // A critical limit of 0 on an amount that is free turns the critical level off.
     if (on === "free" ? merged[warning] >= merged[critical] : merged[warning] <= merged[critical]) continue;
     const word = on === "free" ? "at least" : "at most";
-    throw new RangeError(`The warning limit ${warning} (${merged[warning]}) must be ${word} its critical limit ${critical} (${merged[critical]})`);
+    throw withErrorKind(new RangeError(`The warning limit ${warning} (${merged[warning]}) must be ${word} its critical limit ${critical} (${merged[critical]})`), "invalid");
   }
   return next as Partial<AlertRules>;
 }

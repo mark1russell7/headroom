@@ -122,7 +122,7 @@ export interface ReportSummary {
   readonly writes?: readonly Pick<DriveWrites, "mount" | "newMb" | "grownMb">[] | undefined;
 }
 
-/** The disk report. `~/.headroom/disk-report.json` keeps the last one. */
+/** The disk report. `~/.headroom/disk-report.json` keeps the last one of all the drives, and `disk-report-d.json` the last one of drive `D:`. */
 export interface DiskReport {
   readonly version: 1;
   readonly at: string;

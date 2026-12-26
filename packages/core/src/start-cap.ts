@@ -27,6 +27,7 @@
  * `START_CAP_DEFAULT`).
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import type { Lease } from "./broker.ts";
 import { forecastCap } from "./start-budget.ts";
 import { countText, RECENT_STARTS_MS, type OwnerStarts, type StartSourceName } from "./starts.ts";
@@ -86,18 +87,18 @@ export function capAt(cap: StartCap, sinceBootMs: number): number | null {
  * value that is not a whole number above 0. An empty list is the cap off.
  */
 export function checkStartCap(value: unknown): StartCap {
-  if (!Array.isArray(value)) throw new RangeError("The start cap must be a list of steps, each with afterMs and perMinute");
-  if (value.length > START_CAP_STEPS_MAX) throw new RangeError(`The start cap has at most ${START_CAP_STEPS_MAX} steps`);
+  if (!Array.isArray(value)) throw withErrorKind(new RangeError("The start cap must be a list of steps, each with afterMs and perMinute"), "invalid");
+  if (value.length > START_CAP_STEPS_MAX) throw withErrorKind(new RangeError(`The start cap has at most ${START_CAP_STEPS_MAX} steps`), "invalid");
   const steps: StartCapStep[] = [];
   for (const [index, item] of value.entries()) {
     const step = item as Partial<Record<string, unknown>> | null;
     const afterMs = step?.["afterMs"];
     const perMinute = step?.["perMinute"];
-    if (typeof afterMs !== "number" || !Number.isInteger(afterMs) || afterMs < 0) throw new RangeError(`Step ${index + 1} of the start cap: afterMs must be a whole number of ms, 0 or more`);
-    if (typeof perMinute !== "number" || !Number.isInteger(perMinute) || perMinute <= 0) throw new RangeError(`Step ${index + 1} of the start cap: perMinute must be a whole number above 0`);
+    if (typeof afterMs !== "number" || !Number.isInteger(afterMs) || afterMs < 0) throw withErrorKind(new RangeError(`Step ${index + 1} of the start cap: afterMs must be a whole number of ms, 0 or more`), "invalid");
+    if (typeof perMinute !== "number" || !Number.isInteger(perMinute) || perMinute <= 0) throw withErrorKind(new RangeError(`Step ${index + 1} of the start cap: perMinute must be a whole number above 0`), "invalid");
     const last = steps.at(-1);
-    if (last === undefined && afterMs !== 0) throw new RangeError("The first step of the start cap must start at 0 ms after the boot");
-    if (last !== undefined && afterMs <= last.afterMs) throw new RangeError(`Step ${index + 1} of the start cap must start after step ${index}`);
+    if (last === undefined && afterMs !== 0) throw withErrorKind(new RangeError("The first step of the start cap must start at 0 ms after the boot"), "invalid");
+    if (last !== undefined && afterMs <= last.afterMs) throw withErrorKind(new RangeError(`Step ${index + 1} of the start cap must start after step ${index}`), "invalid");
     steps.push({ afterMs, perMinute });
   }
   return steps;

@@ -1,11 +1,12 @@
-import { Engine, Store, type JobKey, type Lease, type Sampler } from "@headroom/core";
+import { Engine, Store, SYSTEM_CALL, type JobKey, type Lease, type Sampler } from "@headroom/core";
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import type { AnyProcedure } from "@procedures/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { resourceProcedures } from "./procedures.ts";
-import { inChildSpan, inChildSpanAsync, LEASE_DECISION_SPAN, LEASE_REFUSAL_ATTRIBUTE } from "./spans.ts";
+import { ERROR_CODE_ATTRIBUTE, inChildSpan, inChildSpanAsync, LEASE_DECISION_SPAN, LEASE_REFUSAL_ATTRIBUTE } from "./spans.ts";
 import { startTelemetry } from "./telemetry.ts";
 
 const NOW = 10_000_000;
@@ -85,16 +86,19 @@ describe("the span of a decision that throws", () => {
     expect(failure).toBeInstanceOf(Error);
     const span = await spanOf(capture, LEASE_DECISION_SPAN);
     expect(span.status.code).toBe(SpanStatusCode.ERROR);
-    expect(span.attributes).toMatchObject({ "error.type": "BAD_CONDITION", "exception.message": failure!.message });
+    expect(span.attributes).toMatchObject({ "error.type": "invalid", [ERROR_CODE_ATTRIBUTE]: "BAD_CONDITION", "exception.message": failure!.message });
     expect(span.attributes[LEASE_REFUSAL_ATTRIBUTE]).toBeUndefined();
   });
 
-  it("takes the code of an error before its name, and gives no free text as the kind", async () => {
+  it("gives the kind of each error, and `_OTHER` for an error that no rule knows", async () => {
     const capture = capturedContext();
     const thrown: [string, unknown, string][] = [
-      ["code", Object.assign(new Error("the database is locked"), { code: "ERR_SQLITE_ERROR" }), "ERR_SQLITE_ERROR"],
-      ["name", new RangeError("too large"), "RangeError"],
-      ["free code", Object.assign(new Error("x"), { code: "lease 12 of visuals" }), "Error"],
+      ["kind", withErrorKind(Object.assign(new Error("no user manager"), { code: "NO_USER" }), SYSTEM_CALL), "system-call"],
+      ["system", Object.assign(new Error("no space"), { code: "ENOSPC" }), "exhausted"],
+      ["cause", new Error("no store", { cause: withErrorKind(new Error("x"), "corrupt") }), "corrupt"],
+      ["database", Object.assign(new Error("the database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 }), "busy"],
+      ["class", new RangeError("too large"), "bug"],
+      ["free code", Object.assign(new Error("x"), { code: "lease 12 of visuals" }), "_OTHER"],
       ["no error", "a text", "_OTHER"],
     ];
     for (const [name, error] of thrown) {

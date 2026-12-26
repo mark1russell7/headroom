@@ -3,6 +3,8 @@
  * scope of the systemd user manager holds it. The platform record (H283) picks the code.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { NOT_SUPPORTED } from "./error-kinds.ts";
 import { platformOf } from "./platform.ts";
 import type { ScopeStep } from "./cgroup.ts";
 import type { Job, JobLimits, ShellStart, StartedProcess } from "./jobs.ts";
@@ -24,7 +26,7 @@ export async function createJob(limits: JobLimits = {}, platform: NodeJS.Platfor
  */
 export async function startOutsideJob(commandLine: string, cwd: string | null = null, platform: NodeJS.Platform = process.platform): Promise<StartedProcess> {
   const record = platformOf(platform);
-  if (record === null) throw new Error(`startOutsideJob is for Windows, not ${platform}`);
+  if (record === null) throw withErrorKind(new Error(`startOutsideJob is for Windows, not ${platform}`), NOT_SUPPORTED);
   return record.startOutsideJob(commandLine, cwd);
 }
 

@@ -12,6 +12,7 @@
  * - The engine does the stop (`Engine.tick`). Each stop is a record in the store, an alert and an entry of the status.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { DEFAULT_ALERT_RULES, type Alert } from "./alerts.ts";
 import { countText } from "./starts.ts";
 import type { ProcessInfo, SystemMemory } from "./types.ts";
@@ -154,11 +155,11 @@ export function decide(snapshot: SafeStopSnapshot, config: Pick<SafeStopConfig, 
  * and a wildcard, because the rule compares full image names.
  */
 export function checkSafeStopImages(images: readonly string[]): string[] {
-  if (images.length > SAFE_STOP_IMAGES_MAX) throw new RangeError(`The safe stop can have at most ${SAFE_STOP_IMAGES_MAX} images`);
+  if (images.length > SAFE_STOP_IMAGES_MAX) throw withErrorKind(new RangeError(`The safe stop can have at most ${SAFE_STOP_IMAGES_MAX} images`), "invalid");
   const list: string[] = [];
   for (const each of images) {
     const image = each.trim();
-    if (image === "" || /[\\/:*?"<>|]/.test(image)) throw new RangeError(`An image of the safe stop must be a file name with no path and no wildcard, for example SystemSettings.exe: ${JSON.stringify(each)}`);
+    if (image === "" || /[\\/:*?"<>|]/.test(image)) throw withErrorKind(new RangeError(`An image of the safe stop must be a file name with no path and no wildcard, for example SystemSettings.exe: ${JSON.stringify(each)}`), "invalid");
     if (!isSafeStopImage(image, list)) list.push(image);
   }
   return list;

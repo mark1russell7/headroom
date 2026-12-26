@@ -8,6 +8,8 @@
  * It imports no module of the engine: only the tree of the events and the parsers of `/proc`.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { SYSTEM_CALL } from "./error-kinds.ts";
 import { readFileSync } from "node:fs";
 import { getSystemErrorName } from "node:util";
 import { parentPort, receiveMessageOnPort, workerData, type MessagePort } from "node:worker_threads";
@@ -83,7 +85,7 @@ function cpuMs(): number {
 /** This function opens a socket that gets the process events. It throws with the name of the failed call. */
 function listen(ack: number): number {
   const fd = Number(socket(AF_NETLINK, SOCK_DGRAM_CLOEXEC, NETLINK_CONNECTOR));
-  if (fd < 0) throw new Error(`the kernel has no process connector (socket ${errorName()})`);
+  if (fd < 0) throw withErrorKind(new Error(`the kernel has no process connector (socket ${errorName()})`), SYSTEM_CALL);
   const size = new Uint8Array(new Int32Array([RECEIVE_BYTES]).buffer);
   setOption(fd, SOL_SOCKET, SO_RCVBUF, size, 4);
   const wait = new Uint8Array(new BigInt64Array([0n, BigInt(WAIT_MS * 1000)]).buffer);
@@ -98,7 +100,7 @@ function listen(ack: number): number {
   if (step === null) return fd;
   const name = errorName();
   close(fd);
-  throw new Error(`the kernel refused the process events (${step} ${name}). Linux before 6.6 needs CAP_NET_ADMIN`);
+  throw withErrorKind(new Error(`the kernel refused the process events (${step} ${name}). Linux before 6.6 needs CAP_NET_ADMIN`), "refused");
 }
 
 function run(): void {

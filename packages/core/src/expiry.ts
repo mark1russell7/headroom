@@ -9,6 +9,9 @@
  * Each record is an instance of the kind `expiry`, with the days that are left. The alert starts before the end.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { BAD_SETTINGS } from "./error-kinds.ts";
+
 /** The time of one day. */
 const DAY_MS = 86_400_000;
 
@@ -74,15 +77,15 @@ export function certificateAddress(text: string): { readonly host: string; reado
  */
 export function checkExpiry(records: ExpiryRecords): Record<string, string> {
   const entries = Object.entries(records);
-  if (entries.length > EXPIRY_MAX) throw new Error(`The setting expiry has ${entries.length} records. The limit is ${EXPIRY_MAX}.`);
+  if (entries.length > EXPIRY_MAX) throw withErrorKind(new Error(`The setting expiry has ${entries.length} records. The limit is ${EXPIRY_MAX}.`), BAD_SETTINGS);
   const result: Record<string, string> = {};
   for (const [name, value] of entries) {
-    if (!EXPIRY_NAME.test(name)) throw new Error(`The name "${name}" of a record of expiry is not valid. Use letters, digits, ".", "-" and "_".`);
+    if (!EXPIRY_NAME.test(name)) throw withErrorKind(new Error(`The name "${name}" of a record of expiry is not valid. Use letters, digits, ".", "-" and "_".`), BAD_SETTINGS);
     const text = value.trim();
     if (endOf(text) !== null) result[name] = text;
     else if (certificateAddress(text) !== null) result[name] = new URL(text).origin;
     // The error does not repeat the value, because a person can write a key here by mistake.
-    else throw new Error(`The value of ${name} is not an end date (2027-03-31) and not an https address. Do not write a token or a key here.`);
+    else throw withErrorKind(new Error(`The value of ${name} is not an end date (2027-03-31) and not an https address. Do not write a token or a key here.`), BAD_SETTINGS);
   }
   return result;
 }

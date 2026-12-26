@@ -1,10 +1,15 @@
 import type { Meter } from "@opentelemetry/api";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import type { Alert } from "@headroom/core";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DriveChange, ReportChange } from "./disk-change.ts";
 import { diskCommand } from "./disk-cli.ts";
+import { readReport } from "./disk-report.ts";
 import { DISK_REPORT_OUTCOME_ATTRIBUTE, DISK_REPORT_RETRY_MS, DISK_REPORT_RUNS_METRIC, DISK_REPORT_SPAN, DiskReportSchedule, reportArgs, unnamedNote } from "./disk-schedule.ts";
+import { diskReportPath } from "./paths.ts";
 import { WALK_NOT_STARTED } from "./worktree-cli.ts";
 
 const HOUR = 3_600_000;
@@ -97,6 +102,7 @@ describe("the daily disk report", () => {
     expect(points.map((point) => point.attributes[DISK_REPORT_OUTCOME_ATTRIBUTE]).sort()).toEqual(["failed", "held", "written"]);
     const spans = (await own.spans()).filter((span) => span.name === DISK_REPORT_SPAN);
     expect(spans.map((span) => span.attributes[DISK_REPORT_OUTCOME_ATTRIBUTE])).toEqual(outcomes);
+    expect(spans.map((span) => span.attributes["error.type"])).toEqual([undefined, "command-failed", "system-call", undefined]);
     unregister();
     await own.shutdown();
   });
@@ -112,5 +118,29 @@ describe("the guard of the daily disk report", () => {
     expect(code).toBe(WALK_NOT_STARTED);
     expect(out).toEqual([]);
     expect(err.join("\n")).toContain("headroom disk report");
+  });
+});
+
+describe("the report of one drive", () => {
+  const base = mkdtempSync(join(tmpdir(), "headroom-drive-report-"));
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it("keeps the saved report of all the drives, and compares with the last report of the same drive", { timeout: 60_000 }, async () => {
+    // The home folder is empty, and no computer of the tests has a drive Q:, so the walk is short.
+    for (const name of ["HEADROOM_HOME", "HOME", "USERPROFILE"]) vi.stubEnv(name, base);
+    const daily = JSON.stringify({ version: 1, at: new Date(NOW).toISOString(), drive: null, items: [], summary: { top: [] } });
+    writeFileSync(diskReportPath(), daily);
+    const output = { out: (): void => undefined, err: (): void => undefined };
+    expect(await diskCommand(["report", "--drive", "Q:"], null, output)).toBe(0);
+    const first = readReport(diskReportPath("Q:"));
+    expect(first?.drive).toBe("Q:");
+    expect(first?.summary.change).toBeUndefined();
+    expect(await diskCommand(["report", "--drive", "q"], null, output)).toBe(0);
+    expect(readReport(diskReportPath("Q:"))?.summary.change?.since).toBe(first?.at);
+    expect(readFileSync(diskReportPath(), "utf8")).toBe(daily);
+    expect(readdirSync(base).filter((name) => name.endsWith(".json")).sort()).toEqual(["disk-report-q.json", "disk-report.json"]);
   });
 });

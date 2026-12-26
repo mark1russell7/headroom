@@ -11,6 +11,7 @@
  * each disk image and each path in the folder of the repositories. The log `~/.headroom/disk-clean.log` gets one line for each delete.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { existsSync } from "node:fs";
 import { appendFile, lstat, mkdir, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -394,8 +395,8 @@ async function applyTraces(plan: KindPlan, parents: readonly string[], options: 
     }
     try {
       const stats = await lstat(item.path);
-      if (stats.isSymbolicLink()) throw Object.assign(new Error("it is a link"), { code: "ELINK" });
-      if (stats.isFile() && stats.mtimeMs > now() - TRACE_AGE_MS) throw Object.assign(new Error("it changed"), { code: "ECHANGED" });
+      if (stats.isSymbolicLink()) throw Object.assign(withErrorKind(new Error("it is a link"), "conflict"), { code: "ELINK" });
+      if (stats.isFile() && stats.mtimeMs > now() - TRACE_AGE_MS) throw Object.assign(withErrorKind(new Error("it changed"), "conflict"), { code: "ECHANGED" });
       // rm does not follow a link inside a folder. It removes the link itself.
       await rm(item.path, { recursive: stats.isDirectory(), force: false, maxRetries: 2 });
       await logDelete(options.log, "trace", item.path, item.mb, new Date(now()));

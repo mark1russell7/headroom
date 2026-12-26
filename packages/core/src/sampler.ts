@@ -2,6 +2,8 @@
  * The sampler reads the memory of the computer and of its processes. Each platform has its own sampler.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { NOT_SUPPORTED } from "./error-kinds.ts";
 import type { DriveCounters } from "./disk-speed.ts";
 import { platformOf } from "./platform.ts";
 import type { NetworkCost } from "./network-cost.ts";
@@ -174,7 +176,7 @@ export function takeSample(sampler: Sampler, options: { readonly processes?: boo
 /** This function makes the sampler of the platform where it runs. The platform record (H283) picks the code. */
 export async function createSampler(platform: NodeJS.Platform = process.platform): Promise<Sampler> {
   const record = platformOf(platform);
-  if (record === null) throw new Error(`headroom has no sampler for the platform ${platform} yet`);
+  if (record === null) throw withErrorKind(new Error(`headroom has no sampler for the platform ${platform} yet`), NOT_SUPPORTED);
   return record.createSampler();
 }
 

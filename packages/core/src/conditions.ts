@@ -9,6 +9,7 @@
  * - A granted lease continues when a condition stops. The lease records the time, and `headroom status` shows it.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { readFileSync, statSync } from "node:fs";
 import type { Lease } from "./broker.ts";
 import { utcClock } from "./clock-text.ts";
@@ -144,6 +145,10 @@ export interface UnmetCondition {
 /** The error of a wrong condition: an unknown name, a planned name or a wrong value. */
 export class ConditionError extends Error {
   readonly code = "BAD_CONDITION";
+  constructor(message: string) {
+    super(message);
+    withErrorKind(this, "invalid");
+  }
 }
 
 /** The charge below which a new heavy lease waits on battery. `headroom config battery-floor <pct>` changes it. */

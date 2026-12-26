@@ -3,9 +3,9 @@
  * So each `git worktree remove` starts a trace of its own, with the time of the look for links. The metrics come from the global
  * meter provider, so call `removalTelemetry` after the start of the telemetry. With no provider, the API records nothing.
  */
-import { metrics, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Meter } from "@opentelemetry/api";
+import { metrics, ROOT_CONTEXT, SpanKind, trace, type Meter } from "@opentelemetry/api";
 import { removalText, type RemovalRecord } from "@headroom/core";
-import { SERVICE_NAME } from "./spans.ts";
+import { failOutcome, SERVICE_NAME } from "./spans.ts";
 
 /** The name of the span of one `git worktree remove`. */
 export const REMOVAL_SPAN = "worktree removal seen";
@@ -38,7 +38,7 @@ export function removalTelemetry(meter: Meter = metrics.getMeter(SERVICE_NAME)):
       },
       ROOT_CONTEXT,
     );
-    if (record.outcome === "outside") span.setStatus({ code: SpanStatusCode.ERROR, message: removalText(record) });
+    if (record.outcome === "outside") failOutcome(span, "conflict", removalText(record));
     span.end(new Date(record.at + record.tookMs));
     seen.add(1, outcome);
     look.record(record.tookMs / 1000, outcome);

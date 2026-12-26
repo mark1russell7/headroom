@@ -21,6 +21,7 @@
  *   memory, the first request and the cap.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { bootstrapClusters, noiseFloor, quantile, sorted, type Interval } from "@mark1russell7/rigor-statistics";
 import { Broker, type BrokerOptions, type Capacity, type Lease } from "./broker.ts";
 import { ReplayCap, waitPart, type ReplayPools, type ReplayStartCap, type WaitPart, type WaitSplit } from "./cap-replay.ts";
@@ -213,7 +214,7 @@ export function curveAt(curve: readonly UsePoint[], elapsedMs: number): number {
   }
   const before = curve[low - 1] ?? curve[0];
   const after = curve[low] ?? before;
-  if (before === undefined || after === undefined) throw new RangeError("The curve of a use needs one point at least");
+  if (before === undefined || after === undefined) throw withErrorKind(new RangeError("The curve of a use needs one point at least"), "invalid");
   const span = after.afterMs - before.afterMs;
   return span <= 0 ? before.mb : before.mb + ((after.mb - before.mb) * Math.max(0, elapsedMs - before.afterMs)) / span;
 }
@@ -346,9 +347,9 @@ interface Entry {
  */
 export function poolReplay(leases: readonly PoolLease[], memory: readonly PoolMemorySample[], options: PoolReplayOptions): PoolReplayRun {
   const folds = options.folds;
-  if (folds.length < 2) throw new RangeError("The replay needs the start of one fold and its end at least");
-  for (let index = 1; index < folds.length; index += 1) if (!((folds[index] ?? 0) > (folds[index - 1] ?? 0))) throw new RangeError("The folds must go up in time");
-  if (!(options.ramp >= 0 && options.ramp <= 1)) throw new RangeError("The ramp must be from 0 to 1");
+  if (folds.length < 2) throw withErrorKind(new RangeError("The replay needs the start of one fold and its end at least"), "invalid");
+  for (let index = 1; index < folds.length; index += 1) if (!((folds[index] ?? 0) > (folds[index - 1] ?? 0))) throw withErrorKind(new RangeError("The folds must go up in time"), "invalid");
+  if (!(options.ramp >= 0 && options.ramp <= 1)) throw withErrorKind(new RangeError("The ramp must be from 0 to 1"), "invalid");
   const ran = leases.filter((lease) => lease.amountMb > 0 && lease.endedAt >= lease.grantedAt && lease.grantedAt >= lease.requestedAt);
   const scale = options.ratioScale ?? 1;
   const models = folds.slice(0, -1).map((start) => foldModel(ran, start, scale, options.minRuns ?? POOL_MIN_RUNS));
@@ -684,7 +685,7 @@ export interface PoolGate {
  * share their load.
  */
 export function poolGate(holds: PoolReplayRun, policy: PoolReplayRun, options: PoolGateOptions = {}): PoolGate {
-  if (holds.ramp !== policy.ramp || holds.measured !== policy.measured || holds.reserveMb !== policy.reserveMb) throw new RangeError("The two runs of a gate must use the same model");
+  if (holds.ramp !== policy.ramp || holds.measured !== policy.measured || holds.reserveMb !== policy.reserveMb) throw withErrorKind(new RangeError("The two runs of a gate must use the same model"), "invalid");
   const scored = new Set(policy.trained.flatMap((trained, fold) => (trained ? [fold] : [])));
   const base = poolRunMeasures(holds, scored);
   const test = poolRunMeasures(policy, scored);

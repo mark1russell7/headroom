@@ -25,6 +25,8 @@
  * - When no network interface of this computer has the address, the daemon logs the cause and makes no listener. For example,
  *   Tailscale starts after headroom at boot. Start `headroom service restart` after the tailnet is up.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { BAD_SETTINGS, faultOf, settingsFault, SYSTEM_CALL } from "@headroom/core";
 import { readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { BlockList, isIP, type AddressInfo } from "node:net";
@@ -32,13 +34,13 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { ServiceBuilder } from "@mark1russell7/service";
 import { httpTransport } from "@mark1russell7/service/http";
 import { errorMessage } from "@mark1russell7/text";
-import { context, logs, metrics, SeverityNumber, SpanKind, SpanStatusCode, trace, type Counter, type Meter } from "@opentelemetry/api";
+import { context, logs, metrics, SeverityNumber, SpanKind, trace, type Counter, type Meter } from "@opentelemetry/api";
 import { bearerOf, tokenMatches } from "@procedures/client";
 import { httpFace, LOCAL_LISTENER_KNOBS, type HostFaceFactory, type ProcedureHost, type ProcedureHostOptions } from "@procedures/peer";
 import { BOX_HEADER } from "./caller.ts";
 import { READINGS_PATH } from "./readings.ts";
 import { BOX_REPORT_PATH } from "./rooms.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { errorAttributes, errorType, failOutcome, failSpan, SERVICE_NAME } from "./spans.ts";
 
 /** The name of the face and of the listener of the tailnet. */
 export const TAILNET_FACE = "tailnet";
@@ -112,22 +114,22 @@ export function parseTailnetSettings(text: string, readText: (path: string) => s
   try {
     value = JSON.parse(text);
   } catch (error) {
-    return new Error(`the file is not JSON: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`the file is not JSON: ${errorMessage(error)}`), BAD_SETTINGS);
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return new Error("the file is not a JSON object");
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return withErrorKind(new Error("the file is not a JSON object"), BAD_SETTINGS);
   const { address, port, tokenFile } = value as Record<string, unknown>;
   if (typeof address !== "string" || !isTailnetAddress(address)) {
-    return new Error(`the address ${JSON.stringify(address)} is not an address of a tailnet (100.64.0.0/10 or fd7a:115c:a1e0::/48)`);
+    return withErrorKind(new Error(`the address ${JSON.stringify(address)} is not an address of a tailnet (100.64.0.0/10 or fd7a:115c:a1e0::/48)`), BAD_SETTINGS);
   }
-  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) return new Error(`the port ${JSON.stringify(port)} is not a port from 1 to 65535`);
-  if (typeof tokenFile !== "string" || tokenFile.length === 0) return new Error("the settings have no tokenFile");
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) return withErrorKind(new Error(`the port ${JSON.stringify(port)} is not a port from 1 to 65535`), BAD_SETTINGS);
+  if (typeof tokenFile !== "string" || tokenFile.length === 0) return withErrorKind(new Error("the settings have no tokenFile"), BAD_SETTINGS);
   let token: string;
   try {
     token = readText(tokenFile).trim();
   } catch (error) {
-    return new Error(`the token file cannot be read: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`the token file cannot be read: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
   }
-  if (token.length < TAILNET_TOKEN_MIN) return new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`);
+  if (token.length < TAILNET_TOKEN_MIN) return withErrorKind(new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`), BAD_SETTINGS);
   return { address, port, token };
 }
 
@@ -174,18 +176,18 @@ export function loadTailnetSettings(path: string, readers: TailnetReaders = {}):
     text = readText(path);
   } catch (error) {
     if (isMissing(error)) return null;
-    return new Error(`the settings file ${path} cannot be read: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`the settings file ${path} cannot be read: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
   }
   const parsed = parseTailnetSettings(text, readText);
-  if (parsed instanceof Error) return new Error(`the settings file ${path} is bad: ${parsed.message}`);
+  if (parsed instanceof Error) return withErrorKind(new Error(`the settings file ${path} is bad: ${parsed.message}`, { cause: parsed }), settingsFault(parsed));
   let interfaces: NetworkInterfaces;
   try {
     interfaces = (readers.interfaces ?? networkInterfaces)();
   } catch (error) {
-    return new Error(`the network interfaces of this computer cannot be read: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`the network interfaces of this computer cannot be read: ${errorMessage(error)}`, { cause: error }), faultOf(error) ?? SYSTEM_CALL);
   }
   if (!isLocalAddress(parsed.address, interfaces)) {
-    return new Error(`no network interface of this computer has the address ${parsed.address} of ${path}. Start \`headroom service restart\` after the tailnet is up`);
+    return withErrorKind(new Error(`no network interface of this computer has the address ${parsed.address} of ${path}. Start \`headroom service restart\` after the tailnet is up`), "unavailable");
   }
   return parsed;
 }
@@ -208,21 +210,21 @@ export function readTailnetSettings(path: string, log: (line: string) => void, r
 const counters = new WeakMap<Meter, Map<string, Counter>>();
 
 /**
- * This function gives the counter `name` of the meter of the telemetry at this time. Thus a count uses the meter provider of
- * the telemetry, also when the face starts before the telemetry.
+ * This function gives the counter `name` of the meter of the telemetry at this time, and `make` makes it one time. Thus a
+ * count uses the meter provider of the telemetry, also when the face starts before the telemetry.
  */
-function counterOf(name: string, description: string, unit: string): Counter {
+function counterOf(name: string, make: (meter: Meter) => Counter): Counter {
   const meter = metrics.getMeter(SERVICE_NAME);
   const ofMeter = counters.get(meter) ?? new Map<string, Counter>();
   counters.set(meter, ofMeter);
-  const counter = ofMeter.get(name) ?? meter.createCounter(name, { description, unit });
+  const counter = ofMeter.get(name) ?? make(meter);
   ofMeter.set(name, counter);
   return counter;
 }
 
 /** This function adds 1 to the count of the refusals. */
 export function recordTailnetRefusal(): void {
-  counterOf(TAILNET_REFUSALS_METRIC, "The requests that the auth check of the face of the tailnet refused", "{request}").add(1);
+  counterOf(TAILNET_REFUSALS_METRIC, (meter) => meter.createCounter(TAILNET_REFUSALS_METRIC, { description: "The requests that the auth check of the face of the tailnet refused", unit: "{request}" })).add(1);
 }
 
 /** The token of one box of this host. */
@@ -258,16 +260,16 @@ function boxOfToken(boxes: readonly BoxToken[], bearer: string | undefined): str
 
 /** This function gives the face of the tailnet: the auth check, then the HTTP face of `readings.status` or of the reports of the boxes. */
 export function tailnetFace(options: TailnetFaceOptions): HostFaceFactory {
-  if (options.token.length === 0 || options.token === options.localToken) throw new Error("the token of the tailnet is empty or the same as the token of the daemon");
+  if (options.token.length === 0 || options.token === options.localToken) throw withErrorKind(new Error("the token of the tailnet is empty or the same as the token of the daemon"), BAD_SETTINGS);
   const boxes = options.boxes ?? [];
   const tokens = [options.token, options.localToken, ...boxes.map((each) => each.token)];
-  if (tokens.includes("") || new Set(tokens).size !== tokens.length) throw new Error("the token of a box is empty or the same as another token");
+  if (tokens.includes("") || new Set(tokens).size !== tokens.length) throw withErrorKind(new Error("the token of a box is empty or the same as another token"), BAD_SETTINGS);
   return (faceContext) => {
     const faceOf = (path: readonly string[]): ReturnType<HostFaceFactory> => httpFace({ basePath: TAILNET_BASE_PATH, expose: [path.join(".")], bodyLimit: options.bodyBytes ?? TAILNET_LIMITS.bodyBytes })(faceContext);
     const inner = faceOf(READINGS_PATH);
     const handle = inner.handler;
     const handleBox = boxes.length === 0 ? undefined : faceOf(BOX_REPORT_PATH).handler;
-    if (handle === undefined || (boxes.length > 0 && handleBox === undefined)) throw new Error("the HTTP face gave no request handler");
+    if (handle === undefined || (boxes.length > 0 && handleBox === undefined)) throw withErrorKind(new Error("the HTTP face gave no request handler"), "bug");
     const handler = (request: IncomingMessage, response: Parameters<typeof handle>[1]): boolean => {
       if (!underBase(request)) return false;
       // Only this face writes the header, so a caller cannot take the name of a box.
@@ -284,7 +286,7 @@ export function tailnetFace(options: TailnetFaceOptions): HostFaceFactory {
           kind: SpanKind.SERVER,
           attributes: { "http.request.method": request.method ?? "", "url.path": TAILNET_BASE_PATH, "http.response.status_code": 401 },
         });
-        span.setStatus({ code: SpanStatusCode.ERROR, message: "the request has no valid token of the tailnet" });
+        failOutcome(span, "refused", "the request has no valid token of the tailnet");
         span.end();
         recordTailnetRefusal();
         response.statusCode = 401;
@@ -310,12 +312,6 @@ export function withTailnet(base: ProcedureHostOptions, settings: TailnetSetting
     faces: { ...(base.faces ?? { http: true }), [TAILNET_FACE]: tailnetFace({ token: settings.token, localToken, boxes }) },
     listen: (base.listen ?? []).map((listener) => ({ ...listener, faces: listener.faces ?? Object.keys(base.faces ?? { http: true }) })),
   };
-}
-
-/** This function gives the value of `error.type` for a failure of the listener: the code of the system, or `_OTHER`. */
-function errorType(error: unknown): string {
-  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
-  return typeof code === "string" ? code : "_OTHER";
 }
 
 /** The listener of the tailnet as a part of the service of the daemon. */
@@ -346,10 +342,9 @@ export function tailnetListener(settings: Pick<TailnetSettings, "address" | "por
 
   /** This function records a failure: a count, a log record and a line in the log. */
   const failed = (what: string, error: unknown): void => {
-    const type = errorType(error);
-    counterOf(TAILNET_LISTEN_FAILURES_METRIC, "The failures of the listener of the tailnet", "{failure}").add(1, { "error.type": type });
+    counterOf(TAILNET_LISTEN_FAILURES_METRIC, (meter) => meter.createCounter(TAILNET_LISTEN_FAILURES_METRIC, { description: "The failures of the listener of the tailnet", unit: "{failure}" })).add(1, { "error.type": errorType(error) });
     const body = `${what}: ${errorMessage(error)}`;
-    logs.getLogger(SERVICE_NAME).emit({ eventName: TAILNET_LISTEN_FAILED_EVENT, severityNumber: SeverityNumber.ERROR, severityText: "ERROR", body, attributes: { ...address, "error.type": type } });
+    logs.getLogger(SERVICE_NAME).emit({ eventName: TAILNET_LISTEN_FAILED_EVENT, severityNumber: SeverityNumber.ERROR, severityText: "ERROR", body, attributes: { ...address, ...errorAttributes(error) } });
     log(`${body}.`);
   };
 
@@ -358,7 +353,11 @@ export function tailnetListener(settings: Pick<TailnetSettings, "address" | "por
     if (server.listening) failed(`The listener of the tailnet at ${shown}:${settings.port} had an error`, error);
   });
 
-  server.on("drop", () => counterOf(TAILNET_DROPPED_METRIC, "The connections that the listener of the tailnet closed above its count of connections", "{connection}").add(1));
+  server.on("drop", () =>
+    counterOf(TAILNET_DROPPED_METRIC, (meter) =>
+      meter.createCounter(TAILNET_DROPPED_METRIC, { description: "The connections that the listener of the tailnet closed above its count of connections", unit: "{connection}" }),
+    ).add(1),
+  );
 
   const endpoint = (): string | null => (server.listening ? `http://${shown}:${(server.address() as AddressInfo).port}${TAILNET_BASE_PATH}` : null);
 
@@ -376,9 +375,7 @@ export function tailnetListener(settings: Pick<TailnetSettings, "address" | "por
               await transport.start(signal, life, part);
               log(`headroom serves readings.status at ${endpoint()}`);
             } catch (error) {
-              span.recordException(error instanceof Error ? error : String(error));
-              span.setAttribute("error.type", errorType(error));
-              span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage(error) });
+              failSpan(span, error);
               failed(`headroom serves no face on the tailnet, because the listener cannot bind ${shown}:${settings.port}`, error);
             } finally {
               span.end();

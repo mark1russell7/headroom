@@ -2,7 +2,8 @@
  * The procedures of headroom: `resources.*`, `config.*`, `mcp.*`, `service.*`, `disk.*` and `starts.*`. Each procedure uses one engine.
  */
 
-import { BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { NOT_SUPPORTED, BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
 import type { CodeStatus } from "./code-watch.ts";
 import type { AdmittedLease } from "./client.ts";
 import { countedRequest } from "./floor-count.ts";
@@ -636,7 +637,7 @@ export function resourceProcedures(
   code: () => CodeStatus | null = () => null,
 ): AnyProcedure[] {
   const found = (lease: Lease | undefined, id: string): Lease => {
-    if (!lease) throw new Error(`No lease has the id ${id}`);
+    if (!lease) throw withErrorKind(new Error(`No lease has the id ${id}`), "not-found");
     return lease;
   };
   // h316: the decision span also has the head wait in force, so a trace tells the rule of the queue at the grant. h243: the
@@ -774,7 +775,7 @@ export function resourceProcedures(
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false },
     })
     .handler(async (input: DeferInput): Promise<Lease> => {
-      if (deferred === null) throw new Error("This host has no queue of detached jobs");
+      if (deferred === null) throw withErrorKind(new Error("This host has no queue of detached jobs"), NOT_SUPPORTED);
       const { start, ...request } = input;
       // The queue keeps the context of the decision. The daemon starts the client at the grant, in a job start span below it.
       return decide(() => {
@@ -1001,7 +1002,7 @@ export function resourceProcedures(
     })
     .handler(async (input: HistoryInput): Promise<History> => {
       const since = input.since ?? (input.until ?? Date.now()) - input.minutes * 60_000;
-      if (input.until !== undefined && since >= input.until) throw new Error("The start of the window must be before its end");
+      if (input.until !== undefined && since >= input.until) throw withErrorKind(new Error("The start of the window must be before its end"), "invalid");
       return engine.history(since, input.step * 60_000, input.until, input.parts);
     })
     .build() as AnyProcedure;
@@ -1285,7 +1286,7 @@ export function resourceProcedures(
     .handler(async (input: DrainInput): Promise<DrainStatus | null> => {
       if (input.cancel) return engine.cancelDrain();
       if (input.at === undefined) {
-        if (input.until !== undefined) throw new RangeError("until needs at");
+        if (input.until !== undefined) throw withErrorKind(new RangeError("until needs at"), "invalid");
         return engine.drain();
       }
       return engine.setDrain(input.at, input.until ?? null);
@@ -1741,7 +1742,7 @@ export function gatewayProcedures(engine: Engine, gateway: McpGateway): AnyProce
     .handler(async (input: McpAddInput): Promise<McpServerRow[]> => {
       const { name, ...spec } = input;
       // H4: the tools of headroom have this path, so a server with this name gets no request.
-      if (name === TOOLS_NAME) throw new Error(`The name ${TOOLS_NAME} is the MCP server of headroom itself. Give the server another name.`);
+      if (name === TOOLS_NAME) throw withErrorKind(new Error(`The name ${TOOLS_NAME} is the MCP server of headroom itself. Give the server another name.`), "conflict");
       engine.setMcpServer(name, spec);
       await gateway.reset(name);
       return rows();

@@ -8,9 +8,9 @@
  * The metrics come from the global meter provider, so call `innerStopTelemetry` after the start of the telemetry. With no
  * provider, the API records nothing.
  */
-import { metrics, SpanKind, SpanStatusCode, trace, type BatchObservableResult, type Meter } from "@opentelemetry/api";
-import type { InnerStop, Leaseless } from "@headroom/core";
-import { SERVICE_NAME } from "./spans.ts";
+import { metrics, SpanKind, trace, type BatchObservableResult, type Meter } from "@opentelemetry/api";
+import { SYSTEM_CALL, type InnerStop, type Leaseless } from "@headroom/core";
+import { failOutcome, SERVICE_NAME } from "./spans.ts";
 
 /** The name of the span of the stop of one inner job. */
 export const INNER_STOP_SPAN = "inner job stop";
@@ -64,7 +64,7 @@ export function innerStopTelemetry(leaseless: () => Leaseless, meter: Meter = me
           "headroom.lease.inner.stop.missed": missed.length,
         },
       });
-      if (outcome === "failed") span.setStatus({ code: SpanStatusCode.ERROR, message: error ?? "the stop failed" });
+      if (outcome === "failed") failOutcome(span, SYSTEM_CALL, error ?? "the stop failed");
       span.end(new Date(until));
       stops.add(1, { [INNER_STOP_OUTCOME_ATTRIBUTE]: outcome });
       if (pids.length > 0) stopped.add(pids.length);

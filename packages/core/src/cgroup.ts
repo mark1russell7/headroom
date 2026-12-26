@@ -21,6 +21,7 @@
  * job. The functions operate through an injected host, so the tests operate on each platform.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -94,13 +95,14 @@ export type ScopeStep =
   /** One run of `busctl` or `systemctl`. */
   | { readonly step: "command"; readonly program: string; readonly operation: ScopeOperation; readonly at: number; readonly ms: number; readonly exitCode: number; readonly pid?: number | undefined; readonly error?: string | undefined };
 
-/** A refusal of the limits of a lease, with its reason. */
+/** A refusal of the limits of a lease, with its reason. The reason is also the error kind: the job starts without limits. */
 export class ScopeError extends Error {
   readonly refusal: ScopeRefusal;
   constructor(refusal: ScopeRefusal, message: string) {
     super(message);
     this.name = "ScopeError";
     this.refusal = refusal;
+    withErrorKind(this, { kind: refusal, action: "stop" });
   }
 }
 

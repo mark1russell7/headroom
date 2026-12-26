@@ -8,6 +8,7 @@
  * - A read starts for a job with the condition, for `headroom status` and for a call of the procedure. The least time
  *   between two reads of a budget is 10 minutes. A budget with no setting makes no call.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { budgetWindow, OUTSIDE_BUDGETS, OutsideBudgetReader, outsideStatus, outsideWords, parseActionsMinutes, parseNpmPackages, parseNpmPublishes, type BudgetWindow, type Config, type OutsideBudgetName, type OutsideBudgetSetting, type OutsideBudgetSettings, type OutsideBudgetStatus, type OutsideLoad, type OutsideUse } from "@headroom/core";
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
@@ -42,7 +43,7 @@ export const fetchText: TextFetch = async (url) => {
   const answer = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
   if (!answer.ok) {
     await answer.body?.cancel();
-    throw new Error(`npm answered with the status ${answer.status}`);
+    throw withErrorKind(new Error(`npm answered with the status ${answer.status}`), "unavailable");
   }
   return answer.text();
 };

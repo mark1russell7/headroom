@@ -47,6 +47,9 @@ const REFUSALS: Readonly<Record<PeerRefusal, { readonly sampler: Sampler; readon
   "not-supported": { sampler: samplerOf(null), code: "NOT_SUPPORTED" },
 };
 
+/** The error kind of each code. */
+const KINDS: Readonly<Record<PeerErrorCode, string>> = { NO_CONNECTION: "not-found", PEER_GONE: "conflict", NOT_SUPPORTED: "not-supported" };
+
 /** This function calls `resources.peer` of an engine on the sampler, in a span of its own, as the host does. */
 async function callPeer(sampler: Sampler): Promise<Peer> {
   const engine = new Engine({ sampler, store: new Store(":memory:"), sessionsDir: "/nowhere", now: () => START + 60_000 });
@@ -73,7 +76,7 @@ describe("the telemetry of resources.peer", () => {
       env: {},
     });
     stops.push(() => context.shutdown());
-    const words = Object.entries(REFUSALS).map(([reason, { code }]) => ({ [PEER_REFUSAL_ATTRIBUTE]: reason, "error.type": code }));
+    const words = Object.entries(REFUSALS).map(([reason, { code }]) => ({ [PEER_REFUSAL_ATTRIBUTE]: reason, "error.type": KINDS[code] }));
     for (const [reason, { sampler, code }] of Object.entries(REFUSALS)) await expect(callPeer(sampler), reason).rejects.toMatchObject({ code, reason });
     // A lookup that finds the peer adds nothing.
     await expect(callPeer(samplerOf([row(12, START)]))).resolves.toMatchObject({ pid: 12 });

@@ -27,6 +27,7 @@
  * This module has no clock and no input or output.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { compareGrantNumbers, isGrantNumber, isOtherStore, newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
 import { isRoomMb, type RoomOrder, type RoomReport } from "./room-grant.ts";
 
@@ -151,7 +152,7 @@ export class RoomShares {
   #last: GrantNumber | null;
 
   constructor(options: RoomSharesOptions) {
-    if (!isRoomMb(options.memoryMb)) throw new RangeError("The memory of the host must be a number of 0 or more");
+    if (!isRoomMb(options.memoryMb)) throw withErrorKind(new RangeError("The memory of the host must be a number of 0 or more"), "invalid");
     this.#memoryMb = options.memoryMb;
     this.#epoch = options.epoch;
     this.#store = options.store;
@@ -189,8 +190,8 @@ export class RoomShares {
    * that does not fit. For a box with a share, the function changes the size.
    */
   expect(box: string, sizeMb: number): ShareChange {
-    if (box.trim() === "") throw new RangeError("A box needs a name");
-    if (!isRoomMb(sizeMb)) throw new RangeError("The size of a box must be a number of MB of 0 or more");
+    if (box.trim() === "") throw withErrorKind(new RangeError("A box needs a name"), "invalid");
+    if (!isRoomMb(sizeMb)) throw withErrorKind(new RangeError("The size of a box must be a number of MB of 0 or more"), "invalid");
     const share = this.#boxes.get(box);
     if (share !== undefined) {
       if (share.targetMb > sizeMb) return refused(`the limit of ${box} is ${mbText(share.targetMb)}, above the new size`);
@@ -205,7 +206,7 @@ export class RoomShares {
 
   /** This function changes the limit of one box. A grow needs free memory. The parent refuses a change of a box in a move. */
   limit(box: string, limitMb: number): ShareChange {
-    if (!isRoomMb(limitMb)) throw new RangeError("The limit of a box must be a number of MB of 0 or more");
+    if (!isRoomMb(limitMb)) throw withErrorKind(new RangeError("The limit of a box must be a number of MB of 0 or more"), "invalid");
     const share = this.#boxes.get(box);
     if (share === undefined) return refused(`no box has the name ${box}`);
     if (this.#moveOf(box) !== undefined) return refused(`a move of room changes ${box} at this time`);
@@ -218,7 +219,7 @@ export class RoomShares {
    * parent refuses a move that one of the two boxes cannot make.
    */
   move(from: string, to: string, mb: number, now: number): ShareChange {
-    if (!(isRoomMb(mb) && mb > 0)) throw new RangeError("A move needs an amount of MB above 0");
+    if (!(isRoomMb(mb) && mb > 0)) throw withErrorKind(new RangeError("A move needs an amount of MB above 0"), "invalid");
     if (from === to) return refused("a move needs two boxes");
     const source = this.#boxes.get(from);
     const target = this.#boxes.get(to);
@@ -274,8 +275,8 @@ export class RoomShares {
 
   /** This function applies a report of a box, and gives the order that the box must apply. */
   report(report: RoomReport, now: number): ReportAnswer {
-    if (report.number !== null && !isGrantNumber(report.number)) throw new RangeError("The number of a report has an epoch and a sequence of 0 or more");
-    if (!isRoomMb(report.limitMb)) throw new RangeError("The limit of a report must be a number of MB of 0 or more");
+    if (report.number !== null && !isGrantNumber(report.number)) throw withErrorKind(new RangeError("The number of a report has an epoch and a sequence of 0 or more"), "invalid");
+    if (!isRoomMb(report.limitMb)) throw withErrorKind(new RangeError("The limit of a report must be a number of MB of 0 or more"), "invalid");
     const share = this.#boxes.get(report.box);
     const answer = (verdict: ReportVerdict, moved: readonly RoomMove[] = []): ReportAnswer => ({ box: report.box, verdict, order: verdict === "settled" || verdict === "shrinking" ? this.#pending(report.box) : this.order(report.box), moved });
     if (share === undefined) return { box: report.box, verdict: "unknown", order: null, moved: [] };

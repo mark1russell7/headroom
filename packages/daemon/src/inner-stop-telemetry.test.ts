@@ -116,6 +116,7 @@ describe("the telemetry of the stop of inner jobs", () => {
     engine.tick();
     const stop = (await capture.spans()).filter((span) => span.name === INNER_STOP_SPAN);
     expect(stop.map((span) => [span.parentSpanContext, span.status])).toEqual([[undefined, { code: SpanStatusCode.ERROR, message: "no read" }]]);
+    expect(stop.map((span) => span.attributes["error.type"])).toEqual(["system-call"]);
     expect(await collect(reader)).toMatchObject({ [`${INNER_STOPS_METRIC} failed`]: 1 });
   });
 });

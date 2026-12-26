@@ -6,7 +6,7 @@
  */
 import { context, ROOT_CONTEXT, SpanKind, trace, type Meter } from "@opentelemetry/api";
 import { errorRecord, reportError, type ErrorRecord } from "@mark1russell7/otel-ts/error";
-import { SERVICE_NAME } from "./spans.ts";
+import { errorType, SERVICE_NAME } from "./spans.ts";
 
 /** The failed reads of the gauges, with the attributes `headroom.metrics.source` and `error.type`. */
 export const READ_FAILURES_METRIC = "headroom.metrics.read_failures";
@@ -19,16 +19,17 @@ export const METRIC_READ_SPAN = "metric read";
 export type ReadFailureReport = (record: ErrorRecord) => void;
 
 /**
- * This function makes the recorder of the failed reads of `source`, and gives the function that records one error. The name
- * and the code of an error are its kind. The message is not part of the kind, because it can change at each read.
+ * This function makes the recorder of the failed reads of `source`, and gives the function that records one error. The name,
+ * the code and the kind of an error tell the failures apart. The message does not, because it can change at each read.
  */
 export function readFailures(source: string, meter: Meter, report?: ReadFailureReport): (error: unknown) => void {
   const failures = meter.createCounter(READ_FAILURES_METRIC, { description: "The failed reads of the gauges", unit: "{read}" });
   const kinds = new Set<string>();
   return (error) => {
     const { name, code } = errorRecord(error);
-    failures.add(1, { [READ_SOURCE_ATTRIBUTE]: source, "error.type": name });
-    const kind = JSON.stringify([name, code]);
+    const type = errorType(error);
+    failures.add(1, { [READ_SOURCE_ATTRIBUTE]: source, "error.type": type });
+    const kind = JSON.stringify([name, code, type]);
     if (kinds.has(kind)) return;
     kinds.add(kind);
     const attributes = { [READ_SOURCE_ATTRIBUTE]: source };

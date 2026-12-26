@@ -14,6 +14,8 @@
  * This module has no clock and no input or output.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+
 /** The number of one decision of a broker. */
 export interface GrantNumber {
   /** The start of the daemon: it goes up at each start. */
@@ -136,7 +138,7 @@ export class GrantGate {
    * the record to a store first uses `verdict`, then writes `after`, then uses `apply`. Thus a failed write keeps no number.
    */
   verdict(source: string, number: GrantNumber): GrantAdmission {
-    if (!isGrantNumber(number)) throw new RangeError("A grant number has an epoch and a sequence of 0 or more");
+    if (!isGrantNumber(number)) throw withErrorKind(new RangeError("A grant number has an epoch and a sequence of 0 or more"), "invalid");
     const entry = this.#last.get(source);
     const before = entry?.number ?? null;
     const verdict = grantVerdict(before, number, entry?.pastStores);

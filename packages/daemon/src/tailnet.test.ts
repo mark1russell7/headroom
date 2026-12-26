@@ -5,7 +5,8 @@ import { createServer } from "node:http";
 import { connect, type AddressInfo, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, type Sampler } from "@headroom/core";
+import { BAD_SETTINGS, Engine, SYSTEM_CALL, type Sampler } from "@headroom/core";
+import { errorKind } from "@mark1russell7/otel-ts/error-kind";
 import { seedOf } from "@mark1russell7/rigor-generators";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { formatPropagationReport, propagationGate } from "@mark1russell7/rigor-testkit/propagation";
@@ -21,7 +22,7 @@ import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./serve-parts.ts";
 import { call, LOCAL_TOKEN, READINGS, startTailnetHost, TAILNET_TOKEN, type TailnetHost } from "./fixtures/tailnet-host.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { readingsProcedure, type Readings } from "./readings.ts";
-import { TracedStore } from "./spans.ts";
+import { ERROR_CODE_ATTRIBUTE, TracedStore } from "./spans.ts";
 import { isLocalAddress, isTailnetAddress, loadTailnetSettings, parseTailnetSettings, readTailnetSettings, TAILNET_BASE_PATH, TAILNET_DROPPED_METRIC, TAILNET_FACE, TAILNET_LIMITS, TAILNET_LISTEN_FAILED_EVENT, TAILNET_LISTEN_FAILURES_METRIC, TAILNET_LISTEN_SPAN, TAILNET_REFUSALS_METRIC, TAILNET_REFUSED_SPAN, tailnetFace, withTailnet, type TailnetReaders, type TailnetSettings } from "./tailnet.ts";
 import { startTelemetry } from "./telemetry.ts";
 
@@ -166,6 +167,15 @@ describe("the settings of the face of the tailnet", () => {
     expect(String(loadTailnetSettings("/tailnet.json", off))).toMatch(/no network interface of this computer has the address 100\.64\.0\.7/);
     const broken = { readText, interfaces: () => { throw new Error("no interfaces"); } };
     expect(String(loadTailnetSettings("/tailnet.json", broken))).toMatch(/network interfaces of this computer cannot be read/);
+    // A fault of a read keeps its kind and its cause. Only a wrong text is a fault of the settings: an address that is not up yet can come later.
+    expect(errorKind(loadTailnetSettings("/locked", on))).toEqual({ kind: "refused", action: "stop" });
+    expect(loadTailnetSettings("/locked", on)).toHaveProperty("cause.code", "EACCES");
+    expect(errorKind(loadTailnetSettings("/tailnet.json", broken))).toEqual(SYSTEM_CALL);
+    expect(errorKind(loadTailnetSettings("/tailnet.json", off))).toEqual({ kind: "unavailable", action: "retry" });
+    files["/far.json"] = JSON.stringify({ address: "100.64.0.7", port: 4732, tokenFile: "/locked" });
+    expect(errorKind(loadTailnetSettings("/far.json", on))).toEqual({ kind: "refused", action: "stop" });
+    files["/none.json"] = JSON.stringify({ address: "100.64.0.7", port: 4732, tokenFile: "/no-token" });
+    expect(errorKind(loadTailnetSettings("/none.json", on))).toEqual(BAD_SETTINGS);
     const lines: string[] = [];
     expect(readTailnetSettings("/tailnet.json", (line) => lines.push(line), off)).toBeNull();
     expect(readTailnetSettings("/missing", (line) => lines.push(line), off)).toBeNull();
@@ -231,7 +241,7 @@ describe("the face of the tailnet", () => {
     }
     const refused = (await capture.spans()).filter((span) => span.name === TAILNET_REFUSED_SPAN);
     expect(refused).toHaveLength(6);
-    expect(refused.every((span) => span.status.code === SpanStatusCode.ERROR)).toBe(true);
+    expect(refused.every((span) => span.status.code === SpanStatusCode.ERROR && span.attributes["error.type"] === "refused")).toBe(true);
     expect((await firstPoint(capture, TAILNET_REFUSALS_METRIC))?.value).toBe(6);
   });
 
@@ -306,22 +316,23 @@ describe("the start of the daemon with the settings of a tailnet", () => {
   }
 
   /** This function checks that the daemon answers on 127.0.0.1, has no listener on the network and gave one full record of the failure `code`. */
-  async function expectFailedBind(started: TailnetHost, capture: TelemetryCapture, code: string): Promise<void> {
+  async function expectFailedBind(started: TailnetHost, capture: TelemetryCapture, code: string, kind: string): Promise<void> {
     expect(await call<Readings>(started.local, LOCAL_TOKEN, ["readings", "status"])).toEqual(READINGS);
     expect(started.exits).toEqual([]);
     expect(started.tailnet?.endpoint()).toBeNull();
     // The span, the log record and the line in the log are in one trace.
     const span = (await capture.spans()).find((each) => each.name === TAILNET_LISTEN_SPAN);
     expect(span?.status.code).toBe(SpanStatusCode.ERROR);
-    expect(span?.attributes["error.type"]).toBe(code);
+    expect(span?.attributes).toMatchObject({ "error.type": kind, [ERROR_CODE_ATTRIBUTE]: code });
     const record = capture.logExporter.getFinishedLogRecords().find((each) => each.eventName === TAILNET_LISTEN_FAILED_EVENT);
     expect(record?.severityText).toBe("ERROR");
+    expect(record?.attributes).toMatchObject({ "error.type": kind, [ERROR_CODE_ATTRIBUTE]: code });
     expect(record?.spanContext).toMatchObject({ traceId: span?.spanContext().traceId, spanId: span?.spanContext().spanId });
     const line = started.lines.find((each) => each.includes("the listener cannot bind"));
     expect(line).toContain(code);
     expect(line).toContain(`trace_id=${span?.spanContext().traceId}`);
     expect(started.lines.join("\n")).not.toMatch(/serves readings\.status/);
-    expect(await firstPoint(capture, TAILNET_LISTEN_FAILURES_METRIC)).toEqual({ value: 1, attributes: { "error.type": code } });
+    expect(await firstPoint(capture, TAILNET_LISTEN_FAILURES_METRIC)).toEqual({ value: 1, attributes: { "error.type": kind } });
     // A listener that did not bind does not hold the stop.
     await started.stop();
     expect(started.exits).toEqual([0]);
@@ -342,7 +353,7 @@ describe("the start of the daemon with the settings of a tailnet", () => {
     await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
     stops.push(() => new Promise<void>((resolve) => other.close(() => resolve())));
     const started = await start({ address: "127.0.0.1", port: (other.address() as AddressInfo).port, token: TAILNET_TOKEN });
-    await expectFailedBind(started, capture, "EADDRINUSE");
+    await expectFailedBind(started, capture, "EADDRINUSE", "conflict");
   });
 
   it("starts on 127.0.0.1 when the address leaves between the check of the interfaces and the bind", async () => {
@@ -350,7 +361,7 @@ describe("the start of the daemon with the settings of a tailnet", () => {
     const lines: string[] = [];
     const settings = settingsFromFile(4732, lines, () => ({ tailscale0: [{ ...LOOPBACK, address: "100.64.0.7", internal: false }] }));
     expect(settings).not.toBeNull();
-    await expectFailedBind(await start(settings, { lines }), capture, "EADDRNOTAVAIL");
+    await expectFailedBind(await start(settings, { lines }), capture, "EADDRNOTAVAIL", "unavailable");
   });
 
   it("serves only the face of the tailnet on its listener, and the listener of 127.0.0.1 does not serve that face", async () => {
@@ -391,7 +402,7 @@ describe("the start of the daemon with the settings of a tailnet", () => {
     expect(servers).toHaveLength(1);
     // A failed accept gives this event, for example when the process has no free file descriptor.
     servers[0]?.emit("error", Object.assign(new Error("accept EMFILE"), { code: "EMFILE" }));
-    expect(await firstPoint(capture, TAILNET_LISTEN_FAILURES_METRIC)).toEqual({ value: 1, attributes: { "error.type": "EMFILE" } });
+    expect(await firstPoint(capture, TAILNET_LISTEN_FAILURES_METRIC)).toEqual({ value: 1, attributes: { "error.type": "exhausted" } });
     expect(started.lines.join("\n")).toMatch(/had an error: accept EMFILE/);
     expect(await call<Readings>(url, TAILNET_TOKEN, ["readings", "status"])).toEqual(READINGS);
   });

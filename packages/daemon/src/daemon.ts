@@ -10,6 +10,7 @@ import { hostname, uptime as systemUptime } from "node:os";
 import { autoReapText, CANARY_EVERY_MS, CANARY_HOLDER, createSampler, DockerReader, Engine, JOB_MARK_ENV, OUTSIDE_MARK, OwnStartCounter, ownStartPath, platformOf, processIsAlive, readResourceSamples, removalText, safeStopListText, safeStopText, ServiceMonitor, userSeal, utcClock, waitsForRoom, WORKTREE_IDLE_MS, startLoop, type OutsideBudgetSettings } from "@headroom/core";
 import { peerHostOptions, type HostFaceFactory, type ProcedureHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
+import { withTraceWords } from "@mark1russell7/otel-ts/trace-words";
 import { Canary, canaryProcedure, type CanaryHop } from "./canary.ts";
 import { answers, connectTo } from "./client.ts";
 import { codeMetrics, codeStartLines, CodeWatch } from "./code-watch.ts";
@@ -68,7 +69,7 @@ import { sessionNotice } from "./session-notice.ts";
 import { startCapMetrics } from "./start-cap-metrics.ts";
 import { selfMemoryMetrics } from "./self-memory.ts";
 import { stoppedMetrics, StoppedNotices } from "./stopped-notices.ts";
-import { daemonVersion, exportedSignals, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
+import { daemonVersion, exportedSignals, exportProcessors, startTelemetry, withDiagnostics } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures, startsProcedures, type RefusalLog } from "./procedures.ts";
 import { READ_SOURCE_ATTRIBUTE, type ReadFailureReport } from "./read-failures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
@@ -112,7 +113,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const startedAt = Date.now();
   // Each line in a span (a procedure call or a call of the hook) has the trace ids of the span. Each line is also a log
   // record with the same trace context.
-  const log = withDiagnostics(withTraceIds(options.log ?? ((line: string) => printer.line(line))));
+  const log = withDiagnostics(withTraceWords(options.log ?? ((line: string) => printer.line(line))));
   // A daemon that a job started is not a part of that job. The processes that the daemon starts are not a part of it either.
   process.env[JOB_MARK_ENV] = OUTSIDE_MARK;
   mkdirSync(headroomHome(), { recursive: true });

@@ -10,9 +10,10 @@
  *
  * The unit and the process ID are attributes of the spans and the records only, because each of them gives a new series.
  */
-import { logs, metrics, SeverityNumber, SpanKind, SpanStatusCode, trace, context, type Attributes, type Counter, type Histogram, type Logger, type Meter, type Span } from "@opentelemetry/api";
-import type { ScopeStep } from "@headroom/core";
-import { SERVICE_NAME } from "./spans.ts";
+import { logs, metrics, SeverityNumber, SpanKind, trace, context, type Attributes, type Counter, type Histogram, type Logger, type Meter, type Span } from "@opentelemetry/api";
+import { COMMAND_FAILED, type ScopeStep } from "@headroom/core";
+import type { ErrorFault } from "@mark1russell7/otel-ts/error-kind";
+import { failOutcome, SERVICE_NAME } from "./spans.ts";
 
 /** The name of the span of the start of the limits of a lease. */
 export const SCOPE_START_SPAN = "lease scope start";
@@ -65,10 +66,10 @@ const within = (command: Command, start: Start): boolean => command.at >= start.
 export function recordScope(leaseId: string, steps: readonly ScopeStep[], meter: Meter = metrics.getMeter(SERVICE_NAME), logger: Logger = logs.getLogger(SERVICE_NAME)): void {
   const { starts, commands } = instrumentsOf(meter);
   const traced = trace.getActiveSpan() !== undefined;
-  const spanOf = (name: string, kind: SpanKind, attributes: Attributes, step: ScopeStep, error: string | null, parent = context.active()): Span | undefined => {
+  const spanOf = (name: string, kind: SpanKind, attributes: Attributes, step: ScopeStep, fault: ErrorFault | null, error: string, parent = context.active()): Span | undefined => {
     if (!traced) return undefined;
     const span = trace.getTracer(SERVICE_NAME).startSpan(name, { kind, attributes: { "headroom.lease.id": leaseId, ...attributes }, startTime: step.at }, parent);
-    if (error !== null) span.setStatus({ code: SpanStatusCode.ERROR, message: error });
+    if (fault !== null) failOutcome(span, fault, error);
     span.end(step.at + step.ms);
     return span;
   };
@@ -81,19 +82,19 @@ export function recordScope(leaseId: string, steps: readonly ScopeStep[], meter:
     const words: Attributes = { [SCOPE_KIND_ATTRIBUTE]: step.kind, ...(step.refusal === undefined ? {} : { [SCOPE_REFUSAL_ATTRIBUTE]: step.refusal, "error.type": step.refusal }), ...(step.disk === undefined ? {} : { [SCOPE_DISK_ATTRIBUTE]: step.disk }) };
     starts.add(1, words);
     const attributes = { ...words, "headroom.scope.unit": step.unit };
-    spans.set(step, spanOf(SCOPE_START_SPAN, SpanKind.INTERNAL, attributes, step, step.refusal === undefined ? null : (step.error ?? step.refusal)));
+    spans.set(step, spanOf(SCOPE_START_SPAN, SpanKind.INTERNAL, attributes, step, step.refusal === undefined ? null : { kind: step.refusal, action: "stop" }, step.error ?? step.refusal ?? ""));
     if (step.refusal !== undefined) failed(`The lease runs without limits of its own: ${step.error ?? step.refusal}`, attributes);
     else if (step.disk === "refused") failed(`The lease runs without its disk cap: ${step.diskError ?? "no reason"}`, attributes);
   }
   for (const step of steps) {
     if (step.step !== "command") continue;
-    // The semantic conventions give the exit code as the type of the error.
-    const words: Attributes = { "process.executable.name": step.program, [SCOPE_OPERATION_ATTRIBUTE]: step.operation, ...(step.exitCode === 0 ? {} : { "error.type": String(step.exitCode) }) };
+    // The type of the error is its kind, as on each other span. The exit code has its own attribute.
+    const words: Attributes = { "process.executable.name": step.program, [SCOPE_OPERATION_ATTRIBUTE]: step.operation, ...(step.exitCode === 0 ? {} : { "error.type": COMMAND_FAILED.kind, "process.exit.code": step.exitCode }) };
     commands.record(step.ms / 1000, words);
     const attributes: Attributes = { ...words, "process.exit.code": step.exitCode, ...(step.pid === undefined ? {} : { "process.pid": step.pid }) };
     const error = step.exitCode === 0 ? null : (step.error ?? `exit code ${step.exitCode}`);
     const start = [...spans].find(([each]) => within(step, each));
-    spanOf(step.program, SpanKind.CLIENT, attributes, step, error, start?.[1] === undefined ? undefined : trace.setSpan(context.active(), start[1]));
+    spanOf(step.program, SpanKind.CLIENT, attributes, step, error === null ? null : COMMAND_FAILED, error ?? "", start?.[1] === undefined ? undefined : trace.setSpan(context.active(), start[1]));
     // The record of a refused start has the error of its runs.
     if (error !== null && start === undefined) failed(`${step.program} ${step.operation} failed: ${error}`, attributes);
   }

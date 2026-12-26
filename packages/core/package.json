@@ -24,7 +24,7 @@
     "@mark1russell7/algebra": "^0.9.18",
     "@mark1russell7/collections": "^0.11.3",
     "@mark1russell7/optional": "^1.6.0",
-    "@mark1russell7/otel-ts": "^0.16.9",
+    "@mark1russell7/otel-ts": "^0.21.5",
     "@mark1russell7/rigor-statistics": "^0.2.9",
     "@mark1russell7/scheduler": "^0.2.0",
     "@mark1russell7/service": "^0.15.1",

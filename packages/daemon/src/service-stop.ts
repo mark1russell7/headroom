@@ -9,6 +9,7 @@
  * - A clean stop gives each detached job that waits a client (H64). A forced stop loses these starts (h291).
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { delay } from "@mark1russell7/algebra/clock";
 import type { HostPorts, ServiceOutcome, ServiceSpec } from "@mark1russell7/service/host";
 import { stopService, uninstallService } from "@mark1russell7/service/host";
@@ -63,7 +64,7 @@ export async function endService(operation: "stop" | "remove", parts: EndService
   if (alive) parts.plan(pid);
   const ask = async (): Promise<void> => {
     try {
-      if (connection === null) throw new Error("the daemon does not answer");
+      if (connection === null) throw withErrorKind(new Error("the daemon does not answer"), "unavailable");
       const { handOff } = await connection.call<StopAnswer>(["service", "stop"], { reason: operation === "stop" ? "a stop of the service" : "a removal of the service" });
       parts.say(`headroom: the daemon (process ${pid}) stops cleanly. ${handOff} detached jobs that waited get a client, which waits for the next daemon.`);
     } catch (error) {

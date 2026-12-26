@@ -7,6 +7,7 @@
  * - An MCP server: the state of the gateway, with no call. A server that the gateway stopped for idle is `idle`, not `down`.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { request as httpRequest, type ClientRequest, type IncomingMessage, type RequestOptions } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { errorText, type DockerAnswer, type DockerGet, type ServiceCheck, type ServiceProbe } from "@headroom/core";
@@ -71,7 +72,7 @@ export function dockerGet(pipe: string = DOCKER_PIPE, limit: number = DOCKER_ANS
         let size = 0;
         res.on("data", (chunk: Buffer) => {
           size += chunk.length;
-          if (size > limit) res.destroy(new Error(`The answer of the Docker engine is larger than ${Math.round(limit / 1024 / 1024)} MB`));
+          if (size > limit) res.destroy(withErrorKind(new Error(`The answer of the Docker engine is larger than ${Math.round(limit / 1024 / 1024)} MB`), "unavailable"));
           else chunks.push(chunk);
         });
         res.on("error", reject);
@@ -81,7 +82,7 @@ export function dockerGet(pipe: string = DOCKER_PIPE, limit: number = DOCKER_ANS
       try {
         req = httpRequest({ socketPath: pipe, path, method: "GET", agent: false, signal, headers: { accept: "application/json" } }, answer);
       } catch (error) {
-        reject(error instanceof Error ? error : new Error(String(error)));
+        reject(error instanceof Error ? error : withErrorKind(new Error(String(error)), "unavailable"));
         return;
       }
       req.on("error", reject);

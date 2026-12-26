@@ -9,6 +9,8 @@
  * with `prctl`, or start a program from a path that ends in `/claude`. It can also write a session file.
  */
 
+import { withErrorKind, type CommonErrorKind, type ErrorFault } from "@mark1russell7/otel-ts/error-kind";
+import { NOT_SUPPORTED } from "./error-kinds.ts";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { programName, sameStart } from "./owners.ts";
@@ -80,6 +82,13 @@ const REFUSAL_CODES: Readonly<Record<PeerRefusal, PeerErrorCode>> = {
   "not-supported": "NOT_SUPPORTED",
 };
 
+/** The error kind of each code. A process that ended during the read is a `conflict`: the connection changed since the caller saw it. */
+const CODE_KINDS: Readonly<Record<PeerErrorCode, CommonErrorKind | ErrorFault>> = {
+  NO_CONNECTION: "not-found",
+  PEER_GONE: "conflict",
+  NOT_SUPPORTED,
+};
+
 /** An error of `resources.peer`. The procedure host sends its `code` to the caller. */
 export class PeerError extends Error {
   readonly code: PeerErrorCode;
@@ -90,6 +99,7 @@ export class PeerError extends Error {
     this.name = "PeerError";
     this.code = REFUSAL_CODES[reason];
     this.reason = reason;
+    withErrorKind(this, CODE_KINDS[this.code]);
   }
 }
 

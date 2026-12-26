@@ -8,6 +8,8 @@
  * - Before a program starts a guest that it stopped, it calls `resources.boxSet` with `started`. The daemon does not free
  *   the memory of a guest that it only sees stopped. The node can start that guest again with no question.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { BAD_SETTINGS, settingsFault } from "@headroom/core";
 import { errorMessage } from "@mark1russell7/text";
 import type { Engine } from "@headroom/core";
 import { readFileSync } from "node:fs";
@@ -63,11 +65,11 @@ export function parseRooms(text: string, readers: RoomsReaders = {}): NodeRooms 
     try {
       token = readText(tokenFile).trim();
     } catch (error) {
-      throw new Error(`the token file of ${box} cannot be read: ${errorMessage(error)}`, { cause: error });
+      throw withErrorKind(new Error(`the token file of ${box} cannot be read: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
     }
-    if (token.length < TAILNET_TOKEN_MIN) throw new Error(`the token of ${box} has fewer than ${TAILNET_TOKEN_MIN} characters`);
+    if (token.length < TAILNET_TOKEN_MIN) throw withErrorKind(new Error(`the token of ${box} has fewer than ${TAILNET_TOKEN_MIN} characters`), BAD_SETTINGS);
     // Two boxes with one token are one caller, so one of them could give away the room of the other one.
-    if (taken.has(token)) throw new Error(`the token of ${box} is also the token of another box or of the tailnet`);
+    if (taken.has(token)) throw withErrorKind(new Error(`the token of ${box} is also the token of another box or of the tailnet`), BAD_SETTINGS);
     taken.add(token);
     return { box, memoryMb, token };
   });
@@ -80,7 +82,7 @@ export function loadRooms(path: string, readers: RoomsReaders = {}): NodeRooms |
     return parseRooms((readers.readText ?? ((file: string) => readFileSync(file, "utf8")))(path), readers);
   } catch (error) {
     if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT") return null;
-    return new Error(`${basename(path)} is not usable: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`${basename(path)} is not usable: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
   }
 }
 

@@ -4,9 +4,9 @@
  * of its decision. The metrics come from the global meter provider, so call `safeStopTelemetry` after the start of the
  * telemetry. With no provider, the API records nothing.
  */
-import { metrics, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Attributes, type Meter } from "@opentelemetry/api";
-import { freeCommitMb, type SafeStopEvent, type SafeStopListEvent } from "@headroom/core";
-import { SERVICE_NAME } from "./spans.ts";
+import { metrics, ROOT_CONTEXT, SpanKind, trace, type Attributes, type Meter } from "@opentelemetry/api";
+import { freeCommitMb, SYSTEM_CALL, type SafeStopEvent, type SafeStopListEvent } from "@headroom/core";
+import { failOutcome, SERVICE_NAME } from "./spans.ts";
 
 /** The name of the span of one new decision of the safe stop. */
 export const SAFE_STOP_DECISION_SPAN = "safe stop decision";
@@ -41,13 +41,13 @@ export function safeStopTelemetry(meter: Meter = metrics.getMeter(SERVICE_NAME))
       },
       ROOT_CONTEXT,
     );
-    const failed = record?.outcome === "failed" ? { code: SpanStatusCode.ERROR, message: record.reason } : null;
+    const failed = record?.outcome === "failed" ? record.reason : null;
     if (call !== null) {
       const stop = tracer.startSpan(SAFE_STOP_SPAN, { kind: SpanKind.INTERNAL, startTime: new Date(call.from), attributes: target }, trace.setSpan(ROOT_CONTEXT, span));
-      if (failed !== null) stop.setStatus(failed);
+      if (failed !== null) failOutcome(stop, SYSTEM_CALL, failed);
       stop.end(new Date(call.to));
     }
-    if (failed !== null) span.setStatus(failed);
+    if (failed !== null) failOutcome(span, SYSTEM_CALL, failed);
     span.end(new Date(call?.to ?? at));
     decisions.add(1, rule);
     if (record !== null) outcomes.add(1, { "headroom.safe_stop.outcome": record.outcome });
@@ -76,7 +76,7 @@ export function safeStopListTelemetry(meter: Meter = metrics.getMeter(SERVICE_NA
         ...(answeredBy === null ? {} : { "headroom.safe_stop.list.answered_by": answeredBy }),
       },
     });
-    if (refused !== null) span.setStatus({ code: SpanStatusCode.ERROR, message: refused });
+    if (refused !== null) failOutcome(span, "refused", refused);
     span.end();
     changes.add(1, result);
   };

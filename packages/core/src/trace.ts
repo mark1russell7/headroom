@@ -22,6 +22,7 @@
  * 1,500 starts, and the pool tag "Icp " of the packets did not grow.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import type { Lease, ProgramStarts } from "./broker.ts";
 import type { LeaseRoot } from "./lease-roots.ts";
 import { sameStart } from "./owners.ts";
@@ -222,7 +223,7 @@ export function traceKindsOf(value: string | undefined, fallback: readonly Owner
  */
 export function traceKindsText(kinds: readonly string[]): string {
   const bad = kinds.filter((kind) => !(TRACEABLE_KINDS as readonly string[]).includes(kind));
-  if (bad.length > 0) throw new RangeError(`The start trace cannot follow the kind ${bad.join(", ")}. The kinds are ${TRACEABLE_KINDS.join(", ")}.`);
+  if (bad.length > 0) throw withErrorKind(new RangeError(`The start trace cannot follow the kind ${bad.join(", ")}. The kinds are ${TRACEABLE_KINDS.join(", ")}.`), "invalid");
   return kinds.length === 0 ? "off" : TRACEABLE_KINDS.filter((kind) => kinds.includes(kind)).join(",");
 }
 /** The part of the traced starts that the sources of the alert must hold. */

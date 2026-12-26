@@ -259,7 +259,7 @@ describe("the trace of the hook route", () => {
     expect(verdict.json).not.toContain("deny");
     const gate = (await capture.spans()).find((span) => span.name === HOOK_GATE_SPAN);
     expect(gate?.status.message).toBe("no disk");
-    expect(gate?.attributes).toEqual({ "headroom.hook.gate": "native-paths", "error.type": "Error", "exception.message": "no disk" });
+    expect(gate?.attributes).toEqual({ "headroom.hook.gate": "native-paths", "error.type": "_OTHER", "exception.message": "no disk" });
   });
 
   it("starts no span with no active span", async () => {

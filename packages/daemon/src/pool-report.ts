@@ -17,6 +17,7 @@
  *   It shows that the gate can fail.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import {
   HOLDS_POLICY,
   MEMORY_RESERVE_DEFAULT_MB,
@@ -80,11 +81,11 @@ export interface PoolReport {
 export function dayFolds(until: number, days: number, zone: string): number[] {
   // The day of the last millisecond before the end. Thus a window that ends at a midnight does not get an empty day.
   const last = dateOf(until - 1, zone);
-  if (last === undefined) throw new RangeError(`${zone} is not a time zone: give an IANA name, for example Europe/Zurich`);
+  if (last === undefined) throw withErrorKind(new RangeError(`${zone} is not a time zone: give an IANA name, for example Europe/Zurich`), "invalid");
   const folds = Array.from({ length: days }, (_, index) => {
     const day = addDays(last, index + 1 - days);
     const start = day === undefined ? undefined : firstInstantOf(Date.parse(day), zone);
-    if (start === undefined) throw new RangeError(`the window of ${days} days starts before the calendar`);
+    if (start === undefined) throw withErrorKind(new RangeError(`the window of ${days} days starts before the calendar`), "invalid");
     return start;
   });
   return [...folds, until];
@@ -129,7 +130,7 @@ export function poolReport(history: PoolHistory, options: PoolReportOptions): Po
     const policy = run(model, pooled);
     // A gate compares the days that have a table of the peaks. With no lease on such a day, there is nothing to compare.
     if (!policy.waits.some((wait) => policy.trained[wait.fold] === true)) {
-      throw new RangeError(`The replay has no lease on a day with a table of peaks: ${inWindow.length} leases in the ${options.folds.length - 1} days of the window. Try a longer window, or wait for more ended leases.`);
+      throw withErrorKind(new RangeError(`The replay has no lease on a day with a table of peaks: ${inWindow.length} leases in the ${options.folds.length - 1} days of the window. Try a longer window, or wait for more ended leases.`), "invalid");
     }
     gates.push(poolGate(holds, policy, { runs: options.runs, aa }));
     flips.push(poolGate(holds, run(model, pooled, FLIP_SCALE), { runs: options.runs, aa }));

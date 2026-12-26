@@ -10,13 +10,14 @@
  * With `auto`, each cause that keeps the files here also keeps the job here. With the name of a worker, the job does not
  * run here: it ends with `NOT_STARTED`.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { placeLease, type MachineOffer, type Place } from "@headroom/core";
+import { BAD_ANSWER, BAD_SETTINGS, placeLease, settingsFault, type MachineOffer, type Place } from "@headroom/core";
 import { retry } from "@mark1russell7/service";
 import { errorMessage } from "@mark1russell7/text";
-import { SpanStatusCode, trace, type Span } from "@opentelemetry/api";
+import { trace, type Span } from "@opentelemetry/api";
 import { z } from "zod";
 import { callWithin, isSilence } from "./call-limit.ts";
 import { NOT_STARTED } from "./cancel-cli.ts";
@@ -26,7 +27,7 @@ import { FilesRefused, packEstimate, readSource, writePack, type GitRunner, type
 import { CHUNK_BYTES, READ_WAIT_MS, type RemoteEnd, type RemoteOffer, type RemoteRead } from "./remote-worker.ts";
 import { isTailnetUrl } from "./room-link.ts";
 import type { RemoteOption } from "./run-options.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { failSpan, SERVICE_NAME } from "./spans.ts";
 import { TAILNET_TOKEN_MIN } from "./tailnet.ts";
 
 /** The span of the choice of the computer, with the attributes of the result. */
@@ -75,12 +76,12 @@ const workersSchema = z
 /** This function reads the text of `workers.json`. It throws with the cause when the settings are bad. */
 export function parseWorkers(text: string, readText: (path: string) => string = (path) => readFileSync(path, "utf8")): Pool {
   const { workers, local } = workersSchema.parse(JSON.parse(text));
-  if (new Set(workers.map((each) => each.name)).size !== workers.length) throw new Error("two workers have the same name");
+  if (new Set(workers.map((each) => each.name)).size !== workers.length) throw withErrorKind(new Error("two workers have the same name"), BAD_SETTINGS);
   return {
     local,
     workers: workers.map(({ name, endpoint, tokenFile, mbps }) => {
       const token = readText(tokenFile).trim();
-      if (token.length < TAILNET_TOKEN_MIN) throw new Error(`the token of ${name} has fewer than ${TAILNET_TOKEN_MIN} characters`);
+      if (token.length < TAILNET_TOKEN_MIN) throw withErrorKind(new Error(`the token of ${name} has fewer than ${TAILNET_TOKEN_MIN} characters`), BAD_SETTINGS);
       return { name, mbps, connection: connectTo({ pid: 0, endpoint, token, startedAt: "" }) };
     }),
   };
@@ -91,8 +92,8 @@ export function loadPool(path: string, readText: (path: string) => string = (fil
   try {
     return parseWorkers(readText(path), readText);
   } catch (error) {
-    if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT") return new Error(`the file ${basename(path)} or a token file of it does not exist`);
-    return new Error(`${basename(path)} is not usable: ${errorMessage(error)}`);
+    if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT") return withErrorKind(new Error(`the file ${basename(path)} or a token file of it does not exist`), BAD_SETTINGS);
+    return withErrorKind(new Error(`${basename(path)} is not usable: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
   }
 }
 
@@ -138,8 +139,7 @@ async function inSpan<T>(name: string, work: (span: Span) => Promise<T>): Promis
     try {
       return await work(span);
     } catch (error) {
-      span.recordException(error instanceof Error ? error : String(error));
-      span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage(error) });
+      failSpan(span, error);
       throw error;
     } finally {
       span.end();
@@ -364,7 +364,7 @@ async function takeResult(options: RemoteRunOptions, worker: WorkerEntry, result
     writeFileSync(part, "");
     for (let offset = 0; offset < result.bytes; ) {
       const answer = await patient<{ readonly data: string; readonly offset: number }>(options, worker, "result", { id: result.id, path: result.path, offset });
-      if (answer.offset <= offset) throw new Error(`the result ${result.path} ended too early`);
+      if (answer.offset <= offset) throw withErrorKind(new Error(`the result ${result.path} ended too early`), BAD_ANSWER);
       appendFileSync(part, Buffer.from(answer.data, "base64"));
       offset = answer.offset;
     }

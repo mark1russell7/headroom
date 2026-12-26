@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { msFiletime, StartLogWriter, type StartRow } from "@headroom/core";
+import { errorKind } from "@mark1russell7/otel-ts/error-kind";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { trace } from "@opentelemetry/api";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
@@ -124,6 +125,14 @@ describe("the procedure starts.match", () => {
     expect(await call(startsProcedures(join(folder, "none.db"), undefined, () => T0), { text: TEXT })).toBeNull();
     await expect(call(startsProcedures(path), { text: "" })).rejects.toThrow();
     await expect(readStartsMatchInWorker({ path: join(folder, "none.db"), text: TEXT, hours: 1, now: T0 })).resolves.toBeNull();
+  });
+
+  it("keeps the kind of an error of the worker thread, and marks the span with it", async () => {
+    const file = join(folder, "broken.db");
+    writeFileSync(file, "this text is not a database".repeat(400));
+    const failure = await readStartsMatchInWorker({ path: file, text: TEXT, hours: 1, now: T0 }).then(() => null, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: "ERR_SQLITE_ERROR", message: expect.stringContaining("not a database") });
+    expect(errorKind(failure)).toEqual({ kind: "corrupt", action: "report" });
   });
 });
 

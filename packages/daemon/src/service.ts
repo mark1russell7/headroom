@@ -9,12 +9,13 @@
  * low-memory guard of a session cannot stop it.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { nodeHostPorts, type HostPorts } from "@mark1russell7/service/host";
-import { noteOwnStart, processIsAlive, startOutsideJob, utcClock, waitsForRoom, type Lease, type Status } from "@headroom/core";
+import { NOT_SUPPORTED, noteOwnStart, processIsAlive, startOutsideJob, utcClock, waitsForRoom, type Lease, type Status } from "@headroom/core";
 import { answers, connect, connectTo, isNetworkError, type Connection } from "./client.ts";
 import { killTree } from "./gateway.ts";
 import { discoveryPath, headroomHome, logPath, readDiscovery, takePlannedStop, writePlannedStop } from "./paths.ts";
@@ -346,7 +347,7 @@ export function helperCommandLine(pid: number, command: ServiceCommand = service
  */
 export async function restartFromDaemon(pid: number, log: (line: string) => void): Promise<boolean> {
   const service = manager();
-  if (service === null) throw new Error(`headroom service supports Windows and Linux, not ${process.platform}`);
+  if (service === null) throw withErrorKind(new Error(`headroom service supports Windows and Linux, not ${process.platform}`), NOT_SUPPORTED);
   return service.restartFromDaemon(pid, helperCommandLine(pid), log);
 }
 

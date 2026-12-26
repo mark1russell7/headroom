@@ -1,4 +1,5 @@
-import { GithubQuotaReader, type GithubFacts, type ProgramOwnerStarts } from "@headroom/core";
+import { COMMAND_FAILED, GithubQuotaReader, type GithubFacts, type ProgramOwnerStarts } from "@headroom/core";
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { createPrinter } from "@mark1russell7/text/print";
 import { SpanStatusCode } from "@opentelemetry/api";
@@ -108,7 +109,7 @@ describe("the telemetry of the GitHub quota (H40)", () => {
     const capture = capturedContext();
     const reports: string[] = [];
     let now = NOW;
-    const reader = githubReader((record) => void reports.push(record.message), () => Promise.reject(new Error("no login")), () => now);
+    const reader = githubReader((record) => void reports.push(record.message), () => Promise.reject(withErrorKind(new Error("no login"), COMMAND_FAILED)), () => now);
     await reader.fresh();
     now += HOUR;
     await reader.fresh();
@@ -116,8 +117,9 @@ describe("the telemetry of the GitHub quota (H40)", () => {
       { code: SpanStatusCode.ERROR, message: "no login" },
       { code: SpanStatusCode.ERROR, message: "no login" },
     ]);
+    for (const span of (await capture.spans()).filter((each) => each.name === GITHUB_READ_SPAN)) expect(span.attributes["error.type"]).toBe("command-failed");
     expect(reports).toEqual(["no login"]);
-    expect(await points(capture, READ_FAILURES_METRIC)).toEqual([{ value: 2, attributes: { [READ_SOURCE_ATTRIBUTE]: "github quota", "error.type": "Error" } }]);
+    expect(await points(capture, READ_FAILURES_METRIC)).toEqual([{ value: 2, attributes: { [READ_SOURCE_ATTRIBUTE]: "github quota", "error.type": "command-failed" } }]);
   });
 });
 

@@ -50,6 +50,7 @@
  * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <name|id>`, `headroom resume-plan`.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { spawn, type StdioOptions } from "node:child_process";
 import { appendFileSync, closeSync, createWriteStream, mkdirSync, openSync, realpathSync } from "node:fs";
 import { availableParallelism, homedir, userInfo } from "node:os";
@@ -446,6 +447,7 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom disk report [--drive C:] [--deep] [--guard] [--json]
                What uses the space: the temp folders, the caches, the disk images, node_modules and more.
                It saves the report to ~/.headroom/disk-report.json. --deep: the largest folders, 3 minutes.
+               --drive D: saves to disk-report-d.json, so the next daily report keeps its growth.
                The daemon runs it each day. --guard: wait for the end of a memory hold, and take the slot files.
   headroom disk clean [--apply] [--json]
                A dry run. --apply deletes only the temp folders of ended jobs, old trace files and,
@@ -1645,7 +1647,7 @@ async function watchAlerts(): Promise<number> {
   let connection = connect();
   const look = async (): Promise<void> => {
     try {
-      if (!connection) throw Object.assign(new Error("headroom does not run"), { code: "NETWORK_ERROR" });
+      if (!connection) throw Object.assign(withErrorKind(new Error("headroom does not run"), "unavailable"), { code: "NETWORK_ERROR" });
       const { active } = await connection.call<Alerts>(["resources", "alerts"], {});
       const ids = new Set(active.map((alert) => alert.id));
       for (const alert of active) if (!seen.has(alert.id)) printer.line(`${utcClock(Date.now())} ALERT ${alert.message}`);

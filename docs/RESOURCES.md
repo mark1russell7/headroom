@@ -605,11 +605,11 @@ The walk uses `fs.promises.opendir` and `lstat`, 4 folders at the same time:
 
 **The daily report (H72).** A growth has a name only against an earlier report, so the daemon makes one each day:
 
-- `disk-schedule.ts` looks each 5 minutes. A run starts 24 hours after the last report, also after a report of a person.
+- `disk-schedule.ts` looks each 5 minutes. A run starts 24 hours after the last report of all the drives, also after such a report of a person.
 - The child process has the guard of the worktree walks (`walk-guard.ts`). It waits while a memory hold is on or the non-paged pool is above its warning level. It also takes the slot `files`.
 - A run with no new report starts again after 1 hour. The span `disk report` and the metric `headroom.disk.report.runs` have the outcome: `written`, `held` or `failed`.
 - After a report, the log has the growth of each drive. A drive that lost 1 GB or more with a named part under 90 % gets the note `disk:unnamed:<drive>`.
-- A report of one drive (`--drive`) takes the place of the saved report. The next daily report then has no growth, because its drives are different.
+- A report of one drive (`--drive D:`) has a file of its own, `disk-report-d.json`. It has a growth against the last report of the same drive, and the daily report keeps its own.
 
 The comparison makes no walk of its own. A walk of a full drive raised the non-paged pool from 1.8 to 3.8 GB on 2026-11-07. A place that is partial in one of the reports has no growth.
 
@@ -1491,7 +1491,7 @@ The local site (the item fp-mcp of server-stack) serves its procedures as MCP to
 - On a Linux VM with 16 processors on 2026-12-08, the read of the rows and the links took approximately 6 ms, with 262 processes. A call with a fresh read of the processes took approximately 23 ms.
 - H273 adds two reads of `stat` and one more read of each link for each holder, and one read of `/proc/stat`. H274 adds one read of the link `exe` for each process of the walk below Claude Code.
 
-**The refusals.** Each refusal of `resources.peer` has a reason. The counter `headroom.peer.refusals` has the reason in the attribute `headroom.peer.refusal` and the code in `error.type`. The span of the call has the same two attributes. The ports and the process IDs are in the message only.
+**The refusals.** Each refusal of `resources.peer` has a reason. The counter `headroom.peer.refusals` has the reason in the attribute `headroom.peer.refusal` and the error kind in `error.type` (`not-found`, `conflict` or `not-supported`). The span of the call has the same two attributes. The ports and the process IDs are in the message only.
 
 | Reason | Code | Cause |
 | --- | --- | --- |

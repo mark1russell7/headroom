@@ -17,9 +17,10 @@
  * Each round is a trace, and each call carries the trace to the parent. The metrics have the rounds by outcome, the time of
  * each call and the time with no answer. The start and the end of a silence or of a refusal give a log record.
  */
+import { withErrorKind, type CommonErrorKind, type ErrorFault } from "@mark1russell7/otel-ts/error-kind";
 import { errorMessage } from "@mark1russell7/text";
-import { startLoop, type BackgroundLoop, type Alert, type Engine, type ReportAnswer, type ReportVerdict } from "@headroom/core";
-import { logs, metrics, SeverityNumber, SpanStatusCode, trace, type BatchObservableResult, type Counter, type Histogram, type Meter } from "@opentelemetry/api";
+import { BAD_SETTINGS, faultOf, settingsFault, startLoop, type BackgroundLoop, type Alert, type Engine, type ReportAnswer, type ReportVerdict } from "@headroom/core";
+import { logs, metrics, SeverityNumber, trace, type BatchObservableResult, type Counter, type Histogram, type Meter, type Span } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
@@ -27,7 +28,7 @@ import { z } from "zod";
 import { callWithin, isSilence } from "./call-limit.ts";
 import { connectTo, type Connection } from "./client.ts";
 import { applyRoomOrder, BOX_REPORT_PATH, ROOM_BOX_ATTRIBUTE } from "./rooms.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { failOutcome, SERVICE_NAME } from "./spans.ts";
 import { isTailnetAddress, TAILNET_TOKEN_MIN } from "./tailnet.ts";
 
 /** The span of a round of the link. */
@@ -80,14 +81,14 @@ export function isTailnetUrl(text: string): boolean {
 /** This function reads the settings of the parent from the text of `parent.json`. It throws with the cause when they are bad. */
 export function parseParent(text: string, readText: (path: string) => string = (path) => readFileSync(path, "utf8")): ParentSettings {
   const { tokenFile, ...parent } = parentSchema.parse(JSON.parse(text));
-  if (!isTailnetUrl(parent.endpoint)) throw new Error("the endpoint is not an http URL with an address of a tailnet");
+  if (!isTailnetUrl(parent.endpoint)) throw withErrorKind(new Error("the endpoint is not an http URL with an address of a tailnet"), BAD_SETTINGS);
   let token: string;
   try {
     token = readText(tokenFile).trim();
   } catch (error) {
-    throw new Error(`the token file cannot be read: ${errorMessage(error)}`, { cause: error });
+    throw withErrorKind(new Error(`the token file cannot be read: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
   }
-  if (token.length < TAILNET_TOKEN_MIN) throw new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`);
+  if (token.length < TAILNET_TOKEN_MIN) throw withErrorKind(new Error(`the token has fewer than ${TAILNET_TOKEN_MIN} characters`), BAD_SETTINGS);
   return { ...parent, token };
 }
 
@@ -97,7 +98,7 @@ export function loadParent(path: string, readText: (path: string) => string = (f
     return parseParent(readText(path), readText);
   } catch (error) {
     if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT") return null;
-    return new Error(`${basename(path)} is not usable: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`${basename(path)} is not usable: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
   }
 }
 
@@ -214,11 +215,10 @@ export class RoomLink {
   round(): Promise<LinkReading> {
     this.#running ??= trace.getTracer(SERVICE_NAME).startActiveSpan(LINK_ROUND_SPAN, { root: true, attributes: { [ROOM_BOX_ATTRIBUTE]: this.#options.settings.box } }, async (span) => {
       try {
-        const reading = await this.#exchange();
+        const reading = await this.#exchange(span);
         this.#reading = reading;
         this.#rounds.add(1, { [LINK_OUTCOME_ATTRIBUTE]: reading.outcome });
         span.setAttribute(LINK_OUTCOME_ATTRIBUTE, reading.outcome);
-        if (reading.problem !== null) span.setStatus({ code: SpanStatusCode.ERROR, message: reading.problem });
         this.#see(reading);
         return reading;
       } finally {
@@ -229,12 +229,15 @@ export class RoomLink {
     return this.#running;
   }
 
-  /** This function sends reports until the parent has no order, and gives the result. */
-  async #exchange(): Promise<LinkReading> {
+  /** This function sends reports until the parent has no order, and gives the result. A problem fails the span with its kind. */
+  async #exchange(span: Span): Promise<LinkReading> {
     const { engine, settings, connection } = this.#options;
     const from = this.#now();
     let answerMs: number | null = null;
-    const ended = (outcome: LinkOutcome, problem: string | null = null): LinkReading => ({ parent: settings.parent, box: settings.box, at: this.#now(), outcome, answerMs, roundMs: this.#now() - from, heardAt: this.#heardAt, problem });
+    const ended = (outcome: LinkOutcome, problem: string | null = null, fault: CommonErrorKind | ErrorFault = "refused"): LinkReading => {
+      if (problem !== null) failOutcome(span, fault, problem);
+      return { parent: settings.parent, box: settings.box, at: this.#now(), outcome, answerMs, roundMs: this.#now() - from, heardAt: this.#heardAt, problem };
+    };
     try {
       let report = engine.roomReport();
       for (let sent = 0; sent < LINK_EXCHANGES; sent++) {
@@ -253,7 +256,8 @@ export class RoomLink {
       }
       return ended("open");
     } catch (error) {
-      return ended(isSilence(error) ? "silent" : "refused", errorMessage(error));
+      const silent = isSilence(error);
+      return ended(silent ? "silent" : "refused", errorMessage(error), faultOf(error) ?? (silent ? "unavailable" : "refused"));
     }
   }
 

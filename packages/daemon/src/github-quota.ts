@@ -7,18 +7,19 @@
  * - Who uses the quota: GitHub gives no user of a call, because all the sessions have one login. The start log has the
  *   starts of `gh` by their owner. One start can make many calls, so the counts are a sign and not a measure.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { budgetLeft, countText, GITHUB_BUDGETS, githubBudgetText, GithubQuotaReader, githubRoom, openStartLog, ownStartPath, programStarts, utcClock, type GithubBudgetName, type GithubFacts, type OwnStartPath, type ProgramOwnerStarts } from "@headroom/core";
+import { COMMAND_FAILED, NOT_SUPPORTED, budgetLeft, countText, GITHUB_BUDGETS, githubBudgetText, GithubQuotaReader, githubRoom, openStartLog, ownStartPath, programStarts, utcClock, type GithubBudgetName, type GithubFacts, type OwnStartPath, type ProgramOwnerStarts } from "@headroom/core";
 import type { Printer } from "@mark1russell7/text/print";
-import { metrics, SpanKind, SpanStatusCode, trace, type Attributes, type Meter, type ObservableResult } from "@opentelemetry/api";
+import { metrics, SpanKind, trace, type Attributes, type Meter, type ObservableResult } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
 import type { Connection } from "./client.ts";
 import { printer } from "./print.ts";
 import { readFailures, type ReadFailureReport } from "./read-failures.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { failSpan, SERVICE_NAME } from "./spans.ts";
 
 /** The name of the span of one read of the quota. */
 export const GITHUB_READ_SPAN = "github quota read";
@@ -42,8 +43,8 @@ export function ghApi(args: readonly string[], path: OwnStartPath, env: NodeJS.P
     ownStartPath(path, () =>
       execFile("gh", ["api", ...args], { env: { ...env, GH_PROMPT_DISABLED: "1" }, timeout: READ_TIMEOUT_MS, maxBuffer: ANSWER_MAX_BYTES, windowsHide: true }, (error, stdout, stderr) => {
         if (error === null) return resolve(stdout);
-        if (error.code === "ENOENT") return reject(new Error("the daemon does not find the program gh", { cause: error }));
-        reject(new Error(stderr.trim().split("\n", 1)[0] || `gh stopped with ${error.code ?? error.signal ?? "an error"}`, { cause: error }));
+        if (error.code === "ENOENT") return reject(withErrorKind(new Error("the daemon does not find the program gh", { cause: error }), NOT_SUPPORTED));
+        reject(withErrorKind(new Error(stderr.trim().split("\n", 1)[0] || `gh stopped with ${error.code ?? error.signal ?? "an error"}`, { cause: error }), COMMAND_FAILED));
       }),
     );
   });
@@ -71,7 +72,7 @@ export function tracedRead<A extends readonly unknown[], T>(load: (...args: A) =
       try {
         return await load(...args);
       } catch (error) {
-        span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
+        failSpan(span, error);
         // The meter provider starts after the engine, so the counter comes at the first failure.
         failed ??= readFailures(read.source, metrics.getMeter(SERVICE_NAME), report);
         failed(error);

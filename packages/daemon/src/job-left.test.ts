@@ -265,6 +265,7 @@ describe("the end of a client that another process stopped", () => {
     expect(lines[0]).toBe("The client of the job shop e2e of shop (lease lease-1) ended with no release, and the stop of its processes failed: no read.");
     const spans = (await capture.spans()).filter((each) => each.name === LEFT_SPAN);
     expect(spans.map((each) => each.status.code)).toEqual([SpanStatusCode.ERROR, SpanStatusCode.UNSET]);
+    expect(spans.map((each) => each.attributes["error.type"])).toEqual(["system-call", undefined]);
   });
 
   it("gets the lease from the engine when the process of the client ends", async () => {

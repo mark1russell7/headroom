@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { createServer, type Server as HttpServer } from "node:http";
+import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { errorKind } from "@mark1russell7/otel-ts/error-kind";
 import type { HostFaceContext } from "@procedures/peer";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { descendantsOf, killTree, McpGateway } from "./gateway.ts";
@@ -270,6 +271,30 @@ describe("the warm-up of the servers", () => {
       expect(warmed.list().find((state) => state.name === "broken")).toMatchObject({ state: "waiting", failures: 1 });
     } finally {
       await warmed.close();
+    }
+  });
+});
+
+describe("a server that does not start", () => {
+  it("gives the kind and the cause of the fault, so a missing file is not a fault to try again", async () => {
+    const missing = { command: join(tmpdir(), "headroom-no-such-command") };
+    const folder = { command: process.execPath, args: [fixture], cwd: join(tmpdir(), "headroom-no-such-folder") };
+    const broken = { command: process.execPath, args: ["-e", "process.exit(3)"] };
+    const faulty = new McpGateway({ specs: () => ({ missing, folder, broken }) });
+    const failureOf = (name: string): Promise<unknown> =>
+      faulty.handle(name, { method: "POST", headers: {} } as unknown as IncomingMessage, {} as ServerResponse).then(
+        () => null,
+        (error: unknown) => error,
+      );
+    try {
+      const failure = await failureOf("folder");
+      expect(errorKind(failure)?.kind).toBe("not-found");
+      expect(failure).toHaveProperty("cause.code", "ENOENT");
+      // On Windows, cmd.exe starts a command that does not exist, and the gateway sees only the end of cmd.exe.
+      expect(errorKind(await failureOf("missing"))?.kind).toBe(process.platform === "win32" ? "unavailable" : "not-found");
+      expect(errorKind(await failureOf("broken"))).toEqual({ kind: "unavailable", action: "retry" });
+    } finally {
+      await faulty.close();
     }
   });
 });

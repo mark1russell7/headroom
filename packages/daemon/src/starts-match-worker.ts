@@ -3,14 +3,7 @@
  * to the daemon. The event loop of the daemon stays free during the scan of the log.
  */
 
-import { parentPort, workerData } from "node:worker_threads";
-import { readStartsMatch, type StartsMatchInput, type StartsMatchMessage } from "./starts-match.ts";
+import { readStartsMatch, type StartsMatchAnswer, type StartsMatchInput } from "./starts-match.ts";
+import { answerFromWorker } from "./worker-result.ts";
 
-const input = workerData as StartsMatchInput;
-let message: StartsMatchMessage;
-try {
-  message = { answer: readStartsMatch(input) };
-} catch (error) {
-  message = { error: error instanceof Error ? error.message : String(error) };
-}
-parentPort?.postMessage(message);
+answerFromWorker((input: StartsMatchInput): StartsMatchAnswer | null => readStartsMatch(input));

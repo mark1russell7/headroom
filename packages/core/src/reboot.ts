@@ -19,6 +19,7 @@
  * The functions of this module are pure. The engine gives them the time and the reads.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import type { Alert, AlertRules } from "./alerts.ts";
 import type { Lease } from "./broker.ts";
 import { utcClock, utcDayClock } from "./clock-text.ts";
@@ -538,7 +539,7 @@ export function nextClock(text: string, after: number): number {
   const match = /^(\d{1,2}):(\d{2})$/.exec(text.trim());
   const hours = Number(match?.[1]);
   const minutes = Number(match?.[2]);
-  if (match === null || hours > 23 || minutes > 59) throw new RangeError(`${text} is not a clock: give HH:MM, for example 02:30`);
+  if (match === null || hours > 23 || minutes > 59) throw withErrorKind(new RangeError(`${text} is not a clock: give HH:MM, for example 02:30`), "invalid");
   const date = new Date(after);
   date.setHours(hours, minutes, 0, 0);
   if (date.getTime() <= after) date.setDate(date.getDate() + 1);

@@ -10,6 +10,8 @@
  * headroom does not prune, stop or start a container, an image, a volume or Docker.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { BAD_ANSWER } from "./error-kinds.ts";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import type { AlertRules } from "./alerts.ts";
@@ -206,7 +208,7 @@ export interface DockerVersion {
 export function parseVersion(json: unknown): DockerVersion {
   const data = isRecord(json) ? json : {};
   const api = text(data["ApiVersion"]);
-  if (api === null || !isApiVersion(api)) throw new Error("The Docker engine gave no API version");
+  if (api === null || !isApiVersion(api)) throw withErrorKind(new Error("The Docker engine gave no API version"), BAD_ANSWER);
   return { version: text(data["Version"]) ?? "unknown", api, os: text(data["Os"]) ?? "linux" };
 }
 
@@ -483,7 +485,7 @@ export class DockerReader {
     const now = this.#now();
     this.#startedAt = now;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error(`No answer in ${this.#timeoutMs / 1000} s`)), this.#timeoutMs);
+    const timer = setTimeout(() => controller.abort(withErrorKind(new Error(`No answer in ${this.#timeoutMs / 1000} s`), "timeout")), this.#timeoutMs);
     timer.unref?.();
     try {
       const read = await this.#readContainers(now, controller.signal);
@@ -512,7 +514,7 @@ export class DockerReader {
 
   async #json(path: string, signal: AbortSignal): Promise<unknown> {
     const answer = await this.#get(path, signal);
-    if (answer.status !== 200) throw new Error(`The Docker engine gave HTTP ${answer.status} for ${path.split("?")[0] ?? path}`);
+    if (answer.status !== 200) throw withErrorKind(new Error(`The Docker engine gave HTTP ${answer.status} for ${path.split("?")[0] ?? path}`), "unavailable");
     return JSON.parse(answer.body) as unknown;
   }
 
@@ -566,7 +568,7 @@ export class DockerReader {
   /** This function reads the disk use. A failed read gives `null`, and the reader keeps the disk use of the read before. */
   async #readDisk(base: string, at: number): Promise<{ readonly disk: DockerDisk; readonly sizeRw: ReadonlyMap<string, number> } | null> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error(`No answer in ${this.#diskTimeoutMs / 1000} s`)), this.#diskTimeoutMs);
+    const timer = setTimeout(() => controller.abort(withErrorKind(new Error(`No answer in ${this.#diskTimeoutMs / 1000} s`), "timeout")), this.#diskTimeoutMs);
     timer.unref?.();
     try {
       const started = performance.now();

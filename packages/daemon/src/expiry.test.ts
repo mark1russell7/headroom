@@ -127,6 +127,7 @@ describe("the reader of the certificates", () => {
     expect(spans[0]?.attributes).toMatchObject({ "server.address": "a.test", "server.port": 443, "tls.server.not_after": new Date(NOW + 30 * DAY).toISOString() });
     // 2 is the status code of an error.
     expect(spans.map((span) => span.status.code)).toEqual([0, 2, 2]);
+    expect(spans.slice(1).every((span) => typeof span.attributes["error.type"] === "string")).toBe(true);
   });
 });
 

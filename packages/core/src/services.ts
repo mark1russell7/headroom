@@ -7,6 +7,8 @@
  *
  * The monitor only reports. headroom does not restart a service for its health.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { BAD_SETTINGS } from "./error-kinds.ts";
 import { startLoop, type BackgroundLoop } from "./loops.ts";
 
 /** The state of a service at its last check. An MCP server that the gateway stopped on purpose is `idle`. No Docker engine is `absent`. */
@@ -90,19 +92,19 @@ const MAX_URLS = 20;
  */
 export function checkHealth(urls: Readonly<Record<string, string>>): Record<string, string> {
   const entries = Object.entries(urls);
-  if (entries.length > MAX_URLS) throw new Error(`The setting health has ${entries.length} URLs. The limit is ${MAX_URLS}.`);
+  if (entries.length > MAX_URLS) throw withErrorKind(new Error(`The setting health has ${entries.length} URLs. The limit is ${MAX_URLS}.`), BAD_SETTINGS);
   const result: Record<string, string> = {};
   for (const [name, url] of entries) {
     if (!HEALTH_NAME.test(name) || name === "docker" || name === "hook") {
-      throw new Error(`The name "${name}" of a health check is not valid. Use letters, digits, ".", "-" and "_", and not "docker" or "hook".`);
+      throw withErrorKind(new Error(`The name "${name}" of a health check is not valid. Use letters, digits, ".", "-" and "_", and not "docker" or "hook".`), BAD_SETTINGS);
     }
     let parsed: URL;
     try {
       parsed = new URL(url);
     } catch {
-      throw new Error(`The URL of the health check ${name} is not valid: ${url}`);
+      throw withErrorKind(new Error(`The URL of the health check ${name} is not valid: ${url}`), BAD_SETTINGS);
     }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error(`The URL of the health check ${name} is not http or https: ${url}`);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw withErrorKind(new Error(`The URL of the health check ${name} is not http or https: ${url}`), BAD_SETTINGS);
     result[name] = parsed.href;
   }
   return result;

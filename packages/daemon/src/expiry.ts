@@ -8,13 +8,14 @@
  * - A read is due each 6 hours, and each 10 minutes after a read that failed. The tick of the daemon starts it.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { connect as tlsConnect } from "node:tls";
 import { parseArgs } from "node:util";
-import { certificateAddress, errorText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "@headroom/core";
-import { metrics, SpanKind, SpanStatusCode, trace, type Meter, type ObservableResult } from "@opentelemetry/api";
+import { BAD_ANSWER, certificateAddress, errorText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "@headroom/core";
+import { metrics, SpanKind, trace, type Meter, type ObservableResult } from "@opentelemetry/api";
 import type { Connection } from "./client.ts";
 import { printerOutput } from "./print.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { failSpan, SERVICE_NAME } from "./spans.ts";
 
 /** The time between two good reads of a certificate. */
 export const CERTIFICATE_EVERY_MS: number = 6 * 3_600_000;
@@ -34,23 +35,23 @@ export const EXPIRY_METRIC = "headroom.expiry.time_left";
  */
 export function certificateEnd(address: string, timeoutMs: number = CERTIFICATE_TIMEOUT_MS, ca?: string): Promise<number> {
   const target = certificateAddress(address);
-  if (target === null) return Promise.reject(new Error("The address is not an https address"));
+  if (target === null) return Promise.reject(withErrorKind(new Error("The address is not an https address"), "invalid"));
   return new Promise((resolve, reject) => {
     // SNI takes a name and not an IP address.
     const named = /[a-z]/i.test(target.host) && !target.host.includes(":");
     const socket = tlsConnect({ host: target.host, port: target.port, ...(ca === undefined ? {} : { ca }), ...(named ? { servername: target.host } : {}) });
     // One timer bounds the whole read: the name, the connection and the handshake.
-    const limit = setTimeout(() => socket.destroy(new Error(`No certificate in ${timeoutMs / 1000} s`)), timeoutMs);
+    const limit = setTimeout(() => socket.destroy(withErrorKind(new Error(`No certificate in ${timeoutMs / 1000} s`), "timeout")), timeoutMs);
     socket.once("secureConnect", () => {
       const end = Date.parse(socket.getPeerCertificate().valid_to);
-      if (Number.isNaN(end)) reject(new Error("The server sent no certificate with an end"));
+      if (Number.isNaN(end)) reject(withErrorKind(new Error("The server sent no certificate with an end"), BAD_ANSWER));
       else resolve(end);
       socket.destroy();
     });
     socket.once("error", reject);
     socket.once("close", () => {
       clearTimeout(limit);
-      reject(new Error("The server closed the connection before its certificate"));
+      reject(withErrorKind(new Error("The server closed the connection before its certificate"), "unavailable"));
     });
   });
 }
@@ -116,8 +117,7 @@ export class CertificateReader {
         span.setAttribute("tls.server.not_after", new Date(endsAt).toISOString());
         return { endsAt, checkedAt: this.#now(), error: null };
       } catch (error) {
-        span.recordException(error instanceof Error ? error : String(error));
-        span.setStatus({ code: SpanStatusCode.ERROR, message: errorText(error) });
+        failSpan(span, error);
         const checkedAt = this.#now();
         return { endsAt: last?.endsAt ?? (hasEnded(error) ? checkedAt : null), checkedAt, error: errorText(error) };
       } finally {

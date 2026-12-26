@@ -25,6 +25,7 @@
  * This module has no clock and no input or output.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { grantVerdict, isGrantNumber, pastStoresAfter, type GrantNumber, type GrantVerdict } from "./grant-number.ts";
 
 /** The room of a box: the state that the box keeps across a restart. */
@@ -89,8 +90,8 @@ function settledLimit(targetMb: number, limitMb: number, heldMb: number): number
 
 /** This function gives the first state of a box with a parent. The limit is the held memory, and no order applied yet. */
 export function attachedRoom(parent: string, box: string, attach: string, heldMb: number): RoomState {
-  if (parent.trim() === "" || box.trim() === "" || attach === "") throw new RangeError("A room needs the name of its parent, of its box and of its attach");
-  if (!isRoomMb(heldMb)) throw new RangeError("The held memory of a box must be a number of 0 or more");
+  if (parent.trim() === "" || box.trim() === "" || attach === "") throw withErrorKind(new RangeError("A room needs the name of its parent, of its box and of its attach"), "invalid");
+  if (!isRoomMb(heldMb)) throw withErrorKind(new RangeError("The held memory of a box must be a number of 0 or more"), "invalid");
   return { parent, box, attach, number: null, targetMb: heldMb, limitMb: heldMb };
 }
 
@@ -108,8 +109,8 @@ export function settleRoom(state: RoomState, heldMb: number): RoomState {
  * box or another life of the box change nothing. A wrong number or a wrong limit throws.
  */
 export function applyRoomOrder(state: RoomState, order: RoomOrder, heldMb: number): { readonly state: RoomState; readonly verdict: RoomVerdict } {
-  if (!isGrantNumber(order.number)) throw new RangeError("The number of an order has an epoch and a sequence of 0 or more");
-  if (!isRoomMb(order.limitMb)) throw new RangeError("The limit of an order must be a number of MB of 0 or more");
+  if (!isGrantNumber(order.number)) throw withErrorKind(new RangeError("The number of an order has an epoch and a sequence of 0 or more"), "invalid");
+  if (!isRoomMb(order.limitMb)) throw withErrorKind(new RangeError("The limit of an order must be a number of MB of 0 or more"), "invalid");
   if (order.box !== state.box || order.attach !== state.attach) return { state, verdict: "other" };
   const verdict = grantVerdict(state.number, order.number, state.pastStores);
   if (verdict !== "newer") return { state, verdict };

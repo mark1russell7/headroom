@@ -9,6 +9,7 @@
  *
  * The request is in memory only. A daemon that stops for another reason forgets it.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { realClock, type Clock } from "@mark1russell7/algebra/clock";
 import { metrics, type Meter } from "@opentelemetry/api";
 import { SERVICE_NAME } from "./spans.ts";
@@ -97,7 +98,7 @@ export class IdleRestart {
    */
   ask(boundMs: number = this.#options.boundMs ?? IDLE_RESTART_BOUND_MS): IdleRestartState {
     if (!Number.isInteger(boundMs) || boundMs < 0 || boundMs > IDLE_RESTART_BOUND_MAX_MS) {
-      throw new RangeError(`The bound of a restart for an idle queue is an integer from 0 to ${IDLE_RESTART_BOUND_MAX_MS} ms, not ${boundMs}.`);
+      throw withErrorKind(new RangeError(`The bound of a restart for an idle queue is an integer from 0 to ${IDLE_RESTART_BOUND_MAX_MS} ms, not ${boundMs}.`), "invalid");
     }
     if (this.#restarting) return this.state();
     const at = this.#clock.now();

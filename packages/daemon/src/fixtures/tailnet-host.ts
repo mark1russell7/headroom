@@ -5,7 +5,7 @@ import { runProcedureHost } from "@procedures/server";
 import { daemonPolicy, daemonRegistry } from "../serve-parts.ts";
 import { readingsProcedure, type Readings } from "../readings.ts";
 import { tailnetListener, withTailnet, type TailnetLimits, type TailnetListener, type TailnetSettings } from "../tailnet.ts";
-import { withTraceIds } from "../telemetry.ts";
+import { withTraceWords } from "@mark1russell7/otel-ts/trace-words";
 
 /** The token of the daemon in the tests. */
 export const LOCAL_TOKEN = "local-token-of-the-daemon-for-the-tailnet-test";
@@ -61,7 +61,7 @@ export async function startTailnetHost(settings: TailnetSettings | null, options
   const lines = options.lines ?? [];
   const read = options.read ?? ((readings: Readings) => readings);
   const exits: number[] = [];
-  const log = withTraceIds((line) => void lines.push(line));
+  const log = withTraceWords((line) => void lines.push(line));
   const peer = peerHostOptions(
     { id: "headroom-start-test", transports: [{ type: "http", port: 0, host: "127.0.0.1", basePath: "/api" }], registry: daemonRegistry([readingsProcedure(() => read(READINGS))]), policy: daemonPolicy(LOCAL_TOKEN) },
     "headroom",

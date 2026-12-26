@@ -13,12 +13,12 @@
  */
 
 import { spawn } from "node:child_process";
-import { diskSize, ownStartPath, type Alert } from "@headroom/core";
+import { COMMAND_FAILED, diskSize, faultOf, ownStartPath, SYSTEM_CALL, type Alert } from "@headroom/core";
 import { errorMessage } from "@mark1russell7/text";
-import { metrics, SpanStatusCode, trace, type Counter, type Meter } from "@opentelemetry/api";
+import { metrics, trace, type Counter, type Meter } from "@opentelemetry/api";
 import { changeLines, NAMED_TARGET, namedRatio, type DriveChange, type ReportChange } from "./disk-change.ts";
 import type { DiskReport } from "./disk-report.ts";
-import { SERVICE_NAME } from "./spans.ts";
+import { failOutcome, SERVICE_NAME } from "./spans.ts";
 import { WALK_NOT_STARTED } from "./worktree-cli.ts";
 
 /** The time between two reports. */
@@ -112,6 +112,7 @@ export class DiskReportSchedule {
     return trace.getTracer(SERVICE_NAME).startActiveSpan(DISK_REPORT_SPAN, { root: true }, async (span) => {
       let outcome: DiskReportOutcome = "failed";
       let problem = "";
+      let fault = COMMAND_FAILED;
       try {
         const code = await this.#options.launch();
         if (code === WALK_NOT_STARTED) outcome = "held";
@@ -119,8 +120,9 @@ export class DiskReportSchedule {
         else problem = `it ended with code ${code ?? "unknown"} and wrote no report`;
       } catch (error) {
         problem = errorMessage(error);
+        fault = faultOf(error) ?? SYSTEM_CALL;
       }
-      if (outcome === "failed") span.setStatus({ code: SpanStatusCode.ERROR, message: problem });
+      if (outcome === "failed") failOutcome(span, fault, problem);
       span.setAttribute(DISK_REPORT_OUTCOME_ATTRIBUTE, outcome);
       this.#runs.add(1, { [DISK_REPORT_OUTCOME_ATTRIBUTE]: outcome });
       if (outcome === "written") this.#tell(this.#options.report()?.summary.change);

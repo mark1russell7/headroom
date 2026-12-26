@@ -11,6 +11,8 @@
  * Only `changeJournals()` of `change-journal.ts` imports this file.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { SYSTEM_CALL } from "./error-kinds.ts";
 import koffi from "koffi";
 import { JOURNAL_REASONS, JournalGapError, parseJournalRecords, type ChangeJournal, type JournalFile, type JournalState } from "./change-journal.ts";
 
@@ -52,7 +54,7 @@ const fails = (handle: number): boolean => handle === -1 || handle === 0;
 const lastError = (): number => Number(getLastError());
 
 function journalError(mount: string, code: number): Error {
-  return new Error(`headroom cannot read the change journal of ${mount}, because ${CAUSES[code] ?? `Windows gave the error ${code}`}`);
+  return withErrorKind(new Error(`headroom cannot read the change journal of ${mount}, because ${CAUSES[code] ?? `Windows gave the error ${code}`}`), SYSTEM_CALL);
 }
 
 /** This function opens the journal of a drive. With `administrator` false, it uses only the calls of a user with no such right. */

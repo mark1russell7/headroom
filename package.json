@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@mark1russell7/api-report": "^0.5.0",
-    "@mark1russell7/conventions": "^0.70.0",
+    "@mark1russell7/conventions": "^0.74.9",
     "@mark1russell7/cue": "^7.0.0",
     "@mark1russell7/rigor-mutation": "^0.2.34",
     "@mark1russell7/ste-lint": "^0.12.0",
@@ -55,6 +55,22 @@
           "@headroom/daemon"
         ],
         "reason": "Both packages run in the daemon, and neither has the entry src/main.ts that the rule looks for. Each background loop goes through packages/core/src/loops.ts."
+      },
+      "metric-plan": {
+        "packages": [
+          "@headroom/daemon"
+        ],
+        "ignore": [
+          "packages/daemon/src/report-run.ts"
+        ],
+        "reason": "The daemon makes each metric of headroom, so its table must exist. The file report-run.ts makes the metrics of the three reports with names from a parameter. The table has a row for each of them."
+      },
+      "error-kinds": {
+        "packages": [
+          "@headroom/core",
+          "@headroom/daemon"
+        ],
+        "reason": "Each error of the two packages has a kind of @mark1russell7/otel-ts/error-kind, so a caller decides with its action. The README of the core has the table of the kinds that only headroom has."
       }
     }
   }

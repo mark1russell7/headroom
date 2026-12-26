@@ -13,11 +13,12 @@
  * - The SDK of MCP loads at the first request. Thus a daemon with no MCP server does not pay its memory.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { noteOwnStart, ownStartPath, startLoop, type McpServerSpec } from "@headroom/core";
+import { faultOf, noteOwnStart, ownStartPath, startLoop, type McpServerSpec } from "@headroom/core";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -207,7 +208,7 @@ class Upstream {
   /** This function gives the capabilities, the name and the instructions of the server. It starts the server when it does not run. */
   async info(): Promise<ServerInfo> {
     await this.client();
-    if (!this.#info) throw new Error(`The MCP server ${this.name} gave no data at its start`);
+    if (!this.#info) throw withErrorKind(new Error(`The MCP server ${this.name} gave no data at its start`), "unavailable");
     return this.#info;
   }
 
@@ -326,7 +327,7 @@ class Upstream {
   async #start(): Promise<Client> {
     const backoff = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** (this.#failures - 1));
     const wait = this.#failures === 0 ? 0 : backoff - (Date.now() - this.#failedAt);
-    if (wait > 0) throw new Error(`The MCP server ${this.name} failed (${this.#error ?? "no reason"}). The next start is in ${Math.ceil(wait / 1000)} s.`);
+    if (wait > 0) throw withErrorKind(new Error(`The MCP server ${this.name} failed (${this.#error ?? "no reason"}). The next start is in ${Math.ceil(wait / 1000)} s.`), "unavailable");
     const { client: clientModule, stdio, types } = await loadSdk();
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
@@ -350,7 +351,7 @@ class Upstream {
       this.#client = null;
       this.#pid = null;
       this.#startedAt = null;
-      this.#fail(new Error("the server process stopped"), "exit");
+      this.#fail(withErrorKind(new Error("the server process stopped"), "unavailable"), "exit");
     };
     client.setNotificationHandler(types.ToolListChangedNotificationSchema, async () => this.#each((server) => server.sendToolListChanged()));
     client.setNotificationHandler(types.PromptListChangedNotificationSchema, async () => this.#each((server) => server.sendPromptListChanged()));
@@ -366,7 +367,7 @@ class Upstream {
       if (transport.pid !== null) killTree(transport.pid);
       await client.close().catch(() => undefined);
       this.#fail(error, "start");
-      throw new Error(`The MCP server ${this.name} did not start: ${message(error)}`);
+      throw withErrorKind(new Error(`The MCP server ${this.name} did not start: ${message(error)}`, { cause: error }), faultOf(error) ?? "unavailable");
     }
     this.#info = {
       capabilities: client.getServerCapabilities() ?? {},

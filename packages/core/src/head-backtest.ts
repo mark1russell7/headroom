@@ -27,6 +27,7 @@
  * old wait. Ranges that overlap are the noise of the replay, and no result. A change of 1 MB can move one grid far away.
  * Thus the low value and the high value leave out one grid at each end.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { quantile } from "@mark1russell7/rigor-statistics";
 import { HOLDS_POLICY } from "./pool.ts";
 import { PEAK_RUNS, predictRunLeftMs } from "./predict.ts";
@@ -288,7 +289,7 @@ export function headBacktest(hours: readonly HeadHour[], reserveMb: number, wait
 /** This function gives the values of a measure of an hour at a head wait, one for each grid of ticks. */
 export function headValues(row: HeadHourRow, headWaitMs: number, measure: HeadMeasure): number[] {
   const values = row.measures.filter((each) => each.headWaitMs === headWaitMs).map((each) => each[measure]);
-  if (values.length === 0) throw new RangeError(`The row has no replay with a head wait of ${headWaitMs} ms`);
+  if (values.length === 0) throw withErrorKind(new RangeError(`The row has no replay with a head wait of ${headWaitMs} ms`), "invalid");
   return values;
 }
 

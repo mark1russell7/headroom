@@ -19,6 +19,7 @@ import { createSampler, Engine, startLoop, type EngineOptions } from "@headroom/
 import type { AnyProcedure } from "@procedures/client";
 import { peerHostOptions } from "@procedures/peer";
 import { runProcedureHost } from "@procedures/server";
+import { withTraceWords } from "@mark1russell7/otel-ts/trace-words";
 import { answers } from "./client.ts";
 import { codeMetrics, codeStartLines, CodeWatch } from "./code-watch.ts";
 import { compileCacheLines } from "./compile-cache.ts";
@@ -34,7 +35,7 @@ import { daemonPolicy, daemonRegistry, DEFAULT_PORT, SLEEP_GAP_MS, type ServeOpt
 import { DAEMON_TITLE, serviceCommand } from "./service.ts";
 import { TracedStore } from "./spans.ts";
 import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
-import { daemonVersion, exportedSignals, exportProcessors, startTelemetry, withDiagnostics, withTraceIds } from "./telemetry.ts";
+import { daemonVersion, exportedSignals, exportProcessors, startTelemetry, withDiagnostics } from "./telemetry.ts";
 
 /** The time between two reads of the guests. The engine reads the processes in the same time. */
 export const NODE_CHECK_MS = 10_000;
@@ -59,7 +60,7 @@ export function readOnlyProcedures(read: () => Readings, boxes: Parameters<typeo
 
 /** This function runs the read-only daemon until a signal stops it. It gives the exit code. */
 export async function serveReadOnly(options: ReadOnlyOptions): Promise<number> {
-  const print = withTraceIds(options.log);
+  const print = withTraceWords(options.log);
   // Each line is also a log record, as in the full daemon. The export of `otel.env` sends the records to the sink.
   const log = withDiagnostics(print);
   mkdirSync(headroomHome(), { recursive: true });

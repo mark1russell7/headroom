@@ -9,6 +9,8 @@
  * - A window is a day or a month in UTC. After its end, the full limit is left.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { BAD_ANSWER } from "./error-kinds.ts";
 import { fieldOf, numberOf, readTime, recordOf } from "@mark1russell7/optional/read";
 import { utcClock } from "./clock-text.ts";
 import { KeptRead, type KeptFacts } from "./kept-read.ts";
@@ -87,14 +89,14 @@ export function checkOutsideBudgets(settings: OutsideBudgetSettings): OutsideBud
   const checked: Partial<Record<OutsideBudgetName, OutsideBudgetSetting>> = {};
   for (const name of Object.keys(settings)) {
     const known = OUTSIDE_BUDGETS.find((each) => each === name);
-    if (known === undefined) throw new RangeError(`"${name}" is not a budget. The budgets are ${OUTSIDE_BUDGETS.join(" and ")}`);
+    if (known === undefined) throw withErrorKind(new RangeError(`"${name}" is not a budget. The budgets are ${OUTSIDE_BUDGETS.join(" and ")}`), "invalid");
     const setting = settings[known];
     if (setting === undefined) continue;
-    if (!ACCOUNT.test(setting.account)) throw new RangeError(`The account of ${known} must be a user name with letters, digits, dots and hyphens`);
+    if (!ACCOUNT.test(setting.account)) throw withErrorKind(new RangeError(`The account of ${known} must be a user name with letters, digits, dots and hyphens`), "invalid");
     if (!(Number.isInteger(setting.limit) && setting.limit >= 1 && setting.limit <= OUTSIDE_LIMIT_MAX)) {
-      throw new RangeError(`The limit of ${known} must be a whole number from 1 to ${OUTSIDE_LIMIT_MAX}`);
+      throw withErrorKind(new RangeError(`The limit of ${known} must be a whole number from 1 to ${OUTSIDE_LIMIT_MAX}`), "invalid");
     }
-    if (setting.organization === true && known !== "actions-minutes") throw new RangeError(`${known} has no organization`);
+    if (setting.organization === true && known !== "actions-minutes") throw withErrorKind(new RangeError(`${known} has no organization`), "invalid");
     checked[known] = { account: setting.account, limit: setting.limit, ...(setting.organization === true ? { organization: true } : {}) };
   }
   return checked;
@@ -178,7 +180,7 @@ export function outsideLine(status: OutsideBudgetStatus, now: number): string {
 /** This function gives a list of an answer, or throws an error with the name of the missing field. */
 function listOf(answer: unknown, key: string, source: string): readonly unknown[] {
   const list = fieldOf(answer, key);
-  if (!Array.isArray(list)) throw new TypeError(`The answer of ${source} has no list ${key}`);
+  if (!Array.isArray(list)) throw withErrorKind(new TypeError(`The answer of ${source} has no list ${key}`), BAD_ANSWER);
   return list as readonly unknown[];
 }
 
@@ -196,12 +198,12 @@ export function parseNpmPackages(text: string, since: number): NpmPackagePage {
   const answer: unknown = JSON.parse(text);
   const objects = listOf(answer, "objects", "npm");
   const total = numberOf(answer, "total");
-  if (total === undefined) throw new TypeError("The answer of npm has no number total");
+  if (total === undefined) throw withErrorKind(new TypeError("The answer of npm has no number total"), BAD_ANSWER);
   const changed = objects.flatMap((each) => {
     const found = recordOf(each, "package");
     const name = fieldOf(found, "name");
     const at = readTime(fieldOf(found, "date"));
-    if (typeof name !== "string" || at === undefined) throw new TypeError("The answer of npm has a package with no name or no date");
+    if (typeof name !== "string" || at === undefined) throw withErrorKind(new TypeError("The answer of npm has a package with no name or no date"), BAD_ANSWER);
     return at >= since ? [{ name, at }] : [];
   });
   return { total, count: objects.length, changed };
@@ -210,7 +212,7 @@ export function parseNpmPackages(text: string, since: number): NpmPackagePage {
 /** This function counts the versions of a package that npm got in a window, from the field `time` of its document. */
 export function parseNpmPublishes(text: string, window: BudgetWindow): number {
   const time = recordOf(JSON.parse(text), "time");
-  if (time === undefined) throw new TypeError("The document of a package of npm has no field time");
+  if (time === undefined) throw withErrorKind(new TypeError("The document of a package of npm has no field time"), BAD_ANSWER);
   return Object.entries(time).filter(([version, value]) => {
     const at = version === "created" || version === "modified" ? undefined : readTime(value);
     return at !== undefined && at >= window.from && at < window.to;
@@ -232,10 +234,10 @@ export function parseActionsMinutes(text: string, privateRepositories: readonly 
   let minutes = 0;
   for (const each of listOf(JSON.parse(text), "usageItems", "GitHub")) {
     const [product, unit, repository] = [fieldOf(each, "product"), fieldOf(each, "unitType"), fieldOf(each, "repositoryName")];
-    if (typeof product !== "string" || typeof unit !== "string") throw new TypeError("The usage report of GitHub has an item with no product or no unitType");
+    if (typeof product !== "string" || typeof unit !== "string") throw withErrorKind(new TypeError("The usage report of GitHub has an item with no product or no unitType"), BAD_ANSWER);
     if (product.toLowerCase() !== "actions" || unit.toLowerCase() !== "minutes") continue;
     const quantity = numberOf(each, "quantity");
-    if (quantity === undefined || !(quantity >= 0)) throw new TypeError("The usage report of GitHub has an item with no quantity");
+    if (quantity === undefined || !(quantity >= 0)) throw withErrorKind(new TypeError("The usage report of GitHub has an item with no quantity"), BAD_ANSWER);
     if (typeof repository !== "string" || repository === "" || counted.has(bareName(repository))) minutes += quantity;
   }
   return Math.ceil(minutes);

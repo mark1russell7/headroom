@@ -6,13 +6,14 @@
  * - The readings have each open difference, and the metrics have the count of each kind.
  * - Each change gives one span, one log record in that span and one line in the log.
  */
-import { bookDifferences, BOOK_DIFFERENCE_KINDS, bookEntryOf, readHypervisor, type Book, type BookDifference, type Guest, type HypervisorRead } from "@headroom/core";
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { bookDifferences, BOOK_DIFFERENCE_KINDS, bookEntryOf, readHypervisor, settingsFault, type Book, type BookDifference, type Guest, type HypervisorRead } from "@headroom/core";
 import { errorMessage } from "@mark1russell7/text";
-import { logs, metrics, SeverityNumber, SpanStatusCode, trace, type BatchObservableResult, type Meter } from "@opentelemetry/api";
+import { logs, metrics, SeverityNumber, trace, type BatchObservableResult, type Meter } from "@opentelemetry/api";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { z } from "zod";
-import { SERVICE_NAME } from "./spans.ts";
+import { failOutcome, SERVICE_NAME } from "./spans.ts";
 
 /** The value of `format` in a book file. A change that an old daemon cannot read gets a new number. */
 export const BOOK_FORMAT = "headroom-book/1";
@@ -67,7 +68,7 @@ export function loadBook(path: string): Book | Error | null {
   } catch (error) {
     if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT") return null;
     // The text goes to the readings, so it names the file, not the folder of the user.
-    return new Error(`the book ${basename(path)} is not readable: ${errorMessage(error)}`);
+    return withErrorKind(new Error(`the book ${basename(path)} is not readable: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
   }
 }
 
@@ -223,7 +224,7 @@ export class NodeWatch {
     const attributes = { [DIFFERENCE_KIND_ATTRIBUTE]: difference.kind, "headroom.book.difference.subject": difference.subject };
     trace.getTracer(SERVICE_NAME).startActiveSpan(event, { attributes }, (span) => {
       const body = opened ? `The book and the node differ: ${difference.text}` : `The book and the node agree again on ${difference.subject}.`;
-      if (opened) span.setStatus({ code: SpanStatusCode.ERROR, message: difference.text });
+      if (opened) failOutcome(span, "conflict", difference.text);
       logs.getLogger(SERVICE_NAME).emit({
         eventName: event,
         severityNumber: opened ? SeverityNumber.WARN : SeverityNumber.INFO,

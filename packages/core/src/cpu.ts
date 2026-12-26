@@ -10,6 +10,8 @@
  * Each function here is pure, so the tests use fixed reads and a fake binding.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { SYSTEM_CALL } from "./error-kinds.ts";
 import type { Lease } from "./broker.ts";
 import { parentOf } from "./owners.ts";
 import type { Owners, ResourceStatus } from "./resources.ts";
@@ -64,7 +66,7 @@ export interface TreeUse {
 
 /** This function gives the CPU rate of a hard cap of a count of cores, from 1 to 10000. A lease of 2 cores on 16 processors gives 1250. */
 export function cpuRateOf(cores: number, processors: number): number {
-  if (!(cores > 0) || !(processors > 0)) throw new RangeError("The cores and the processors must be above 0");
+  if (!(cores > 0) || !(processors > 0)) throw withErrorKind(new RangeError("The cores and the processors must be above 0"), "invalid");
   return Math.min(RATE_SCALE, Math.max(1, Math.round((cores / processors) * RATE_SCALE)));
 }
 
@@ -104,7 +106,7 @@ export interface CpuRateBinding {
 export function applyCpuControl(binding: CpuRateBinding, job: number, control: CpuControl): void {
   const info = cpuRateInfo(control);
   if (binding.setInformation(job, JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION, info, CPU_RATE_INFO_SIZE) === 0) {
-    throw new Error(`SetInformationJobObject (CPU rate) failed with the error ${binding.lastError()}`);
+    throw withErrorKind(new Error(`SetInformationJobObject (CPU rate) failed with the error ${binding.lastError()}`), SYSTEM_CALL);
   }
 }
 

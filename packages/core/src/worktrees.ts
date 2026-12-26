@@ -25,6 +25,7 @@
  *   inside the tree (H223). A link that headroom cannot read also stops the step. The refusal names the link.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { execFile } from "node:child_process";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -1698,7 +1699,7 @@ export async function removeEmptyFolder(path: string, options: Omit<RemoveOption
     const code = errorCode(error);
     const wait = DELETE_RETRY_MS[tries - 1];
     if (code === null || !RETRY_CODES.has(code) || wait === undefined) {
-      steps.push(...deleteFailureSteps(path, error ?? new Error("the folder is still there after the delete"), platform, code !== null && RETRY_CODES.has(code) ? "folders" : "none"));
+      steps.push(...deleteFailureSteps(path, error ?? withErrorKind(new Error("the folder is still there after the delete"), "busy"), platform, code !== null && RETRY_CODES.has(code) ? "folders" : "none"));
       if (code === "EPERM" || code === "EBUSY") steps.push(...treeProcessSteps((await options.holders?.(path).catch(() => null)) ?? null));
       steps.push(`The empty folder is still there after ${tries} ${tries === 1 ? "try" : "tries"}.`);
       return end(false);
@@ -1913,7 +1914,7 @@ async function deleteRest(path: string, options: RemoveOptions, steps: string[],
     const dotGit = runner.stat(join(path, ".git"))?.kind === "file" ? 1 : 0;
     const cause: LockCause = !lock ? "none" : count.files - dotGit === 0 ? "folders" : "files";
     const stop = async (): Promise<RestCount> => {
-      steps.push(...deleteFailureSteps(path, error ?? new Error("the folder is still there after the delete"), platform, cause));
+      steps.push(...deleteFailureSteps(path, error ?? withErrorKind(new Error("the folder is still there after the delete"), "busy"), platform, cause));
       // H262: a held file (EPERM or EBUSY) names the processes that use the tree.
       if (code === "EPERM" || code === "EBUSY") steps.push(...(await nameHolders()));
       steps.push(`The delete removed ${start - now} of ${start} entries in ${tries} ${tries === 1 ? "try" : "tries"}. ${now} ${now === 1 ? "entry is" : "entries are"} left.`);

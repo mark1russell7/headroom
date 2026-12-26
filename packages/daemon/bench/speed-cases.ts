@@ -1,0 +1,72 @@
+/**
+ * The cases of the speed gate of the daemon. Each case loads the code from the checkout `root`, so one script times the base
+ * commit and the head.
+ *
+ * `readingsOf` runs at each collection of the metrics, for each call of `readings.status` and for each host that reads this
+ * one. Its cost grows with the count of the leases. The large case shows a cost that grows as the square of the count.
+ */
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { Lease } from "@headroom/core";
+import { canonicalJson, sha256Hex } from "@mark1russell7/rigor-generators";
+import type { SpeedArm, SpeedCase } from "@mark1russell7/rigor-bench/speed-gate";
+import type { readingsOf } from "../src/readings.ts";
+
+/** The part of the module of the readings that a case loads. A base commit from before the function does not have it. */
+interface ReadingsModule {
+  readonly readingsOf?: typeof readingsOf;
+}
+type StatusPart = Parameters<typeof readingsOf>[0];
+
+const AT = 1_800_000_000_000;
+
+/** This function gives the lease `index`. Each fourth lease is an outer lease, and the three after it are its inner leases. */
+function lease(index: number): Lease {
+  const outer = index - (index % 4);
+  const state = index % 5 === 0 ? "waiting" : "granted";
+  return {
+    id: `lease-${index}`,
+    holder: "bench",
+    job: "pnpm test",
+    amounts: { memory: 512 + index },
+    priority: 0,
+    pid: null,
+    ttlMs: 60_000,
+    state,
+    requestedAt: AT - index * 1000,
+    grantedAt: state === "granted" ? AT - index * 500 : null,
+    endedAt: null,
+    heartbeatAt: AT,
+    reason: state === "granted" ? null : index % 2 === 0 ? "waits until ac" : "waits for memory: 2048 MB free of 4096 MB",
+    peakMb: null,
+    ...(index === outer ? {} : { parent: `lease-${outer}` }),
+  };
+}
+
+/** This function gives the status of a computer with `count` leases. An inner lease comes before its outer lease, as in a list by time. */
+export function statusOf(count: number): StatusPart {
+  return {
+    at: AT,
+    memory: { totalMb: 32_000, availableMb: 12_000, commitMb: 20_000, commitLimitMb: 40_000, kernelPagedMb: 500, kernelNonpagedMb: 300 },
+    starts: { perMinute: 42, exact: false, spanMs: 600_000, owners: [], jobs: [] },
+    disks: [{ mount: "/", freeMb: 50_000, totalMb: 200_000, dropMbPerHour: 12, dropSpread: null, droppedMb: 0, windowMinutes: 60, trend: null, swing: null }],
+    leases: Array.from({ length: count }, (_, index) => lease(count - 1 - index)),
+  };
+}
+
+/** This function gives the case of the readings of `count` leases. */
+function readingsCase(count: number): SpeedCase {
+  return async (root: string): Promise<SpeedArm | undefined> => {
+    const module = (await import(pathToFileURL(join(root, "packages/daemon/src/readings.ts")).href)) as ReadingsModule;
+    const read = module.readingsOf;
+    if (read === undefined) return undefined;
+    const status = statusOf(count);
+    return { run: () => read(status, "bench"), hash: sha256Hex(canonicalJson(read(status, "bench"))) };
+  };
+}
+
+/** The cases by id. */
+export const CASES: Readonly<Record<string, SpeedCase>> = {
+  "readings of 10 leases": readingsCase(10),
+  "readings of 1000 leases": readingsCase(1000),
+};

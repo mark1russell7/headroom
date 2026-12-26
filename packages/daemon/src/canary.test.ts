@@ -339,6 +339,7 @@ describe("the telemetry of the canary (H336)", () => {
     const hops = spans.filter((span) => span.name === CANARY_HOP_SPAN);
     expect(round).toHaveLength(1);
     expect(hops.map((span) => [span.attributes[CANARY_HOP_ATTRIBUTE], span.attributes[CANARY_OUTCOME_ATTRIBUTE]]).sort()).toEqual([["host", "held"], ["local", "ok"]]);
+    expect(hops.map((span) => [span.attributes[CANARY_HOP_ATTRIBUTE], span.attributes["error.type"]]).sort()).toEqual([["host", "unavailable"], ["local", undefined]]);
     for (const span of hops) expect(span.parentSpanContext?.spanId).toBe(round[0]?.spanContext().spanId);
 
     const { resourceMetrics } = await capture.metricReader.collect();

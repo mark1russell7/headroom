@@ -8,6 +8,8 @@
  * Only `userSeal()` of `seal.ts` imports this file.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import { SYSTEM_CALL } from "./error-kinds.ts";
 import koffi from "koffi";
 import type { Seal } from "./seal.ts";
 
@@ -30,7 +32,7 @@ interface Blob {
 
 function run(name: string, call: (input: Blob, output: Blob) => number, bytes: Uint8Array): Uint8Array {
   const output: Blob = { cbData: 0, pbData: null };
-  if (call({ cbData: bytes.byteLength, pbData: bytes }, output) === 0) throw new Error(`${name} failed with the error ${String(getLastError())}`);
+  if (call({ cbData: bytes.byteLength, pbData: bytes }, output) === 0) throw withErrorKind(new Error(`${name} failed with the error ${String(getLastError())}`), SYSTEM_CALL);
   try {
     // The copy leaves the memory of the system before `LocalFree`.
     return Uint8Array.from(koffi.decode(output.pbData, koffi.array("uint8_t", output.cbData)) as ArrayLike<number>);

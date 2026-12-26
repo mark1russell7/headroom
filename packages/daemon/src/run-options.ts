@@ -3,6 +3,7 @@
  * foreground runs in the hook (H208) read a run with this one table. Thus the two readings of a run agree.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { isItemId, turnId, WAITED_MAX_MS, type PlaceNeeds } from "@headroom/core";
 import { parseDiskRate, parseMemory, parseTime } from "./parse.ts";
 
@@ -134,7 +135,7 @@ export function memOption(value: string): number {
   const mb = parseMemory(value);
   if (mb === 0 ? /[1-9]/.test(value) : mb < MEM_MIN_MB) {
     const number = /^[\d.]+/.exec(value.trim())?.[0] ?? value;
-    throw new Error(`--mem ${value} is ${mb} MB, and that is too small for a job. A number with no unit is in MB. For GB, write --mem ${number}g.`);
+    throw withErrorKind(new Error(`--mem ${value} is ${mb} MB, and that is too small for a job. A number with no unit is in MB. For GB, write --mem ${number}g.`), "invalid");
   }
   return mb;
 }

@@ -13,6 +13,7 @@
  * - A history in which no lease waited has no choice of the queue, so each queue passes. The gate then gives no read.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { quantile } from "@mark1russell7/rigor-statistics";
 import { REPLAY_TICK_MS, type PoolLease, type PoolReplayRun } from "./pool-replay.ts";
 
@@ -95,7 +96,7 @@ function hasWait(pick: LeasePick | undefined, toleranceMs: number): boolean {
 /** This function compares the picks of two queues. A lease that one queue does not have did not start in that queue. */
 export function comparePicks(before: readonly LeasePick[], after: readonly LeasePick[], options: { readonly toleranceMs?: number | undefined } = {}): PickComparison {
   const toleranceMs = options.toleranceMs ?? REPLAY_TICK_MS;
-  if (!(toleranceMs >= 0)) throw new RangeError("The tolerance must be 0 or more");
+  if (!(toleranceMs >= 0)) throw withErrorKind(new RangeError("The tolerance must be 0 or more"), "invalid");
   const old = new Map(before.map((pick) => [pick.id, pick]));
   const fresh = new Map(after.map((pick) => [pick.id, pick]));
   const counts = { same: 0, earlier: 0, later: 0, lost: 0, gained: 0, neither: 0 };

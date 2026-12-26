@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BOOK_DIFFERENCE_KINDS, type Guest, type HypervisorRead } from "@headroom/core";
+import { BAD_SETTINGS, BOOK_DIFFERENCE_KINDS, SYSTEM_CALL, type Guest, type HypervisorRead } from "@headroom/core";
+import { errorKind } from "@mark1russell7/otel-ts/error-kind";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
@@ -60,6 +61,10 @@ describe("the book file", () => {
     // The text of the error goes to the readings. It names the file, not the folder of the user.
     expect((bad as Error).message).toContain("book.json");
     expect((bad as Error).message).not.toContain(dir);
+    // A bad text is a fault of the settings. A fault of the read keeps its own kind and its cause.
+    expect(errorKind(bad)).toEqual(BAD_SETTINGS);
+    expect(errorKind(loadBook(dir))).toEqual(SYSTEM_CALL);
+    expect(loadBook(dir)).toHaveProperty("cause.code", "EISDIR");
   });
 
   it.each([
@@ -98,7 +103,7 @@ describe("the watch of a node", () => {
     const spans = await capture.spans();
     expect(spans.map((span) => span.name)).toEqual([DIFFERENCE_OPENED, DIFFERENCE_CLOSED]);
     expect(spans[0]?.status.code).toBe(SpanStatusCode.ERROR);
-    expect(spans[0]?.attributes[DIFFERENCE_KIND_ATTRIBUTE]).toBe("guest-size");
+    expect(spans[0]?.attributes).toMatchObject({ [DIFFERENCE_KIND_ATTRIBUTE]: "guest-size", "error.type": "conflict" });
     // The processor gives a record to its exporter after the attributes of the resource are there.
     const records = await vi.waitFor(async () => {
       const found = await capture.logRecords();

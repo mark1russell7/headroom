@@ -9,6 +9,7 @@
  * the job. The command after `--` gives the key of the job (H78), as for a run. So the gate asks what the run asks.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { parseArgs } from "node:util";
 import { autoDefaultMb, CPU_AUTO_DEFAULT, FITS_DEFAULT, type Fits, type Suggestion } from "@headroom/core";
 import { callWithKey, type Connection } from "./client.ts";
@@ -120,29 +121,29 @@ function parse(argv: readonly string[], envItem: string | undefined): Parsed {
     allowPositionals: true,
     options: { mem: { type: "string" }, cpu: { type: "string" }, priority: { type: "string" }, job: { type: "string" }, holder: { type: "string" }, loan: { type: "string" }, claim: { type: "string" }, item: { type: "string" }, force: { type: "boolean" }, json: { type: "boolean" } },
   });
-  if (positionals.length > 0) throw new Error(`put the command after --: ${positionals.join(" ")}`);
+  if (positionals.length > 0) throw withErrorKind(new Error(`put the command after --: ${positionals.join(" ")}`), "invalid");
   const amounts: Record<string, number> = {};
   const memAuto = values.mem === "auto";
   const cpuAuto = values.cpu === "auto";
   if (values.mem !== undefined && !memAuto) amounts["memory"] = memOption(values.mem);
   if (values.cpu !== undefined && !cpuAuto) {
     const cores = Number(values.cpu);
-    if (!Number.isFinite(cores) || cores <= 0) throw new Error(`Not a count of cores: ${values.cpu}`);
+    if (!Number.isFinite(cores) || cores <= 0) throw withErrorKind(new Error(`Not a count of cores: ${values.cpu}`), "invalid");
     amounts["cpu"] = cores;
   }
-  if (values.mem === undefined && values.cpu === undefined) throw new Error("give --mem, --cpu or both");
+  if (values.mem === undefined && values.cpu === undefined) throw withErrorKind(new Error("give --mem, --cpu or both"), "invalid");
   // H219: a job that asks for a loan can borrow the unused hold of a long lease. The dry tick counts the loan too.
   const loan = loanOption(values.loan, { mem: values.mem, keep: false });
-  if (loan !== null && typeof loan === "object") throw new Error(loan.error);
+  if (loan !== null && typeof loan === "object") throw withErrorKind(new Error(loan.error), "invalid");
   // h305: the dry tick tests the claim of the lease, as the grant does.
   const claim = claimOption(values.claim);
-  if (claim !== null && typeof claim === "object") throw new Error(claim.error);
+  if (claim !== null && typeof claim === "object") throw withErrorKind(new Error(claim.error), "invalid");
   // The dry tick ranks the lease by its work item, as the queue does.
   const item = itemOption(values.item, envItem);
-  if (item !== null && typeof item === "object") throw new Error(item.error);
+  if (item !== null && typeof item === "object") throw withErrorKind(new Error(item.error), "invalid");
   // The priority of a holder can come from its person class. Without a holder, the lease to test has the priority 0.
   const priority = values.priority !== undefined ? Number(values.priority) : values.holder === undefined ? 0 : null;
-  if (priority !== null && (!Number.isInteger(priority) || priority < -100 || priority > 100)) throw new Error(`Not a priority from -100 to 100: ${values.priority ?? ""}`);
+  if (priority !== null && (!Number.isInteger(priority) || priority < -100 || priority > 100)) throw withErrorKind(new Error(`Not a priority from -100 to 100: ${values.priority ?? ""}`), "invalid");
   return {
     amounts,
     memAuto,

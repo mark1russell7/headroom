@@ -7,6 +7,7 @@
  * move also give a log record with the trace context of the call. The gauges give the limits, the counted memory and the
  * free memory. The metrics and the log records come from the global providers. With no provider, the API records nothing.
  */
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { logs, metrics, SeverityNumber, type Attributes, type BatchObservableResult, type Meter } from "@opentelemetry/api";
 import { grantNumberText, type BoxChange, type Engine, type ReportAnswer, type RoomAnswer, type RoomOrder, type RoomReport, type RoomSharesView, type RoomState, type ShareChange } from "@headroom/core";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
@@ -86,14 +87,12 @@ export function roomMetrics(engine: RoomReader, now: () => number = Date.now, me
   return { stop: () => meter.removeBatchObservableCallback(observe, observables) };
 }
 
-/** This function adds 1 to a count of the global meter. The API gives the same instrument for the same name. */
-function count(name: string, description: string, unit: string, attributes: Attributes): void {
-  metrics.getMeter(SERVICE_NAME).createCounter(name, { description, unit }).add(1, attributes);
-}
-
-/** This function counts one order or one report by its verdict. */
+/** This function counts one order or one report by its verdict. The API gives the same instrument for the same name. */
 function countMessage(message: "order" | "report", verdict: string): void {
-  count(ROOM_MESSAGES_METRIC, "The orders and the reports of the rooms, by verdict", "{message}", { [ROOM_MESSAGE_ATTRIBUTE]: message, [ROOM_VERDICT_ATTRIBUTE]: verdict });
+  metrics
+    .getMeter(SERVICE_NAME)
+    .createCounter(ROOM_MESSAGES_METRIC, { description: "The orders and the reports of the rooms, by verdict", unit: "{message}" })
+    .add(1, { [ROOM_MESSAGE_ATTRIBUTE]: message, [ROOM_VERDICT_ATTRIBUTE]: verdict });
 }
 
 /** This function writes one log record in the trace of the active span. */
@@ -130,7 +129,10 @@ export function changeShares(change: BoxChange["do"] | "move" | "cancel", box: s
   return inChildSpan(ROOM_CHANGE_SPAN, { [ROOM_CHANGE_ATTRIBUTE]: change, [ROOM_BOX_ATTRIBUTE]: box }, (span) => {
     const answer = make();
     span?.setAttribute(ROOM_DONE_ATTRIBUTE, answer.ok);
-    count(ROOM_CHANGES_METRIC, "The changes of the shares of the boxes", "{change}", { [ROOM_CHANGE_ATTRIBUTE]: change, [ROOM_DONE_ATTRIBUTE]: answer.ok });
+    metrics
+      .getMeter(SERVICE_NAME)
+      .createCounter(ROOM_CHANGES_METRIC, { description: "The changes of the shares of the boxes", unit: "{change}" })
+      .add(1, { [ROOM_CHANGE_ATTRIBUTE]: change, [ROOM_DONE_ATTRIBUTE]: answer.ok });
     if (!answer.ok) record(ROOM_REFUSED_EVENT, true, `The host refused the change ${change} of ${box}: ${answer.reason}.`, { [ROOM_CHANGE_ATTRIBUTE]: change, [ROOM_BOX_ATTRIBUTE]: box, "headroom.room.reason": answer.reason });
     return answer;
   });
@@ -142,6 +144,7 @@ export class OtherBoxError extends Error {
   readonly code = "FORBIDDEN";
   constructor(caller: string, box: string) {
     super(`The box ${caller} can report only for itself, not for ${box}.`);
+    withErrorKind(this, "refused");
   }
 }
 
