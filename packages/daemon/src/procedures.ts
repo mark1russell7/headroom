@@ -779,13 +779,13 @@ export function resourceProcedures(
       if (deferred === null) throw withErrorKind(new Error("This host has no queue of detached jobs"), NOT_SUPPORTED);
       const { start, ...request } = input;
       // The queue keeps the context of the decision. The daemon starts the client at the grant, in a job start span below it.
-      return decide(() => {
+      return markingRefusals(() => decide(() => {
         // h321: the client of a detached job runs outside the job of its outer lease, so the end of the outer lease does not end it.
         const near = nearRequest(engine, request);
         const lease = countedRequest(true, () => engine.request({ ...request, ...(near === null ? {} : { amounts: { ...request.amounts, memory: near.memoryMb } }), detached: true }));
         deferred.add(lease.id, { ...start, log: input.log });
         return engine.get(lease.id) ?? lease;
-      });
+      }));
     })
     .build() as AnyProcedure;
 

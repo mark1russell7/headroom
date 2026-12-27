@@ -116,6 +116,7 @@ describe("The floor through the procedures (H215)", () => {
     const start = { args: ["--job", "visuals bundle retry"], cwd: dir, env: {}, waitMs: 60_000 };
     await expect(call("resources.defer", { ...base, log: join(dir, "job.log"), start })).rejects.toBeInstanceOf(PeakFloorError);
     expect(store.activeLeases()).toHaveLength(0);
+    expect(await marks("resources.defer")).toEqual([true]);
     // H218: each refusal has its row, also the one of the deferred lease.
     expect(store.floorRefusals(0).map((row) => [row.statedMb, row.floorMb])).toEqual([[500, 884], [500, 884], [500, 884]]);
     const below = await call("resources.lease", { ...base, belowPeak: "a half input" });
@@ -130,7 +131,7 @@ describe("The floor through the procedures (H215)", () => {
 });
 
 describe("The floor through the HTTP host of the daemon", () => {
-  it.each(["lease"])("marks the span of the host for a refusal of resources.%s, and the caller gets the code and the floor", async (name) => {
+  it.each(["lease", "defer"])("marks the span of the host for a refusal of resources.%s, and the caller gets the code and the floor", async (name) => {
     const now = 10_000_000;
     const store = new Store(":memory:");
     const key: JobKey = { kind: "build", repo: "visuals", lock: "0123456789abcdef", filter: ".", warm: true, packages: 400, command: "pnpm -s build" };
