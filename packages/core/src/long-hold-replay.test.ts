@@ -222,7 +222,7 @@ describe("the young hold of a known kind in the replay of 2026-12-12", () => {
  */
 describe("the bound of the two pushes of 08:02 in the replay of 2026-12-12", () => {
   const LATE = ["push-55", "push-56"];
-  /** This function gives the replay in which each lease of `states` states another amount, and each lease has the peak of `peakOf` for its kind. */
+  /** This function gives the replay in which each lease states the amount of `states`, with the options of `broker`. */
   const sized = (states: (lease: PoolLease) => number, broker: ReplayBrokerOptions): PoolReplayRun => {
     const list = leasesOf(2400).map((lease) => ({ ...lease, amountMb: states(lease) }));
     return poolReplay(list, memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb: RESERVE_MB, folds: [START, STOP], standing: standing(2400), broker, drainMs: 30 * 60_000 });
@@ -232,9 +232,10 @@ describe("the bound of the two pushes of 08:02 in the replay of 2026-12-12", () 
   // The lease of `--mem auto` for a push at 08:02, from the peaks of the six pushes that the replay ended before it.
   const pushAuto = amountOf(pushes.slice(0, 6).map((push) => push.peakMb ?? 0), PUSH_RULE) ?? 0;
 
-  it("cuts their waits from 13 to 8 minutes with the auto leases of the pushes and of the inner jobs", () => {
+  it("cuts their waits from 13 to 8 minutes with the auto lease of the pushes and the peak of each inner job times the margin", () => {
     expect(pushAuto).toBe(1792);
-    // An inner job with past runs of its command states its measured peak times the margin of `--mem auto`.
+    // The history has no past runs of the inner jobs. So each one states its own peak of this run times the margin of `--mem auto`.
+    // A live rule knows only the peaks of past runs, so its waits can be longer.
     const auto = (lease: PoolLease): number => {
       if (LATE.includes(lease.id)) return pushAuto;
       return lease.id.startsWith("inner-") && lease.peakMb !== null ? Math.min(lease.amountMb, amountOf([lease.peakMb], PUSH_RULE) ?? lease.amountMb) : lease.amountMb;

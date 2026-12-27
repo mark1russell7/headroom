@@ -16,7 +16,7 @@ import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
 import { FLOOR_REFUSALS_METRIC } from "./floor-count.ts";
 import { keyOfRun } from "./job-key.ts";
 import { resourceProcedures } from "./procedures.ts";
-import { LEASE_DECISION_SPAN } from "./spans.ts";
+import { LEASE_DECISION_SPAN, LEASE_REFUSAL_ATTRIBUTE } from "./spans.ts";
 import { startTelemetry } from "./telemetry.ts";
 
 const ENV = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
@@ -158,7 +158,10 @@ describe("The floor through the HTTP host of the daemon", () => {
     expect(server[0]?.status.code).toBe(SpanStatusCode.ERROR);
     expect(server[0]?.attributes[EXPECTED_REFUSAL_ATTRIBUTE]).toBe(true);
     // The decision below it has the code of the refusal, and no error status.
-    expect(spans.find((span) => span.name === LEASE_DECISION_SPAN)?.status.code).not.toBe(SpanStatusCode.ERROR);
+    const decisions = spans.filter((span) => span.name === LEASE_DECISION_SPAN);
+    expect(decisions.map((span) => [span.parentSpanContext?.spanId, span.attributes[LEASE_REFUSAL_ATTRIBUTE], span.status.code])).toEqual([
+      [server[0]?.spanContext().spanId, "PEAK_FLOOR", SpanStatusCode.UNSET],
+    ]);
   });
 });
 
