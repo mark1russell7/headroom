@@ -4,7 +4,7 @@ import { trace } from "@opentelemetry/api";
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { afterEach, describe, expect, it } from "vitest";
-import { PEER_REFUSAL_ATTRIBUTE, PEER_REFUSALS_METRIC } from "./peer-telemetry.ts";
+import { EXPECTED_REFUSAL_ATTRIBUTE, PEER_REFUSAL_ATTRIBUTE, PEER_REFUSALS_METRIC } from "./peer-telemetry.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { startTelemetry } from "./telemetry.ts";
 
@@ -67,7 +67,7 @@ async function callPeer(sampler: Sampler): Promise<Peer> {
 }
 
 describe("the telemetry of resources.peer", () => {
-  it("counts each refusal by its reason, and the span of the call has the reason", async () => {
+  it("counts each refusal by its reason, and the span of the call has the reason and the mark of an expected refusal", async () => {
     const capture = captureTelemetry({ sdk: "external" });
     const context = startTelemetry({
       version: "0.0.0-test",
@@ -82,9 +82,15 @@ describe("the telemetry of resources.peer", () => {
     await expect(callPeer(samplerOf([row(12, START)]))).resolves.toMatchObject({ pid: 12 });
 
     const spans = (await capture.spans()).filter((span) => span.name === "call");
-    expect(spans.map((span) => span.attributes)).toEqual([...words, {}]);
-    // The labels are only the reason and the code: no port and no process ID.
-    const points = (await capture.metricPoints()).filter((point) => point.name === PEER_REFUSALS_METRIC).map((point) => point.attributes);
-    expect(points).toEqual(words);
+    // Only the two reasons of NO_CONNECTION are a usual answer. The other reasons stay errors with no mark.
+    const marks = Object.values(REFUSALS).map(({ code }) => (code === "NO_CONNECTION" ? { [EXPECTED_REFUSAL_ATTRIBUTE]: true } : {}));
+    expect(marks.filter((mark) => EXPECTED_REFUSAL_ATTRIBUTE in mark)).toHaveLength(2);
+    expect(spans.map((span) => span.attributes)).toEqual([...words.map((each, index) => ({ ...each, ...marks[index] })), {}]);
+    // The labels are only the reason and the code: no port, no process ID and no mark. Each refusal adds 1.
+    const { resourceMetrics } = await capture.metricReader.collect();
+    const metric = resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics).find(({ descriptor }) => descriptor.name === PEER_REFUSALS_METRIC);
+    const points = metric?.dataPoints ?? [];
+    expect(points.map((point) => point.attributes)).toEqual(words);
+    expect(points.map((point) => point.value)).toEqual(words.map(() => 1));
   });
 });
