@@ -83,8 +83,8 @@ describe("the telemetry of resources.peer", () => {
     await expect(callPeer(samplerOf([row(12, START)]))).resolves.toMatchObject({ pid: 12 });
 
     const spans = (await capture.spans()).filter((span) => span.name === "call");
-    // Only the two reasons of NO_CONNECTION are a usual answer. The other reasons stay errors with no mark.
-    const marks = Object.values(REFUSALS).map(({ code }) => (code === "NO_CONNECTION" ? { [EXPECTED_REFUSAL_ATTRIBUTE]: true } : {}));
+    // No connection and a gone peer are usual answers. A platform with no read of the connections stays an error with no mark.
+    const marks = Object.keys(REFUSALS).map((reason) => (reason === "not-supported" ? {} : { [EXPECTED_REFUSAL_ATTRIBUTE]: true }));
     expect(spans.map((span) => span.attributes)).toEqual([...words.map((each, index) => ({ ...each, ...marks[index] })), {}]);
     // The labels are only the reason and the code: no port, no process ID and no mark. Each refusal adds 1.
     const { resourceMetrics } = await capture.metricReader.collect();

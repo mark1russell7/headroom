@@ -16,7 +16,8 @@ export type RefusalCode = PeerErrorCode | typeof PEAK_FLOOR_CODE;
 export const EXPECTED_REFUSALS: Readonly<Record<RefusalCode, boolean>> = {
   // No process of this computer holds the connection, or the holder is not clear.
   NO_CONNECTION: true,
-  PEER_GONE: false,
+  // The process ended before the walk, so no caller waits for the answer.
+  PEER_GONE: true,
   // This computer cannot give an answer to any call. A person must know it.
   NOT_SUPPORTED: false,
   // The request states less memory than its command used. The caller gets the floor and asks again.
