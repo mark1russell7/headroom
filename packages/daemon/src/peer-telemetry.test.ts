@@ -4,7 +4,8 @@ import { trace } from "@opentelemetry/api";
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { afterEach, describe, expect, it } from "vitest";
-import { EXPECTED_REFUSAL_ATTRIBUTE, PEER_REFUSAL_ATTRIBUTE, PEER_REFUSALS_METRIC } from "./peer-telemetry.ts";
+import { EXPECTED_REFUSAL_ATTRIBUTE } from "./expected-refusal.ts";
+import { PEER_REFUSAL_ATTRIBUTE, PEER_REFUSALS_METRIC } from "./peer-telemetry.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { startTelemetry } from "./telemetry.ts";
 
@@ -82,9 +83,8 @@ describe("the telemetry of resources.peer", () => {
     await expect(callPeer(samplerOf([row(12, START)]))).resolves.toMatchObject({ pid: 12 });
 
     const spans = (await capture.spans()).filter((span) => span.name === "call");
-    // Only the two reasons of NO_CONNECTION are a usual answer. The other reasons stay errors with no mark.
-    const marks = Object.values(REFUSALS).map(({ code }) => (code === "NO_CONNECTION" ? { [EXPECTED_REFUSAL_ATTRIBUTE]: true } : {}));
-    expect(marks.filter((mark) => EXPECTED_REFUSAL_ATTRIBUTE in mark)).toHaveLength(2);
+    // No connection and a gone peer are usual answers. A platform with no read of the connections stays an error with no mark.
+    const marks = Object.keys(REFUSALS).map((reason) => (reason === "not-supported" ? {} : { [EXPECTED_REFUSAL_ATTRIBUTE]: true }));
     expect(spans.map((span) => span.attributes)).toEqual([...words.map((each, index) => ({ ...each, ...marks[index] })), {}]);
     // The labels are only the reason and the code: no port, no process ID and no mark. Each refusal adds 1.
     const { resourceMetrics } = await capture.metricReader.collect();

@@ -6,6 +6,7 @@ import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { NOT_SUPPORTED, BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
 import type { CodeStatus } from "./code-watch.ts";
 import type { AdmittedLease } from "./client.ts";
+import { markingRefusals } from "./expected-refusal.ts";
 import { countedRequest } from "./floor-count.ts";
 import { countLeft } from "./job-left.ts";
 import { countLimitStop } from "./limit-count.ts";
@@ -691,7 +692,7 @@ export function resourceProcedures(
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false },
     })
     .handler(async (input: LeaseInput): Promise<AdmittedLease> =>
-      inChildSpan(LEASE_DECISION_SPAN, {}, (span) => {
+      markingRefusals(() => inChildSpan(LEASE_DECISION_SPAN, {}, (span) => {
         // H217: a request with no memory or no key gets the memory of its nearest key.
         const near = nearRequest(engine, input);
         const decided = countedRequest(false, () => engine.request({
@@ -725,7 +726,7 @@ export function resourceProcedures(
         span?.setAttributes({ ...decisionAttributes(decided), ...itemAttributes(decided, engine.itemClassOf(decided)) });
         // The job start is a child of the decision, because the decision admitted the job.
         return near === null ? admitted(decided) : { ...admitted(decided), near };
-      }),
+      })),
     )
     .build() as AnyProcedure;
 
@@ -778,13 +779,13 @@ export function resourceProcedures(
       if (deferred === null) throw withErrorKind(new Error("This host has no queue of detached jobs"), NOT_SUPPORTED);
       const { start, ...request } = input;
       // The queue keeps the context of the decision. The daemon starts the client at the grant, in a job start span below it.
-      return decide(() => {
+      return markingRefusals(() => decide(() => {
         // h321: the client of a detached job runs outside the job of its outer lease, so the end of the outer lease does not end it.
         const near = nearRequest(engine, request);
         const lease = countedRequest(true, () => engine.request({ ...request, ...(near === null ? {} : { amounts: { ...request.amounts, memory: near.memoryMb } }), detached: true }));
         deferred.add(lease.id, { ...start, log: input.log });
         return engine.get(lease.id) ?? lease;
-      });
+      }));
     })
     .build() as AnyProcedure;
 

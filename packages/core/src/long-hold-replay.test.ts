@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, uncappedHold } from "./long-hold.ts";
 import { HOLDS_POLICY } from "./pool.ts";
 import { poolReplay, type PoolLease, type PoolMemorySample, type PoolReplayRun, type ReplayBrokerOptions, type StandingLease } from "./pool-replay.ts";
+import { amountOf, PUSH_RULE } from "./predict.ts";
 import { KIND_RUNS_MIN, kindPeak, youngHold } from "./young-hold.ts";
 
 /**
@@ -212,5 +213,49 @@ describe("the young hold of a known kind in the replay of 2026-12-12", () => {
     expect(own).toEqual([689.24, 701.43, 536.61]);
     expect(own.length).toBeLessThan(KIND_RUNS_MIN);
     expect(kindPeak(own)).toBeNull();
+  });
+});
+
+/**
+ * The bound of the two pushes of 08:02. The memory samples of 08:00 and 08:05 have 4129 MB and 4114 MB available, so 2081 MB
+ * at most are above the reserve. The sample of 08:10 has 4894 MB.
+ */
+describe("the bound of the two pushes of 08:02 in the replay of 2026-12-12", () => {
+  const LATE = ["push-55", "push-56"];
+  /** This function gives the replay in which each lease states the amount of `states`, with the options of `broker`. */
+  const sized = (states: (lease: PoolLease) => number, broker: ReplayBrokerOptions): PoolReplayRun => {
+    const list = leasesOf(2400).map((lease) => ({ ...lease, amountMb: states(lease) }));
+    return poolReplay(list, memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb: RESERVE_MB, folds: [START, STOP], standing: standing(2400), broker, drainMs: 30 * 60_000 });
+  };
+  const workers: ReplayBrokerOptions = { kindPeakOf: (lease) => (lease.kind === WORKER_KIND ? OWN_PEAK_MB : null) };
+  const lateWaits = (run: PoolReplayRun): number[] => LATE.map((id) => (run.waits.find((wait) => wait.id === id)?.waitMs ?? Number.NaN) / 1000);
+  // The lease of `--mem auto` for a push at 08:02, from the peaks of the six pushes that the replay ended before it.
+  const pushAuto = amountOf(pushes.slice(0, 6).map((push) => push.peakMb ?? 0), PUSH_RULE) ?? 0;
+
+  it("cuts their waits from 13 to 8 minutes with the auto lease of the pushes and the peak of each inner job times the margin", () => {
+    expect(pushAuto).toBe(1792);
+    // The history has no past runs of the inner jobs. So each one states its own peak of this run times the margin of `--mem auto`.
+    // A live rule knows only the peaks of past runs, so its waits can be longer.
+    const auto = (lease: PoolLease): number => {
+      if (LATE.includes(lease.id)) return pushAuto;
+      return lease.id.startsWith("inner-") && lease.peakMb !== null ? Math.min(lease.amountMb, amountOf([lease.peakMb], PUSH_RULE) ?? lease.amountMb) : lease.amountMb;
+    };
+    expect(Math.min(...lateWaits(sized((lease) => lease.amountMb, workers)))).toBeGreaterThan(12 * 60);
+    const run = sized(auto, workers);
+    expect(Math.max(...lateWaits(run))).toBeLessThanOrEqual(8 * 60);
+    expect(Math.max(...pushWaits(run).slice(0, 6))).toBeLessThanOrEqual(2);
+    expect(notStarted(run)).toBe(0);
+    expect(run.leastAvailableMb).toBeGreaterThanOrEqual(RESERVE_MB);
+  });
+
+  it("gives 2 minutes only with the later peak of each job and no margin, which no rule knows at the request", () => {
+    const exact = (factor: number): PoolReplayRun =>
+      sized((lease) => (lease.id === "worker-a" ? lease.amountMb : Math.min(lease.amountMb, (lease.peakMb ?? lease.amountMb) * factor)), {
+        ...workers,
+        ...(factor === 1 ? { holdMargin: () => 1, holdStepMb: 0 } : {}),
+      });
+    expect(Math.max(...lateWaits(exact(1)))).toBeLessThanOrEqual(120);
+    // With the margin of the push leases, the first of the two waits until the memory sample of 08:10.
+    expect(lateWaits(exact(PUSH_RULE.factor))[0]).toBe(440);
   });
 });
