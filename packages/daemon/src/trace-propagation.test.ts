@@ -1,16 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { Engine, STORE_NAMESPACE, type Lease, type Sampler } from "@headroom/core";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { runInIncomingSpan } from "@mark1russell7/otel-ts/incoming-span";
 import { SpanKind, trace } from "@opentelemetry/api";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
-import { createProcedureHost, peerHostOptions } from "@procedures/peer";
 import { afterEach, describe, expect, it } from "vitest";
 import { callerTraceparent, connectTo, jobTraceEnv, type AdmittedLease } from "./client.ts";
-import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./serve-parts.ts";
+import { startTestHost } from "./fixtures/test-host.ts";
 import { DeferredStarts, withTraceparent, type DeferredStart } from "./deferred.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { HOOK_PATH, hookVerdict } from "./hook-face.ts";
@@ -58,25 +55,9 @@ function ancestors(spans: readonly CapturedSpan[], span: CapturedSpan | undefine
 /** This function starts a host of the lease procedures, with the policy and the store of the daemon. It gives its endpoint. */
 async function startHost(): Promise<string> {
   const engine = new Engine({ sampler, store: new TracedStore(":memory:"), sessionsDir: "/nowhere" });
-  const base = peerHostOptions(
-    {
-      id: "headroom-test",
-      transports: [{ type: "http", port: DEFAULT_PORT, host: "127.0.0.1", basePath: "/api" }],
-      registry: daemonRegistry(resourceProcedures(engine)),
-      policy: daemonPolicy(TOKEN),
-    },
-    "headroom",
-  );
-  const host = createProcedureHost({ ...base, listen: undefined });
-  const server = createServer((req, res) => {
-    if (!host.handler(req, res)) {
-      res.statusCode = 404;
-      res.end();
-    }
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  stops.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+  const host = await startTestHost(resourceProcedures(engine), TOKEN);
+  stops.push(host.stop);
+  return host.endpoint;
 }
 
 /**
