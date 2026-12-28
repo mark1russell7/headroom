@@ -1086,3 +1086,5 @@ export type { HourLow, Reading, RobustTrend, Swing } from "./robust-trend.ts";
 export { faultOf, settingsFault } from "./error-fault.ts";
 export { BAD_ANSWER, BAD_CERTIFICATE, BAD_SETTINGS, COMMAND_FAILED, NOT_SUPPORTED, PEAK_FLOOR, SYSTEM_CALL } from "./error-kinds.ts";
 export { utcClock, utcDayClock, utcMinutes, utcNear } from "./clock-text.ts";
+export { parseRunReport, RUN_OUTCOMES, RUN_REPORT_VERSION, RUN_STOPS } from "./run-report.ts";
+export type { RunOutcome, RunReport, RunStop } from "./run-report.ts";

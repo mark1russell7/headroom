@@ -1,0 +1,171 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseRunReport, type JobState, type Lease, type RunReport } from "@headroom/core";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { connectTo } from "./client.ts";
+import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
+import { RunNote } from "./run-note.ts";
+
+// The report and the stop of `headroom run`, with the real command and a real daemon in a folder of its own.
+const cli = join(import.meta.dirname, "cli.ts");
+
+/** The environment of a test run. The test itself can run in a lease, so its own lease does not go to the runs. */
+const envOf = (home: string): NodeJS.ProcessEnv => {
+  const { HEADROOM_LEASE: _lease, TRACEPARENT: _trace, ...env } = process.env;
+  return { ...env, HEADROOM_HOME: home, HEADROOM_HOLDER: "tests" };
+};
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+interface End {
+  readonly code: number | null;
+  readonly report: RunReport | null;
+  readonly said: string;
+}
+
+describe("the report of headroom run", () => {
+  let home = "";
+  let daemon: TestDaemon;
+  let count = 0;
+
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), "headroom-run-report-"));
+    daemon = await startTestDaemon({ cli, home, env: envOf(home), args: ["--reserve", "0m", "--canary", "off"] });
+  }, 60_000);
+  afterAll(async () => {
+    await daemon?.stop();
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  /** This function starts a run with a report, and gives its process and its end. */
+  function start(options: readonly string[], command: readonly string[], folder = home): { readonly pid: number | undefined; readonly end: Promise<End>; readonly said: () => string } {
+    const file = join(home, `report-${count++}.json`);
+    const run = spawn(process.execPath, [cli, "run", "--report", file, ...options, "--", ...command], { cwd: home, env: envOf(folder), stdio: ["ignore", "pipe", "pipe"] });
+    let said = "";
+    run.stdout.on("data", (chunk: Buffer) => (said += chunk.toString("utf8")));
+    run.stderr.on("data", (chunk: Buffer) => (said += chunk.toString("utf8")));
+    const end = new Promise<End>((resolve) => {
+      run.once("close", (code) => resolve({ code, report: existsSync(file) ? parseRunReport(readFileSync(file, "utf8")) : null, said }));
+    });
+    return { pid: run.pid, end, said: () => said };
+  }
+  const node = (code: string): readonly string[] => [process.execPath, "-e", code];
+  const jobOf = async (id: string): Promise<JobState | undefined> => (await connectTo(daemon.discovery).call<JobState[]>(["resources", "job"], { query: id }))[0];
+
+  it("tells a job that ends with the code 75 from a wait that ended", { timeout: 60_000 }, async () => {
+    const { code, report } = await start(["--job", "code", "--mem", "50m"], node("process.exit(75)")).end;
+    expect(code).toBe(75);
+    expect(report).toMatchObject({ outcome: "ran", exitCode: 75, reason: null, leaseMb: 50, stop: null });
+  });
+
+  it("gives the prediction, the lease and the peak that the daemon keeps", { timeout: 90_000 }, async () => {
+    const options = ["--mem", "auto", "--key", '{"procedure":"vitest.run","kind":"test"}'];
+    const work = node("const held = Buffer.alloc(80e6, 1); setTimeout(() => held.length, 1500)");
+    const first = (await start(options, work).end).report;
+    expect(first).toMatchObject({ outcome: "ran", kind: "test", predictedMb: null });
+    expect(first?.peakMb).toBeGreaterThan(80);
+    expect((await jobOf(first?.lease ?? ""))?.peakMb).toBe(first?.peakMb);
+    const second = (await start(options, work).end).report;
+    expect(second?.runs).toBe(1);
+    expect(second?.predictedMb).toBeGreaterThanOrEqual(first?.peakMb ?? Number.NaN);
+    expect(second?.leaseMb).toBe(second?.predictedMb);
+  });
+
+  it("reports a wait that ended, and starts no command", { timeout: 60_000 }, async () => {
+    const client = connectTo(daemon.discovery);
+    const hold = await client.call<Lease>(["resources", "lease"], { holder: "other", job: "hold", amounts: { only: 1 }, ttlMs: 60_000 });
+    const { code, report, said } = await start(["--job", "late", "--mem", "20m", "--slot", "only", "--wait", "1s"], node("console.log('it ran')")).end;
+    await client.call(["resources", "release"], { id: hold.id });
+    expect(code).toBe(75);
+    expect(report).toMatchObject({ outcome: "wait-ended", peakMb: null });
+    expect(said).not.toContain("it ran");
+  });
+
+  it("reports a refusal below the peak of the last run", { timeout: 60_000 }, async () => {
+    const work = node("const held = Buffer.alloc(90e6, 1); setTimeout(() => held.length, 1500)");
+    await start(["--job", "floor", "--mem", "200m"], work).end;
+    const { code, report } = await start(["--job", "floor", "--mem", "20m"], work).end;
+    expect(code).toBe(75);
+    expect(report?.outcome).toBe("refused");
+    expect(report?.reason).toContain("peak");
+  });
+
+  it("reports a wrong option", { timeout: 60_000 }, async () => {
+    expect((await start(["--cpu", "many"], node("")).end).report).toMatchObject({ outcome: "invalid", exitCode: 2 });
+    expect((await start(["--detach", "--job", "x"], node("")).end).code).toBe(2);
+  });
+
+  it("starts no command with --lease-required and no daemon, and runs it with no lease without that option", { timeout: 60_000 }, async () => {
+    const empty = mkdtempSync(join(home, "no-daemon-"));
+    const held = await start(["--mem", "20m", "--lease-required"], node("console.log('it ran')"), empty).end;
+    expect(held.code).toBe(75);
+    expect(held.report).toMatchObject({ outcome: "unavailable", lease: null });
+    expect(held.said).not.toContain("it ran");
+    const free = await start(["--mem", "20m"], node("console.log('it ran')"), empty).end;
+    expect(free.report).toMatchObject({ outcome: "no-lease", exitCode: 0, lease: null });
+    expect(free.said).toContain("it ran");
+  });
+
+  it("takes the slot browser for a typed call of the kind browser, whose text names no browser test", { timeout: 60_000 }, async () => {
+    const run = start(["--mem", "20m", "--key", '{"procedure":"playwright.test","kind":"browser"}'], node("setTimeout(() => {}, 4000)"));
+    const lease = await vi.waitFor(async () => {
+      const status = await connectTo(daemon.discovery).call<{ leases: Lease[] }>(["resources", "status"], {});
+      const found = status.leases.find((each) => each.job === "playwright.test");
+      if (found === undefined) throw new Error("no lease yet");
+      return found;
+    }, { timeout: 30_000, interval: 100 });
+    expect(lease.amounts).toMatchObject({ browser: 1 });
+    expect((await run.end).report?.lease).toBe(lease.id);
+  });
+
+  it.skipIf(process.platform === "win32")("stops each process of the job on SIGTERM, also one with its own process group, and keeps no part of a peak", { timeout: 60_000 }, async () => {
+    const child = `setInterval(() => {}, 1000)`;
+    const outer = `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { detached: true, stdio: "ignore" }); console.log("child " + c.pid); setInterval(() => {}, 1000);`;
+    const run = start(["--job", "stopped", "--mem", "100m"], node(outer));
+    const pid = await vi.waitFor(() => {
+      const match = /child (\d+)/.exec(run.said());
+      if (match === null) throw new Error(`no child yet: ${run.said()}`);
+      return Number(match[1]);
+    }, { timeout: 30_000, interval: 100 });
+    try {
+      if (run.pid === undefined) throw new Error("the run has no process");
+      process.kill(run.pid, "SIGTERM");
+      const { code, report } = await run.end;
+      expect(alive(pid)).toBe(false);
+      expect(code).toBe(143);
+      expect(report).toMatchObject({ outcome: "ran", stop: "signal" });
+      const job = await jobOf(report?.lease ?? "");
+      expect(job).toMatchObject({ state: "exited", signal: "SIGTERM", peakMb: null });
+    } finally {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+});
+
+describe("the notes of a run", () => {
+  it("keep the outcome of the run when the release fails after it", () => {
+    const note = new RunNote();
+    note.set({ outcome: "ran", lease: "a" });
+    note.fail("unavailable", "no answer");
+    expect(note.report(1)).toMatchObject({ outcome: "ran", reason: null, lease: "a" });
+  });
+
+  it("say one line for a file that they cannot write, and write nothing with no file", () => {
+    const lines: string[] = [];
+    const note = new RunNote();
+    note.write(0, (line) => lines.push(line));
+    expect(lines).toEqual([]);
+    note.open(join(tmpdir(), "headroom-no-such-folder", "a", "report.json"));
+    note.write(0, (line) => lines.push(line));
+    expect(lines).toHaveLength(1);
+  });
+});
