@@ -1052,6 +1052,9 @@ On Windows, `headroom run` puts the job into a job object:
 - A stated `--mem` below the floor of its command gets a refusal, and the job does not start (H215). The floor is the peak of the last run of the same command times 1.1. `--below-peak "<reason>"` starts it below the floor. See [The floor of a command](#the-floor-of-a-command-h215).
 - `--loan 60s` lets a short job borrow the unused hold of a long lease for at most 60 seconds (H219). It needs `--mem`, and the job cannot use more memory than its lease. See [The loan of an unused hold](#the-loan-of-an-unused-hold-h219).
 - `--claim 3g` gives the most memory of the job and its inner `headroom run` jobs at one time (h305). An inner job in the claim does not wait for memory at any time. See [The claim of a lease](#the-claim-of-a-lease-h305).
+- `--report file` writes the result of the run to a JSON file for the program that started it. The file has the outcome, the lease, the rung, the amount, the peak and the wait. The outcomes are `ran`, `no-lease`, `refused`, `wait-ended`, `unavailable` and `invalid`. The file comes also after a run that did not start. It does not operate with `--detach` or `--remote`.
+- `--lease-required` starts no job without a lease. With no daemon, the run exits with 75. Without this option, the job runs with no lease and one line tells it.
+- A SIGTERM to `headroom run` stops each process of the job, also a process in a group of its own. The lease then ends, and the run exits with 143. The partial peak does not go to the history. A run with `--keep` does not stop its job.
 - `--kind name` gives the kind of the job. A young lease of a kind with past runs holds less than its amount. See [The young hold of a kind](#the-young-hold-of-a-kind).
 
 A pool with no capacity is a lock of 1. Set a capacity with `headroom pool docker 2`. The processors are different: their count is the capacity of `cpu`, and `headroom pool cpu 8` sets a lower cap.
@@ -1250,6 +1253,8 @@ headroom: --mem auto gives 1.0 GB: no read, because no run of this job, its key 
   ```
 
 - The commands `pnpm install`, `vitest run`, `tsc`, `playwright test` and `docker build` map to the same calls. Thus `pnpm exec vitest run a.test.ts` of a person uses the runs of the call above. A command with an option that the mapper does not know keeps its text as its key.
+- A typed call of the kind `browser` takes the slot `browser`, as `playwright test` does.
+- The package [`packages/leased`](packages/leased/README.md) has a middleware for procedures. It runs `vitest.run`, `pnpm.install`, `tsc.check`, `playwright.test` and `docker.build` with such a call, each one under its lease.
 - A daemon that does not know the kind `push` refuses the key. The client then sends the kind `other`, so the push starts. Restart the daemon to get the new kind.
 - Each suggestion has the span `memory suggestion` and adds 1 to the metric `headroom.memory.suggestions`, by kind and rung.
 - A daemon of before H78 ignores the key. A client of before H78 sends no key, and its runs stay at the rung `job`.
