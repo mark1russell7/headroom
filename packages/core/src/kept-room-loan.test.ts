@@ -25,7 +25,7 @@ function setup(kindPeakMb: number | null) {
   return { broker, worker, use, advance: (ms: number): void => void (now += ms), now: () => now };
 }
 
-const push = { holder: "fleet", job: "push", pid: 30, loanMs: 120_000 };
+const push = { holder: "ci", job: "push", pid: 30, loanMs: 120_000 };
 const state = (broker: Broker, lease: Lease): string | undefined => broker.get(lease.id)?.state;
 
 describe("the loan from a young lease of a known kind", () => {
@@ -71,7 +71,7 @@ describe("the loan of the room that a waiting inner job keeps", () => {
 
   it("starts a job on a loan in the kept room, and a job with no loan waits for the inner job", () => {
     const { broker } = keeping();
-    const plain = broker.request({ holder: "fleet", job: "plain", amounts: { memory: 700 }, pid: 31 });
+    const plain = broker.request({ holder: "ci", job: "plain", amounts: { memory: 700 }, pid: 31 });
     const loan = broker.request({ ...push, amounts: { memory: 1400 } });
     broker.tick(at(2400));
     expect(broker.get(plain.id)).toMatchObject({ state: "waiting", reason: "waits for the inner job (inner) that keeps the free room" });

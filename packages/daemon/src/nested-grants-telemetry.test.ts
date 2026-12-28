@@ -165,7 +165,7 @@ describe("the telemetry of a grant in a lease tree (h243)", () => {
     const worker = b.request({ holder: "w0", job: "claude", amounts: { memory: 1000 }, pid: 10 });
     b.tick(cap(20_000));
     b.request({ holder: "w0", job: "vitest", amounts: { memory: 9000 }, pid: 20, parent: worker.id });
-    b.request({ holder: "fleet", job: "git push", amounts: { memory: 500 }, pid: 21, loanMs: 60_000 });
+    b.request({ holder: "ci", job: "git push", amounts: { memory: 500 }, pid: 21, loanMs: 60_000 });
     b.tick(cap(3000));
     expect(await collect(reader)).toMatchObject({ [INNER_WAITING_METRIC]: 1, [LOANS_METRIC]: 1, [KEPT_LOANS_METRIC]: 1 });
   });
