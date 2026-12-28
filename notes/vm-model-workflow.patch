@@ -1,0 +1,94 @@
+diff --git a/.github/workflows/vm-model.yml b/.github/workflows/vm-model.yml
+new file mode 100644
+index 0000000..6c352ee
+--- /dev/null
++++ b/.github/workflows/vm-model.yml
+@@ -0,0 +1,88 @@
++# The model test of the rooms (H333) in a virtual machine (H334). The test operates a parent and three brokers over a network
++# that loses, doubles, delays and reorders the messages. The second file sends the same calls over HTTP between real servers.
++# Each limit must fit in the memory of the host after each step.
++#
++# The guest has its own pinned kernel. The labs of metrograph-labs/systems make it, and their workflow vm-run.yml copies this
++# checkout into it, installs the packages from the lockfile and starts the argv.
++#
++# A runner with no KVM gives no read, and the workflow of the labs ends green then. Here, a no read is not a pass.
++name: Room model in a VM
++
++on:
++  # Each pull request starts this workflow, so its summary check is always there. The job changes skips the
++  # work when the pull request changes no file of the rooms.
++  pull_request:
++  schedule:
++    - cron: "12 4 * * 2"
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++concurrency:
++  group: vm-model-${{ github.ref }}
++  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
++
++defaults:
++  run:
++    shell: bash
++
++jobs:
++  changes:
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    permissions:
++      contents: read
++      pull-requests: read
++    outputs:
++      match: ${{ steps.changes.outputs.match }}
++    steps:
++      - id: changes
++        uses: mark1russell7/template/.github/actions/changes@a55d71a690c38429fdaee0ec15e8863f1df45970 # main
++        with:
++          paths: |
++            packages/core/src/room-grant.ts
++            packages/core/src/room-shares.ts
++            packages/core/src/room-model.test.ts
++            packages/daemon/src/room-link.ts
++            packages/daemon/src/room-link.test.ts
++            .github/workflows/vm-model.yml
++            pnpm-lock.yaml
++
++  # A pull request from a fork gets no OIDC token, and the workflow of the labs reads its own commit from that token.
++  model:
++    needs: changes
++    if: needs.changes.outputs.match == 'true' && github.event.pull_request.head.repo.fork != true
++    permissions:
++      contents: read
++      id-token: write
++    uses: metrograph-labs/systems/.github/workflows/vm-run.yml@b9acc2066fa1bc9e51c124c2b0927dea98dc886f # main
++    with:
++      argv: '["sh", "-c", "uname -r > \"$VM_OUT/kernel\" && pnpm --filter @headroom/core exec vitest run src/room-model.test.ts --reporter=default --reporter=json --outputFile.json=\"$VM_OUT/room-model.json\" && pnpm --filter @headroom/daemon exec vitest run src/room-link.test.ts --reporter=default --reporter=json --outputFile.json=\"$VM_OUT/room-link.json\""]'
++      limit: 20
++      artifact: vm-model
++
++  vm-model-ok:
++    name: Room model in a VM OK
++    if: ${{ !cancelled() }}
++    needs: [changes, model]
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    permissions: {}
++    steps:
++      - uses: mark1russell7/template/.github/actions/gate-summary@a55d71a690c38429fdaee0ec15e8863f1df45970 # main
++        with:
++          needs: ${{ toJSON(needs) }}
++          allow-skip: model
++      - name: The guest gave a read
++        if: needs.model.result == 'success'
++        env:
++          PRESENT: ${{ needs.model.outputs.present }}
++          ENDED: ${{ needs.model.outputs.ended }}
++          STATUS: ${{ needs.model.outputs.status }}
++        run: |
++          if [ "$PRESENT" != true ] || [ "$ENDED" != exit ] || [ "$STATUS" != 0 ]; then
++            echo "::error::no read of the model in a VM (KVM: $PRESENT, end: $ENDED, status: $STATUS). A no read is not a pass."
++            exit 1
++          fi
++          echo "The model passed on the kernel of the guest." >> "$GITHUB_STEP_SUMMARY"

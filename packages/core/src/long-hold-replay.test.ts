@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { LOAN_MAX_DEFAULT_MS } from "./broker.ts";
 import { HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, uncappedHold } from "./long-hold.ts";
 import { HOLDS_POLICY } from "./pool.ts";
 import { poolReplay, type PoolLease, type PoolMemorySample, type PoolReplayRun, type ReplayBrokerOptions, type StandingLease } from "./pool-replay.ts";
-import { amountOf, PUSH_RULE } from "./predict.ts";
+import { amountOf, PEAK_RULE, PUSH_RULE } from "./predict.ts";
 import { KIND_RUNS_MIN, kindPeak, youngHold } from "./young-hold.ts";
 
 /**
@@ -217,10 +218,10 @@ describe("the young hold of a known kind in the replay of 2026-12-12", () => {
 });
 
 /**
- * The bound of the two pushes of 08:02. The memory samples of 08:00 and 08:05 have 4129 MB and 4114 MB available, so 2081 MB
- * at most are above the reserve. The sample of 08:10 has 4894 MB.
+ * The bound of the two pushes of 08:02 with no loan. The memory samples of 08:00 and 08:05 have 4129 MB and 4114 MB
+ * available, so 2081 MB at most are above the reserve. The sample of 08:10 has 4894 MB.
  */
-describe("the bound of the two pushes of 08:02 in the replay of 2026-12-12", () => {
+describe("the bound of the two pushes of 08:02 with no loan in the replay of 2026-12-12", () => {
   const LATE = ["push-55", "push-56"];
   /** This function gives the replay in which each lease states the amount of `states`, with the options of `broker`. */
   const sized = (states: (lease: PoolLease) => number, broker: ReplayBrokerOptions): PoolReplayRun => {
@@ -248,7 +249,7 @@ describe("the bound of the two pushes of 08:02 in the replay of 2026-12-12", () 
     expect(run.leastAvailableMb).toBeGreaterThanOrEqual(RESERVE_MB);
   });
 
-  it("gives 2 minutes only with the later peak of each job and no margin, which no rule knows at the request", () => {
+  it("gives 2 minutes with no loan only with the later peak of each job and no margin, which no rule knows at the request", () => {
     const exact = (factor: number): PoolReplayRun =>
       sized((lease) => (lease.id === "worker-a" ? lease.amountMb : Math.min(lease.amountMb, (lease.peakMb ?? lease.amountMb) * factor)), {
         ...workers,
@@ -257,5 +258,101 @@ describe("the bound of the two pushes of 08:02 in the replay of 2026-12-12", () 
     expect(Math.max(...lateWaits(exact(1)))).toBeLessThanOrEqual(120);
     // With the margin of the push leases, the first of the two waits until the memory sample of 08:10.
     expect(lateWaits(exact(PUSH_RULE.factor))[0]).toBe(440);
+  });
+});
+
+/**
+ * The gate of the two pushes of 08:02. They ask with `--mem auto --loan 2m`. The amount and the time limit come only from the
+ * six pushes that ended before their requests. Each other job keeps the request of the history, with workers of 2400 MB.
+ *
+ * At 08:02:40, 2081 MB are above the reserve. The unused holds have 1327 MB of them, and a waiting inner job keeps the other
+ * 754 MB. That inner job needs 1536 MB, so it cannot start before 08:05. A loan can use both parts: the young worker lends
+ * the unused part of the hold of its kind, and the loan ends before the inner job can fit.
+ */
+describe("the two pushes of 08:02 on a loan in the replay of 2026-12-12", () => {
+  const LATE = ["push-55", "push-56"];
+  const run = (requests: (lease: PoolLease) => PoolLease, kindPeakMb: number | null): PoolReplayRun =>
+    poolReplay(leasesOf(2400).map(requests), memory, {
+      policy: HOLDS_POLICY,
+      ramp: 0,
+      reserveMb: RESERVE_MB,
+      folds: [START, STOP],
+      standing: standing(2400),
+      broker: { kindPeakOf: (lease) => (lease.kind === WORKER_KIND ? kindPeakMb : null) },
+      drainMs: 30 * 60_000,
+    });
+  const waitsOf = (each: PoolReplayRun): Map<string, number> => new Map(each.waits.map((wait) => [wait.id, wait.waitMs / 1000]));
+  const past = pushes.slice(0, 6);
+  // `--mem auto` of a push takes the larger amount of the two rules.
+  const peaks = past.map((push) => push.peakMb ?? Number.NaN);
+  const autoMb = Math.max(amountOf(peaks, PUSH_RULE) ?? Number.NaN, amountOf(peaks, PEAK_RULE) ?? Number.NaN);
+  const onLoan = (lease: PoolLease): PoolLease => (LATE.includes(lease.id) ? { ...lease, amountMb: Math.min(lease.amountMb, autoMb), loanMs: LOAN_MAX_DEFAULT_MS } : lease);
+  const before = run((lease) => lease, OWN_PEAK_MB);
+  const after = run(onLoan, OWN_PEAK_MB);
+
+  it("takes the amount and the time limit of the loan only from pushes that ended before the requests", () => {
+    const waits = waitsOf(after);
+    const asked = Math.min(...pushes.slice(6).map((push) => push.requestedAt));
+    for (const push of past) expect(push.requestedAt + (waits.get(push.id) ?? Number.NaN) * 1000 + push.endedAt - push.grantedAt, push.id).toBeLessThan(asked);
+    expect(autoMb).toBe(1792);
+    expect(Math.max(...past.map((push) => push.endedAt - push.grantedAt))).toBe(62_000);
+    expect(62_000).toBeLessThan(LOAN_MAX_DEFAULT_MS);
+  });
+
+  it("starts the two pushes in 2 minutes, and no other lease waits longer than before", () => {
+    const [old, now] = [waitsOf(before), waitsOf(after)];
+    expect(pushes.map((push) => old.get(push.id))).toEqual([91, 0, 0, 17, 0, 0, 763, 770]);
+    expect(pushes.map((push) => now.get(push.id))).toEqual([91, 0, 0, 17, 0, 0, 0, 22]);
+    expect(Math.max(...pushes.map((push) => now.get(push.id) ?? Number.NaN))).toBeLessThanOrEqual(120);
+    expect([...old].filter(([id, wait]) => !((now.get(id) ?? Number.NaN) <= wait))).toEqual([]);
+    const sum = (waits: Map<string, number>): number => [...waits.values()].reduce((all, wait) => all + wait, 0);
+    expect([sum(old), sum(now)]).toEqual([4512, 2899]);
+  });
+
+  it("starts each job, and leaves the reserve free at each tick of the replay", () => {
+    expect(notStarted(after)).toBe(0);
+    expect(after.leastAvailableMb).toBeGreaterThanOrEqual(RESERVE_MB);
+    // The loans use memory that was free in the replay before.
+    expect(after.leastAvailableMb).toBeLessThan(before.leastAvailableMb);
+  });
+
+  it("has only requests that hold the later peak of their job, with the reserve", () => {
+    // The peaks are facts of the history, so this test does not depend on the broker. The two loans stay below their amounts.
+    for (const push of pushes.slice(6)) expect(push.peakMb ?? Number.NaN, push.id).toBeLessThanOrEqual(onLoan(push).amountMb);
+    for (const lease of leasesOf(2400).map(onLoan)) {
+      const hold = lease.runKind === WORKER_KIND ? youngHold({ amount: lease.amountMb, kindPeak: OWN_PEAK_MB, margin: LONG_HOLD_MARGIN, floor: null, claim: 0 }) : lease.amountMb;
+      expect(lease.peakMb ?? 0, lease.id).toBeLessThanOrEqual(hold + RESERVE_MB);
+    }
+  });
+
+  it("gives long waits with the same requests and no kind of the workers (the flip)", () => {
+    const waits = waitsOf(run(onLoan, null));
+    expect(Math.min(...LATE.map((id) => waits.get(id) ?? Number.NaN))).toBeGreaterThan(12 * 60);
+    expect(Math.max(...past.map((push) => waits.get(push.id) ?? Number.NaN))).toBeGreaterThan(30 * 60);
+  });
+
+  it("gives the pushes before 07:55 long waits when each push has a known run or a loan, also with no loan in the replay (H178)", () => {
+    // The first request keeps its place after its long wait. The broker takes each job with no known run as a job that can end
+    // at any time, so it expects the first request at once. A later job with a known run, or with the end of a loan, then waits.
+    // A job with no known run goes first. The loans do not cause these waits, and they make three of them shorter.
+    const each = (change: (push: PoolLease) => PoolLease): (number | undefined)[] => {
+      const waits = waitsOf(run((lease) => (lease.id.startsWith("push-") ? change(lease) : lease), OWN_PEAK_MB));
+      return pushes.map((push) => waits.get(push.id));
+    };
+    expect(each((push) => ({ ...push, runMs: 62_000 }))).toEqual([407, 438, 324, 326, 0, 0, 763, 770]);
+    expect(each((push) => ({ ...onLoan(push), loanMs: LOAN_MAX_DEFAULT_MS }))).toEqual([407, 373, 279, 296, 0, 0, 0, 22]);
+    expect(each((push) => ({ ...onLoan(push), loanMs: LOAN_MAX_DEFAULT_MS, runMs: 62_000 }))).toEqual([407, 373, 279, 296, 0, 0, 0, 22]);
+  });
+
+  it("gives the two pushes longer waits when the inner jobs ask for less, because an inner job that starts holds the room", () => {
+    // An inner job lends nothing before its first 30 minutes.
+    const lateOf = (amountMb: (lease: PoolLease) => number): (number | undefined)[] => {
+      const waits = waitsOf(run((lease) => (lease.id.startsWith("inner-") ? { ...lease, amountMb: Math.min(lease.amountMb, amountMb(lease)) } : onLoan(lease)), OWN_PEAK_MB));
+      return LATE.map((id) => waits.get(id));
+    };
+    // The later peak of each inner job with the margin of a job, and with the margin of a push.
+    for (const rule of [PEAK_RULE, PUSH_RULE]) expect(lateOf((lease) => amountOf([lease.peakMb ?? lease.amountMb], rule) ?? lease.amountMb)).toEqual([140, 162]);
+    // One amount for each inner job.
+    expect(lateOf(() => 704)).toEqual([440, 448]);
   });
 });
