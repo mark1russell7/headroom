@@ -87,6 +87,24 @@ describe("the loan of the room that a waiting inner job keeps", () => {
     expect(loans.map((each) => state(broker, each))).toEqual(["granted", "granted", "waiting"]);
   });
 
+  it("ends a loan of kept room at its limit while the inner job waits, and keeps the lease when the inner job does not wait", () => {
+    for (const waits of [true, false]) {
+      const { broker, inner, advance, use } = keeping();
+      const loan = broker.request({ ...push, amounts: { memory: 1400 } });
+      broker.tick(at(2400));
+      expect(broker.get(loan.id)?.loan).toMatchObject({ kept: true });
+      use.set("push", 1300);
+      if (!waits) broker.release(inner.id);
+      advance(push.loanMs);
+      // Another program ended, so 700 - 100 = 600 MB are free above the holds. The inner job needs 3000 - 400 = 2600 MB, and it can start without the push.
+      broker.tick(at(2900));
+      expect(state(broker, loan)).toBe(waits ? "expired" : "granted");
+      if (waits) expect(broker.get(loan.id)?.reason).toBe("the loan ended at its time limit, and a waiting inner job needs the free memory (H219)");
+      broker.tick(at(4200));
+      if (waits) expect(state(broker, inner)).toBe("granted");
+    }
+  });
+
   it("gives an inner job its room in the end, also with overlapping loans that have no end", () => {
     const { broker, inner, advance, now, use } = keeping();
     const asked = now();

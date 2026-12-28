@@ -183,10 +183,13 @@ export function heldAmounts(lease: Pick<LeaseRequest, "amounts" | "claim"> & Pic
 /**
  * The loan of a granted lease (H219). `amounts` is the part of each measured id that the lease borrows from the unused
  * hold of the long leases. `until` is the end of the loan. At that time, the loan returns, or the lease ends.
+ * `kept` tells that the loan also uses the room that a waiting inner lease keeps. Such a loan returns only when that room is
+ * not necessary any more.
  */
 export interface Loan {
   readonly amounts: Amounts;
   readonly until: number;
+  readonly kept?: true | undefined;
 }
 
 /** The default of `loanMaxMs` (H219): a job with a longer time limit gets no loan. */
@@ -1849,7 +1852,7 @@ export class Broker {
    * This function ends the loans of this tick (H219), before the waiting leases get their grants. A loan ends early when
    * the measured free part of a borrowed id falls under its reserve: the long lease takes its memory back. At its time
    * limit, a loan returns when the lease fits with no loan. The lease then stays granted as a normal lease. Else the lease
-   * ends. Each ended lease gives its room back to the free room of this tick.
+   * ends. A loan of kept room must also leave the room of the waiting inner leases, because a normal lease has no end. Each ended lease gives its room back to the free room of this tick.
    */
   #endLoans(capacity: Capacity, free: Record<string, number>, now: number): Lease[] {
     const changed: Lease[] = [];
@@ -1866,18 +1869,32 @@ export class Broker {
       } else {
         if (now < lease.loan.until) continue;
         const short = ids.find((id) => (free[id] ?? 0) < 0);
-        if (short === undefined) {
+        const inner = short === undefined && lease.loan.kept === true ? this.#innerShortId(free) : undefined;
+        if (short === undefined && inner === undefined) {
           const { loan: _loan, ...returned } = lease;
           changed.push(this.#set(returned));
           continue;
         }
-        reason = `${LOAN_END_START} at its time limit, and the job does not fit in the free ${short} with no loan (H219)`;
+        reason =
+          inner === undefined
+            ? `${LOAN_END_START} at its time limit, and the job does not fit in the free ${short} with no loan (H219)`
+            : `${LOAN_END_START} at its time limit, and a waiting inner job needs the free ${inner} (H219)`;
       }
       for (const id of Object.keys(heldAmounts(lease))) free[id] = (free[id] ?? 0) + this.#heldOf(lease, id, this.#room(id, capacity), now);
       this.#held.delete(lease.id);
       changed.push(this.#set({ ...lease, state: "expired", endedAt: now, reason }));
     }
     return changed;
+  }
+
+  /**
+   * This function gives the first measured or counted id whose free room is too small for the waiting inner leases together,
+   * or `undefined`. It does not count the unused holds of their outer leases, so it can only give an id too many.
+   */
+  #innerShortId(free: Readonly<Record<string, number>>): ResourceId | undefined {
+    let needs: Record<string, number> = {};
+    for (const lease of this.#leases.values()) if (lease.state === "waiting" && this.#ancestors(lease).length > 0) needs = sumOf(needs, heldAmounts(lease));
+    return Object.keys(needs).find((id) => (needs[id] ?? 0) > (free[id] ?? Number.POSITIVE_INFINITY));
   }
 
   /** This function gives the rooms that each capacity has: the room of the memory, from the memory fields of the capacity. */
@@ -2049,10 +2066,9 @@ export class Broker {
         // takes the unused holds of its chain first, also when the free room is below 0. h243: the lent part comes off the
         // holds of the lenders. Only the rest comes off the free room.
         const lent = loan === null ? this.#borrow(lease, draws ?? {}) : 0;
-        if (loan !== null) {
-          this.#loans += 1;
-          if (this.#shortOf(heldAmounts(lease), sumOf(loanRoom, lendable)) !== null) this.#keptLoans += 1;
-        }
+        const usesKept = loan !== null && this.#shortOf(heldAmounts(lease), sumOf(loanRoom, lendable)) !== null;
+        if (loan !== null) this.#loans += 1;
+        if (usesKept) this.#keptLoans += 1;
         for (const [name, amount] of Object.entries(needs)) {
           const draw = draws?.[name];
           const fromChain = draw === undefined ? 0 : draw.chain.reduce((sum, part) => sum + part.amount, 0);
@@ -2065,7 +2081,7 @@ export class Broker {
           this.#draws.set(lease.id, { chainMb, freeMb: Math.max(0, (needs[MEMORY] ?? 0) - chainMb - lent), lentMb: lent });
         }
         pool = grown;
-        const next = this.#set({ ...lease, state: "granted", grantedAt: now, reason: null, ...(loan === null ? {} : { loan }), ...(chainParts.size === 0 ? {} : { chainMb: Object.fromEntries(chainParts) }) });
+        const next = this.#set({ ...lease, state: "granted", grantedAt: now, reason: null, ...(loan === null ? {} : { loan: usesKept ? { ...loan, kept: true } : loan }), ...(chainParts.size === 0 ? {} : { chainMb: Object.fromEntries(chainParts) }) });
         granted.push(next);
         changed.push(next);
         // h316: a later lease that starts while the first request keeps its place is a backfill start.

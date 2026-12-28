@@ -37,9 +37,9 @@ export const INNER_DEADLOCKS_METRIC = "headroom.lease.inner.deadlocks";
 /** The count of the inner leases that ended with their outer lease, since the start of the daemon (h321). */
 export const INNER_PARENT_ENDS_METRIC = "headroom.lease.inner.parent_ends";
 /** The count of the grants on a loan, since the start of the daemon. */
-export const LOANS_METRIC = "headroom.lease.loans";
+export const LOANS_METRIC = "headroom.lease.loan.grants";
 /** The count of the grants on a loan that used the room that a waiting inner lease keeps, since the start of the daemon. */
-export const KEPT_LOANS_METRIC = "headroom.lease.loans.kept_room";
+export const KEPT_LOANS_METRIC = "headroom.lease.loan.kept_room_grants";
 
 /** The part of the memory of an inner lease from the unused holds of its chain of outer leases, in MB (h243). */
 export const DRAW_CHAIN_ATTRIBUTE = "headroom.lease.draw.chain";

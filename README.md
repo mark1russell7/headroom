@@ -1332,8 +1332,7 @@ On 2026-11-21 from 18:40 UTC, no lease got its grant for more than 20 minutes. T
 - A lease with less than 30 minutes of measures lends only when it holds the peak of its kind (H309). A lease that holds its stated amount lends nothing.
 - A waiting [inner job](#the-claim-of-a-lease-h305) keeps the free room that it cannot use yet. A loan can use that room in the first 10 minutes of the wait. Thus loans do not hold an inner job back without an end.
 - The reserve stays out of each loan. The room for a loan is the free room plus the unused holds and the kept room.
-- The counter `headroom.lease.loans` counts the grants on a loan. The counter `headroom.lease.loans.kept_room` counts the loans that used kept room.
-- Use `--loan` for a job with short past runs. The broker takes the time limit as the run of a job with no past run, so such a job can wait longer.
+- The counter `headroom.lease.loan.grants` counts the grants on a loan. The counter `headroom.lease.loan.kept_room_grants` counts the loans that used kept room.
 - The loan is the part of the lease above the free room. Two loans cannot borrow the same room.
 - The time limit of a loan is at most 2 minutes. A longer `--loan` gets no loan, so the job waits for free room.
 - The job gets the memory limit of `--limit`, so it cannot use more than its lease. `--loan` does not go with `--keep`.
@@ -1342,7 +1341,7 @@ On 2026-11-21 from 18:40 UTC, no lease got its grant for more than 20 minutes. T
 The loan ends in one of two ways:
 
 - When the free memory falls under its reserve, the long leases take their room back. The lease of the loan ends at once.
-- At its time limit, the loan returns when the job fits in the free room with no loan. Then the lease stays granted. Else the lease ends.
+- At its time limit, the loan returns when the job fits in the free room with no loan. Then the lease stays granted. Else the lease ends. A loan that uses the kept room also ends when a waiting inner job needs the free room.
 
 When the lease ends, the client stops each process of the job, and `headroom run` exits with code 75. When no daemon answers, the job continues until the time limit of its loan. The store keeps the time limit and the loan of each lease (step 10 of the store), so a restart of the daemon keeps each loan with its end.
 

@@ -71,8 +71,8 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.lease.leaseless.processes` | gauge | `{process}` | none | The job processes that run with no lease |
 | `headroom.lease.left.processes` | counter | `{process}` | `headroom.left.by`, `headroom.left.end` | The processes that jobs left at their end, by their end |
 | `headroom.lease.limit.stops` | counter | `{job}` | none | The jobs that the memory limit of their lease stopped |
-| `headroom.lease.loans` | counter | `{lease}` | none | The grants on a loan |
-| `headroom.lease.loans.kept_room` | counter | `{lease}` | none | The grants on a loan that used the room that a waiting inner lease keeps |
+| `headroom.lease.loan.grants` | counter | `{lease}` | none | The grants on a loan |
+| `headroom.lease.loan.kept_room_grants` | counter | `{lease}` | none | The grants on a loan that used the room that a waiting inner lease keeps |
 | `headroom.lease.low_shares` | counter | `{answer}` | none | The answers that told a waiting job that its size fitted in few of the recent samples |
 | `headroom.lease.near.requests` | counter | `{request}` | `headroom.near.source` | The requests whose memory comes from their nearest key |
 | `headroom.lease.no_run.ends` | counter | `{lease}` | `headroom.lease.no_run.cause`, `headroom.lease.detached` | The leases that ended with no run of their job |
