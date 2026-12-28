@@ -675,12 +675,16 @@ export interface EngineDifferenceEvent {
 }
 
 /**
- * The fault of the scheduler engine in one tick. The engine threw, or it picked a lease that is not in the queue. The rules
- * of the broker gave the rest of the picks of that tick.
+ * The step of a pick that failed. `queue.ask` is the read of the leases for the scheduler engine, and it is code of the
+ * broker. `queue.pick` is the scheduler engine: it threw, or it picked a lease that is not in the queue.
  */
+export type PickOperation = "queue.ask" | "queue.pick";
+
+/** The fault of a pick in one tick. The rules of the broker gave the rest of the picks of that tick. */
 export interface PickFault {
+  readonly operation: PickOperation;
   readonly error: unknown;
-  /** True when the last tick with the scheduler engine had a fault too. */
+  /** True when the same operation failed at the last question with a waiting lease. */
   readonly repeat: boolean;
 }
 
@@ -956,8 +960,8 @@ export class Broker {
   readonly #engineDifferences: Record<EngineDifference, number> = { refused: 0, passed: 0, kept: 0 };
   readonly #pickNext: (state: EngineState) => string | null;
   #engineFaults = 0;
-  /** True after a tick with a fault of the scheduler engine. */
-  #engineFailed = false;
+  /** The operation that failed at the last question with a waiting lease, or `null` after a good answer. */
+  #engineFailed: PickOperation | null = null;
   #pickFaults: PickFault[] = [];
   readonly #ratios: (lease: Lease) => RatioTable | null;
   /** The waiting leases that waited for a condition at the last tick (H31). */
@@ -1969,7 +1973,8 @@ export class Broker {
      * This function grants a lease of the queue, or it writes the reason of its wait. It tells if the lease started. With
      * no pick, the rules of the broker decide. With the pick `start`, the scheduler engine did, and the room and the
      * conflicts are still limits. With the pick `wait`, the engine did not pick the lease. A lease that the rules of the
-     * broker grant then starts, so an engine that gives no pick stops no start.
+     * broker grant then starts, so an engine that gives no pick stops no start. The broker cannot tell such an engine from
+     * an engine with a stricter order. Thus this rule stays until the local rules of the queue go.
      */
     const visit = ({ lease, from, ancestors, inner, index }: Queued, pick?: "start" | "wait"): boolean => {
       // h243: a lease with no parent gets the free room less the room that the inner leases that wait keep.
@@ -2086,20 +2091,25 @@ export class Broker {
       const refused = new Set<Queued>();
       let seen = 0;
       // After a fault of the engine, the rules of the broker decide for each lease that the tick did not examine yet.
-      let failed = false;
+      let failed: PickOperation | null = null;
+      let answered = false;
       while (seen < queue.length || left.size > 0) {
         // The outer lease of a lease can start in this tick. Then the lease is an inner lease at its place, with no question.
         // A lease that waited before that start stays in the question, because it can be the first request with its hold.
         const asked = queue.filter((each, index) => left.has(each) && !refused.has(each) && (index < seen || this.#ancestors(each.lease).length === 0));
         let pick: Queued | null = null;
-        if (!failed) {
+        if (failed === null) {
+          let operation: PickOperation = "queue.ask";
           try {
-            pick = this.#pickOf(asked, { now, capacity, free, kept, granted, before: innerBefore, next: innerNext });
+            const question = this.#questionOf(asked, { now, capacity, free, kept, granted, before: innerBefore, next: innerNext });
+            operation = "queue.pick";
+            pick = this.#answerOf(asked, question);
+            answered ||= question.waiting.length > 0;
           } catch (error) {
-            failed = true;
+            failed = operation;
             this.#enginePicks = "broker";
             this.#engineFaults += 1;
-            this.#pickFaults.push({ error, repeat: this.#engineFailed });
+            this.#pickFaults.push({ operation, error, repeat: this.#engineFailed === operation });
           }
         }
         const until = pick === null ? queue.length : queue.indexOf(pick);
@@ -2111,7 +2121,7 @@ export class Broker {
           if (!left.has(each)) continue;
           const ancestors = this.#ancestors(each.lease);
           const inner = ancestors.length > 0;
-          const started = inner ? visit({ ...each, ancestors, inner, index: -1 }) : visit(each, failed ? undefined : "wait");
+          const started = inner ? visit({ ...each, ancestors, inner, index: -1 }) : visit(each, failed === null ? "wait" : undefined);
           if (started || inner) left.delete(each);
           if (inner && !started) innerBefore.push(each.lease);
           again = started || inner;
@@ -2127,7 +2137,8 @@ export class Broker {
           this.#engineStarts += 1;
         } else refused.add(pick);
       }
-      this.#engineFailed = failed;
+      // A tick with no waiting lease does not ask the engine, so it does not end a row of faults.
+      if (failed !== null || answered) this.#engineFailed = failed;
     }
     this.#headHeld = hold === null ? null : hold.head.id;
     this.#headHolds.tick(hold === null ? null : { leaseId: hold.head.id, startAt: hold.startAt }, now, (id) => this.#leases.get(id)?.state);
@@ -2138,11 +2149,11 @@ export class Broker {
   }
 
   /**
-   * This function gives the next lease that the scheduler engine starts, or `null`. The leases are the queue in its order,
-   * with no inner lease. A lease that waits for a rule of the host is not in the question. The first request stays in it
-   * with a gate, because it can hold its place. A pick that is not in the queue is a fault of the engine: this function throws.
+   * This function gives the question for the scheduler engine. The leases are the queue in its order, with no inner lease. A
+   * lease that waits for a rule of the host is not in the question. The first request stays in it with a gate, because it
+   * can hold its place.
    */
-  #pickOf(queue: readonly Queued[], at: { readonly now: number; readonly capacity: Capacity; readonly free: Readonly<Record<string, number>>; readonly kept: Readonly<Record<string, number>>; readonly granted: readonly Lease[]; readonly before: readonly Lease[]; readonly next: readonly Lease[] }): Queued | null {
+  #questionOf(queue: readonly Queued[], at: { readonly now: number; readonly capacity: Capacity; readonly free: Readonly<Record<string, number>>; readonly kept: Readonly<Record<string, number>>; readonly granted: readonly Lease[]; readonly before: readonly Lease[]; readonly next: readonly Lease[] }): EngineState {
     const { now, capacity, granted } = at;
     const open: Record<string, number> = { ...at.free };
     for (const [id, part] of Object.entries(at.kept)) open[id] = (open[id] ?? 0) - part;
@@ -2178,7 +2189,7 @@ export class Broker {
       back: Object.fromEntries(Object.entries(heldAmounts(lease)).flatMap(([id, amount]) => (ids.has(id) ? [[id, inTick(lease) ? amount : this.#backOf(lease, id, capacity, now)]] : []))),
       ...(inTick(lease) ? { place: placeOfLease(lease) } : {}),
     }));
-    const id = this.#pickNext({
+    return {
       now,
       free: open,
       waiting,
@@ -2188,7 +2199,12 @@ export class Broker {
       headWaitMs: this.#headWaitMs,
       backfillMs: this.#backfillMs,
       headWaitUnknownRunMs: this.#headWaitUnknownRunMs,
-    });
+    };
+  }
+
+  /** This function gives the next lease that the scheduler engine starts, or `null`. A pick that is not in the queue is a fault, so this function throws. */
+  #answerOf(queue: readonly Queued[], question: EngineState): Queued | null {
+    const id = this.#pickNext(question);
     if (id === null) return null;
     const pick = queue.find((each) => each.lease.id === id);
     if (pick === undefined) throw withErrorKind(new Error(`The scheduler engine picked ${id}, and no waiting lease has this id.`), "bug");

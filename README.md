@@ -1688,7 +1688,7 @@ Two engines can pick the next lease. `broker` is the default: the rules of the b
 - The broker examines each pick again. A pick that breaks a limit of the computer does not start. Thus the engine cannot use more memory than the broker lets it use.
 - A difference has one of three kinds. `refused` is a pick that the limits of the broker keep in the queue. `passed` is a start ahead of the first request that the rules of the broker keep back. `kept` is a lease that the engine does not pick, and that the rules of the broker start.
 - A fault of the engine stops no start. The engine can throw, or it can pick a lease that is not in the queue. Then the rules of the broker pick for the rest of the tick. The next tick asks the engine again.
-- `headroom.engine.faults` counts each fault with the operation `queue.pick`. The first fault in a row also gives a log record with its error.
+- `headroom.engine.faults` counts each fault. The operation `queue.pick` is a fault of the engine. The operation `queue.ask` is a fault of the broker while it reads the leases for the engine. The first fault in a row also gives a log record with its error.
 - One difference is known. A lease with `--force` can go before a first request with no expected start. The scheduler does not count the reserve as free room for it.
 - Under the pooled grant policy, the broker picks, because the scheduler reads amounts and has no pooled margin.
 - The gauge `headroom.queue.engine` names the engine. The counters are `headroom.queue.engine.starts` and `headroom.queue.engine.differences`. The first difference of a lease is also a line in the log.

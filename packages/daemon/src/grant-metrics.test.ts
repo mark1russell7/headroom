@@ -206,6 +206,8 @@ describe("the metrics of the queue engine", () => {
       "queue-engine: scheduler. The broker picked at the last tick. Starts by the scheduler engine since the start of the daemon: 12. Differences from the rules of the broker: 4 (1 refused, 0 passed, 3 kept). Faults: 2.",
     );
     expect(queueEngineLine({ engine: "broker", picks: "broker", starts: 0, differences: { refused: 0, passed: 0, kept: 0 }, faults: 0 })).toContain("queue-engine: broker. Starts by");
+    // An older daemon that still runs gives no count of the faults.
+    expect(queueEngineLine({ engine: "broker", picks: "broker", starts: 0, differences: { refused: 0, passed: 0, kept: 0 } })).toContain("Faults: no read.");
   });
 });
 

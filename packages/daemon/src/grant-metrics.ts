@@ -173,9 +173,9 @@ export function engineDifferenceLine(event: EngineDifferenceEvent): string {
   return `The scheduler engine differs from the rules of the broker at the lease ${event.leaseId} (${event.job.slice(0, 120)}): ${DIFFERENCE_TEXTS[event.kind]}. The way back: headroom config queue-engine --clear`;
 }
 
-/** This function gives the line of the command line for the engine of the queue. */
-export function queueEngineLine(view: QueueEngineView): string {
+/** This function gives the line of the command line for the engine of the queue. A daemon from before the count of the faults gives no count. */
+export function queueEngineLine(view: Omit<QueueEngineView, "faults"> & { readonly faults?: number | undefined }): string {
   const { refused, passed, kept } = view.differences;
   const last = view.picks === view.engine ? "" : ` The ${view.picks} picked at the last tick.`;
-  return `queue-engine: ${view.engine}.${last} Starts by the scheduler engine since the start of the daemon: ${view.starts}. Differences from the rules of the broker: ${refused + passed + kept} (${refused} refused, ${passed} passed, ${kept} kept). Faults: ${view.faults}.`;
+  return `queue-engine: ${view.engine}.${last} Starts by the scheduler engine since the start of the daemon: ${view.starts}. Differences from the rules of the broker: ${refused + passed + kept} (${refused} refused, ${passed} passed, ${kept} kept). Faults: ${view.faults ?? "no read"}.`;
 }

@@ -302,6 +302,38 @@ describe("a fault of the scheduler engine", () => {
     expect(tick()).toBe("granted");
     expect(broker.takePickFaults().map((each) => each.repeat)).toEqual([false]);
   });
+
+  it("tells one row of faults across the ticks with no waiting lease", () => {
+    let now = START;
+    let id = 0;
+    const broker = new Broker({ queueEngine: "scheduler", now: () => now, newId: () => `l${(id += 1)}`, reserveMb: 0, pickNext: (state) => (state.waiting.length === 0 ? null : broken()) });
+    const tick = (): void => {
+      now += SECOND;
+      broker.tick({ totalMb: 8192, availableMb: 8192, pools: {} });
+    };
+    for (let round = 0; round < 3; round += 1) {
+      broker.request({ holder: "test", job: "a", amounts: { [MEMORY]: 100 } });
+      tick();
+      tick();
+    }
+    expect(broker.takePickFaults().map((each) => each.repeat)).toEqual([false, true, true]);
+  });
+
+  it("names a fault of the question apart from a fault of the engine", () => {
+    let now = START;
+    let id = 0;
+    let picks = 0;
+    // The rules of a group run for the question first. Their second run is the check of the broker, and it is good.
+    let calls = 0;
+    const groupConflict = (): string | null => ((calls += 1) === 1 ? broken() : null);
+    const broker = new Broker({ queueEngine: "scheduler", now: () => now, newId: () => `l${(id += 1)}`, reserveMb: 0, groupConflict, pickNext: (state) => ((picks += 1), nextPick(state)) });
+    const lease = broker.request({ holder: "test", job: "a", amounts: { [MEMORY]: 100 } });
+    now += SECOND;
+    broker.tick({ totalMb: 8192, availableMb: 8192, pools: {} });
+    expect(broker.leases().find((each) => each.id === lease.id)?.state).toBe("granted");
+    expect(broker.takePickFaults()).toMatchObject([{ operation: "queue.ask", repeat: false }]);
+    expect(picks).toBe(0);
+  });
 });
 
 describe("a pick of the engine and the limits of the host", () => {
