@@ -55,8 +55,7 @@ afterAll(async () => {
 });
 
 describe("a call through the middleware", () => {
-  it.each(FIVE)("%s takes a lease of the predicted amount, and records its peak", { timeout: 90_000 }, async (name) => {
-    if (CASES[name]?.posixOnly === true && process.platform === "win32") return;
+  const takesPrediction = async (name: string): Promise<void> => {
     const input = inputOf(name);
     await call(name, input);
     const id = host.project.starts().at(-1)?.lease ?? "no lease";
@@ -88,7 +87,10 @@ describe("a call through the middleware", () => {
       "headroom.memory.suggested_mb": predicted.memoryMb,
       "headroom.lease.peak_mb": ended?.peakMb,
     });
-  });
+  };
+  const posixOnly = (name: string): boolean => CASES[name]?.posixOnly === true;
+  it.each(FIVE.filter((name) => !posixOnly(name)))("%s takes a lease of the predicted amount, and records its peak", { timeout: 90_000 }, takesPrediction);
+  it.skipIf(process.platform === "win32").each(FIVE.filter(posixOnly))("%s takes a lease of the predicted amount, and records its peak", { timeout: 90_000 }, takesPrediction);
 
   it.each(FIVE)("%s has the same call as the command of a person", (name) => {
     const { command = [], input } = CASES[name] ?? { input: {} };
@@ -190,7 +192,7 @@ describe("a call through the middleware", () => {
 });
 
 describe("a call with the real tools", () => {
-  it("runs a test file with vitest and an install with pnpm, each under its lease", { timeout: 120_000 }, async () => {
+  it("runs a test file with vitest under its lease", { timeout: 60_000 }, async () => {
     const cwd = join(host.project.cwd, "real");
     mkdirSync(join(cwd, "node_modules"), { recursive: true });
     writeFileSync(join(cwd, "package.json"), JSON.stringify({ name: "real", version: "0.0.0", private: true, type: "module" }));
@@ -199,14 +201,16 @@ describe("a call with the real tools", () => {
     writeFileSync(join(cwd, "one.test.js"), `import { expect, it } from "vitest"; it("adds", () => expect(1 + 1).toBe(2));`);
     expect(await call("vitest.run", { cwd, include: ["one.test.js"] })).toMatchObject({ success: true, passed: 1, failed: 0 });
     expect((await leaseSpan("vitest.run"))?.attributes["headroom.lease.peak_mb"]).toBeGreaterThan(20);
+  });
 
-    // The project of the install has no dependency, so pnpm asks no registry.
+  // On Windows, pnpm on PATH is a .cmd file, and Node starts no such file without a shell.
+  it.skipIf(process.platform === "win32")("runs an install with pnpm under its lease", { timeout: 60_000 }, async () => {
+    // The project has no dependency, so pnpm asks no registry.
     const empty = join(host.project.cwd, "empty");
     mkdirSync(empty);
     writeFileSync(join(empty, "package.json"), JSON.stringify({ name: "empty", version: "0.0.0", private: true }));
     writeFileSync(join(empty, "pnpm-workspace.yaml"), "packages: []\n");
     vi.stubEnv("npm_execpath", undefined);
-    if (process.platform === "win32") return;
     expect(await call("pnpm.install", { cwd: empty })).toMatchObject({ success: true });
     expect((await leaseSpan("pnpm.install"))?.attributes).toMatchObject({ "headroom.lease.outcome": "ran" });
   });

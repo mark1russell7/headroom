@@ -28,10 +28,9 @@ describe("each procedure with a resource model", () => {
     expect(heavy).toEqual(expect.arrayContaining(["vitest.run", "pnpm.install", "tsc.check", "playwright.test", "docker.build"]));
   });
 
-  it.each(heavy)("%s runs its command under a lease of the daemon", { timeout: 60_000 }, async (name) => {
+  const runsLeased = async (name: string): Promise<void> => {
     const each = CASES[name];
     if (each === undefined) throw new Error(`${name} has a resource model, and the gate has no case for it. Add one to fixtures/cases.ts.`);
-    if (each.posixOnly === true && process.platform === "win32") return;
     const before = host.project.starts().length;
     await call(name, { ...each.input, cwd: host.project.cwd });
     const starts = host.project.starts().slice(before);
@@ -39,7 +38,10 @@ describe("each procedure with a resource model", () => {
     const [job] = await host.daemon.call<JobState[]>(["resources", "job"], { query: starts[0]?.lease ?? "no lease" });
     expect(job).toMatchObject({ holder: "tests", state: "exited", exitCode: 0 });
     expect(job?.job.startsWith(name)).toBe(true);
-  });
+  };
+  const posixOnly = (name: string): boolean => CASES[name]?.posixOnly === true;
+  it.each(heavy.filter((name) => !posixOnly(name)))("%s runs its command under a lease of the daemon", { timeout: 60_000 }, runsLeased);
+  it.skipIf(process.platform === "win32").each(heavy.filter(posixOnly))("%s runs its command under a lease of the daemon", { timeout: 60_000 }, runsLeased);
 
   it("fails for a procedure that has a resource model and forgets its lease", async () => {
     const forgets = createProcedure()
