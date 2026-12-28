@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json.schemastore.org/package",
+  "name": "@headroom/leased",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "description": "Procedures for the heavy commands of a repository, and the middleware that runs each one under a lease of headroom.",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:windows": "vitest run --testTimeout=30000 --hookTimeout=30000",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"
+  },
+  "devDependencies": {
+    "@headroom/daemon": "workspace:*",
+    "@mark1russell7/cue": "^7.0.0",
+    "@mark1russell7/rigor-testkit": "^0.2.1",
+    "@opentelemetry/context-async-hooks": "^3.1.1",
+    "@types/node": "^26.6.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.3"
+  },
+  "dependencies": {
+    "@headroom/core": "workspace:*",
+    "@mark1russell7/otel-ts": "^0.21.5",
+    "@opentelemetry/api": "^1.10.0",
+    "@procedures/client": "^0.75.1",
+    "@procedures/docker": "^0.75.1",
+    "@procedures/pnpm": "^0.75.1",
+    "@procedures/shell": "^0.75.1",
+    "@procedures/vitest": "^0.75.1",
+    "zod": "^4.6.7"
+  }
+}

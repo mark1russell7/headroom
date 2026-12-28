@@ -58,6 +58,10 @@ export const RUN_OPTIONS = {
   key: { type: "string" },
   // The kind of the job. The young holds of a kind come from the own peaks of its past runs.
   kind: { type: "string" },
+  // The file that gets the outcome of the run as JSON (`RunReport` of the core package).
+  report: { type: "string" },
+  // With no daemon, the command does not start. Without the option, it runs with no lease.
+  "lease-required": { type: "boolean" },
   // The pool: `auto` places the job on the computer that ends it first, and a name takes one worker.
   remote: { type: "string" },
   // What the job needs from its computer: the zone, the facts and the operating system.
@@ -89,7 +93,7 @@ export interface RemoteValues {
 }
 
 /** The options of a run that have no meaning on another computer, because they use this computer or its queue. */
-const LOCAL_ONLY = ["detach", "keep", "loan", "claim", "turn", "slot", "when", "timing", "disk-rate", "adopt"] as const;
+const LOCAL_ONLY = ["detach", "keep", "loan", "claim", "turn", "slot", "when", "timing", "disk-rate", "adopt", "report", "lease-required"] as const;
 
 /**
  * This function reads `--remote auto|<name>` and the options that go with it. It gives `null` without `--remote`, and an
