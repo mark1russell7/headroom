@@ -26,7 +26,6 @@ const output = await invokePath(["vitest", "run"], { cwd: "packages/core" }, {
 | `holder` | The holder of the leases |
 | `wait` | The longest wait for a lease, for example `10m` |
 | `required` | `true` starts no command without a lease. That is the default. `false` runs it with a warning when no daemon answers |
-| `strict` | `true` fails a procedure that has a resource model and ran no command under its lease. Use it in tests |
 
 ## The procedures
 
@@ -46,7 +45,8 @@ Each error is a `LeaseError` with a code, a kind and the report of the run. The 
 | `LEASE_UNAVAILABLE` | `unavailable` | yes | No daemon answers, or this computer has no headroom |
 | `LEASE_INVALID` | `invalid` | no | Headroom refused an option of the middleware |
 | `LEASE_STOPPED` | `exhausted` | no | Headroom stopped the job at its memory limit or at the end of its loan |
-| `LEASE_NOT_TAKEN` | `bug` | no | The procedure ran no command under its lease (`strict`) |
+| `LEASE_CUT` | `aborted` | no | A signal stopped the job before its end, for example at the `timeout` of the input |
+| `LEASE_NOT_TAKEN` | `bug` | no | No report came. The procedure started no command under its lease, or the headroom program is older than `--report` |
 
 ## The telemetry
 

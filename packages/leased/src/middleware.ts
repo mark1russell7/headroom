@@ -22,11 +22,6 @@ import { startLeasedCall, type LeasedOutcome } from "./telemetry.ts";
 export interface LeaseMiddlewareOptions extends HeadroomLeaseOptions {
   /** With `false`, a command runs with no lease when no daemon answers. The default is `true`: the call then fails. */
   readonly required?: boolean | undefined;
-  /**
-   * With `true`, a call fails when its procedure has a resource model and ran no command under the lease. A test uses it.
-   * The default is `false`: the call gives a warning and a point with the outcome `not-taken`.
-   */
-  readonly strict?: boolean | undefined;
 }
 
 /** This function tells if the program of a lease exists: a file, or a name in a folder of PATH. */
@@ -36,11 +31,15 @@ function programExists(program: string): boolean {
   return findInPath((folder) => (names.some((name) => existsSync(join(folder, name))) ? { command: program, prefix: [] } : undefined)) !== undefined;
 }
 
+/** Why a result with no report is no answer. */
+const NO_REPORT =
+  "headroom gave no report, so nothing tells that the command started. The procedure started no command under its lease, the headroom program is older than --report, or something stopped it";
+
 async function readReport(file: string): Promise<RunReport | null> {
   try {
     return parseRunReport(await readFile(file, "utf8"));
   } catch {
-    // The procedure started no command under the lease, or the caller stopped the run before its end.
+    // The caller of this function makes an error of a result with no report.
     return null;
   }
 }
@@ -102,7 +101,7 @@ export function leaseMiddleware(options: LeaseMiddlewareOptions = {}): Intercept
       await rm(folder, { recursive: true, force: true });
       const aborted = invocation.signal?.aborted === true;
       // A job that ended before the stop has a full result. The result of a job that the stop cut is no answer.
-      if (stopped || (aborted && !(report?.outcome === "ran" && report.stop === null))) {
+      if (stopped || (aborted && !(report !== null && report.stop === null && (report.outcome === "ran" || report.outcome === "no-lease")))) {
         const error = failure ?? (stopped ? undefined : cutError(invocation.path, invocation.signal));
         leased.end({ outcome: "stopped", report, error });
         if (failure === undefined && error !== undefined) throw error;
@@ -112,8 +111,8 @@ export function leaseMiddleware(options: LeaseMiddlewareOptions = {}): Intercept
       const error =
         report !== null
           ? leaseErrorOf(call.procedure, report, failure)
-          : outcome === "not-taken" && options.strict === true
-            ? new LeaseError("LEASE_NOT_TAKEN", call.procedure, "the procedure has a resource model, and it ran no command under its lease")
+          : outcome === "not-taken"
+            ? new LeaseError("LEASE_NOT_TAKEN", call.procedure, NO_REPORT)
             : undefined;
       leased.end({ outcome, report, error: error ?? failure });
       if (error !== undefined) throw error;

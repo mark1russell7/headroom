@@ -118,6 +118,26 @@ describe("a call through the middleware", () => {
     expect(host.project.starts()).toHaveLength(before);
   });
 
+  it("gives a typed error for a wait that is not a time", { timeout: 60_000 }, async () => {
+    const failed = call("pnpm.install", inputOf("pnpm.install"), { interceptors: [testMiddleware({ wait: "10 minutes" })] });
+    await expect(failed).rejects.toMatchObject({ code: "LEASE_INVALID", retryable: false });
+  });
+
+  it.skipIf(process.platform === "win32")("gives a typed error when the time limit of the input ends in the wait, and when it ends in the run", { timeout: 60_000 }, async () => {
+    const hold = await host.daemon.call<Lease>(["resources", "lease"], { holder: "other", job: "hold", amounts: { browser: 1 }, ttlMs: 60_000 });
+    const before = host.project.starts().length;
+    await expect(call("playwright.test", { ...inputOf("playwright.test"), timeout: 4000 })).rejects.toMatchObject({ code: "LEASE_WAIT_ENDED" });
+    await host.daemon.call(["resources", "release"], { id: hold.id });
+    expect(host.project.starts()).toHaveLength(before);
+
+    vi.stubEnv(STAY, "1");
+    // The exit code of a cut type check looks like type errors, so the caller must not get it.
+    await expect(call("tsc.check", { ...inputOf("tsc.check"), timeout: 4000 })).rejects.toMatchObject({ code: "LEASE_CUT" });
+    const start = host.project.starts().at(-1);
+    expect(start?.name).toBe("tsc");
+    expect([start?.pid, start?.child].map((pid) => alive(pid ?? Number.NaN))).toEqual([false, false]);
+  });
+
   it("gives a typed error when a person cancels the waiting job", { timeout: 60_000 }, async () => {
     const hold = await host.daemon.call<Lease>(["resources", "lease"], { holder: "other", job: "hold", amounts: { browser: 1 }, ttlMs: 60_000 });
     const before = host.project.starts().length;

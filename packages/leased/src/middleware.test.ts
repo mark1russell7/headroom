@@ -60,6 +60,8 @@ describe("leaseMiddleware", () => {
     [{ outcome: "invalid" }, "LEASE_INVALID", "invalid", false],
     [{ stop: "memory-limit" }, "LEASE_STOPPED", "exhausted", false],
     [{ stop: "loan" }, "LEASE_STOPPED", "exhausted", false],
+    [{ stop: "signal" }, "LEASE_CUT", "aborted", false],
+    [{ outcome: "no-lease", stop: "signal" }, "LEASE_CUT", "aborted", false],
   ] as const)("turns the report %j into %s, also when the procedure gives a result", async (report, code, kind, retryable) => {
     const error = await run(reports({ ...report, reason: "a reason" })).then(() => undefined, (reason: unknown) => reason);
     expect(error).toBeInstanceOf(LeaseError);
@@ -75,13 +77,18 @@ describe("leaseMiddleware", () => {
 
   it("gives the error of the procedure when it started no command, and the lease error with that cause after a refusal", async () => {
     const failure = new Error("no such folder");
-    await expect(run(() => { throw failure; }, { strict: true })).rejects.toBe(failure);
+    await expect(run(() => { throw failure; })).rejects.toBe(failure);
     await expect(run((context) => { reports({ outcome: "refused" })(context); throw failure; })).rejects.toMatchObject({ code: "LEASE_REFUSED", cause: failure });
   });
 
-  it("fails for a procedure that ran no command under its lease only with strict", async () => {
-    await expect(run(() => "done", { strict: true })).rejects.toMatchObject({ code: "LEASE_NOT_TAKEN" });
-    expect(await run(() => "done")).toEqual({ kind: "value", value: "done" });
+  it.each([true, false])("gives no result for a run with no report, as from a headroom with no --report (required: %s)", async (required) => {
+    await expect(run(() => ({ success: false, failed: 1 }), { required })).rejects.toMatchObject({ code: "LEASE_NOT_TAKEN" });
+    const wrong: Work = ({ metadata }) => writeFileSync(reportOf(metadata), "{");
+    await expect(run(wrong, { required })).rejects.toMatchObject({ code: "LEASE_NOT_TAKEN" });
+  });
+
+  it("gives the result of a job that ran with no lease", async () => {
+    expect(await run(reports({ outcome: "no-lease", lease: null }), { required: false })).toEqual({ kind: "value", value: "done" });
   });
 
   it("gives a typed error for a job that the caller cut, and keeps the result of a job that ended before", async () => {
@@ -98,7 +105,7 @@ describe("leaseMiddleware", () => {
   it("gives no lease to a procedure with no resource model", async () => {
     let lease: unknown = "unset";
     const registry = registryOf(({ metadata }) => { lease = jobLeaseOf(metadata); return "done"; }, null);
-    await invokePath(["work", "run"], {}, { registry, interceptors: [leaseMiddleware({ command: [process.execPath], strict: true })] });
+    await invokePath(["work", "run"], {}, { registry, interceptors: [leaseMiddleware({ command: [process.execPath] })] });
     expect(lease).toBeUndefined();
   });
 
@@ -121,7 +128,7 @@ describe("leaseMiddleware", () => {
   });
 
   it("gives no error when the reader stops a stream", async () => {
-    const output = await run(async function* () { yield 1; yield 2; } as Work, { strict: true });
+    const output = await run(async function* () { yield 1; yield 2; } as Work);
     if (output.kind !== "stream") throw new Error("the output is no stream");
     await output.items.next();
     expect(await output.items.return()).toEqual({ done: true, value: undefined });

@@ -225,7 +225,8 @@ import { detachedForm, leaveLine, pastWait, shortWaitLine } from "./start-foreca
 import { learnedLimitLine, learnedLimitMb, limitReachedLine, measuredPeak, memoryLimitSource, type MemoryLimitEnd, type MemoryLimitSource } from "./memory-limit.ts";
 import { ScopeSteps } from "./scope-steps.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
-import { RunNote } from "./run-note.ts";
+import { outcomeOfError, RunNote } from "./run-note.ts";
+import { RunStop } from "./run-stop.ts";
 import { MEMORY_LIMIT_CODE, memoryStopLine, memoryStopReason } from "./memory-stop.ts";
 import { PICK_REPORT_USAGE, pickReportCommand } from "./pick-report.ts";
 import { HEAD_REPORT_USAGE, headReportLines } from "./head-report.ts";
@@ -1124,23 +1125,35 @@ function checkDisks(status: Status | null, force: boolean): number | null {
 const SIGTERM_CODE = 143;
 /** Why a run has no lease. */
 const NO_DAEMON_REASON = "the daemon does not run";
+/** Why a run that SIGTERM stopped before its command has no outcome. */
+const STOPPED_REASON = "SIGTERM stopped the run before the start of its command";
 
 /** This function runs `headroom run`, and writes its report at the end, also after an error. */
 async function run(argv: string[]): Promise<number> {
   const note = new RunNote();
   const say = (line: string): void => printer.error(line);
+  // A SIGTERM before the start of the command: the run ends at once, and its report tells that nothing started. The daemon
+  // ends the waiting lease of a client that ended.
+  const stop = new RunStop(() => {
+    note.fail("wait-ended", STOPPED_REASON);
+    note.set({ stop: "signal" });
+    note.write(SIGTERM_CODE, say);
+    process.exit(SIGTERM_CODE);
+  });
   try {
-    const code = await runJob(argv, note);
+    const code = await runJob(argv, note, stop);
     note.write(code, say);
     return code;
   } catch (error) {
-    note.fail(isNetworkError(error) ? "unavailable" : "refused", error instanceof Error ? error.message : String(error));
+    note.fail(outcomeOfError(error), error instanceof Error ? error.message : String(error));
     note.write(1, say);
     throw error;
+  } finally {
+    stop.end();
   }
 }
 
-async function runJob(argv: string[], note: RunNote): Promise<number> {
+async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<number> {
   const { values, positionals, tokens } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -1149,6 +1162,14 @@ async function runJob(argv: string[], note: RunNote): Promise<number> {
     options: RUN_OPTIONS,
   });
   note.open(values.report);
+  // Only a run with a report changes its stop in the wait. Each other run ends by the signal, as before.
+  if (values.report !== undefined) stop.listen();
+  try {
+    parseTime(values.wait ?? RUN_WAIT_DEFAULT);
+  } catch (error) {
+    note.fail("invalid", error instanceof Error ? error.message : String(error));
+    throw error;
+  }
   if (positionals.length === 0) {
     printer.error("headroom run needs a command after --. Example: headroom run --mem 2g -- pnpm test");
     return 2;
@@ -1200,6 +1221,16 @@ async function runJob(argv: string[], note: RunNote): Promise<number> {
   }
   const log = opened?.path ?? null;
   const sink = detachedClient ? null : log;
+  // A job with no lease has the same stop as a job with a lease.
+  const runWithoutLease = async (enforcement: Enforcement): Promise<number> => {
+    note.set({ outcome: "no-lease", reason: NO_DAEMON_REASON });
+    const cut = new AbortController();
+    if (!enforcement.keep) stop.during(() => cut.abort());
+    const { code } = await runEnforced(positionals, enforcement, {}, sink, undefined, cut.signal);
+    if (!cut.signal.aborted) return code;
+    note.set({ stop: "signal" });
+    return SIGTERM_CODE;
+  };
   // H215: the reason to start below the floor of the command. An option with no text is a mistake, so the run stops here.
   const belowPeak = belowPeakReason(values["below-peak"]);
   if (values["below-peak"] !== undefined && belowPeak === null) {
@@ -1385,8 +1416,7 @@ async function runJob(argv: string[], note: RunNote): Promise<number> {
     const conditions = when.length > 0 || timing ? " and without its conditions" : "";
     printer.error(`headroom: the daemon does not run, so the job runs without a lease${conditions}.`);
     started(null);
-    note.set({ outcome: "no-lease", reason: NO_DAEMON_REASON });
-    return (await runEnforced(positionals, { keep, limit: false, leaseMb: null, hidden: detachedClient }, {}, sink)).code;
+    return runWithoutLease({ keep, limit: false, leaseMb: null, hidden: detachedClient });
   }
   // When the daemon does not answer, the lease request that comes next reports it.
   const status = await connection.call<Status>(["resources", "status"], {}).catch(() => null);
@@ -1547,8 +1577,7 @@ async function runJob(argv: string[], note: RunNote): Promise<number> {
       if (!isNetworkError(error) || values["lease-required"] === true) throw error;
       printer.error("headroom: the daemon does not answer, so the job runs without a lease.");
       started(null);
-      note.set({ outcome: "no-lease", reason: NO_DAEMON_REASON });
-      return (await runEnforced(positionals, enforcement, {}, sink)).code;
+      return runWithoutLease(enforcement);
     }
     connection = next;
     first = await askLease(next);
@@ -1644,21 +1673,17 @@ async function runJob(argv: string[], note: RunNote): Promise<number> {
   // A layer that starts the run stops it with SIGTERM. That signal reaches only the process group of the run, and a browser
   // or a service of a test has its own group. Thus the run stops the whole job, and only then ends its lease. With --keep,
   // the processes stay on purpose.
-  let interrupted = false;
-  const interrupt = (): void => {
-    interrupted = true;
-    loanStop.abort();
-  };
-  if (!keep) process.on("SIGTERM", interrupt);
+  if (!keep) stop.during(() => loanStop.abort());
   try {
     // H62: a compose file can give its containers the label `headroom.lease` from this variable.
     // The job gets the span of its job start as TRACEPARENT, so its work joins the trace of its lease.
     result = await runEnforced(positionals, { ...enforcement, learnedMb }, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, [JOB_MARK_ENV]: jobMark(lease.id, keep), ...(item === null ? {} : { [ITEM_ENV]: item }), ...jobTraceEnv(lease) }, sink, report, loanStop.signal, (step) => scope.add(step));
   } finally {
-    process.off("SIGTERM", interrupt);
     unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);
   }
+  // A SIGTERM after the end of the job changes nothing: the run sends its release and writes its report.
+  const interrupted = stop.asked;
   const { code, exit, peakMb, processes, cpuMs, limitStopMb = null, memoryStop } = result;
   const peak = peakMb === null ? "" : `, peak ${mb(peakMb)}`;
   const ended = exit.code === null && exit.signal !== null ? `the job ended with signal ${exit.signal}` : `the job ended with code ${code}`;

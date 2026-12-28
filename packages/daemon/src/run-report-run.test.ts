@@ -6,7 +6,7 @@ import { parseRunReport, type JobState, type Lease, type RunReport } from "@head
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { connectTo } from "./client.ts";
 import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
-import { RunNote } from "./run-note.ts";
+import { outcomeOfError, RunNote } from "./run-note.ts";
 
 // The report and the stop of `headroom run`, with the real command and a real daemon in a folder of its own.
 const cli = join(import.meta.dirname, "cli.ts");
@@ -104,6 +104,28 @@ describe("the report of headroom run", () => {
     expect((await start(["--detach", "--job", "x"], node("")).end).code).toBe(2);
   });
 
+  it("reports a wrong wait as an option that is not valid, and asks for no lease", { timeout: 60_000 }, async () => {
+    const { code, report } = await start(["--mem", "50m", "--wait", "10 minutes"], node("0")).end;
+    expect(code).not.toBe(0);
+    expect(report).toMatchObject({ outcome: "invalid", lease: null });
+  });
+
+  it.skipIf(process.platform === "win32")("reports a SIGTERM in the wait, starts no command and leaves the queue", { timeout: 60_000 }, async () => {
+    const client = connectTo(daemon.discovery);
+    const hold = await client.call<Lease>(["resources", "lease"], { holder: "other", job: "hold", amounts: { browser: 1 }, ttlMs: 60_000 });
+    const run = start(["--job", "cut-wait", "--mem", "50m", "--slot", "browser"], node('console.log("it ran")'));
+    const waits = async (): Promise<boolean> => (await client.call<{ leases: Lease[] }>(["resources", "status"], {})).leases.some((lease) => lease.job === "cut-wait");
+    await vi.waitFor(async () => expect(await waits()).toBe(true), { timeout: 30_000, interval: 50 });
+    if (run.pid === undefined) throw new Error("the run has no process");
+    process.kill(run.pid, "SIGTERM");
+    const { code, report, said } = await run.end;
+    expect(code).toBe(143);
+    expect(report).toMatchObject({ outcome: "wait-ended", stop: "signal", peakMb: null });
+    expect(said).not.toContain("it ran");
+    await client.call(["resources", "release"], { id: hold.id });
+    await vi.waitFor(async () => expect(await waits()).toBe(false), { timeout: 30_000, interval: 50 });
+  });
+
   it("starts no command with --lease-required and no daemon, and runs it with no lease without that option", { timeout: 60_000 }, async () => {
     const empty = mkdtempSync(join(home, "no-daemon-"));
     const held = await start(["--mem", "20m", "--lease-required"], node("console.log('it ran')"), empty).end;
@@ -127,10 +149,10 @@ describe("the report of headroom run", () => {
     expect((await run.end).report?.lease).toBe(lease.id);
   });
 
-  it.skipIf(process.platform === "win32")("stops each process of the job on SIGTERM, also one with its own process group, and keeps no part of a peak", { timeout: 60_000 }, async () => {
+  it.skipIf(process.platform === "win32").each([true, false])("stops each process of the job on SIGTERM, also one with its own process group (with a lease: %s)", { timeout: 60_000 }, async (lease) => {
     const child = `setInterval(() => {}, 1000)`;
     const outer = `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { detached: true, stdio: "ignore" }); console.log("child " + c.pid); setInterval(() => {}, 1000);`;
-    const run = start(["--job", "stopped", "--mem", "100m"], node(outer));
+    const run = start(["--job", "stopped", "--mem", "100m"], node(outer), lease ? home : mkdtempSync(join(home, "no-daemon-")));
     const pid = await vi.waitFor(() => {
       const match = /child (\d+)/.exec(run.said());
       if (match === null) throw new Error(`no child yet: ${run.said()}`);
@@ -142,7 +164,9 @@ describe("the report of headroom run", () => {
       const { code, report } = await run.end;
       expect(alive(pid)).toBe(false);
       expect(code).toBe(143);
-      expect(report).toMatchObject({ outcome: "ran", stop: "signal" });
+      expect(report).toMatchObject({ outcome: lease ? "ran" : "no-lease", stop: "signal" });
+      if (!lease) return;
+      // The history gets no part of a peak.
       const job = await jobOf(report?.lease ?? "");
       expect(job).toMatchObject({ state: "exited", signal: "SIGTERM", peakMb: null });
     } finally {
@@ -152,6 +176,11 @@ describe("the report of headroom run", () => {
 });
 
 describe("the notes of a run", () => {
+  it.each(["NETWORK_ERROR", "UNAVAILABLE", "SERVICE_UNAVAILABLE"])("tell a daemon that is away (%s) from a refusal", (code) => {
+    expect(outcomeOfError(Object.assign(new Error("away"), { code }))).toBe("unavailable");
+    expect(outcomeOfError(new Error("no"))).toBe("refused");
+  });
+
   it("keep the outcome of the run when the release fails after it", () => {
     const note = new RunNote();
     note.set({ outcome: "ran", lease: "a" });

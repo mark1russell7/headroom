@@ -35,7 +35,7 @@ export async function call<T>(name: string, input: unknown, options: CallOptions
 
 /** This function makes the middleware on the headroom of this repository. */
 export function testMiddleware(options: LeaseMiddlewareOptions = {}): Interceptor {
-  return leaseMiddleware({ command: HEADROOM, holder: "tests", strict: true, ...options });
+  return leaseMiddleware({ command: HEADROOM, holder: "tests", ...options });
 }
 
 /** The daemon and the project of one test file. */

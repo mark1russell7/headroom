@@ -6,12 +6,18 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { RUN_REPORT_VERSION, type RunOutcome, type RunReport } from "@headroom/core";
+import { isNetworkError, isRestartError } from "./client.ts";
 
 /** The facts of a report that a step of the run sets. */
 export type RunFacts = Omit<RunReport, "version" | "exitCode">;
 
 /** The exit code of a run with a wrong option. */
 const USAGE_CODE = 2;
+
+/** This function gives the outcome of a run that an error ended. A daemon that is away or starts again is not a refusal. */
+export function outcomeOfError(error: unknown): RunOutcome {
+  return isNetworkError(error) || isRestartError(error) ? "unavailable" : "refused";
+}
 
 /** The notes of one run. */
 export class RunNote {

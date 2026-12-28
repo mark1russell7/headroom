@@ -13,9 +13,10 @@ import { withErrorKind, type CommonErrorKind } from "@mark1russell7/otel-ts/erro
  * - `LEASE_UNAVAILABLE`: no daemon answers, or this computer has no headroom program.
  * - `LEASE_INVALID`: headroom refused an option of the middleware.
  * - `LEASE_STOPPED`: headroom stopped the job at its memory limit or at the end of its loan.
- * - `LEASE_NOT_TAKEN`: the procedure has a resource model, and it ran no command under its lease (`strict`).
+ * - `LEASE_CUT`: a signal stopped the job before its end, for example at the time limit of the input.
+ * - `LEASE_NOT_TAKEN`: the procedure has a resource model, and no report tells that its command started under a lease.
  */
-export const LEASE_ERROR_CODES = ["LEASE_REFUSED", "LEASE_WAIT_ENDED", "LEASE_UNAVAILABLE", "LEASE_INVALID", "LEASE_STOPPED", "LEASE_NOT_TAKEN"] as const;
+export const LEASE_ERROR_CODES = ["LEASE_REFUSED", "LEASE_WAIT_ENDED", "LEASE_UNAVAILABLE", "LEASE_INVALID", "LEASE_STOPPED", "LEASE_CUT", "LEASE_NOT_TAKEN"] as const;
 
 /** One code of a lease error. */
 export type LeaseErrorCode = (typeof LEASE_ERROR_CODES)[number];
@@ -27,6 +28,7 @@ const CODES: Readonly<Record<LeaseErrorCode, { readonly kind: CommonErrorKind; r
   LEASE_UNAVAILABLE: { kind: "unavailable", retryable: true },
   LEASE_INVALID: { kind: "invalid", retryable: false },
   LEASE_STOPPED: { kind: "exhausted", retryable: false },
+  LEASE_CUT: { kind: "aborted", retryable: false },
   LEASE_NOT_TAKEN: { kind: "bug", retryable: false },
 };
 
@@ -64,9 +66,9 @@ export function leaseErrorOf(procedure: string, report: RunReport, cause?: unkno
     case "invalid":
       return error("LEASE_INVALID", `headroom refused an option of the lease, and the command did not start${why}`);
     case "ran":
-      if (report.stop === "memory-limit") return error("LEASE_STOPPED", `headroom stopped the job at its memory limit (the peak was ${report.peakMb ?? "unknown"} MB)`);
-      return report.stop === "loan" ? error("LEASE_STOPPED", "headroom stopped the job at the end of its loan") : undefined;
     case "no-lease":
-      return undefined;
+      if (report.stop === "memory-limit") return error("LEASE_STOPPED", `headroom stopped the job at its memory limit (the peak was ${report.peakMb ?? "unknown"} MB)`);
+      if (report.stop === "loan") return error("LEASE_STOPPED", "headroom stopped the job at the end of its loan");
+      return report.stop === "signal" ? error("LEASE_CUT", "a signal stopped the job before its end, for example at the time limit of the input") : undefined;
   }
 }
