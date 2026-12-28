@@ -5,6 +5,9 @@
  * - The default rule of the sink keeps the metric points for 7 days, in one size for all services. Thus a busy service
  *   can remove the readings of a host before their time. A rule of its own gives each reading its own size.
  * - The size of a rule comes from the series of a host and the bytes of a point. Each series gives one point in a minute.
+ * - The lag of the start log is a reading too (H199). The counter of its slow steps is not: each slow step is a row of the log.
+ * - `node packages/daemon/src/readings-retention.ts <hosts>` prints the file for another number of hosts. `bytes` is the sum of
+ *   its rules, so the owner of the sink can compare it with the room of the sink.
  * - `docs/data/readings-retention.json` has the same rules. The owner of the sink puts its `metrics` into the retention file
  *   of the sink. `readings-retention.test.ts` compares the file with this module and with the metrics of the daemon.
  */
@@ -21,6 +24,8 @@ import {
   OLDEST_WAIT_METRIC,
   STARTS_METRIC,
 } from "./readings.ts";
+import { printer } from "./print.ts";
+import { START_LAG_COVER_METRIC, START_LAG_MAX_METRIC, START_LAG_METRIC, START_LAG_P50_METRIC } from "./start-lag-check.ts";
 
 /** The value of `format` in the file of the rules. */
 export const READINGS_RETENTION_FORMAT = "headroom-retention/1";
@@ -62,6 +67,10 @@ export const READING_SERIES: readonly ReadingSeries[] = Object.freeze([
   { metric: DISK_DROP_METRIC, series: READINGS_DRIVES, attributeBytes: 56 },
   { metric: LEASES_METRIC, series: 3, attributeBytes: 40 },
   { metric: OLDEST_WAIT_METRIC, series: 1, attributeBytes: 2 },
+  { metric: START_LAG_METRIC, series: 1, attributeBytes: 44 },
+  { metric: START_LAG_P50_METRIC, series: 1, attributeBytes: 2 },
+  { metric: START_LAG_MAX_METRIC, series: 1, attributeBytes: 2 },
+  { metric: START_LAG_COVER_METRIC, series: 1, attributeBytes: 2 },
 ]);
 
 /** This function gives the metric rules that keep the readings of `hosts` computers for 30 days. */
@@ -78,10 +87,28 @@ export function readingsRetention(hosts: number = READINGS_HOSTS): MetricRule[] 
 export interface RetentionFile {
   readonly format: typeof READINGS_RETENTION_FORMAT;
   readonly hosts: number;
+  /** The sum of `maxBytes` of all rules. */
+  readonly bytes: number;
   readonly metrics: readonly MetricRule[];
 }
 
 /** This function gives the content of the file of the rules. */
 export function retentionFile(hosts: number = READINGS_HOSTS): RetentionFile {
-  return { format: READINGS_RETENTION_FORMAT, hosts, metrics: readingsRetention(hosts) };
+  const metrics = readingsRetention(hosts);
+  return { format: READINGS_RETENTION_FORMAT, hosts, bytes: metrics.reduce((sum, rule) => sum + rule.maxBytes, 0), metrics };
+}
+
+/** This function gives the text of the file, with one line for each rule. */
+export function retentionText(file: RetentionFile): string {
+  const lines = file.metrics.map(({ pattern, maxAgeMs, maxBytes }) => `    { "pattern": ${JSON.stringify(pattern)}, "maxAgeMs": ${maxAgeMs}, "maxBytes": ${maxBytes} }`);
+  return `{\n  "format": ${JSON.stringify(file.format)},\n  "hosts": ${file.hosts},\n  "bytes": ${file.bytes},\n  "metrics": [\n${lines.join(",\n")}\n  ]\n}`;
+}
+
+if (import.meta.main) {
+  const hosts = process.argv.length > 2 ? Number(process.argv[2]) : READINGS_HOSTS;
+  if (Number.isInteger(hosts) && hosts > 0) printer.line(retentionText(retentionFile(hosts)));
+  else {
+    printer.error("Usage: node packages/daemon/src/readings-retention.ts [hosts]");
+    process.exitCode = 2;
+  }
 }

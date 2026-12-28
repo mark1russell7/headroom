@@ -1,13 +1,16 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DiskStatus, Status } from "@headroom/core";
+import { msFiletime, StartLogWriter, type DiskStatus, type Status } from "@headroom/core";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { describe, expect, it } from "vitest";
 import { readingMetrics, readingsOf } from "./readings.ts";
-import { POINT_BASE_BYTES, READING_SERIES, READINGS_AGE_MS, READINGS_DRIVES, readingsRetention, retentionFile } from "./readings-retention.ts";
+import { POINT_BASE_BYTES, READING_SERIES, READINGS_AGE_MS, READINGS_DRIVES, readingsRetention, retentionFile, retentionText } from "./readings-retention.ts";
 import { SERVICE_NAME } from "./spans.ts";
+import { startLagCheck } from "./start-lag-check.ts";
 
 const AT = 1_800_000_000_000;
+const MIN = 60_000;
 /** The largest sum of all rules of a sink (`HARD_LIMIT_BYTES` of `@mark1russell7/otel-sink`). */
 const SINK_LIMIT_BYTES = 1024 * 1024 * 1024;
 
@@ -37,12 +40,27 @@ interface Sent {
   readonly attributes: Readonly<Record<string, unknown>>;
 }
 
-/** This function gives the points of one export of the daemon. */
+/** This function gives the points of one export of the daemon, on a computer with a start log. */
 async function pointsOfOneExport(): Promise<readonly Sent[]> {
   const capture = captureTelemetry();
-  const metrics = readingMetrics(() => readingsOf(status, "host-a"), capture.meterProvider.getMeter("test"));
+  const meter = capture.meterProvider.getMeter("test");
+  const folder = mkdtempSync(join(tmpdir(), "headroom-retention-"));
+  const path = join(folder, "starts.db");
+  let now = AT - 60 * MIN;
+  const writer = new StartLogWriter(path, { now: () => now });
+  for (; now <= AT; now += 10 * MIN) {
+    writer.write([{ at: now, key: 1, pid: 4, ppid: null, created: msFiletime(now - 60), image: "C:\\a.exe", command: "a", parentCommand: null, reuseMs: null }], []);
+  }
+  writer.close();
+  now = AT;
+  const lag = startLagCheck({ path, samples: () => null, log: () => {}, now: () => now, meter });
+  now += 10 * MIN;
+  lag.poll();
+  const metrics = readingMetrics(() => readingsOf(status, "host-a"), meter);
   const points = await capture.metricPoints();
   metrics.stop();
+  lag.stop();
+  rmSync(folder, { recursive: true, force: true });
   await capture.shutdown();
   return points;
 }
@@ -67,15 +85,17 @@ describe("the retention rule of the readings", () => {
     expect(32 + 32 + SERVICE_NAME.length + "{process}/min".length).toBeLessThanOrEqual(POINT_BASE_BYTES);
   });
 
-  it("grows with the number of hosts, and the sizes of two hosts are below one quarter of the limit of the sink", () => {
+  it("grows with the number of hosts, and the sizes of two hosts are below 30 % of the limit of the sink", () => {
     const sum = (hosts: number): number => readingsRetention(hosts).reduce((total, rule) => total + rule.maxBytes, 0);
     expect(sum(2)).toBe(2 * sum(1));
-    expect(sum(2)).toBeLessThan(SINK_LIMIT_BYTES / 4);
+    expect(sum(2)).toBeLessThan(0.3 * SINK_LIMIT_BYTES);
+    expect(retentionFile(3)).toMatchObject({ hosts: 3, bytes: sum(3) });
     for (const rule of readingsRetention()) expect(Number.isSafeInteger(rule.maxBytes)).toBe(true);
   });
 
   it("is the same in docs/data/readings-retention.json", () => {
-    const file: unknown = JSON.parse(readFileSync(join(import.meta.dirname, "../../../docs/data/readings-retention.json"), "utf8"));
-    expect(file).toEqual(retentionFile());
+    const text = readFileSync(join(import.meta.dirname, "../../../docs/data/readings-retention.json"), "utf8");
+    expect(text).toBe(`${retentionText(retentionFile())}\n`);
+    expect(JSON.parse(text)).toEqual(retentionFile());
   });
 });
