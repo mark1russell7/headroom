@@ -3,8 +3,10 @@
  * last 24 hours, and the slow steps since the read before. Thus the p99 lag is a metric with no command of a person.
  *
  * - The gauge `headroom.start_log.lag.p99` has the state of the gate, and the gauge `headroom.start_log.lag.covered` tells
- *   the part of the 24 hours that the histograms cover.
+ *   the part of the 24 hours that the histograms cover. The gauges `headroom.start_log.lag.p50` and
+ *   `headroom.start_log.lag.max` have the median and the largest lag. `readings.status` gives the same values.
  * - The counter `headroom.start_log.slow_steps` has the cause of each slow step.
+ * - A read that fails, and a file that is gone, give no gate. The gauges then have no point, so an old value is not a new one.
  * - The log gets a line for each new slow step with its cause, and a line when the state of the gate changes.
  *
  * The metrics come from the global meter provider, so call `startLagCheck` after the start of the telemetry.
@@ -17,6 +19,10 @@ import { gateLine, slowLine, slowReport, type StartsSources } from "./starts-cli
 
 /** The p99 lag of the start log over the last 24 hours, in seconds. */
 export const START_LAG_METRIC = "headroom.start_log.lag.p99";
+/** The median lag of the start log over the last 24 hours, in seconds. */
+export const START_LAG_P50_METRIC = "headroom.start_log.lag.p50";
+/** The largest lag of the start log over the last 24 hours, in seconds. */
+export const START_LAG_MAX_METRIC = "headroom.start_log.lag.max";
 /** The part of the last 24 hours that the histograms of the lag cover, from 0 to 1. */
 export const START_LAG_COVER_METRIC = "headroom.start_log.lag.covered";
 /** The slow steps of the writer of the start log, by their cause. */
@@ -42,7 +48,7 @@ export interface StartLagOptions {
 export interface StartLagCheck {
   /** Each tick calls this function. It reads the log at most one time in 10 minutes, and it does not throw. */
   poll(): void;
-  /** The gate at the last read, or `null` before the first read. */
+  /** The gate at the last read, or `null` before the first read, after a read that failed and with no file. */
   gate(): StartLogLagGate | null;
   stop(): void;
 }
@@ -60,11 +66,21 @@ export function startLagCheck(options: StartLagOptions): StartLagCheck {
   const observeLag = (result: ObservableResult): void => {
     if (gate !== null && gate.p99Ms !== null) result.observe(gate.p99Ms / 1000, { "headroom.start_log.gate": gate.state });
   };
+  const p50 = meter.createObservableGauge(START_LAG_P50_METRIC, { description: "The median of the time from the creation of a process to its row on the disk, over 24 hours", unit: "s" });
+  const longest = meter.createObservableGauge(START_LAG_MAX_METRIC, { description: "The largest time from the creation of a process to its row on the disk, over 24 hours", unit: "s" });
+  const observeP50 = (result: ObservableResult): void => {
+    if (gate !== null && gate.p50Ms !== null) result.observe(gate.p50Ms / 1000);
+  };
+  const observeMax = (result: ObservableResult): void => {
+    if (gate !== null && gate.maxMs !== null) result.observe(gate.maxMs / 1000);
+  };
   const observeCover = (result: ObservableResult): void => {
     if (gate !== null) result.observe(gate.covered);
   };
   lag.addCallback(observeLag);
   cover.addCallback(observeCover);
+  p50.addCallback(observeP50);
+  longest.addCallback(observeMax);
 
   const read = (from: number, to: number): void => {
     const db = openStartLog(options.path);
@@ -83,13 +99,18 @@ export function startLagCheck(options: StartLagOptions): StartLagCheck {
   return {
     poll: () => {
       const at = now();
-      if (at - readAt < EVERY_MS || !existsSync(options.path)) return;
+      if (at - readAt < EVERY_MS) return;
+      if (!existsSync(options.path)) {
+        gate = null;
+        return;
+      }
       const from = readAt + 1;
       readAt = at;
       try {
         read(from, at);
         failed = false;
       } catch (error) {
+        gate = null;
         // One line for a row of failures: the log can be locked or bad for a long time.
         if (!failed) options.log(`The check of the lag of the start log failed: ${error instanceof Error ? error.message : String(error)}`);
         failed = true;
@@ -99,6 +120,8 @@ export function startLagCheck(options: StartLagOptions): StartLagCheck {
     stop: () => {
       lag.removeCallback(observeLag);
       cover.removeCallback(observeCover);
+      p50.removeCallback(observeP50);
+      longest.removeCallback(observeMax);
     },
   };
 }

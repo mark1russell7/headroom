@@ -12,7 +12,7 @@
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { BOOK_DIFFERENCE_KINDS, leaseTreeOrder, MB, waitsForRoom, type MemoryPressure, type Status } from "@headroom/core";
+import { BOOK_DIFFERENCE_KINDS, leaseTreeOrder, MB, waitsForRoom, type MemoryPressure, type StartLogLagGate, type StartLogLagState, type Status } from "@headroom/core";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
 import { NO_NODE, type NodeReadings } from "./node-watch.ts";
@@ -55,6 +55,8 @@ export const HOME_LABEL = "home";
 export interface ReadingsOptions {
   /** The home folder of the user. A drive with this mount gets the label `home`, so the readings carry no user name. The default is the home folder of the process. */
   readonly home?: string;
+  /** The gate of the lag of the start log at its last read, or `null` with no start log. */
+  readonly startLog?: StartLogLagGate | null;
 }
 
 /** The value of `format` in the readings. A change that an old reader cannot read gets a new number. */
@@ -75,6 +77,18 @@ export interface ReadingLease {
   readonly requestedAt: number;
   /** The time of the grant, or `null` for a lease that waits. */
   readonly grantedAt: number | null;
+}
+
+/** The lag of the start log over the last 24 hours: the time from the creation of a process to its row on the disk (H199). */
+export interface ReadingStartLog {
+  /** The median, the 99th percentile and the largest lag in ms, or `null` with no measure. */
+  readonly p50Ms: number | null;
+  readonly p99Ms: number | null;
+  readonly maxMs: number | null;
+  /** The part of the 24 hours that the measure covers, from 0 to 1. */
+  readonly covered: number;
+  /** `holds` for a p99 at or below its limit, `above` for a p99 above it. `not-measured` is no pass. */
+  readonly state: StartLogLagState;
 }
 
 /** The readings of one computer at one time. */
@@ -113,6 +127,11 @@ export interface Readings extends NodeReadings {
     /** The longest wait of a lease that waits for room, in ms. It is 0 when no lease waits for room. */
     readonly oldestMs: number;
   };
+  /**
+   * The lag of the start log, or `null` on a computer with no start log and before the first read of the log. A daemon from
+   * before this field gives no `startLog`, so a reader accepts its absence.
+   */
+  readonly startLog: ReadingStartLog | null;
 }
 
 /** This function gives the readings of the status `status` of the computer `host`. `node` has the guests and the book of a hypervisor. A drive that is the home folder has the mount `home`. */
@@ -150,6 +169,7 @@ export function readingsOf(
     };
   });
   const { memory } = status;
+  const lag = options.startLog ?? null;
   return {
     format: READINGS_FORMAT,
     host,
@@ -161,6 +181,7 @@ export function readingsOf(
     leases: { granted, waiting, waitingForCondition },
     tree,
     waits: { oldestMs },
+    startLog: lag === null ? null : { p50Ms: lag.p50Ms, p99Ms: lag.p99Ms, maxMs: lag.maxMs, covered: lag.covered, state: lag.state },
     guests: node.guests,
     guestsAt: node.guestsAt,
     book: node.book,
@@ -225,6 +246,7 @@ export function readingMetrics(read: () => Readings, meter: Meter = metrics.getM
 }
 
 const count: z.ZodNumber = z.number().finite().nonnegative();
+const lagMs = z.number().finite().nullable();
 const leaseSchema = z
   .object({
     id: z.string().min(1),
@@ -269,6 +291,11 @@ export const readingsSchema: z.ZodType<Readings> = z
     leases: z.object({ granted: count, waiting: count, waitingForCondition: count }).strict(),
     tree: z.array(leaseSchema),
     waits: z.object({ oldestMs: count }).strict(),
+    // A clock that goes back can give a lag below 0, so the lag is each finite number.
+    startLog: z
+      .object({ p50Ms: lagMs, p99Ms: lagMs, maxMs: lagMs, covered: z.number().min(0).max(1), state: z.enum(["holds", "above", "not-measured"]) })
+      .strict()
+      .nullable(),
     guests: z.array(guestSchema).nullable(),
     guestsAt: z.number().finite().nullable(),
     book: z.object({ checkedAt: z.number().finite(), differences: z.array(differenceSchema) }).strict().nullable(),
@@ -285,7 +312,7 @@ export function readingsProcedure(read: () => Readings | Promise<Readings>): Any
     .input(zodAdapter<Record<string, never>>(z.object({}).strict()))
     .output(zodAdapter<Readings>(readingsSchema))
     .meta({
-      description: "Give the memory, the memory stalls, the process starts, the drives, the lease tree, the waits and the guests of this computer",
+      description: "Give the memory, the memory stalls, the process starts, the drives, the lease tree, the waits, the lag of the start log and the guests of this computer",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },

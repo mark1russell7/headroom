@@ -979,7 +979,10 @@ The longest lag of the live log of H193 was 2,327 ms, and its longest commit too
 **The slow steps.** `headroom starts --slow [--hours <n>]` gives the spread of the span and each slow step of the writer, the newest 50 at most. A slow step is a commit, a copy of the WAL or a prune that took more than 500 ms. A commit with a lag above 500 ms is a slow step too.
 
 - The lag of a commit has three parts. The first is the time before the reader got the message. The second is the wait of the rows in the reader, and the third is the commit.
-- The largest part names the cause: `late-message`, `queued` or `slow-commit`. A copy of the WAL and a prune are their own causes.
+- The writer finds the cause at the end of the step (`start-log-cause.ts`). The columns `cause` and `cause_ms` of the row keep the cause and its time.
+- A commit of more than 500 ms has a part of its own time as its cause: `commit-lock`, `commit-rows` or `commit-sync`.
+- A commit with only a slow lag can also have `behind-commit`, `behind-checkpoint`, `behind-prune`, `late-message` or `queued`. A message waits in the port during a step of the writer. That time counts for the step, not for a late message.
+- A copy of the WAL and a prune are their own causes. In a row with no cause, the largest part of the lag names it, as before.
 - The command reads the samples of the store in the minute of each step. These are the free memory, the free commit, the cores in use, the traced starts a minute and the busiest drive. A sample counts when it is less than 90 s from the step.
 - The store has one sample a minute of the busy time of each drive, with the id `drive:<mount>`. A slow commit with a drive that is busy for almost all of the minute has a slow disk as its cause.
 - When the store cannot be read, the command gives the causes and says that the state of the system is not known.
@@ -989,11 +992,28 @@ The longest lag of the live log of H193 was 2,327 ms, and its longest commit too
 **The check of the daemon.** `start-lag-check.ts` reads the same gate each 10 minutes, with no command of a person.
 
 - The gauge `headroom.start_log.lag.p99` gives the p99 of the last 24 hours in seconds. Its attribute `headroom.start_log.gate` has the state of the gate.
+- The gauges `headroom.start_log.lag.p50` and `headroom.start_log.lag.max` give the median and the largest lag. The field `startLog` of `readings.status` has the same values.
 - The gauge `headroom.start_log.lag.covered` gives the part of the 24 hours that the histograms cover.
 - The counter `headroom.start_log.slow_steps` counts the slow steps by `headroom.start_log.cause`.
 - The log of the daemon gets a line for each new slow step with its cause. A change of the state of the gate gets a line too.
 
-**Part 2.** After the deploy, the p99 of the lag over 24 hours decides the next step. If it is above 250 ms, a change brings it below that value. The prediction goes in the log before the read.
+**Part 2: the pace of the writer.** The reader thread has one loop, so each copy of the WAL and each prune delays the rows that come during it. Before this part, the code had no limit on these steps.
+
+- A copy came each 10 s. A copy of 400 ms thus used 4 % of the time, and 4 % of the rows waited behind it. The p99 was then above 250 ms by design.
+- A prune was one transaction for all old rows and all texts. It then removed all texts from the memory of the writer, so the next commits were large.
+- The time to the commit counted from the message of a process. A row that waited behind a slow step then waited 100 ms more. One large packet set held its first rows until the reads of all its processes ended.
+
+`start-log-pace.ts` changes these rules:
+
+- After a step of D ms, the next step waits D / 0.005 ms, and at most 2 minutes. Thus steps of 600 ms or less use at most 0.5 % of the time. Fewer than 1 % of the rows then wait behind a step.
+- A prune deletes parts of 5,000 rows of each table, one part in one step. It removes from the memory only the texts that it deleted.
+- On a slow disk, more than 5,000 rows can become old between two parts. A part then deletes two times that number, and at most 40,000 rows. Thus the log does not grow.
+- When the clock of the computer goes back, the times of the pace go back with it. A commit does not wait for the old time.
+- The commit starts 100 ms after the creation of the process, not after its message. The reader examines that time after each process of a packet set.
+
+The gate is `start-log-pace.test.ts`. It uses a test clock, seeded starts and a disk with copies of 300 ms to 500 ms. With the pace, the p99 is at or below 250 ms. With no share, the same test gives a p99 above 250 ms.
+
+**Part 3.** The p99 of 24 hours on the live computer is the last proof. The gauge and `headroom starts --slow --gate` give it after the deploy.
 
 ### H30: battery and power
 

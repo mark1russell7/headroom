@@ -106,6 +106,7 @@ describe("the readings of the computer", () => {
         { id: "d", parent: null, state: "condition", memoryMb: 512, requestedAt: AT - 600_000, grantedAt: null },
       ],
       waits: { oldestMs: 90_000 },
+      startLog: null,
       guests: null,
       guestsAt: null,
       book: null,
@@ -224,6 +225,17 @@ describe("the output schema of readings.status", () => {
     expect(readingsSchema.safeParse({ ...node, format: "headroom-readings/2" }).success).toBe(false);
     expect(readingsSchema.safeParse({ ...node, guests: [{ ...guest, config: "/etc/pve/x" }] }).success).toBe(false);
     expect(readingsSchema.safeParse({ ...node, book: { checkedAt: 1, differences: [{ kind: "other", subject: "", book: null, actual: null, text: "", since: 1 }] } }).success).toBe(false);
+  });
+
+  it("gives the lag of the start log: the median, the p99 and the largest lag of 24 hours, with the state of the gate", async () => {
+    const startLog = { state: "above", limitMs: 250, p50Ms: 62.5, p99Ms: 310, maxMs: 2327, covered: 0.98 } as const;
+    const read = readingsOf(status, "host-a", NO_NODE, { home: "/srv/homes/none", startLog });
+    expect(read.startLog).toEqual({ p50Ms: 62.5, p99Ms: 310, maxMs: 2327, covered: 0.98, state: "above" });
+    expect(await invokeProcedure(readingsProcedure(() => read), {})).toEqual({ kind: "value", value: read });
+    // A clock that goes back gives a lag below 0. It does not stop the other readings.
+    expect(readingsSchema.safeParse({ ...read, startLog: { ...read.startLog, p50Ms: -4 } }).success).toBe(true);
+    expect(readingsSchema.safeParse({ ...read, startLog: { ...read.startLog, state: "ok" } }).success).toBe(false);
+    expect(readings.startLog).toBeNull();
   });
 
   it("refuses an unknown field, a missing field and a wrong type, at each level", () => {

@@ -1,0 +1,22 @@
+{
+  "format": "headroom-retention/1",
+  "hosts": 2,
+  "bytes": 299203200,
+  "metrics": [
+    { "pattern": "system.memory.limit", "maxAgeMs": 2592000000, "maxBytes": 9417600 },
+    { "pattern": "system.memory.linux.available", "maxAgeMs": 2592000000, "maxBytes": 10281600 },
+    { "pattern": "headroom.memory.commit", "maxAgeMs": 2592000000, "maxBytes": 9676800 },
+    { "pattern": "headroom.memory.commit_limit", "maxAgeMs": 2592000000, "maxBytes": 10195200 },
+    { "pattern": "headroom.memory.pressure", "maxAgeMs": 2592000000, "maxBytes": 63590400 },
+    { "pattern": "headroom.process.starts.rate", "maxAgeMs": 2592000000, "maxBytes": 12787200 },
+    { "pattern": "system.filesystem.usage", "maxAgeMs": 2592000000, "maxBytes": 34387200 },
+    { "pattern": "system.filesystem.limit", "maxAgeMs": 2592000000, "maxBytes": 28857600 },
+    { "pattern": "headroom.disk.drop_rate", "maxAgeMs": 2592000000, "maxBytes": 28857600 },
+    { "pattern": "headroom.leases", "maxAgeMs": 2592000000, "maxBytes": 37065600 },
+    { "pattern": "headroom.lease.oldest_wait", "maxAgeMs": 2592000000, "maxBytes": 10022400 },
+    { "pattern": "headroom.start_log.lag.p99", "maxAgeMs": 2592000000, "maxBytes": 13651200 },
+    { "pattern": "headroom.start_log.lag.p50", "maxAgeMs": 2592000000, "maxBytes": 10022400 },
+    { "pattern": "headroom.start_log.lag.max", "maxAgeMs": 2592000000, "maxBytes": 10022400 },
+    { "pattern": "headroom.start_log.lag.covered", "maxAgeMs": 2592000000, "maxBytes": 10368000 }
+  ]
+}

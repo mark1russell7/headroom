@@ -1,7 +1,7 @@
 /**
  * The start log (H193): each new process of the start trace and each end, in its own SQLite file with the pragma
  * `synchronous` FULL. A commit is on the disk when it ends, so the rows stay after a bugcheck or a power cut. The reader
- * thread of the trace (`trace-reader.ts`) writes it, at most `START_LOG_WRITE_EVERY_MS` after the message of the job.
+ * thread of the trace (`trace-reader.ts`) writes it, at most `START_LOG_WRITE_EVERY_MS` after the creation of the process.
  *
  * - A start row has the pid, the parent and the exact creation time: a FILETIME, to join with a crash dump. It also has
  *   the image, the command line, the command line of the parent and the time since a traced process with the pid ended.
@@ -22,7 +22,10 @@
  *   rows of a commit, and its time is known. SQLite copies it in a commit only as a last resort, at `BACKSTOP_FRAMES`.
  * - Each step of the writer (a commit, a copy of the WAL or a prune) that takes more than `START_LOG_SLOW_MS` gets a row
  *   in the table `slow_steps` (H199). A commit with a lag above that time gets a row too. The row splits the lag into its
- *   parts, so it shows the cause. The next transaction writes the row, so it costs no sync of its own.
+ *   parts, and it keeps the cause that the writer found (`start-log-cause.ts`). The next transaction writes the row, so it
+ *   costs no sync of its own.
+ * - A prune deletes the old rows in parts of `START_LOG_PRUNE_ROWS` rows (H199). Thus one part is short, and
+ *   `start-log-pace.ts` puts the commits of the new rows between the parts.
  * - The writer keeps a histogram of the lag of each new process and one of the time of each commit (H199). Each
  *   `START_LOG_SPREAD_EVERY_MS`, a commit also writes the histograms of the time since the last row of the table
  *   `spreads`. A merge of these rows gives the quantiles of any time, also across restarts of the daemon.
@@ -42,6 +45,7 @@ import {
 import { migrate, openDatabase, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { redactCommand } from "./redact.ts";
+import { commitCause, isSlowCauseKind, type CauseShare, type EarlierStep, type SlowCauseKind, type SlowStepKind, type WorstRow } from "./start-log-cause.ts";
 import { START_LOG_LAG_COVER, START_LOG_LAG_P99_MS, START_LOG_SLOW_MS } from "./start-log-limits.ts";
 import type { MissReason } from "./start-misses.ts";
 import { OwnerStartCounter, type OwnerStartReport } from "./owner-start-budget.ts";
@@ -49,16 +53,31 @@ import { commandProgram, imageName, PairCounter, type RankedPair, type WasteFind
 import type { OwnerKind } from "./types.ts";
 
 export { START_LOG_LAG_COVER, START_LOG_LAG_P99_MS, START_LOG_SLOW_MS };
+export type { SlowCauseKind, SlowStepKind };
 
 /** The time that the log keeps, counted back from its newest row. */
 export const START_LOG_KEEP_MS = 86_400_000;
 /** The days that the table `daily_starts` keeps, counted back from the day of the newest row of the log. */
 export const START_LOG_DAILY_KEEP_DAYS = 400;
 const DAY_MS = 86_400_000;
-/** The longest time from the message of a job to the commit of its row. The 4 crashes came 251 ms to 525 ms after the creation. */
+/** The longest time from the creation of a process to the start of the commit of its row. The 4 crashes came 251 ms to 525 ms after the creation. */
 export const START_LOG_WRITE_EVERY_MS = 100;
 /** The time between two prunes of the writer. */
 export const START_LOG_PRUNE_EVERY_MS = 600_000;
+/**
+ * The rows of each table that one part of a prune deletes. The reader thread writes no row during a part. A part can delete
+ * more: two times the rows that became old since the part before, and at most `PRUNE_PART_GROWTH` times this number.
+ */
+export const START_LOG_PRUNE_ROWS = 5_000;
+/**
+ * The largest growth of a part. Two steps of a slow disk are at most 4 minutes apart, so 40,000 rows are 10,000 rows a minute.
+ * That is more than the trace adds. After a sleep of the computer, the rows of hours become old at once, and a part stays short.
+ */
+const PRUNE_PART_GROWTH = 8;
+/** The texts that one part of a prune examines, for each row that the part can delete. A start has at most 4 new texts. */
+const PRUNE_TEXTS_PER_ROW = 8;
+/** The earlier steps that the writer keeps for the cause of a slow commit. */
+const EARLIER_STEPS = 256;
 /** The longest time from the exit of a pid to its next start that a start row keeps as `reuseMs`. */
 export const START_LOG_REUSE_MS = 60_000;
 /**
@@ -86,8 +105,11 @@ export const START_LOG_ADOPT_MS = 1_000;
  * Thus a copy has fewer than 1,000 pages, the point where SQLite copies by default.
  */
 export const START_LOG_CHECKPOINT_EVERY_MS = 10_000;
-/** The count of pages in the WAL where SQLite copies it in a commit. It is a backstop for a writer that does not copy. */
-const BACKSTOP_FRAMES = 10_000;
+/**
+ * The count of pages in the WAL where SQLite copies it in a commit. It is a backstop for a writer that does not copy. The
+ * longest pause of the pace (2 minutes, `start-log-pace.ts`) has approximately 1,200 commits of a few pages each.
+ */
+const BACKSTOP_FRAMES = 20_000;
 /** The most slow steps that wait in the memory for the next transaction. An older one goes when a new one comes. */
 const PENDING_SLOW = 1_000;
 /**
@@ -233,9 +255,6 @@ export function spreadOf(histogram: Histogram): StartLogSpread | null {
   };
 }
 
-/** The kinds of the steps of the writer. */
-export type SlowStepKind = "commit" | "checkpoint" | "prune";
-
 /**
  * A slow step of the writer (H199). Each part of the lag of a commit is a column, so the row shows the cause:
  *
@@ -265,6 +284,10 @@ export interface SlowStep {
   readonly messageLagMs: number | null;
   /** A commit: the time from the oldest message of its rows to the start of the commit. */
   readonly queuedMs: number | null;
+  /** The cause that the writer found at the end of the step. `null` for a row of an older version, or for a cause of a newer one. */
+  readonly causeKind: SlowCauseKind | null;
+  /** The part of the time that the cause took, in ms. */
+  readonly causeMs: number | null;
 }
 
 /**
@@ -296,6 +319,9 @@ const MIGRATIONS: readonly Migration<DatabaseSync>[] = [
    ALTER TABLE daily_starts_6 RENAME TO daily_starts;`,
   // Step 7: the reason of a start with no program or no command line (`MissReason`).
   "ALTER TABLE starts ADD COLUMN miss TEXT;",
+  // Step 8: the cause of each slow step, from the writer (`SlowStep.causeKind`). An older row has no cause.
+  `ALTER TABLE slow_steps ADD COLUMN cause TEXT;
+   ALTER TABLE slow_steps ADD COLUMN cause_ms REAL;`,
 ];
 
 /** This function gives the first 8 bytes of the SHA-256 of a text, as a signed 64-bit integer. */
@@ -368,7 +394,7 @@ function dayOf(ms: number): string {
 }
 
 /** This function tells if a table of the file has a column. A file of an older version can have fewer columns. */
-function hasColumn(db: DatabaseSync, table: "starts" | "daily_starts", column: string): boolean {
+function hasColumn(db: DatabaseSync, table: "starts" | "daily_starts" | "slow_steps", column: string): boolean {
   return db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(column) !== undefined;
 }
 
@@ -436,6 +462,13 @@ export class StartLogWriter {
   #owned = 0;
   /** The slow steps that wait for the next transaction. */
   #pendingSlow: SlowStep[] = [];
+  /** The last steps, for the cause of a slow commit. */
+  readonly #earlier: EarlierStep[] = [];
+  /** The last text id that the parts of the current prune examined. */
+  #sweptTexts = 0;
+  #pruneLeft = false;
+  /** The last old row of each table at the last prune. The next part counts the rows that became old after it. */
+  readonly #oldTo = new Map<LogTable, number>();
   #newTexts = 0;
   #starts = 0;
   #withCommand = 0;
@@ -478,8 +511,8 @@ export class StartLogWriter {
       this.#insertText = this.#db.prepare("INSERT INTO texts (hash, text, last) VALUES (?, ?, ?)");
       this.#touchText = this.#db.prepare("UPDATE texts SET last = ? WHERE id = ?");
       this.#insertSlow = this.#db.prepare(
-        `INSERT INTO slow_steps (at, kind, ms, starts, exits, texts, frames, checkpointed, lag_ms, message_lag_ms, queued_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO slow_steps (at, kind, ms, starts, exits, texts, frames, checkpointed, lag_ms, message_lag_ms, queued_ms, cause, cause_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       this.#insertSpread = this.#db.prepare("INSERT INTO spreads (at, since, kind, n, p50, p99, max, histogram) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
       this.#setHolder = this.#db.prepare("UPDATE starts SET holder = ?, holder_kind = ? WHERE rowid = ?");
@@ -514,8 +547,14 @@ export class StartLogWriter {
   /** This function writes the slow steps that wait. It runs inside a transaction. */
   #flushSlow(): void {
     for (const s of this.#pendingSlow) {
-      this.#insertSlow.run(s.at, s.kind, s.ms, s.starts, s.exits, s.texts, s.frames, s.checkpointed, s.lagMs, s.messageLagMs, s.queuedMs);
+      this.#insertSlow.run(s.at, s.kind, s.ms, s.starts, s.exits, s.texts, s.frames, s.checkpointed, s.lagMs, s.messageLagMs, s.queuedMs, s.causeKind, s.causeMs);
     }
+  }
+
+  /** This function keeps a step for the cause of the commits after it. */
+  #ended(kind: SlowStepKind, begin: number): void {
+    if (this.#earlier.length >= EARLIER_STEPS) this.#earlier.shift();
+    this.#earlier.push({ kind, begin, end: this.#now() });
   }
 
   /**
@@ -577,7 +616,11 @@ export class StartLogWriter {
     const textsBefore = this.#newTexts;
     const spreadsDue = now - this.#periodSince >= START_LOG_SPREAD_EVERY_MS;
     let owned = 0;
+    // The times of the write lock and of the last row split a slow commit into its parts.
+    let locked = begin;
+    let written = begin;
     transaction(this.#db, () => {
+      locked = this.#monotonic();
       for (const row of starts) {
         const id = this.#insertStart.run(
           row.at, row.key, row.pid, row.ppid, row.created,
@@ -594,11 +637,13 @@ export class StartLogWriter {
       }
       this.#flushSlow();
       if (spreadsDue) this.#flushSpreads(now);
+      written = this.#monotonic();
     });
     this.#owned += owned;
     this.#forgetOldRows(now);
     this.#pendingSlow = [];
-    const ms = this.#monotonic() - begin;
+    const done = this.#monotonic();
+    const ms = done - begin;
     const end = this.#now();
     this.#commits++;
     this.#writeMs += ms;
@@ -608,6 +653,7 @@ export class StartLogWriter {
     let messageLagMs: number | null = null;
     const lags: number[] = [];
     let oldest = Infinity;
+    let worst: WorstRow | null = null;
     for (const row of exits) oldest = Math.min(oldest, row.at);
     for (const row of starts) {
       oldest = Math.min(oldest, row.at);
@@ -622,6 +668,7 @@ export class StartLogWriter {
       if (createdMs === null) continue;
       this.#withCreated++;
       lags.push(end - createdMs);
+      if (worst === null || createdMs < worst.created) worst = { created: createdMs, at: row.at };
       lagMs = Math.max(lagMs ?? -Infinity, end - createdMs);
       messageLagMs = Math.max(messageLagMs ?? -Infinity, row.at - createdMs);
     }
@@ -630,7 +677,10 @@ export class StartLogWriter {
     this.#periodLag = addAllToHistogram(this.#periodLag, lags);
     this.#write = addToHistogram(this.#write, ms);
     this.#periodWrite = addToHistogram(this.#periodWrite, ms);
-    if (ms <= START_LOG_SLOW_MS && (lagMs === null || lagMs <= START_LOG_SLOW_MS)) return;
+    const slow = ms > START_LOG_SLOW_MS || (lagMs !== null && lagMs > START_LOG_SLOW_MS);
+    const cause = slow ? commitCause({ lockMs: locked - begin, rowsMs: written - locked, syncMs: done - written }, now, worst, this.#earlier) : null;
+    this.#ended("commit", now);
+    if (cause === null) return;
     this.#slow({
       at: end,
       kind: "commit",
@@ -643,6 +693,8 @@ export class StartLogWriter {
       lagMs: lagMs === null ? null : Math.round(lagMs),
       messageLagMs: messageLagMs === null ? null : Math.round(messageLagMs),
       queuedMs: Math.max(0, Math.round(now - oldest)),
+      causeKind: cause.kind,
+      causeMs: Math.round(cause.ms * 10) / 10,
     });
   }
 
@@ -654,16 +706,19 @@ export class StartLogWriter {
   checkpoint(): { readonly frames: number; readonly checkpointed: number } | null {
     if (this.#commits === this.#commitsAtCheckpoint) return null;
     const begin = this.#monotonic();
+    const from = this.#now();
     const row = this.#db.prepare("PRAGMA wal_checkpoint(PASSIVE)").get() as { busy: number; log: number; checkpointed: number };
     const ms = this.#monotonic() - begin;
     this.#commitsAtCheckpoint = this.#commits;
     this.#checkpoints++;
     this.#slowestCheckpointMs = Math.max(this.#slowestCheckpointMs, ms);
+    this.#ended("checkpoint", from);
     const result = { frames: row.log, checkpointed: row.checkpointed };
     if (ms > START_LOG_SLOW_MS) {
+      const rounded = Math.round(ms * 10) / 10;
       this.#slow({
-        at: this.#now(), kind: "checkpoint", ms: Math.round(ms * 10) / 10, starts: null, exits: null, texts: null,
-        frames: result.frames, checkpointed: result.checkpointed, lagMs: null, messageLagMs: null, queuedMs: null,
+        at: this.#now(), kind: "checkpoint", ms: rounded, starts: null, exits: null, texts: null,
+        frames: result.frames, checkpointed: result.checkpointed, lagMs: null, messageLagMs: null, queuedMs: null, causeKind: "checkpoint", causeMs: rounded,
       });
     }
     return result;
@@ -688,8 +743,13 @@ export class StartLogWriter {
    * This function deletes the rows older than the keep time before the newest row, and the texts that no kept row can
    * name. Before the delete, it adds the deleted starts to the counts of each day (`daily_starts`). It also deletes the
    * counts of the days before the last `START_LOG_DAILY_KEEP_DAYS` days. It gives the counts of the deleted rows.
+   *
+   * One call deletes one part of `maxRows` rows of each table, the oldest first. `pruneLeft` then tells if the next call has work.
+   * A later part deletes two times the rows that became old since the part before, when that is more than `maxRows`. Thus the
+   * log does not grow on a slow disk with long pauses between the parts.
+   * The texts come after the last old row, so no kept row loses its text.
    */
-  prune(): { readonly starts: number; readonly exits: number; readonly texts: number } {
+  prune(maxRows: number = Infinity): { readonly starts: number; readonly exits: number; readonly texts: number } {
     const newest = Math.max(
       (this.#db.prepare("SELECT at FROM starts ORDER BY rowid DESC LIMIT 1").get() as { at: number } | undefined)?.at ?? 0,
       (this.#db.prepare("SELECT at FROM exits ORDER BY rowid DESC LIMIT 1").get() as { at: number } | undefined)?.at ?? 0,
@@ -697,10 +757,20 @@ export class StartLogWriter {
     if (newest === 0) return { starts: 0, exits: 0, texts: 0 };
     const cutoff = newest - this.#keepMs;
     const begin = this.#monotonic();
+    const from = this.#now();
+    let left = false;
+    let part = maxRows;
     const result = transaction(this.#db, () => {
       const count = (table: LogTable, roll = false): number => {
-        const last = lastRowBefore(this.#db, table, cutoff);
-        if (last === null) return 0;
+        const old = lastRowBefore(this.#db, table, cutoff);
+        if (old === null) return 0;
+        const first = (this.#db.prepare(`SELECT min(rowid) AS id FROM ${table}`).get() as { id: number }).id;
+        const aged = this.#pruneLeft ? old - (this.#oldTo.get(table) ?? old) : 0;
+        const rows = Math.max(maxRows, Math.min(2 * aged, PRUNE_PART_GROWTH * maxRows));
+        this.#oldTo.set(table, old);
+        part = Math.max(part, rows);
+        const last = Math.min(old, first + rows - 1);
+        if (last < old) left = true;
         if (roll) this.#rollUp(last);
         return Number(this.#db.prepare(`DELETE FROM ${table} WHERE rowid <= ?`).run(last).changes);
       };
@@ -709,21 +779,44 @@ export class StartLogWriter {
       const exits = count("exits");
       count("slow_steps");
       count("spreads");
-      // A kept row is at or after the cutoff, and the last use of each of its texts is at most TOUCH_EVERY_MS before it.
-      const texts = Number(this.#db.prepare("DELETE FROM texts WHERE last < ?").run(cutoff - TOUCH_EVERY_MS).changes);
+      const texts = left ? 0 : this.#pruneTexts(cutoff - TOUCH_EVERY_MS, PRUNE_TEXTS_PER_ROW * part);
       this.#flushSlow();
       return { starts, exits, texts };
     });
+    this.#pruneLeft = left || this.#sweptTexts > 0;
     this.#pendingSlow = [];
     const ms = this.#monotonic() - begin;
-    if (result.texts > 0) this.#texts.clear();
+    this.#ended("prune", from);
     if (ms > START_LOG_SLOW_MS) {
+      const rounded = Math.round(ms * 10) / 10;
       this.#slow({
-        at: this.#now(), kind: "prune", ms: Math.round(ms * 10) / 10, starts: result.starts, exits: result.exits, texts: result.texts,
-        frames: null, checkpointed: null, lagMs: null, messageLagMs: null, queuedMs: null,
+        at: this.#now(), kind: "prune", ms: rounded, starts: result.starts, exits: result.exits, texts: result.texts,
+        frames: null, checkpointed: null, lagMs: null, messageLagMs: null, queuedMs: null, causeKind: "prune", causeMs: rounded,
       });
     }
     return result;
+  }
+
+  /** True when the last prune did not delete all the old rows and texts. The next call goes on. */
+  get pruneLeft(): boolean {
+    return this.#pruneLeft;
+  }
+
+  /**
+   * This function examines the next `count` texts, and deletes the texts with their last use before `before`. The prune uses
+   * it inside its transaction, when no old row is left. A kept row is at or after the cutoff of the rows. The last use of each
+   * of its texts is at most `TOUCH_EVERY_MS` before it.
+   */
+  #pruneTexts(before: number, count: number): number {
+    const next = Number.isFinite(count)
+      ? (this.#db.prepare("SELECT id FROM texts WHERE id > ? ORDER BY id LIMIT 1 OFFSET ?").get(this.#sweptTexts, count - 1) as { id: number } | undefined)
+      : undefined;
+    const to = next?.id ?? Number.MAX_SAFE_INTEGER;
+    const texts = Number(this.#db.prepare("DELETE FROM texts WHERE id > ? AND id <= ? AND last < ?").run(this.#sweptTexts, to, before).changes);
+    this.#sweptTexts = next?.id ?? 0;
+    // The memory forgets each text that the file does not have now. A known text stays, so the next commits stay small.
+    if (texts > 0) for (const [text, entry] of this.#texts) if (entry.last < before) this.#texts.delete(text);
+    return texts;
   }
 
   /** This function gives the facts of the writer. */
@@ -1021,17 +1114,19 @@ export function lastStartBefore(db: DatabaseSync, before: number): number | null
 
 /**
  * This function gives the slow steps of the writer from `from` to `to`, in the order of time (H199). A file of an older
- * version has no table of slow steps: it gives none.
+ * version has no table of slow steps: it gives none. A file with no column of the cause gives `null` causes.
  */
 export function slowStepsBetween(db: DatabaseSync, from: number, to: number, limit = 10_000): SlowStep[] {
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slow_steps'").get() === undefined) return [];
   const first = firstRowFrom(db, "slow_steps", from);
-  return db
+  const cause = hasColumn(db, "slow_steps", "cause") ? "cause AS causeKind, cause_ms AS causeMs" : "NULL AS causeKind, NULL AS causeMs";
+  const rows = db
     .prepare(
-      `SELECT at, kind, ms, starts, exits, texts, frames, checkpointed, lag_ms AS lagMs, message_lag_ms AS messageLagMs, queued_ms AS queuedMs
+      `SELECT at, kind, ms, starts, exits, texts, frames, checkpointed, lag_ms AS lagMs, message_lag_ms AS messageLagMs, queued_ms AS queuedMs, ${cause}
        FROM slow_steps WHERE rowid >= ? AND at <= ? ORDER BY rowid LIMIT ?`,
     )
-    .all(first, to, limit) as unknown as SlowStep[];
+    .all(first, to, limit) as unknown as (Omit<SlowStep, "causeKind"> & { readonly causeKind: string | null })[];
+  return rows.map((row) => ({ ...row, causeKind: row.causeKind !== null && isSlowCauseKind(row.causeKind) ? row.causeKind : null }));
 }
 
 /** This function reads a histogram of a row of `spreads`, or `null` for a text of another shape. */
@@ -1112,6 +1207,9 @@ export interface StartLogLagGate {
   readonly state: StartLogLagState;
   readonly limitMs: number;
   readonly p99Ms: number | null;
+  /** The median lag and the largest lag of the span, in ms, or `null` with no histogram. The gate does not use them. */
+  readonly p50Ms: number | null;
+  readonly maxMs: number | null;
   /** The part of the span that the histograms cover, from 0 to 1. */
   readonly covered: number;
 }
@@ -1124,7 +1222,7 @@ export function startLogLagGate(spreads: StartLogSpreads, spanMs: number): Start
   const covered = spanMs <= 0 ? 0 : Math.min(1, Math.round((spreads.coveredMs / spanMs) * 1000) / 1000);
   const p99Ms = spreads.lag?.p99 ?? null;
   const state = p99Ms === null || covered < START_LOG_LAG_COVER ? "not-measured" : p99Ms <= START_LOG_LAG_P99_MS ? "holds" : "above";
-  return { state, limitMs: START_LOG_LAG_P99_MS, p99Ms, covered };
+  return { state, limitMs: START_LOG_LAG_P99_MS, p99Ms, p50Ms: spreads.lag?.p50 ?? null, maxMs: spreads.lag?.max ?? null, covered };
 }
 
 /**
@@ -1141,16 +1239,6 @@ export interface SlowStepContext {
   /** The drive with the most busy time in the minute, with its busy time from 0 to 100. */
   readonly busiestDrive?: { readonly mount: string; readonly busyPercent: number } | null;
 }
-
-/**
- * The part of the lag that names the cause of a slow step:
- *
- * - `late-message`: the message of the job came late. The system was slow before the reader got it.
- * - `queued`: the rows waited in the reader before the commit started, for example behind a slow step.
- * - `slow-commit`: the commit itself was the largest part.
- * - `checkpoint` and `prune`: a step of its own was slow.
- */
-export type SlowCauseKind = "late-message" | "queued" | "slow-commit" | "checkpoint" | "prune";
 
 /** The cause of a slow step, with its text. */
 export interface SlowCause {
@@ -1177,8 +1265,9 @@ function contextText(context: SlowStepContext | null): string {
 }
 
 /**
- * This function names the cause of a slow step (H199). For a commit, the largest part of its lag names it: the late
- * message, the wait in the reader or the commit. The samples of the minute tell the state of the system.
+ * This function gives the text of the cause of a slow step (H199). The writer found the cause, and the row has it. A row of
+ * an older version has no cause. The largest part of its lag then names it: the late message, the wait in the reader or the
+ * commit. The samples of the minute tell the state of the system.
  */
 export function slowStepCause(step: SlowStep, context: SlowStepContext | null = null): SlowCause {
   const state = contextText(context);
@@ -1189,21 +1278,34 @@ export function slowStepCause(step: SlowStep, context: SlowStepContext | null = 
     const rows = (step.starts ?? 0) + (step.exits ?? 0);
     return { kind: "prune", text: `The prune took ${msText(step.ms)} for ${rows.toLocaleString("en-US")} rows and ${(step.texts ?? 0).toLocaleString("en-US")} texts.${state}` };
   }
-  const parts: readonly [SlowCauseKind, number][] = [
-    ["late-message", step.messageLagMs ?? 0],
-    ["queued", step.queuedMs ?? 0],
-    ["slow-commit", step.ms],
-  ];
-  const [kind, ms] = parts.reduce((largest, part) => (part[1] > largest[1] ? part : largest));
+  const { kind, ms } = step.causeKind !== null && step.causeMs !== null ? { kind: step.causeKind, ms: step.causeMs } : oldCause(step);
   const lag = step.lagMs === null ? "" : ` of the lag of ${msText(step.lagMs)}`;
   const rows = `${step.starts ?? 0} starts, ${step.exits ?? 0} exits and ${step.texts ?? 0} new texts`;
-  const what =
-    kind === "late-message"
-      ? `The message of the job came late: ${msText(ms)}${lag} passed before the reader got it.`
-      : kind === "queued"
-        ? `The rows waited in the reader: ${msText(ms)}${lag} passed before the commit started.`
-        : `The commit itself was slow: ${msText(ms)}${lag}, for ${rows}.`;
-  return { kind, text: `${what}${state}` };
+  const commit = `${msText(ms)} of the commit of ${msText(step.ms)}`;
+  const behind = (what: string): string => `The rows waited behind ${what}: ${msText(ms)}${lag} passed in it.`;
+  const texts: Readonly<Record<Exclude<SlowCauseKind, "checkpoint" | "prune">, string>> = {
+    "commit-lock": `The commit waited for the write lock of the file: ${commit}, for ${rows}.`,
+    "commit-rows": `The write of the rows was slow: ${commit}, for ${rows}.`,
+    "commit-sync": `The sync to the disk was slow: ${commit}, for ${rows}.`,
+    "behind-commit": behind("an earlier commit"),
+    "behind-checkpoint": behind("a copy of the WAL"),
+    "behind-prune": behind("a prune"),
+    "late-message": `The message of the job came late: ${msText(ms)}${lag} passed before the reader got it.`,
+    queued: `The rows waited in the reader: ${msText(ms)}${lag} passed before the commit started.`,
+    "slow-commit": `The commit itself was slow: ${msText(ms)}${lag}, for ${rows}.`,
+  };
+  const text = kind === "checkpoint" || kind === "prune" ? texts["slow-commit"] : texts[kind];
+  return { kind, text: `${text}${state}` };
+}
+
+/** This function gives the cause of a commit of an older version, from the parts of its lag. */
+function oldCause(step: SlowStep): CauseShare {
+  const parts: readonly CauseShare[] = [
+    { kind: "late-message", ms: step.messageLagMs ?? 0 },
+    { kind: "queued", ms: step.queuedMs ?? 0 },
+    { kind: "slow-commit", ms: step.ms },
+  ];
+  return parts.reduce((largest, part) => (part.ms > largest.ms ? part : largest));
 }
 
 /** One line of a ranking: a text and its starts. */

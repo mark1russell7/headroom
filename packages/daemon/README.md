@@ -147,6 +147,8 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.start_cap.rate.error` | histogram | `{process}/min` | `headroom.start_cap.error.side`, `headroom.start_cap.rate.rule`, `headroom.start_cap.rate.known` | The expected start rate of a lease against the rate of its run |
 | `headroom.start_cap.waiting` | gauge | `{lease}` | none | The leases that wait for the start cap |
 | `headroom.start_log.lag.covered` | gauge | `1` | none | The part of 24 hours that the histograms of the lag cover |
+| `headroom.start_log.lag.max` | gauge | `s` | none | The largest time from the creation of a process to its row on the disk, over 24 hours |
+| `headroom.start_log.lag.p50` | gauge | `s` | none | The median of the time from the creation of a process to its row on the disk, over 24 hours |
 | `headroom.start_log.lag.p99` | gauge | `s` | `headroom.start_log.gate` | The p99 of the time from the creation of a process to its row on the disk, over 24 hours |
 | `headroom.start_log.slow_steps` | counter | `{step}` | `headroom.start_log.cause` | The slow steps of the writer of the start log |
 | `headroom.starts.match.duration` | histogram | `s` | `headroom.starts.match.outcome` | The time of a read of the starts whose command line holds a text |

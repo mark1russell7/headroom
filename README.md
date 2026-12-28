@@ -254,11 +254,21 @@ The command `headroom starts` reads the file, so it needs no daemon:
 
 Each start is one more chance for the bug of the driver, so the user cuts the top starters. The line `Start log` of `headroom status` gives the count of the starts and of the adoptions. It also gives the median, the p99 and the longest time from the creation of a new process to its row on the disk. It gives the same values for the time of a commit.
 
-The writer keeps a histogram of the lag and of the commit time (H199). Each histogram has a relative error of 1 %. The writer adds a row to the table `spreads` at the first commit after each 10 minutes, and at its close. Thus `--slow` merges the rows of the span, and a restart of the daemon loses no part of the spread. A slow step is a commit, a copy of the WAL or a prune that took more than 500 ms. A commit with a lag above 500 ms is a slow step too. Its cause is the largest part of its lag:
+The writer keeps a histogram of the lag and of the commit time (H199). Each histogram has a relative error of 1 %. The writer adds a row to the table `spreads` at the first commit after each 10 minutes, and at its close. Thus `--slow` merges the rows of the span, and a restart of the daemon loses no part of the spread. A slow step is a commit, a copy of the WAL or a prune that took more than 500 ms. A commit with a lag above 500 ms is a slow step too.
 
+The writer keeps the cause of each slow step in its row, with the time that the cause took. A commit of more than 500 ms has the largest part of its own time as its cause:
+
+- `commit-lock`: the commit waited for the write lock of the file.
+- `commit-rows`: the write of the rows and the texts was slow.
+- `commit-sync`: the sync to the disk was slow.
+
+A commit that has only a slow lag has the largest part of the lag as its cause. It is one of the three parts above, or one of these:
+
+- `behind-commit`, `behind-checkpoint` and `behind-prune`: the rows waited during an earlier step of the writer.
 - `late-message`: the message of the job came late to the reader.
 - `queued`: the rows waited in the reader before the commit.
-- `slow-commit`: the commit itself was slow.
+
+A row of an older version has no cause. Its cause comes from the parts of its lag, and it can be `slow-commit`.
 
 `--slow` also gives the state of the system in the minute of each step, from the samples of the store. These are the free memory, the free commit, the cores in use and the traced starts a minute. The store has no sample of the disk I/O, so a slow disk shows only as a slow commit.
 
@@ -1603,6 +1613,7 @@ The request is `POST http://<addr>:<port>/tailnet/readings/status`, with the hea
 | `leases` | The counts `granted`, `waiting` (for room) and `waitingForCondition`. |
 | `tree` | Each active lease, a parent before its inner leases: `id`, `parent` (or `null`), `state`, `memoryMb` (MiB), `requestedAt` and `grantedAt` (or `null`). The `state` is `granted`, `waiting` or `condition`. A lease has no job and no holder here, because these texts can hold a name. |
 | `waits` | `oldestMs`: the longest wait of a lease that waits for room, in milliseconds. |
+| `startLog` | The lag of the start log over the last 24 hours: `p50Ms`, `p99Ms` and `maxMs` (milliseconds, or `null`), and `covered`, the measured part of the 24 hours. The `state` is `holds`, `above` or `not-measured`. It is `null` with no start log, and before the first read of the log. |
 | `guests` | The guests of the last good read: `id`, `kind`, `name`, `memoryMb` (MiB), `running` and `usedMb` (MiB, or `null`). It is `null` on a computer with no Proxmox. |
 | `guestsAt` | The time of the read of `guests`, in milliseconds since the epoch, or `null` with no guests. A reader tests the age of the guests with it. |
 | `book` | `checkedAt` (milliseconds since the epoch) and the open `differences`, each with `kind`, `subject`, `book`, `actual`, `text` and `since`. It is `null` with no book. |
@@ -1619,6 +1630,8 @@ The listener answers with these codes:
 | 413 | The body has more than 16 KiB. |
 
 This read has a target for a window of 3 days: 99.5 % of the calls are good. Also, 95 % of the calls end in 100 ms or less. The error budget is thus 0.5 % of the calls. A request with a wrong token is a fault of its caller, so it does not use the budget. The target is data in `readings-slo.ts`. The file [`docs/data/readings-slo.json`](docs/data/readings-slo.json) has the same target with two PromQL queries for the sink. The first query gives the part of the budget that is left. The second query gives the 95th percentile. Both queries use the histogram `rpc.server.call.duration` of the daemon.
+
+The sink can keep the readings of each host for 30 days. The file [`docs/data/readings-retention.json`](docs/data/readings-retention.json) has one metric rule for each reading, with sizes for two hosts with two drives each. The sizes of the rules are 285 MiB in sum. For three hosts, `node packages/daemon/src/readings-retention.ts 3` prints the file with 428 MiB. With more hosts than the file has room for, the sink removes the oldest points before 30 days. Examine the free room of the sink first: the field `bytes` has the sum. Put its list `metrics` into the file that the variable `SINK_RETENTION` of the sink names, and start the sink again. With no rule, the sink keeps the readings for 7 days, together with the points of all other services. The rules are data in `readings-retention.ts`.
 
 The guest names are in the answer. The reader of the tailnet needs the token, and the site that reads them applies its own team cut before it shows a name. The listener has no other limit on the names.
 

@@ -74,7 +74,8 @@ import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures
 import { READ_SOURCE_ATTRIBUTE, type ReadFailureReport } from "./read-failures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { reportProcedures } from "./reports.ts";
-import { startLagCheck } from "./start-lag-check.ts";
+import { NO_NODE } from "./node-watch.ts";
+import { startLagCheck, type StartLagCheck } from "./start-lag-check.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { daemonPolicy, daemonRegistry, DEFAULT_PORT, SLEEP_GAP_MS, type ServeOptions } from "./serve-parts.ts";
 import { SLOW_SAMPLE_IDS } from "./starts-cli.ts";
@@ -257,6 +258,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   };
   let canary: Canary | null = null;
   let link: RoomLink | null = null;
+  let startLag: StartLagCheck | null = null;
   const hostHops: CanaryHop[] = [];
   const registry = daemonRegistry([
     ...resourceProcedures(engine, () => idle.pending(), deferred, () => code.status()),
@@ -273,7 +275,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ...githubProcedures(github, (from) => ghStartsOf(startLogPath(), from)),
     ...outsideProcedures(outside, outsideSettings),
     // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
-    readingsProcedure(() => readingsOf(engine.status(), computer)),
+    readingsProcedure(() => readingsOf(engine.status(), computer, NO_NODE, { startLog: startLag?.gate() ?? null })),
     // H336: the last round of the canary lease. The canary starts after the start of the telemetry.
     canaryProcedure(() => canary?.readings() ?? []),
     // H333: the last round of the link to the parent of this broker.
@@ -542,7 +544,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   engine.onChange((changed) => deferred.noteEnded(changed));
   const ownBudget = ownBudgetCheck({ read: () => ownStarts.read(), note: (alert, forMs) => engine.note(alert, forMs), endNote: (id) => engine.endNote(id), log });
   // H199: the p99 lag of the start log over 24 hours, and the cause of each slow step of its writer.
-  const startLag = startLagCheck({ path: startLogPath(), samples: (from, to) => readResourceSamples(databasePath(), from, to, SLOW_SAMPLE_IDS), log });
+  startLag = startLagCheck({ path: startLogPath(), samples: (from, to) => readResourceSamples(databasePath(), from, to, SLOW_SAMPLE_IDS), log });
   const tick = (): void => {
     engine.tick();
     deferred.tick();
@@ -550,7 +552,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     // A read of Docker is due every 30 seconds. The reader skips the poll while a read runs.
     docker.poll();
     ownBudget();
-    startLag.poll();
+    startLag?.poll();
     certificates.poll().catch((error: unknown) => log(`The read of the certificates failed: ${error instanceof Error ? error.message : String(error)}`));
   };
   // The first admission runs at once, so the waiting leases from the store get the rules of this version without a wait.
@@ -642,7 +644,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     jumpMetrics.stop();
     driveMetrics.stop();
     speedMetrics.stop();
-    startLag.stop();
+    startLag?.stop();
     flaggedMetrics.stop();
     endMetrics.stop();
     ownMetrics.stop();
