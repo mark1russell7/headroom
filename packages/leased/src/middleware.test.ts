@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { LEASE_ERROR_CODES, LeaseError, leaseErrorOf, leaseMiddleware, type LeaseMiddlewareOptions } from "./index.ts";
 import { playwrightArgs } from "./playwright.ts";
+import { programFiles } from "./program.ts";
 import { projectCli } from "./project-cli.ts";
 import { tscArgs } from "./tsc.ts";
 
@@ -132,6 +133,15 @@ describe("leaseMiddleware", () => {
     if (output.kind !== "stream") throw new Error("the output is no stream");
     await output.items.next();
     expect(await output.items.return()).toEqual({ done: true, value: undefined });
+  });
+});
+
+describe("programFiles", () => {
+  it("takes on Windows only a file that starts with no shell, and on Linux the name itself", () => {
+    expect(programFiles("headroom", "win32")).toEqual(["headroom.com", "headroom.exe"]);
+    expect(programFiles("headroom.cmd", "win32")).toEqual(["headroom.cmd.com", "headroom.cmd.exe"]);
+    expect(programFiles("C:\\node\\node.EXE", "win32")).toEqual(["C:\\node\\node.EXE"]);
+    expect(programFiles("headroom", "linux")).toEqual(["headroom"]);
   });
 });
 

@@ -217,7 +217,7 @@ import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
 import { autoSlots, BROWSER_SLOT, DOCKER_SLOT } from "./slots.ts";
 import { callText, parseCall } from "./job-call.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
-import { endLeftProcesses, type LeftEnd } from "./job-left.ts";
+import { endLeftProcesses, LEFT_GRACE_MS, type LeftEnd } from "./job-left.ts";
 import { limitStopText, sendRelease } from "./limit-count.ts";
 import { runRefusal } from "./native-paths.ts";
 import { CRASH_REPORT_USAGE, crashReportLines, crashTime, readCrashRanks } from "./crash-report.ts";
@@ -226,7 +226,7 @@ import { learnedLimitLine, learnedLimitMb, limitReachedLine, measuredPeak, memor
 import { ScopeSteps } from "./scope-steps.ts";
 import { AUTO_DEFAULT_MB, leaseReportLines, readLeaseReport, REPORT_USAGE } from "./lease-report.ts";
 import { outcomeOfError, RunNote } from "./run-note.ts";
-import { RunStop } from "./run-stop.ts";
+import { RunStop, stopCauseOf } from "./run-stop.ts";
 import { MEMORY_LIMIT_CODE, memoryStopLine, memoryStopReason } from "./memory-stop.ts";
 import { PICK_REPORT_USAGE, pickReportCommand } from "./pick-report.ts";
 import { HEAD_REPORT_USAGE, headReportLines } from "./head-report.ts";
@@ -837,6 +837,8 @@ interface EnforcedEnd extends CommandEnd {
   readonly limit: MemoryLimitEnd | null;
   /** The processes that the command left, and how they ended. A job with no such process has none. */
   readonly left?: LeftEnd | undefined;
+  /** True when the stop came before the end of the command. A stop after it does not cut the job. */
+  readonly cut: boolean;
 }
 
 /** This function gives the name of the system that holds the limits of a job: Windows, or the Linux user manager of systemd (H7). */
@@ -859,6 +861,7 @@ function systemName(): string {
  * also stops the processes that the command left. The job has no limit. A job with `--keep` gets only the readings.
  *
  * When `stop` aborts, the function stops each process of the job, but not this process (H219). The end of a loan does so.
+ * A process that ignores the stop, also the command itself, gets SIGKILL after 3 seconds.
  *
  * After the command exits and its output drains, the function stops each process of the job that is still alive, but not
  * this process (H262). The end line gives their count. Without this stop, such a process can hold the pipes of this
@@ -964,19 +967,26 @@ async function runEnforced(
   // The timers do not keep this process alive.
   first?.unref();
   // H219: the processes of the job, except this process. With --keep, the stop of the command is the stop.
+  const stopAll = (signal: "SIGTERM" | "SIGKILL"): number =>
+    stopJobProcesses(enforcement.keep ? [] : (job?.pids() ?? []), process.pid, (pid) => process.kill(pid, signal));
+  let force: NodeJS.Timeout | null = null;
   const halt = (): void => {
     // The stop ends the pacer, so no new suspend comes after the stop of the processes.
     pacer?.stop();
-    stopJobProcesses(enforcement.keep ? [] : (job?.pids() ?? []), process.pid, (pid) => process.kill(pid));
+    stopAll("SIGTERM");
+    force = setTimeout(() => stopAll("SIGKILL"), LEFT_GRACE_MS);
   };
   stop?.addEventListener("abort", halt, { once: true });
   let end: CommandEnd;
+  let cut = false;
   try {
     end = await runCommand(command, env, log, enforcement.hidden === true, stop, (pid) => {
       enclose();
       tree?.follow(pid);
     });
+    cut = stop?.aborted === true;
   } finally {
+    if (force !== null) clearTimeout(force);
     tree?.rest();
     stop?.removeEventListener("abort", halt);
     pacer?.stop();
@@ -984,7 +994,7 @@ async function runEnforced(
     if (first !== null) clearTimeout(first);
   }
   const { code, exit } = end;
-  if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null, memoryStop: null, limit: null };
+  if (!job) return { code, exit, peakMb: null, processes: null, cpuMs: null, memoryStop: null, limit: null, cut };
   // H262: a process that the command left, for example a child of a git hook, can hold files of the job. The job object
   // stops it only at the exit of this process. Thus the client stops each such process after the drain.
   const ranMs = Math.max(1, Date.now() - startedAt);
@@ -1008,11 +1018,11 @@ async function runEnforced(
   const source = enforcement.limitSource ?? null;
   const leaseMb = source === "learned" ? (enforcement.learnedMb ?? null) : enforcement.leaseMb;
   // H266: a job that its limit stopped wanted more than its limit, so the limit is the lowest true value of its peak.
-  const limitStopMb = stop?.aborted === true ? null : limitStopOf({ limitMb: job.limitMb, leaseMb, peakMb: job.peakMb(), code: exit.code, oomKills: job.limitKills() });
+  const limitStopMb = cut ? null : limitStopOf({ limitMb: job.limitMb, leaseMb, peakMb: job.peakMb(), code: exit.code, oomKills: job.limitKills() });
   const reached = limitStopMb !== null || (job.limitMb !== null && job.peakMb() >= job.limitMb * 0.97);
   const limit = source === null || job.limitMb === null ? null : { source, limitMb: leaseMb ?? 0, reached };
   if (limitStopMb !== null) {
-    const used = { exit, peakMb: Math.max(peakMb, limitStopMb), processes, cpuMs, limitStopMb, limit, ...left };
+    const used = { exit, peakMb: Math.max(peakMb, limitStopMb), processes, cpuMs, limitStopMb, limit, cut, ...left };
     // The kernel can stop one process of a job that then ends with code 0. The record gets the limit, and the job did not fail.
     if (exit.code === 0) {
       printer.error(limitStopText(limitStopMb));
@@ -1028,7 +1038,7 @@ async function runEnforced(
     return { code: MEMORY_LIMIT_CODE, ...used, memoryStop };
   }
   if (limit?.reached === true) printer.error(limitReachedLine(limit.source, limit.limitMb));
-  return { code, exit, peakMb, processes, cpuMs, memoryStop: null, limit, ...left };
+  return { code, exit, peakMb, processes, cpuMs, memoryStop: null, limit, cut, ...left };
 }
 
 /** This function opens a log file of `headroom run --log` to append, with its folder. It gives the absolute path, or an error text. */
@@ -1153,15 +1163,22 @@ async function run(argv: string[]): Promise<number> {
   }
 }
 
-async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<number> {
-  const { values, positionals, tokens } = parseArgs({
-    args: argv,
-    allowPositionals: true,
-    tokens: true,
+/** This function reads the options of `headroom run`. A wrong option goes to the notes of the run, and the error continues. */
+function runArgs(argv: string[], note: RunNote) {
+  try {
     // H208: the guard of foreground runs in the hook reads a run with the same table.
-    options: RUN_OPTIONS,
-  });
-  note.open(values.report);
+    return parseArgs({ args: argv, allowPositionals: true, tokens: true, options: RUN_OPTIONS });
+  } catch (error) {
+    note.fail("invalid", error instanceof Error ? error.message : String(error));
+    throw error;
+  }
+}
+
+async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<number> {
+  // The file of the report comes first, so a run with a wrong option also writes it.
+  const { report: reportFile } = parseArgs({ args: argv, allowPositionals: true, strict: false, options: RUN_OPTIONS }).values;
+  note.open(typeof reportFile === "string" ? reportFile : undefined);
+  const { values, positionals, tokens } = runArgs(argv, note);
   // Only a run with a report changes its stop in the wait. Each other run ends by the signal, as before.
   if (values.report !== undefined) stop.listen();
   try {
@@ -1226,8 +1243,9 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
     note.set({ outcome: "no-lease", reason: NO_DAEMON_REASON });
     const cut = new AbortController();
     if (!enforcement.keep) stop.during(() => cut.abort());
-    const { code } = await runEnforced(positionals, enforcement, {}, sink, undefined, cut.signal);
-    if (!cut.signal.aborted) return code;
+    note.begin(SIGTERM_CODE);
+    const end = await runEnforced(positionals, enforcement, {}, sink, undefined, cut.signal);
+    if (!end.cut) return end.code;
     note.set({ stop: "signal" });
     return SIGTERM_CODE;
   };
@@ -1643,7 +1661,7 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
   const temp = keep ? null : await prepareTemp(latest, lease.id);
   const learnedMb = limitSource === "learned" ? learnedLimitMb(amounts["memory"] ?? 0, lease.amounts["memory"], claim) : null;
   if (learnedMb !== null) printer.error(learnedLimitLine(learnedMb, mb));
-  let result: EnforcedEnd = { code: 1, exit: { code: null, signal: null }, peakMb: null, processes: null, cpuMs: null, memoryStop: null, limit: null };
+  let result: EnforcedEnd = { code: 1, exit: { code: null, signal: null }, peakMb: null, processes: null, cpuMs: null, memoryStop: null, limit: null, cut: false };
   let tempMb: number | null = null;
   // H29: the heartbeat gives the daemon the count of processes of the job. A daemon that does not answer misses one count.
   // H30: its answer tells if the job runs in efficiency mode. A daemon of an older version gives no answer for it.
@@ -1674,6 +1692,7 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
   // or a service of a test has its own group. Thus the run stops the whole job, and only then ends its lease. With --keep,
   // the processes stay on purpose.
   if (!keep) stop.during(() => loanStop.abort());
+  note.begin(SIGTERM_CODE);
   try {
     // H62: a compose file can give its containers the label `headroom.lease` from this variable.
     // The job gets the span of its job start as TRACEPARENT, so its work joins the trace of its lease.
@@ -1682,12 +1701,12 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
     unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);
   }
-  // A SIGTERM after the end of the job changes nothing: the run sends its release and writes its report.
-  const interrupted = stop.asked;
+  // A SIGTERM after the end of the command changes nothing: the run sends its release and writes its report.
+  const interrupted = result.cut && stop.asked;
   const { code, exit, peakMb, processes, cpuMs, limitStopMb = null, memoryStop } = result;
   const peak = peakMb === null ? "" : `, peak ${mb(peakMb)}`;
   const ended = exit.code === null && exit.signal !== null ? `the job ended with signal ${exit.signal}` : `the job ended with code ${code}`;
-  note.set({ peakMb: peakMb === null ? null : Math.round(peakMb), stop: memoryStop !== null ? "memory-limit" : loanEnd !== null ? "loan" : interrupted ? "signal" : null });
+  note.set({ peakMb: peakMb === null ? null : Math.round(peakMb), stop: stopCauseOf({ memoryStop, loanEnd, interrupted }) });
   // The peak of a job that a signal stopped is only a part of its peak, so it does not go in the history.
   const wholePeak = interrupted ? null : peakMb;
   const usage: JobUsage = { ...(wholePeak === null ? {} : { peakMb: wholePeak }), ...(tempMb === null ? {} : { tempMb }), ...(cpuMs === null ? {} : { cpuMs }), ...(limitStopMb === null ? {} : { limitStopMb }) };

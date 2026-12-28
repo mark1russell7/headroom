@@ -22,7 +22,7 @@ const output = await invokePath(["vitest", "run"], { cwd: "packages/core" }, {
 
 | Option | Meaning |
 | --- | --- |
-| `command` | The program of headroom and its first arguments. The default is `headroom` |
+| `command` | The program of headroom and its first arguments. The default is `headroom`. On Windows, a package manager installs `headroom` as a script, and a script needs a shell. There, give the path of Node.js and the path of `cli.ts` |
 | `holder` | The holder of the leases |
 | `wait` | The longest wait for a lease, for example `10m` |
 | `required` | `true` starts no command without a lease. That is the default. `false` runs it with a warning when no daemon answers |
@@ -42,7 +42,7 @@ Each error is a `LeaseError` with a code, a kind and the report of the run. The 
 | --- | --- | --- | --- |
 | `LEASE_REFUSED` | `refused` | no | Headroom or a person refused the job |
 | `LEASE_WAIT_ENDED` | `timeout` | yes | The wait ended before the grant |
-| `LEASE_UNAVAILABLE` | `unavailable` | yes | No daemon answers, or this computer has no headroom |
+| `LEASE_UNAVAILABLE` | `unavailable` | yes | No daemon answers, or this computer cannot start headroom or write its report |
 | `LEASE_INVALID` | `invalid` | no | Headroom refused an option of the middleware |
 | `LEASE_STOPPED` | `exhausted` | no | Headroom stopped the job at its memory limit or at the end of its loan |
 | `LEASE_CUT` | `aborted` | no | A signal stopped the job before its end, for example at the `timeout` of the input |

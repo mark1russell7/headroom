@@ -7,28 +7,20 @@
  * reads the report of the run (`--report`). Thus the caller gets a typed error, and the telemetry gets the lease.
  */
 
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { parseRunReport, type RunReport } from "@headroom/core";
 import { context } from "@opentelemetry/api";
 import { headroomLease, InvocationError, jobCallOf, jobLeaseInterceptor, type HeadroomLeaseOptions, type Interceptor, type ProcedurePath } from "@procedures/client";
-import { findInPath } from "@procedures/shell/cli";
 import { LeaseError, leaseErrorOf } from "./lease-error.ts";
+import { programExists } from "./program.ts";
 import { startLeasedCall, type LeasedOutcome } from "./telemetry.ts";
 
 /** The options of `leaseMiddleware`. */
 export interface LeaseMiddlewareOptions extends HeadroomLeaseOptions {
   /** With `false`, a command runs with no lease when no daemon answers. The default is `true`: the call then fails. */
   readonly required?: boolean | undefined;
-}
-
-/** This function tells if the program of a lease exists: a file, or a name in a folder of PATH. */
-function programExists(program: string): boolean {
-  if (basename(program) !== program) return existsSync(program);
-  const names = process.platform === "win32" ? [program, `${program}.exe`] : [program];
-  return findInPath((folder) => (names.some((name) => existsSync(join(folder, name))) ? { command: program, prefix: [] } : undefined)) !== undefined;
 }
 
 /** Why a result with no report is no answer. */
@@ -86,12 +78,18 @@ export function leaseMiddleware(options: LeaseMiddlewareOptions = {}): Intercept
     const call = jobCallOf(invocation.procedure, invocation.input);
     if (call === undefined) return none(invocation, next);
     const leased = startLeasedCall(call);
-    if (!programExists(program)) {
-      const error = new LeaseError("LEASE_UNAVAILABLE", call.procedure, `this computer has no program ${program}, and the command did not start`);
+    const unavailable = (why: string, cause?: unknown): LeaseError => {
+      const error = new LeaseError("LEASE_UNAVAILABLE", call.procedure, `${why}, and the command did not start`, null, cause);
       leased.end({ outcome: "unavailable", report: null, error });
-      throw error;
+      return error;
+    };
+    if (!programExists(program)) throw unavailable(`this computer cannot start the program ${program} (the option command of the middleware names it)`);
+    let folder: string;
+    try {
+      folder = await mkdtemp(join(tmpdir(), "headroom-lease-"));
+    } catch (error) {
+      throw unavailable("the folder for the report of the lease failed", error);
     }
-    const folder = await mkdtemp(join(tmpdir(), "headroom-lease-"));
     const file = join(folder, "report.json");
     let ended = false;
     const end = async (failure: unknown, stopped: boolean): Promise<void> => {

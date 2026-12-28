@@ -10,7 +10,7 @@ import { withErrorKind, type CommonErrorKind } from "@mark1russell7/otel-ts/erro
  * The codes of a lease error:
  * - `LEASE_REFUSED`: headroom or a person refused the job.
  * - `LEASE_WAIT_ENDED`: the wait ended before the grant.
- * - `LEASE_UNAVAILABLE`: no daemon answers, or this computer has no headroom program.
+ * - `LEASE_UNAVAILABLE`: no daemon answers, or this computer cannot start headroom or write its report.
  * - `LEASE_INVALID`: headroom refused an option of the middleware.
  * - `LEASE_STOPPED`: headroom stopped the job at its memory limit or at the end of its loan.
  * - `LEASE_CUT`: a signal stopped the job before its end, for example at the time limit of the input.

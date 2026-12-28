@@ -155,6 +155,19 @@ describe("a call through the middleware", () => {
     expect(host.project.starts()).toHaveLength(before);
   });
 
+  it("gives a typed error and ends its span when the folder of the report fails", { timeout: 60_000 }, async () => {
+    const before = host.project.starts().length;
+    const kept = ["TMPDIR", "TEMP", "TMP"].map((name) => [name, process.env[name]] as const);
+    for (const [name] of kept) vi.stubEnv(name, join(host.project.cwd, "no-such-folder"));
+    try {
+      await expect(call("pnpm.install", inputOf("pnpm.install"))).rejects.toMatchObject({ code: "LEASE_UNAVAILABLE", cause: { code: "ENOENT" } });
+    } finally {
+      for (const [name, value] of kept) vi.stubEnv(name, value);
+    }
+    expect(host.project.starts()).toHaveLength(before);
+    expect((await leaseSpan("pnpm.install"))?.attributes?.["headroom.lease.outcome"]).toBe("unavailable");
+  });
+
   it("gives a typed error with no daemon, or runs with a warning when the lease is not required", { timeout: 60_000 }, async () => {
     vi.stubEnv("HEADROOM_HOME", mkdtempSync(join(host.project.cwd, "no-daemon-")));
     const before = host.project.starts().length;

@@ -59,11 +59,24 @@ export class RunNote {
     };
   }
 
+  /**
+   * This method writes the report of a run that something stops with no time for an answer, for example SIGKILL, or
+   * `taskkill /F` on Windows. The run writes it before its command starts, and the end of the run replaces it.
+   */
+  begin(exitCode: number): void {
+    // A file that this method cannot write gives its line at the end of the run.
+    this.#save({ ...this.report(exitCode), stop: "signal" }, () => undefined);
+  }
+
   /** This method writes the report. A file that it cannot write gives one line with `say`, and the run keeps its exit code. */
   write(exitCode: number, say: (line: string) => void): void {
+    this.#save(this.report(exitCode), say);
+  }
+
+  #save(report: RunReport, say: (line: string) => void): void {
     if (this.#file === null) return;
     try {
-      writeFileSync(this.#file, `${JSON.stringify(this.report(exitCode))}\n`);
+      writeFileSync(this.#file, `${JSON.stringify(report)}\n`);
     } catch (error) {
       say(`headroom: the report of the run failed: ${error instanceof Error ? error.message : String(error)}`);
     }

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { connectTo } from "./client.ts";
 import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
 import { outcomeOfError, RunNote } from "./run-note.ts";
+import { stopCauseOf } from "./run-stop.ts";
 
 // The report and the stop of `headroom run`, with the real command and a real daemon in a folder of its own.
 const cli = join(import.meta.dirname, "cli.ts");
@@ -104,8 +105,8 @@ describe("the report of headroom run", () => {
     expect((await start(["--detach", "--job", "x"], node("")).end).code).toBe(2);
   });
 
-  it("reports a wrong wait as an option that is not valid, and asks for no lease", { timeout: 60_000 }, async () => {
-    const { code, report } = await start(["--mem", "50m", "--wait", "10 minutes"], node("0")).end;
+  it.each(["10 minutes", "-5m"])("reports the wrong wait %s as an option that is not valid, and asks for no lease", { timeout: 60_000 }, async (wait) => {
+    const { code, report } = await start(["--mem", "50m", "--wait", wait], node("0")).end;
     expect(code).not.toBe(0);
     expect(report).toMatchObject({ outcome: "invalid", lease: null });
   });
@@ -173,9 +174,77 @@ describe("the report of headroom run", () => {
       if (alive(pid)) process.kill(pid, "SIGKILL");
     }
   });
+
+  /** This function waits for a line of a run, and gives the number in it. */
+  const numberIn = async (run: { readonly said: () => string }, form: RegExp): Promise<number> =>
+    vi.waitFor(() => {
+      const match = form.exec(run.said());
+      if (match === null) throw new Error(`no line yet: ${run.said()}`);
+      return Number(match[1]);
+    }, { timeout: 30_000, interval: 50 });
+
+  it.skipIf(process.platform === "win32")("ends a command that ignores SIGTERM, and then its lease", { timeout: 30_000 }, async () => {
+    const run = start(["--job", "deaf", "--mem", "50m"], node('process.on("SIGTERM", () => {}); console.log("pid " + process.pid); setInterval(() => {}, 1000);'));
+    const pid = await numberIn(run, /pid (\d+)/);
+    try {
+      if (run.pid === undefined) throw new Error("the run has no process");
+      process.kill(run.pid, "SIGTERM");
+      const { code, report } = await run.end;
+      expect(code).toBe(143);
+      expect(alive(pid)).toBe(false);
+      expect(report).toMatchObject({ outcome: "ran", stop: "signal" });
+      expect(await jobOf(report?.lease ?? "")).toMatchObject({ state: "exited", signal: "SIGKILL" });
+    } finally {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it.skipIf(process.platform === "win32").each([true, false])("keeps the result of a job that ended before the SIGTERM, while the run stops the processes that it left (with a lease: %s)", { timeout: 60_000 }, async (lease) => {
+    // The process that stays ignores SIGTERM, so the run waits 3 seconds for it after the end of the command.
+    const child = 'process.on("SIGTERM", () => {}); process.send("up"); setInterval(() => {}, 1000);';
+    const outer = `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] }); c.once("message", () => { console.log("child " + c.pid + " of " + process.pid + "."); process.exit(0); });`;
+    const run = start(["--job", "left", "--mem", "100m"], node(outer), lease ? home : mkdtempSync(join(home, "no-daemon-")));
+    const pid = await numberIn(run, /child (\d+)/);
+    const command = await numberIn(run, /of (\d+)\./);
+    try {
+      await vi.waitFor(() => expect(alive(command)).toBe(false), { timeout: 10_000, interval: 20 });
+      if (run.pid === undefined) throw new Error("the run has no process");
+      // The run reads the end of the command in this time. The process that stays holds the run for 3 seconds.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      process.kill(run.pid, "SIGTERM");
+      const { code, report } = await run.end;
+      expect(alive(pid)).toBe(false);
+      expect(code).toBe(0);
+      expect(report).toMatchObject({ outcome: lease ? "ran" : "no-lease", exitCode: 0, stop: null });
+    } finally {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it("leaves a report that names the stop when the run itself gets SIGKILL", { timeout: 60_000 }, async () => {
+    const run = start(["--job", "killed", "--mem", "50m"], node('console.log("pid " + process.pid); setInterval(() => {}, 1000);'));
+    const pid = await numberIn(run, /pid (\d+)/);
+    try {
+      if (run.pid === undefined) throw new Error("the run has no process");
+      process.kill(run.pid, "SIGKILL");
+    } finally {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
+    expect((await run.end).report).toMatchObject({ outcome: "ran", exitCode: 143, leaseMb: 50, peakMb: null, stop: "signal" });
+  });
 });
 
 describe("the notes of a run", () => {
+  it.each([
+    [{ memoryStop: "its limit", loanEnd: null, interrupted: false }, "memory-limit"],
+    [{ memoryStop: null, loanEnd: "the loan ended", interrupted: false }, "loan"],
+    [{ memoryStop: null, loanEnd: "the loan ended", interrupted: true }, "loan"],
+    [{ memoryStop: null, loanEnd: null, interrupted: true }, "signal"],
+    [{ memoryStop: null, loanEnd: null, interrupted: false }, null],
+  ])("name the cause of the stop of %j", (facts, cause) => {
+    expect(stopCauseOf(facts)).toBe(cause);
+  });
+
   it.each(["NETWORK_ERROR", "UNAVAILABLE", "SERVICE_UNAVAILABLE"])("tell a daemon that is away (%s) from a refusal", (code) => {
     expect(outcomeOfError(Object.assign(new Error("away"), { code }))).toBe("unavailable");
     expect(outcomeOfError(new Error("no"))).toBe("refused");
