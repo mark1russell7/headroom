@@ -1620,6 +1620,8 @@ The listener answers with these codes:
 
 This read has a target for a window of 3 days: 99.5 % of the calls are good. Also, 95 % of the calls end in 100 ms or less. The error budget is thus 0.5 % of the calls. A request with a wrong token is a fault of its caller, so it does not use the budget. The target is data in `readings-slo.ts`. The file [`docs/data/readings-slo.json`](docs/data/readings-slo.json) has the same target with two PromQL queries for the sink. The first query gives the part of the budget that is left. The second query gives the 95th percentile. Both queries use the histogram `rpc.server.call.duration` of the daemon.
 
+The sink can keep the readings of each host for 30 days. The file [`docs/data/readings-retention.json`](docs/data/readings-retention.json) has one metric rule for each reading, with sizes for two hosts with two drives each. Put its list `metrics` into the file that the variable `SINK_RETENTION` of the sink names, and start the sink again. With no rule, the sink keeps the readings for 7 days, together with the points of all other services. The rules are data in `readings-retention.ts`.
+
 The guest names are in the answer. The reader of the tailnet needs the token, and the site that reads them applies its own team cut before it shows a name. The listener has no other limit on the names.
 
 The settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json`, `parent.json`, `worker.json` and `workers.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
