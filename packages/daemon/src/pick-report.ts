@@ -8,7 +8,9 @@
  * - `real` compares the real grants with the replay of the broker. It shows how near the replay is to the real queue.
  *   The replay has the memory only. Thus a wait for the start cap, a slot, a conflict or a drain is a difference.
  * - `noise` compares the replay with itself on a second grid of ticks. A difference of this size says nothing.
- * - `engine` compares the replay with the same replay on the scheduler engine. The switch needs equal picks.
+ * - `engine` compares the replay with the same replay on the scheduler engine. The switch needs equal picks. The broker
+ *   starts a lease that the engine does not pick, so equal picks alone tell nothing about a silent engine. Thus the switch
+ *   also needs a replay with no difference from the rules of the broker and with no fault of the engine.
  * - An inner lease is not in the history, because the peak of its outer lease has its use.
  */
 
@@ -30,6 +32,7 @@ import {
   type PickWaits,
   type PoolHistory,
   type QueueEngine,
+  type QueueEngineView,
 } from "@headroom/core";
 import { callerOf, createProcedure, defineModule, tracingInterceptor, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { errorMessage } from "@mark1russell7/text";
@@ -62,6 +65,10 @@ export interface PickReport {
   readonly engine: PickComparison | null;
   /** The leases that the scheduler engine started in its replay. With 0, the comparison tests nothing. */
   readonly engineStarts: number;
+  /** The picks of the scheduler engine in its replay that the rules of the broker do not give. */
+  readonly engineDifferences: number;
+  /** The ticks of the replay with a fault of the scheduler engine. */
+  readonly engineFaults: number;
 }
 
 /** This function tells if two queues gave each lease the same start. `null` is no read: no lease waited, so no pick was a choice. */
@@ -70,17 +77,23 @@ export function equalPicks(compared: PickComparison): boolean | null {
   return compared.waited === 0 ? null : true;
 }
 
+/** This function gives the gate of the switch: equal picks, no difference from the rules of the broker and no fault of the engine. `null` is no read. */
+export function switchGate(report: Pick<PickReport, "engine" | "engineDifferences" | "engineFaults">): boolean | null {
+  if (report.engine === null) return null;
+  return report.engineDifferences + report.engineFaults > 0 ? false : equalPicks(report.engine);
+}
+
 /** This function gives the report of a history. The folds are the days of the window, and the end of the window. */
-export function pickReport(history: PoolHistory, folds: readonly number[], reserveMb: number): PickReport {
+export function pickReport(history: PoolHistory, folds: readonly number[], reserveMb: number, engineOptions: Pick<BrokerOptions, "pickNext"> = {}): PickReport {
   const from = folds[0] ?? 0;
   const to = folds[folds.length - 1] ?? 0;
   const samples = history.memory.filter((sample) => sample.at >= from && sample.at < to).length;
   const recorded = recordedPicks(history.leases, from, to);
-  if (recorded.length === 0 || samples === 0) return { from, to, reserveMb, samples, real: null, noise: null, engine: null, engineStarts: 0 };
+  if (recorded.length === 0 || samples === 0) return { from, to, reserveMb, samples, real: null, noise: null, engine: null, engineStarts: 0, engineDifferences: 0, engineFaults: 0 };
   const brokers: Broker[] = [];
   const run = (tickMs: number, queueEngine: QueueEngine = "broker"): LeasePick[] => {
     const makeBroker = (options: BrokerOptions): Broker => {
-      const broker = new Broker({ ...options, queueEngine });
+      const broker = new Broker({ ...options, ...engineOptions, queueEngine });
       if (queueEngine === "scheduler") brokers.push(broker);
       return broker;
     };
@@ -88,8 +101,11 @@ export function pickReport(history: PoolHistory, folds: readonly number[], reser
   };
   const replay = run(REPLAY_TICK_MS);
   const engine = comparePicks(replay, run(REPLAY_TICK_MS, "scheduler"), { toleranceMs: 0 });
-  const engineStarts = brokers.reduce((sum, broker) => sum + broker.queueEngine().starts, 0);
-  return { from, to, reserveMb, samples, real: comparePicks(recorded, replay), noise: comparePicks(replay, run(AA_TICK_MS)), engine, engineStarts };
+  const views = brokers.map((broker) => broker.queueEngine());
+  const sumOf = (read: (view: QueueEngineView) => number): number => views.reduce((sum, view) => sum + read(view), 0);
+  const engineStarts = sumOf((view) => view.starts);
+  const engineDifferences = sumOf(({ differences }) => differences.refused + differences.passed + differences.kept);
+  return { from, to, reserveMb, samples, real: comparePicks(recorded, replay), noise: comparePicks(replay, run(AA_TICK_MS)), engine, engineStarts, engineDifferences, engineFaults: sumOf((view) => view.faults) };
 }
 
 /** This function reads the report from a store file. It opens the file read-only. The days are the days of the time zone of this computer. */
@@ -139,7 +155,9 @@ export function pickReportProcedures(read: (input: PickReportInput) => PickRepor
             "headroom.report.picks.gate": verdict(report.real?.passed),
             "headroom.report.picks.engine.same": report.engine?.same ?? 0,
             "headroom.report.picks.engine.starts": report.engineStarts,
-            "headroom.report.picks.engine.gate": verdict(report.engine === null ? null : equalPicks(report.engine)),
+            "headroom.report.picks.engine.differences": report.engineDifferences,
+            "headroom.report.picks.engine.faults": report.engineFaults,
+            "headroom.report.picks.engine.gate": verdict(switchGate(report)),
           });
           return report;
         }),
@@ -172,7 +190,7 @@ export function pickReportLines(report: PickReport): string[] {
     ...comparisonLines(report.real, "Real queue against the replay", "real", "replay"),
     ...comparisonLines(report.noise, "Noise of the replay (a second grid of ticks)", "first grid", "second grid"),
     ...comparisonLines(report.engine, "Broker against the scheduler engine", "broker", "scheduler"),
-    `Gate of the switch (each pick of the scheduler engine is the pick of the broker): ${verdict(equalPicks(report.engine))}. The scheduler engine started ${report.engineStarts} leases.`,
+    `Gate of the switch (each pick of the scheduler engine is the pick of the broker): ${verdict(switchGate(report))}. The scheduler engine started ${report.engineStarts} leases, with ${report.engineDifferences} differences from the rules of the broker and ${report.engineFaults} faults.`,
     `Gate (each lease that started before starts after): ${verdict(report.real.passed)}.${report.real.passed === null ? " No lease waited, so this history tests no pick of the queue." : ""}`,
   ];
 }

@@ -189,7 +189,7 @@ describe("the queue on the scheduler engine", () => {
       const real = brokerPlay(seed);
       const engine = play(seed, { queueEngine: "scheduler" });
       expect(engine.rows, `seed ${seed}`).toEqual(real.rows);
-      expect(engine.broker.queueEngine(), `seed ${seed}`).toMatchObject({ engine: "scheduler", picks: "scheduler", differences: SAME });
+      expect(engine.broker.queueEngine(), `seed ${seed}`).toMatchObject({ engine: "scheduler", picks: "scheduler", differences: SAME, faults: 0 });
       waited += real.waited;
       starts += engine.broker.queueEngine().starts;
     }
@@ -233,8 +233,106 @@ describe("the queue on the scheduler engine", () => {
   it("lets the broker pick under the pooled policy", () => {
     const before = (broker: Broker): void => broker.setPolicy(POOLED_POLICY);
     const engine = play(1, { queueEngine: "scheduler" }, { before });
-    expect(engine.broker.queueEngine()).toEqual({ engine: "scheduler", picks: "broker", starts: 0, differences: SAME });
+    expect(engine.broker.queueEngine()).toEqual({ engine: "scheduler", picks: "broker", starts: 0, differences: SAME, faults: 0 });
     expect(engine.rows).toEqual(play(1, {}, { before }).rows);
+  });
+});
+
+describe("a fault of the scheduler engine", () => {
+  const broken = (): never => {
+    throw new RangeError("the engine is broken");
+  };
+
+  it("starts each lease at the time of the rules of the broker when the engine throws at each pick", () => {
+    for (const seed of SOME_SEEDS.slice(0, 10)) {
+      const engine = play(seed, { queueEngine: "scheduler", pickNext: broken });
+      expect(engine.rows, `seed ${seed}`).toEqual(brokerPlay(seed).rows);
+      expect(engine.broker.queueEngine(), `seed ${seed}`).toMatchObject({ engine: "scheduler", starts: 0, differences: SAME });
+      expect(engine.broker.queueEngine().faults, `seed ${seed}`).toBeGreaterThan(10);
+    }
+  });
+
+  it("starts each lease at the same time when the engine throws at some picks, also in the middle of a tick", () => {
+    let faults = 0;
+    let starts = 0;
+    for (const seed of SOME_SEEDS.slice(0, 10)) {
+      let calls = 0;
+      const pickNext = (state: EngineState): string | null => ((calls += 1) % 3 === 0 ? broken() : nextPick(state));
+      const engine = play(seed, { queueEngine: "scheduler", pickNext });
+      expect(engine.rows, `seed ${seed}`).toEqual(brokerPlay(seed).rows);
+      expect(engine.broker.queueEngine().differences, `seed ${seed}`).toEqual(SAME);
+      faults += engine.broker.queueEngine().faults;
+      starts += engine.broker.queueEngine().starts;
+    }
+    expect(faults).toBeGreaterThan(100);
+    expect(starts).toBeGreaterThan(100);
+  });
+
+  it("starts each lease when the engine gives no pick, and counts each one as a difference", () => {
+    for (const seed of SOME_SEEDS.slice(0, 10)) {
+      const engine = play(seed, { queueEngine: "scheduler", pickNext: () => null });
+      expect(engine.rows, `seed ${seed}`).toEqual(brokerPlay(seed).rows);
+      const { starts, differences, faults } = engine.broker.queueEngine();
+      expect({ starts, faults, refused: differences.refused, passed: differences.passed }, `seed ${seed}`).toEqual({ starts: 0, faults: 0, refused: 0, passed: 0 });
+      expect(differences.kept, `seed ${seed}`).toBeGreaterThan(10);
+    }
+  });
+
+  it("takes a pick that is not in the queue as a fault, and tells a repeated fault", () => {
+    let now = START;
+    let id = 0;
+    let fault = true;
+    const broker = new Broker({ queueEngine: "scheduler", now: () => now, newId: () => `l${(id += 1)}`, reserveMb: 0, pickNext: (state) => (fault ? "nobody" : nextPick(state)) });
+    const tick = (): string | undefined => {
+      const { id: own } = broker.request({ holder: "test", job: "a", amounts: { [MEMORY]: 100 } });
+      now += SECOND;
+      broker.tick({ totalMb: 8192, availableMb: 8192, pools: {} });
+      return broker.leases().find((each) => each.id === own)?.state;
+    };
+    expect([tick(), tick()]).toEqual(["granted", "granted"]);
+    expect(broker.queueEngine()).toEqual({ engine: "scheduler", picks: "broker", starts: 0, differences: SAME, faults: 2 });
+    const text = "Error: The scheduler engine picked nobody, and no waiting lease has this id.";
+    expect(broker.takePickFaults().map((each) => [String(each.error), each.repeat])).toEqual([[text, false], [text, true]]);
+    expect(broker.takePickFaults()).toEqual([]);
+    // The next tick asks the engine again. A fault after it is not a repeated fault.
+    fault = false;
+    expect(tick()).toBe("granted");
+    expect(broker.queueEngine()).toMatchObject({ picks: "scheduler", starts: 1, faults: 2 });
+    fault = true;
+    expect(tick()).toBe("granted");
+    expect(broker.takePickFaults().map((each) => each.repeat)).toEqual([false]);
+  });
+
+  it("tells one row of faults across the ticks with no waiting lease", () => {
+    let now = START;
+    let id = 0;
+    const broker = new Broker({ queueEngine: "scheduler", now: () => now, newId: () => `l${(id += 1)}`, reserveMb: 0, pickNext: (state) => (state.waiting.length === 0 ? null : broken()) });
+    const tick = (): void => {
+      now += SECOND;
+      broker.tick({ totalMb: 8192, availableMb: 8192, pools: {} });
+    };
+    for (let round = 0; round < 3; round += 1) {
+      broker.request({ holder: "test", job: "a", amounts: { [MEMORY]: 100 } });
+      tick();
+      tick();
+    }
+    expect(broker.takePickFaults().map((each) => each.repeat)).toEqual([false, true, true]);
+  });
+
+  it("names a fault of the question apart from a fault of the engine", () => {
+    let now = START;
+    let id = 0;
+    let picks = 0;
+    // The rules of a group run for the question first. Their second run is the check of the broker, and it is good.
+    let calls = 0;
+    const groupConflict = (): string | null => ((calls += 1) === 1 ? broken() : null);
+    const broker = new Broker({ queueEngine: "scheduler", now: () => now, newId: () => `l${(id += 1)}`, reserveMb: 0, groupConflict, pickNext: (state) => ((picks += 1), nextPick(state)) });
+    const lease = broker.request({ holder: "test", job: "a", amounts: { [MEMORY]: 100 } });
+    now += SECOND;
+    broker.tick({ totalMb: 8192, availableMb: 8192, pools: {} });
+    expect(broker.leases().find((each) => each.id === lease.id)?.state).toBe("granted");
+    expect(broker.takePickFaults()).toMatchObject([{ operation: "queue.ask", repeat: false }]);
+    expect(picks).toBe(0);
   });
 });
 

@@ -1,13 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Store, type Lease } from "@headroom/core";
+import { readPoolHistory, Store, type Lease } from "@headroom/core";
 import { createPrinter } from "@mark1russell7/text/print";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { callerOf, defineModule, tracingInterceptor } from "@procedures/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { equalPicks, PICK_REPLAY_SPAN, pickReportCommand, pickReportProcedures, readPickReport, type PickReport } from "./pick-report.ts";
+import { equalPicks, switchGate, PICK_REPLAY_SPAN, pickReport, pickReportCommand, pickReportProcedures, readPickReport, type PickReport } from "./pick-report.ts";
 import { startTelemetry } from "./telemetry.ts";
 
 // The store of this file is synthetic: four leases on one local day. The computer has free room at each time.
@@ -77,6 +77,29 @@ describe("headroom report picks", () => {
     for (const change of [{ earlier: 1 }, { later: 1 }, { lost: 1 }, { gained: 1 }]) expect(equalPicks({ ...engine, ...change, waited: 1, same: 3 }), JSON.stringify(change)).toBe(false);
   });
 
+  it("fails the gate of the switch for a difference or a fault, also with equal picks", () => {
+    const { engine, engineDifferences, engineFaults } = readPickReport(storeFile(), 1, UNTIL);
+    if (engine === null) throw new Error("the report has no comparison of the engines");
+    expect({ engineDifferences, engineFaults }).toEqual({ engineDifferences: 0, engineFaults: 0 });
+    const equal = { engine: { ...engine, waited: 1 }, engineDifferences: 0, engineFaults: 0 };
+    expect([switchGate(equal), switchGate({ ...equal, engineDifferences: 1 }), switchGate({ ...equal, engineFaults: 1 })]).toEqual([true, false, false]);
+    expect([switchGate({ ...equal, engine }), switchGate({ ...equal, engine: null })]).toEqual([null, null]);
+  });
+
+  it("counts the differences of a silent engine and the faults of a broken engine, whose picks are equal", () => {
+    const { history, reserveMb } = readPoolHistory(storeFile(), UNTIL);
+    const folds = [START - 60 * MINUTE, UNTIL];
+    const silent = pickReport(history, folds, reserveMb ?? 0, { pickNext: () => null });
+    expect(silent).toMatchObject({ engine: { leases: 4, same: 4 }, engineStarts: 0, engineDifferences: 4, engineFaults: 0 });
+    const broken = pickReport(history, folds, reserveMb ?? 0, {
+      pickNext: () => {
+        throw new Error("the engine is broken");
+      },
+    });
+    expect(broken).toMatchObject({ engine: { leases: 4, same: 4 }, engineStarts: 0, engineDifferences: 0, engineFaults: 4 });
+    expect([switchGate(silent), switchGate(broken)]).toEqual([false, false]);
+  });
+
   it("prints the report, its JSON or no read, and gives the code 2 with the usage for a wrong option", async () => {
     const path = storeFile();
     const out: string[] = [];
@@ -86,7 +109,7 @@ describe("headroom report picks", () => {
     expect(out.join("")).toContain("Real queue against the replay: 3 of 4 picks are the same to 15 s. 1 earlier, 0 later, 0 lost, 0 gained. Leases that waited: 1.");
     expect(out.join("")).toContain("Gate (each lease that started before starts after): pass.");
     expect(out.join("")).toContain("Broker against the scheduler engine: 4 of 4 picks are the same to 0 s.");
-    expect(out.join("")).toContain("Gate of the switch (each pick of the scheduler engine is the pick of the broker): no read. The scheduler engine started 4 leases.");
+    expect(out.join("")).toContain("Gate of the switch (each pick of the scheduler engine is the pick of the broker): no read. The scheduler engine started 4 leases, with 0 differences from the rules of the broker and 0 faults.");
     out.length = 0;
     expect(await pickReportCommand(["--days", "1", "--json"], printer, path, () => UNTIL)).toBe(0);
     expect(JSON.parse(out.join(""))).toMatchObject({ real: { leases: 4, same: 3 } });
@@ -113,7 +136,7 @@ describe("headroom report picks", () => {
     const spans = await capture.spans();
     const replay = spans.filter((span) => span.name === PICK_REPLAY_SPAN);
     expect(replay.length).toBe(1);
-    expect(replay[0]?.attributes).toEqual({ "headroom.report.days": 1, "headroom.report.leases": 4, "headroom.report.picks.same": 3, "headroom.report.picks.waited": 1, "headroom.report.picks.lost": 0, "headroom.report.picks.gate": "pass", "headroom.report.picks.engine.same": 4, "headroom.report.picks.engine.starts": 4, "headroom.report.picks.engine.gate": "no read" });
+    expect(replay[0]?.attributes).toEqual({ "headroom.report.days": 1, "headroom.report.leases": 4, "headroom.report.picks.same": 3, "headroom.report.picks.waited": 1, "headroom.report.picks.lost": 0, "headroom.report.picks.gate": "pass", "headroom.report.picks.engine.same": 4, "headroom.report.picks.engine.starts": 4, "headroom.report.picks.engine.differences": 0, "headroom.report.picks.engine.faults": 0, "headroom.report.picks.engine.gate": "no read" });
     const parent = spans.find((span) => span.spanContext().spanId === replay[0]?.parentSpanContext?.spanId);
     expect(parent?.name).toContain("report.picks");
     // A window with no day stops at the input.

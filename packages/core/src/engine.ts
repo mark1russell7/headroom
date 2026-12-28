@@ -11,7 +11,7 @@ import { GRID_CACHE_MS, GRID_UNSET, gridAt, readGrid, type GridFacts, type GridN
 import { checkNight, nightReserve, nightState, type NightState, type NightStatus } from "./night.ts";
 import { downloadOf, type NetworkCost } from "./network-cost.ts";
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { heldAmounts, Broker, cycleText, isActive, PERSON_PRIORITY, type Capacity, type CycleBreak, type EngineDifferenceEvent, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type KindBreak, type Lease, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView, type QueueEngineView } from "./broker.ts";
+import { heldAmounts, Broker, cycleText, isActive, PERSON_PRIORITY, type Capacity, type CycleBreak, type EngineDifferenceEvent, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type KindBreak, type Lease, type PickOperation, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView, type QueueEngineView } from "./broker.ts";
 import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-share.ts";
 import { KERNEL_JUMP_ID, KernelJumps, kernelJumpMessage, startedInJump, type KernelJumpCount } from "./kernel-jump.ts";
 import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
@@ -256,13 +256,15 @@ import {
   type TcpTable,
 } from "./types.ts";
 
-/** One error that the engine caught, so no caller sees it. The engine tries `reap.replay` again. A failed trace stays off. */
+/** One error that the engine caught, so no caller sees it. A failed trace stays off, and the engine tries each other operation again. */
 export interface EngineFault {
   /**
    * The operation that failed. `reap.replay` is the read of the reap requests after a start of the daemon. `starts.trace` is
-   * the trace of the process starts (H188, H285).
+   * the trace of the process starts (H188, H285). `queue.pick` is the pick of the scheduler engine, and
+   * `queue.ask` is the read of the leases for it. The rules of the broker gave the rest of the picks of that tick, so no
+   * lease waits for the fault.
    */
-  readonly operation: "reap.replay" | "starts.trace";
+  readonly operation: "reap.replay" | "starts.trace" | PickOperation;
   readonly error: unknown;
   /** True when the last try of the operation failed too. */
   readonly repeat: boolean;
@@ -5112,6 +5114,7 @@ export class Engine {
     for (const wait of waits.ended) for (const listener of this.#waitListeners) listener(wait);
     for (const hold of this.#broker.takeHeadHolds()) for (const listener of this.#headHoldListeners) listener(hold);
     for (const event of this.#broker.takeEngineDifferences()) for (const listener of this.#engineDifferenceListeners) listener(event);
+    for (const fault of this.#broker.takePickFaults()) for (const listener of this.#faultListeners) listener(fault);
     if (changed.length === 0) return changed;
     for (const lease of changed) this.#store.saveLease(lease);
     this.#trackCapHolds(changed);
