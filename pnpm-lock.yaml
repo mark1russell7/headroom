@@ -274,13 +274,13 @@ importers:
         version: 0.2.10
       '@mark1russell7/rigor-testkit':
         specifier: ^0.2.1
-        version: 0.2.17(@mark1russell7/rigor-chaos@0.5.1)(@mark1russell7/rigor-proxy@0.5.3(zod@4.6.7))(@opentelemetry/api@1.10.0)(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(fast-check@4.11.1)(vitest@5.1.2)
+        version: 0.2.17(@mark1russell7/rigor-chaos@0.5.1)(@mark1russell7/rigor-proxy@0.5.3(zod@4.6.7))(@opentelemetry/api@1.10.0)(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(fast-check@5.0.1)(vitest@5.1.2)
       '@types/node':
         specifier: ^26.6.4
         version: 26.6.12
       fast-check:
-        specifier: ^4.11.0
-        version: 4.11.1
+        specifier: ^5.0.0
+        version: 5.0.1
       typescript:
         specifier: ^7.0.2
         version: 7.1.2
@@ -383,13 +383,13 @@ importers:
         version: 0.5.3(zod@4.6.7)
       '@mark1russell7/rigor-testkit':
         specifier: ^0.2.1
-        version: 0.2.17(@mark1russell7/rigor-chaos@0.5.1)(@mark1russell7/rigor-proxy@0.5.3(zod@4.6.7))(@opentelemetry/api@1.10.0)(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(fast-check@4.11.1)(vitest@5.1.2)
+        version: 0.2.17(@mark1russell7/rigor-chaos@0.5.1)(@mark1russell7/rigor-proxy@0.5.3(zod@4.6.7))(@opentelemetry/api@1.10.0)(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(fast-check@5.0.1)(vitest@5.1.2)
       '@types/node':
         specifier: ^26.6.4
         version: 26.6.12
       fast-check:
-        specifier: ^4.11.0
-        version: 4.11.1
+        specifier: ^5.0.0
+        version: 5.0.1
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4
@@ -416,7 +416,7 @@ importers:
         version: 1.32.3(@cfworker/json-schema@4.1.9)(zod@4.6.7)
       '@procedures/mcp-dev-tools':
         specifier: ^0.75.1
-        version: 0.75.1(1710bcdcd28276395c5bfc46423a66b3)
+        version: 0.75.1(020451077a381063ffb17d0bcda5c401)
       '@types/node':
         specifier: ^26.6.4
         version: 26.6.12
@@ -2441,9 +2441,9 @@ packages:
     resolution: {integrity: sha512-qCqy1xSoaugxOD4IVHb1ZWdkvCF2W3aE2okKouWj8VwJ+ztskSiXoBnCSJqfKT+cVPJhuJqe9YLbY425+Zh00g==}
     engines: {node: '>= 18'}
 
-  fast-check@4.11.1:
-    resolution: {integrity: sha512-Kj5b8mS4aSm19XLX0jMewF+uixh57G8Uw2kE5vhjXETUuJzAQ6r3j3c3intUplKjbw4q8nq9UkBHeSHw4gw5tA==}
-    engines: {node: '>=12.17.0'}
+  fast-check@5.0.1:
+    resolution: {integrity: sha512-QhqzI5HwDBlYie0+RelgFvb/M8vadSaq23nAGsVU8KDYrVAog+2xMJ7OOLLhQEsCR4hjQ+UMSNMXaBBnKjZ7fA==}
+    engines: {node: '>=22.12.0'}
 
   fast-deep-equal@3.1.3:
     resolution: {integrity: sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==}
@@ -4084,7 +4084,7 @@ snapshots:
       '@mark1russell7/optional': 1.10.1
       '@mark1russell7/rigor-generators': 0.2.13
 
-  '@mark1russell7/rigor-testkit@0.2.17(@mark1russell7/rigor-chaos@0.5.1)(@mark1russell7/rigor-proxy@0.5.3(zod@4.6.7))(@opentelemetry/api@1.10.0)(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(fast-check@4.11.1)(vitest@5.1.2)':
+  '@mark1russell7/rigor-testkit@0.2.17(@mark1russell7/rigor-chaos@0.5.1)(@mark1russell7/rigor-proxy@0.5.3(zod@4.6.7))(@opentelemetry/api@1.10.0)(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(fast-check@5.0.1)(vitest@5.1.2)':
     dependencies:
       '@mark1russell7/files': 0.0.13
       '@mark1russell7/rigor-generators': 0.2.10
@@ -4095,7 +4095,7 @@ snapshots:
       '@opentelemetry/sdk-logs': 3.2.0(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-metrics': 3.2.0(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace': 3.2.0(@opentelemetry/api@1.10.0)
-      fast-check: 4.11.1
+      fast-check: 5.0.1
       vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(happy-dom@21.0.4)(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
 
   '@mark1russell7/scheduler@0.2.0(@opentelemetry/context-async-hooks@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/core@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-logs-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-metrics-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(zod@4.6.7)':
@@ -4401,7 +4401,7 @@ snapshots:
 
   '@oxc-project/types@0.163.0': {}
 
-  '@procedures/bundle-mcp@0.75.1(812ede06e1b4f9f8e1e11c49e583961b)':
+  '@procedures/bundle-mcp@0.75.1(40b7cba5261a7439b1873d61cf9dac33)':
     dependencies:
       '@procedures/client': 0.75.1(b525aec02748262045851f54162da728)
       '@procedures/compiler': 0.75.1(b525aec02748262045851f54162da728)
@@ -4410,7 +4410,7 @@ snapshots:
       '@procedures/docker': 0.75.1(b525aec02748262045851f54162da728)
       '@procedures/json': 0.75.1(b525aec02748262045851f54162da728)
       '@procedures/lib': 0.75.1(@opentelemetry/context-async-hooks@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/core@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-logs-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-metrics-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(express@5.3.0)(mongodb@7.10.1)
-      '@procedures/mongo': 0.75.1(ab80578779be27ed07c2a0186089db59)
+      '@procedures/mongo': 0.75.1(59632043834e24b08ea1352c3b510acf)
       '@procedures/pnpm': 0.75.1(b525aec02748262045851f54162da728)
       '@procedures/procedure': 0.75.1(b525aec02748262045851f54162da728)
       '@procedures/sink': 0.75.1(@opentelemetry/context-async-hooks@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/core@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-logs-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-metrics-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(express@5.3.0)(mongodb@7.10.1)
@@ -4609,14 +4609,14 @@ snapshots:
       - pg
       - utf-8-validate
 
-  '@procedures/collections@0.75.1(e87778bb2b54e5ca25479214a7655b7e)':
+  '@procedures/collections@0.75.1(79c45a2374ee10fcae9c968348b6ea27)':
     dependencies:
       '@mark1russell7/collections': 0.12.8(@opentelemetry/context-async-hooks@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/core@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-logs-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-metrics-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(zod@4.6.7)
       '@mark1russell7/rigor-generators': 0.2.10
       '@procedures/client': 0.75.1(b525aec02748262045851f54162da728)
       '@procedures/compiler': 0.75.1(b525aec02748262045851f54162da728)
     optionalDependencies:
-      '@mark1russell7/rigor-testkit': 0.2.17(@mark1russell7/rigor-chaos@0.5.1)(@mark1russell7/rigor-proxy@0.5.3(zod@4.6.7))(@opentelemetry/api@1.10.0)(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(fast-check@4.11.1)(vitest@5.1.2)
+      '@mark1russell7/rigor-testkit': 0.2.17(@mark1russell7/rigor-chaos@0.5.1)(@mark1russell7/rigor-proxy@0.5.3(zod@4.6.7))(@opentelemetry/api@1.10.0)(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(fast-check@5.0.1)(vitest@5.1.2)
     transitivePeerDependencies:
       - '@grafana/faro-web-sdk'
       - '@grpc/grpc-js'
@@ -5108,11 +5108,11 @@ snapshots:
       - typescript-api
       - utf-8-validate
 
-  '@procedures/mcp-dev-tools@0.75.1(1710bcdcd28276395c5bfc46423a66b3)':
+  '@procedures/mcp-dev-tools@0.75.1(020451077a381063ffb17d0bcda5c401)':
     dependencies:
       '@mark1russell7/service': 0.15.2(@mark1russell7/otel-ts@0.16.9(@opentelemetry/context-async-hooks@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/core@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-logs-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-metrics-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0))(@opentelemetry/api@1.10.0)(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(mongodb@7.10.1)(ws@8.23.4)(zod@4.6.7)
       '@mark1russell7/text': 0.0.39
-      '@procedures/bundle-mcp': 0.75.1(812ede06e1b4f9f8e1e11c49e583961b)
+      '@procedures/bundle-mcp': 0.75.1(40b7cba5261a7439b1873d61cf9dac33)
       '@procedures/client': 0.75.1(b525aec02748262045851f54162da728)
       '@procedures/compiler': 0.75.1(b525aec02748262045851f54162da728)
       '@procedures/fs': 0.75.1(b525aec02748262045851f54162da728)
@@ -5187,14 +5187,14 @@ snapshots:
       '@modelcontextprotocol/sdk': 1.32.3(@cfworker/json-schema@4.1.9)(zod@4.6.7)
       '@procedures/client': 0.75.1(b525aec02748262045851f54162da728)
 
-  '@procedures/mongo@0.75.1(ab80578779be27ed07c2a0186089db59)':
+  '@procedures/mongo@0.75.1(59632043834e24b08ea1352c3b510acf)':
     dependencies:
       '@mark1russell7/collections': 0.12.8(@opentelemetry/context-async-hooks@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/core@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-logs-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-metrics-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(zod@4.6.7)
       '@mark1russell7/rigor-generators': 0.2.10
       '@mark1russell7/service': 0.15.2(@mark1russell7/otel-ts@0.16.9(@opentelemetry/context-async-hooks@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/core@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-logs-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-metrics-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0))(@opentelemetry/api@1.10.0)(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(mongodb@7.10.1)(ws@8.23.4)(zod@4.6.7)
       '@mark1russell7/text': 0.0.5
       '@procedures/client': 0.75.1(b525aec02748262045851f54162da728)
-      '@procedures/collections': 0.75.1(e87778bb2b54e5ca25479214a7655b7e)
+      '@procedures/collections': 0.75.1(79c45a2374ee10fcae9c968348b6ea27)
       mongodb: 7.10.1
       zod: 4.6.7
     transitivePeerDependencies:
@@ -6136,7 +6136,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  fast-check@4.11.1:
+  fast-check@5.0.1:
     dependencies:
       pure-rand: 8.4.2
 
