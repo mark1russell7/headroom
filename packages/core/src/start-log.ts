@@ -64,8 +64,18 @@ const DAY_MS = 86_400_000;
 export const START_LOG_WRITE_EVERY_MS = 100;
 /** The time between two prunes of the writer. */
 export const START_LOG_PRUNE_EVERY_MS = 600_000;
-/** The most rows of each table that one part of a prune deletes. The reader thread writes no row during a part. */
+/**
+ * The rows of each table that one part of a prune deletes. The reader thread writes no row during a part. A part can delete
+ * more: two times the rows that became old since the part before, and at most `PRUNE_PART_GROWTH` times this number.
+ */
 export const START_LOG_PRUNE_ROWS = 5_000;
+/**
+ * The largest growth of a part. Two steps of a slow disk are at most 4 minutes apart, so 40,000 rows are 10,000 rows a minute.
+ * That is more than the trace adds. After a sleep of the computer, the rows of hours become old at once, and a part stays short.
+ */
+const PRUNE_PART_GROWTH = 8;
+/** The texts that one part of a prune examines, for each row that the part can delete. A start has at most 4 new texts. */
+const PRUNE_TEXTS_PER_ROW = 8;
 /** The earlier steps that the writer keeps for the cause of a slow commit. */
 const EARLIER_STEPS = 256;
 /** The longest time from the exit of a pid to its next start that a start row keeps as `reuseMs`. */
@@ -457,6 +467,8 @@ export class StartLogWriter {
   /** The last text id that the parts of the current prune examined. */
   #sweptTexts = 0;
   #pruneLeft = false;
+  /** The last old row of each table at the last prune. The next part counts the rows that became old after it. */
+  readonly #oldTo = new Map<LogTable, number>();
   #newTexts = 0;
   #starts = 0;
   #withCommand = 0;
@@ -732,7 +744,9 @@ export class StartLogWriter {
    * name. Before the delete, it adds the deleted starts to the counts of each day (`daily_starts`). It also deletes the
    * counts of the days before the last `START_LOG_DAILY_KEEP_DAYS` days. It gives the counts of the deleted rows.
    *
-   * One call deletes at most `maxRows` rows of each table, the oldest first. `pruneLeft` then tells if the next call has work.
+   * One call deletes one part of `maxRows` rows of each table, the oldest first. `pruneLeft` then tells if the next call has work.
+   * A later part deletes two times the rows that became old since the part before, when that is more than `maxRows`. Thus the
+   * log does not grow on a slow disk with long pauses between the parts.
    * The texts come after the last old row, so no kept row loses its text.
    */
   prune(maxRows: number = Infinity): { readonly starts: number; readonly exits: number; readonly texts: number } {
@@ -745,12 +759,17 @@ export class StartLogWriter {
     const begin = this.#monotonic();
     const from = this.#now();
     let left = false;
+    let part = maxRows;
     const result = transaction(this.#db, () => {
       const count = (table: LogTable, roll = false): number => {
         const old = lastRowBefore(this.#db, table, cutoff);
         if (old === null) return 0;
         const first = (this.#db.prepare(`SELECT min(rowid) AS id FROM ${table}`).get() as { id: number }).id;
-        const last = Math.min(old, first + maxRows - 1);
+        const aged = this.#pruneLeft ? old - (this.#oldTo.get(table) ?? old) : 0;
+        const rows = Math.max(maxRows, Math.min(2 * aged, PRUNE_PART_GROWTH * maxRows));
+        this.#oldTo.set(table, old);
+        part = Math.max(part, rows);
+        const last = Math.min(old, first + rows - 1);
         if (last < old) left = true;
         if (roll) this.#rollUp(last);
         return Number(this.#db.prepare(`DELETE FROM ${table} WHERE rowid <= ?`).run(last).changes);
@@ -760,7 +779,7 @@ export class StartLogWriter {
       const exits = count("exits");
       count("slow_steps");
       count("spreads");
-      const texts = left ? 0 : this.#pruneTexts(cutoff - TOUCH_EVERY_MS, maxRows);
+      const texts = left ? 0 : this.#pruneTexts(cutoff - TOUCH_EVERY_MS, PRUNE_TEXTS_PER_ROW * part);
       this.#flushSlow();
       return { starts, exits, texts };
     });
@@ -784,13 +803,13 @@ export class StartLogWriter {
   }
 
   /**
-   * This function examines the next `maxRows` texts, and deletes the texts with their last use before `before`. The prune uses
+   * This function examines the next `count` texts, and deletes the texts with their last use before `before`. The prune uses
    * it inside its transaction, when no old row is left. A kept row is at or after the cutoff of the rows. The last use of each
    * of its texts is at most `TOUCH_EVERY_MS` before it.
    */
-  #pruneTexts(before: number, maxRows: number): number {
-    const next = Number.isFinite(maxRows)
-      ? (this.#db.prepare("SELECT id FROM texts WHERE id > ? ORDER BY id LIMIT 1 OFFSET ?").get(this.#sweptTexts, maxRows - 1) as { id: number } | undefined)
+  #pruneTexts(before: number, count: number): number {
+    const next = Number.isFinite(count)
+      ? (this.#db.prepare("SELECT id FROM texts WHERE id > ? ORDER BY id LIMIT 1 OFFSET ?").get(this.#sweptTexts, count - 1) as { id: number } | undefined)
       : undefined;
     const to = next?.id ?? Number.MAX_SAFE_INTEGER;
     const texts = Number(this.#db.prepare("DELETE FROM texts WHERE id > ? AND id <= ? AND last < ?").run(this.#sweptTexts, to, before).changes);

@@ -9,6 +9,8 @@
  *   the steps use at most 0.5 % of the time. Then fewer than 1 % of the rows can wait behind a step, so the steps do not set the
  *   p99 of the lag. Before this rule, a copy of 400 ms each 10 s used 4 % of the time, and the p99 was above its limit.
  * - A step starts only when no row waits, and one turn has at most one step.
+ * - **The clock.** When the clock of the computer goes back, each time of the pace goes back with it. Thus a commit does not wait
+ *   until the clock is at the old time again.
  *
  * The module has no timer and no I/O. The caller gives the clock and the work, so a test can use a test clock.
  */
@@ -64,6 +66,8 @@ export class StartLogPace {
   #checkpointAt: number;
   /** No step starts before this time. */
   #quietUntil = -Infinity;
+  /** The last read of the clock. */
+  #last: number;
 
   constructor(work: PaceWork, options: PaceOptions) {
     this.#work = work;
@@ -74,23 +78,42 @@ export class StartLogPace {
     this.#adoptMs = options.adoptMs;
     this.#share = options.share ?? START_LOG_STEP_SHARE;
     this.#longestPauseMs = options.longestPauseMs ?? START_LOG_LONGEST_PAUSE_MS;
-    this.#checkpointAt = this.#now() + options.checkpointEveryMs;
+    this.#last = this.#now();
+    this.#checkpointAt = this.#last + options.checkpointEveryMs;
+  }
+
+  /** This function reads the clock. After a step of the clock to an earlier time, it moves each time of the pace by the same step. */
+  #clock(): number {
+    const now = this.#now();
+    const back = this.#last - now;
+    this.#last = now;
+    if (back > 0) {
+      if (this.#due !== null) this.#due -= back;
+      this.#commitFrom -= back;
+      this.#pruneAt -= back;
+      this.#checkpointAt -= back;
+      this.#quietUntil -= back;
+    }
+    return now;
   }
 
   /** This function tells the pace that a row waits. `at` is the time of its message, and `created` the creation of its process, or `null`. */
   row(at: number, created: number | null = null): void {
+    this.#clock();
     const from = created !== null && created <= at && at - created <= this.#adoptMs ? created : at;
     this.#due = Math.min(this.#due ?? Infinity, from + this.#writeEveryMs);
   }
 
   /** This function gives the longest wait for the next message, in ms: until the next commit, or `idleMs` when no row waits. */
   waitMs(idleMs: number): number {
-    return this.#due === null ? idleMs : Math.max(0, Math.ceil(Math.max(this.#due, this.#commitFrom) - this.#now()));
+    const now = this.#clock();
+    return this.#due === null ? idleMs : Math.max(0, Math.ceil(Math.max(this.#due, this.#commitFrom) - now));
   }
 
   /** This function starts the commit when its time came. It reads the clock itself, so it sees the time of the reads before it. */
   poll(): void {
-    if (this.#due !== null && this.#now() >= Math.max(this.#due, this.#commitFrom)) this.#commit();
+    const now = this.#clock();
+    if (this.#due !== null && now >= Math.max(this.#due, this.#commitFrom)) this.#commit();
   }
 
   /** This function ends a turn of the loop: the commit when its time came, then at most one step. A stop commits all rows and starts no step. */
@@ -101,7 +124,7 @@ export class StartLogPace {
     }
     this.poll();
     if (this.#due !== null) return;
-    const now = this.#now();
+    const now = this.#clock();
     if (now < this.#quietUntil) return;
     const prune = now >= this.#pruneAt;
     const checkpoint = now >= this.#checkpointAt;
@@ -119,12 +142,12 @@ export class StartLogPace {
   #commit(): void {
     this.#due = null;
     this.#work.commit();
-    this.#commitFrom = this.#now() + this.#writeEveryMs / 4;
+    this.#commitFrom = this.#clock() + this.#writeEveryMs / 4;
   }
 
   /** This function sets the pause after a step that started at `begin`, and gives the end of the step. */
   #rest(begin: number): number {
-    const end = this.#now();
+    const end = this.#clock();
     this.#quietUntil = end + Math.min(this.#longestPauseMs, Math.max(0, end - begin) / this.#share);
     return end;
   }

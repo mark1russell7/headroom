@@ -1006,7 +1006,9 @@ The longest lag of the live log of H193 was 2,327 ms, and its longest commit too
 `start-log-pace.ts` changes these rules:
 
 - After a step of D ms, the next step waits D / 0.005 ms, and at most 2 minutes. Thus steps of 600 ms or less use at most 0.5 % of the time. Fewer than 1 % of the rows then wait behind a step.
-- A prune deletes at most 5,000 rows of each table in one step. It removes from the memory only the texts that it deleted.
+- A prune deletes parts of 5,000 rows of each table, one part in one step. It removes from the memory only the texts that it deleted.
+- On a slow disk, more than 5,000 rows can become old between two parts. A part then deletes two times that number, and at most 40,000 rows. Thus the log does not grow.
+- When the clock of the computer goes back, the times of the pace go back with it. A commit does not wait for the old time.
 - The commit starts 100 ms after the creation of the process, not after its message. The reader examines that time after each process of a packet set.
 
 The gate is `start-log-pace.test.ts`. It uses a test clock, seeded starts and a disk with copies of 300 ms to 500 ms. With the pace, the p99 is at or below 250 ms. With no share, the same test gives a p99 above 250 ms.

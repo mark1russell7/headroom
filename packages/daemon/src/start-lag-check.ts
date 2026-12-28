@@ -6,6 +6,7 @@
  *   the part of the 24 hours that the histograms cover. The gauges `headroom.start_log.lag.p50` and
  *   `headroom.start_log.lag.max` have the median and the largest lag. `readings.status` gives the same values.
  * - The counter `headroom.start_log.slow_steps` has the cause of each slow step.
+ * - A read that fails, and a file that is gone, give no gate. The gauges then have no point, so an old value is not a new one.
  * - The log gets a line for each new slow step with its cause, and a line when the state of the gate changes.
  *
  * The metrics come from the global meter provider, so call `startLagCheck` after the start of the telemetry.
@@ -47,7 +48,7 @@ export interface StartLagOptions {
 export interface StartLagCheck {
   /** Each tick calls this function. It reads the log at most one time in 10 minutes, and it does not throw. */
   poll(): void;
-  /** The gate at the last read, or `null` before the first read. */
+  /** The gate at the last read, or `null` before the first read, after a read that failed and with no file. */
   gate(): StartLogLagGate | null;
   stop(): void;
 }
@@ -98,13 +99,18 @@ export function startLagCheck(options: StartLagOptions): StartLagCheck {
   return {
     poll: () => {
       const at = now();
-      if (at - readAt < EVERY_MS || !existsSync(options.path)) return;
+      if (at - readAt < EVERY_MS) return;
+      if (!existsSync(options.path)) {
+        gate = null;
+        return;
+      }
       const from = readAt + 1;
       readAt = at;
       try {
         read(from, at);
         failed = false;
       } catch (error) {
+        gate = null;
         // One line for a row of failures: the log can be locked or bad for a long time.
         if (!failed) options.log(`The check of the lag of the start log failed: ${error instanceof Error ? error.message : String(error)}`);
         failed = true;

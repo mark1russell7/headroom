@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { msFiletime, StartLogWriter, type ResourceRow, type StartRow } from "@headroom/core";
@@ -76,6 +76,27 @@ describe("the check of the lag of the start log", () => {
       check.poll();
       expect(check.gate()?.state).toBe(state);
       check.stop();
+    }
+  });
+
+  it("gives no gate and no gauge after a read that failed and after the file is gone, not the last good value", async () => {
+    for (const lose of [(path: string) => writeFileSync(path, "no database"), () => {}]) {
+      const capture = captureTelemetry();
+      let now = T0;
+      const path = logWith(24, 60);
+      const check = startLagCheck({ path, samples: () => null, log: () => {}, now: () => now, meter: capture.meterProvider.getMeter("test") });
+      now += 10 * MIN;
+      check.poll();
+      expect(check.gate()?.state).toBe("holds");
+      for (const end of ["", "-wal", "-shm"]) rmSync(`${path}${end}`, { force: true });
+      lose(path);
+      now += 10 * MIN;
+      check.poll();
+      expect(check.gate()).toBeNull();
+      expect(await capture.metricPoints()).toEqual([]);
+      check.stop();
+      await capture.shutdown();
+      rmSync(path, { force: true });
     }
   });
 

@@ -106,6 +106,27 @@ describe("the pace of the start log (H199)", () => {
     expect(names().filter((name) => name === "prune")).toHaveLength(5);
   });
 
+  it("commits in time and continues the steps after the clock went back, and does not wait for the old time", () => {
+    const { state, pace, names } = bench({ prune: 0, checkpoint: 0 });
+    pace.row(state.now);
+    state.now += 100;
+    pace.turn();
+    pace.turn();
+    expect(names()).toEqual(["commit", "prune"]);
+    // The clock goes back 5 minutes just after the commit. A new row waits 100 ms, and not 5 minutes.
+    state.now -= 5 * MIN;
+    const back = state.now;
+    pace.row(back);
+    expect(pace.waitMs(2000)).toBe(100);
+    state.now += 100;
+    pace.turn();
+    expect(state.done.at(-1)).toEqual({ work: "commit", begin: back + 100 });
+    // The copy keeps its 10 s from the start, and the next prune its 10 minutes.
+    for (; state.now < back + 10 * MIN + 10 * S; state.now += 100) pace.turn();
+    expect(state.done.find((each) => each.work === "checkpoint")?.begin).toBeLessThanOrEqual(back + 10 * S);
+    expect(names().filter((name) => name === "prune")).toHaveLength(2);
+  });
+
   it("gives the steps at most their share of the time, also with an equal clock before and after a step", () => {
     const { state, pace } = bench({ prune: 300, checkpoint: 300, parts: 100 });
     for (; state.now < T0 + 120 * MIN; state.now += 100) pace.turn();

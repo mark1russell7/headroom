@@ -182,9 +182,10 @@ describe("StartLogWriter (H193)", () => {
     let calls = 0;
     do {
       const deleted = parts.writer.prune(3);
-      expect(deleted.starts).toBeLessThanOrEqual(3);
+      // The new rows make 2 rows old, so one part has 4 rows. It examines 8 texts for each row.
+      expect(deleted.starts).toBeLessThanOrEqual(calls === 2 ? 4 : 3);
       expect(deleted.exits).toBeLessThanOrEqual(3);
-      expect(deleted.texts).toBeLessThanOrEqual(3);
+      expect(deleted.texts).toBeLessThanOrEqual(24);
       // A new row comes between two parts, and it uses a known text.
       if (++calls === 2) parts.next();
     } while (parts.writer.pruneLeft && calls < 100);
@@ -195,6 +196,44 @@ describe("StartLogWriter (H193)", () => {
     expect(content(other)).toEqual(content(path));
     // Each kept row has its texts.
     expect(JSON.stringify(content(other)[0])).not.toContain('"image":null');
+  });
+
+  it("deletes the old rows and texts faster than the trace adds them, also when a part has fewer rows than come between two parts", () => {
+    let now = T0;
+    const writer = new StartLogWriter(path, { now: () => now });
+    // Ten starts an hour, each with a text of its own, and one part of 3 rows an hour.
+    const oldest: number[] = [];
+    const texts: number[] = [];
+    const db = new DatabaseSync(path);
+    for (let hour = 0; hour < 120; hour++) {
+      now = T0 + hour * HOUR;
+      writer.write(Array.from({ length: 10 }, (_, each) => row(now, 100 + each, 1, `C:\\tools\\once-${hour}-${each}.exe`, null)), []);
+      writer.prune(3);
+      oldest.push((now - (db.prepare("SELECT min(at) AS at FROM starts").get() as { at: number }).at) / HOUR);
+      texts.push((db.prepare("SELECT count(*) AS n FROM texts").get() as { n: number }).n);
+    }
+    db.close();
+    writer.close();
+    // The log keeps 24 hours. With parts of 3 rows only, the oldest row is from approximately 90 hours before the end.
+    expect(Math.max(...oldest)).toBeLessThanOrEqual(26);
+    expect(Math.max(...texts)).toBeLessThanOrEqual(10 * 30);
+  });
+
+  it("keeps a part of the prune short after a sleep of the computer", () => {
+    let now = T0;
+    const writer = new StartLogWriter(path, { now: () => now });
+    const starts = (count: number): void => writer.write(Array.from({ length: count }, (_, each) => row(now, 100 + each, 1, "C:\\a.exe", null)), []);
+    starts(10);
+    now = T0 + 12 * HOUR;
+    starts(200);
+    now = T0 + 25 * HOUR;
+    starts(1);
+    expect(writer.prune(3).starts).toBe(3);
+    // The next row comes 20 hours later, and it makes the 200 rows old at once.
+    now = T0 + 45 * HOUR;
+    starts(1);
+    expect(writer.prune(3).starts).toBe(24);
+    writer.close();
   });
 
   it("finds a text again after a new writer opens the file", () => {
