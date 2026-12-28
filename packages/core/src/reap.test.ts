@@ -117,6 +117,25 @@ describe("the rule of the shadow log (H183)", () => {
     expect(sample(T0 + SHADOW_MIN_MS + 5 * MIN)).toEqual([]);
     expect(sample(T0 + 2 * SHADOW_MIN_MS + 6 * MIN).map((each) => each.aboveSince)).toEqual([T0 + SHADOW_MIN_MS + 5 * MIN]);
   });
+
+  it("does not log a reader whose parent has a reused ID, and does not give a new reader the time of an old one with the same ID", () => {
+    const tracker = new ShadowTracker();
+    const log = (at: number, processes: ProcessInfo[], records: ProcessRecord[]) =>
+      tracker.sample(at, processes, (info) => records.find((each) => each.pid === info.pid && each.created === info.startedAt), () => "pipe").map((each) => each.pid);
+    // The ID 200 of the ended shell went to a new shell. The first reader is from the old shell, and the second one is a child of the new shell.
+    const shell = node(200, 4, "bash.exe", T0 - HOUR, 5);
+    const old = node(27308, 200, "grep.exe", T0 - 3.5 * HOUR, 1536);
+    const child = node(27310, 200, "grep.exe", T0 - MIN, 1536);
+    const records = [record(27308, T0 - 3.5 * HOUR, GREP_COMMAND), record(27310, T0 - MIN, GREP_COMMAND, T0 - HOUR)];
+    expect(log(T0, [shell, old, child], records)).toEqual([]);
+    expect(log(T0 + SHADOW_MIN_MS + MIN, [shell, old, child], records)).toEqual([27308]);
+    // The old reader ended, and a new orphan reader got its ID between two reads. Its 30 minutes start at its own first read.
+    const next = node(27308, 200, "grep.exe", T0 + SHADOW_MIN_MS + 2 * MIN, 1536);
+    const nextRecords = [record(27308, T0 + SHADOW_MIN_MS + 2 * MIN, GREP_COMMAND)];
+    expect(log(T0 + SHADOW_MIN_MS + 3 * MIN, [next], nextRecords)).toEqual([]);
+    expect(log(T0 + 2 * SHADOW_MIN_MS + 3 * MIN, [next], nextRecords)).toEqual([]);
+    expect(log(T0 + 2 * SHADOW_MIN_MS + 4 * MIN, [next], nextRecords)).toEqual([27308]);
+  });
 });
 
 describe("the candidates of headroom reap (H183)", () => {
