@@ -8,6 +8,9 @@
  * takes from the idle holds of the waiting outer jobs of other trees. A reader sees the lent memory and the count of the
  * lends. A reader also sees the inner leases that no end of a lease can fit, and the count of the cancels.
  *
+ * A loan can use the free room that a waiting inner lease keeps. A reader sees the count of the loans, and the count of the
+ * loans that used such a kept room.
+ *
  * h321: the end of an outer lease ends its inner leases. A reader sees the count of these ends.
  *
  * The metrics come from the global meter provider, so call `innerMetrics` after the start of the telemetry. With no
@@ -33,6 +36,10 @@ export const INNER_STUCK_METRIC = "headroom.lease.inner.stuck";
 export const INNER_DEADLOCKS_METRIC = "headroom.lease.inner.deadlocks";
 /** The count of the inner leases that ended with their outer lease, since the start of the daemon (h321). */
 export const INNER_PARENT_ENDS_METRIC = "headroom.lease.inner.parent_ends";
+/** The count of the grants on a loan, since the start of the daemon. */
+export const LOANS_METRIC = "headroom.lease.loans";
+/** The count of the grants on a loan that used the room that a waiting inner lease keeps, since the start of the daemon. */
+export const KEPT_LOANS_METRIC = "headroom.lease.loans.kept_room";
 
 /** The part of the memory of an inner lease from the unused holds of its chain of outer leases, in MB (h243). */
 export const DRAW_CHAIN_ATTRIBUTE = "headroom.lease.draw.chain";
@@ -68,7 +75,9 @@ export function innerMetrics(read: () => InnerWaits & Partial<LeaseTreeView>, me
   const stuck = meter.createObservableGauge(INNER_STUCK_METRIC, { description: "The inner leases that no end of a lease can fit", unit: "{lease}" });
   const deadlocks = meter.createObservableCounter(INNER_DEADLOCKS_METRIC, { description: "The inner leases that the broker cancelled to end a cycle of waits", unit: "{lease}" });
   const parentEnds = meter.createObservableCounter(INNER_PARENT_ENDS_METRIC, { description: "The inner leases that ended with their outer lease", unit: "{lease}" });
-  const observables = [waiting, oldest, lent, lends, stuck, deadlocks, parentEnds];
+  const loans = meter.createObservableCounter(LOANS_METRIC, { description: "The grants on a loan", unit: "{lease}" });
+  const keptLoans = meter.createObservableCounter(KEPT_LOANS_METRIC, { description: "The grants on a loan that used the room that a waiting inner lease keeps", unit: "{lease}" });
+  const observables = [waiting, oldest, lent, lends, stuck, deadlocks, parentEnds, loans, keptLoans];
   const observe = (result: BatchObservableResult): void => {
     let now: InnerWaits & Partial<LeaseTreeView>;
     try {
@@ -83,6 +92,8 @@ export function innerMetrics(read: () => InnerWaits & Partial<LeaseTreeView>, me
     if (now.stuck !== undefined) result.observe(stuck, now.stuck);
     if (now.deadlocks !== undefined) result.observe(deadlocks, now.deadlocks);
     if (now.parentEnds !== undefined) result.observe(parentEnds, now.parentEnds);
+    if (now.loans !== undefined) result.observe(loans, now.loans);
+    if (now.keptLoans !== undefined) result.observe(keptLoans, now.keptLoans);
   };
   meter.addBatchObservableCallback(observe, observables);
   // The granted inner leases whose wait is in the histogram. A lease leaves the set at its end, so the set holds only

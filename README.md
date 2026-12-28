@@ -1328,8 +1328,12 @@ On 2026-11-21 from 18:40 UTC, no lease got its grant for more than 20 minutes. T
 
 `headroom run --loan <time> --mem <amount> -- <command>` asks for a lease that can borrow. When the job does not fit in the free room, it can borrow the unused hold of the long leases:
 
-- A long lease lends the part of its hold above its use. A lease with less than 30 minutes of measures lends nothing, and a lease on a loan lends nothing.
-- The reserve stays out of each loan. The room for a loan is the free room plus the room that the long leases lend.
+- A long lease lends the part of its hold above its use. A lease on a loan lends nothing.
+- A lease with less than 30 minutes of measures lends only when it holds the peak of its kind (H309). A lease that holds its stated amount lends nothing.
+- A waiting [inner job](#the-claim-of-a-lease-h305) keeps the free room that it cannot use yet. A loan can use that room in the first 10 minutes of the wait. Thus loans do not hold an inner job back without an end.
+- The reserve stays out of each loan. The room for a loan is the free room plus the unused holds and the kept room.
+- The counter `headroom.lease.loans` counts the grants on a loan. The counter `headroom.lease.loans.kept_room` counts the loans that used kept room.
+- Use `--loan` for a job with short past runs. The broker takes the time limit as the run of a job with no past run, so such a job can wait longer.
 - The loan is the part of the lease above the free room. Two loans cannot borrow the same room.
 - The time limit of a loan is at most 2 minutes. A longer `--loan` gets no loan, so the job waits for free room.
 - The job gets the memory limit of `--limit`, so it cannot use more than its lease. `--loan` does not go with `--keep`.

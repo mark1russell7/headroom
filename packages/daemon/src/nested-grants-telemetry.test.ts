@@ -16,6 +16,8 @@ import {
   INNER_PARENT_ENDS_METRIC,
   INNER_STUCK_METRIC,
   INNER_WAITING_METRIC,
+  KEPT_LOANS_METRIC,
+  LOANS_METRIC,
   innerMetrics,
 } from "./inner-metrics.ts";
 import { resourceProcedures } from "./procedures.ts";
@@ -140,6 +142,8 @@ describe("the telemetry of a grant in a lease tree (h243)", () => {
       [INNER_STUCK_METRIC]: 1,
       [INNER_DEADLOCKS_METRIC]: 0,
       [INNER_PARENT_ENDS_METRIC]: 0,
+      [LOANS_METRIC]: 0,
+      [KEPT_LOANS_METRIC]: 0,
     });
     now += MINUTE + 1;
     b.tick(cap(2200));
@@ -148,6 +152,22 @@ describe("the telemetry of a grant in a lease tree (h243)", () => {
     // The end of the test gives the lent room back to the second worker.
     b.release(test.id);
     expect(await collect(reader)).toMatchObject({ [INNER_LENT_METRIC]: 0, [INNER_LENDS_METRIC]: 1 });
+  });
+
+  it("counts the loans, and the loans that used the room that a waiting inner lease keeps", async () => {
+    let next = 0;
+    const b = new Broker({ now: () => 1_000_000, newId: () => `l${++next}`, isAlive: () => true, used: () => 0, reserveMb: 1000 });
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    stops.push(() => provider.shutdown());
+    const metrics = innerMetrics(() => ({ ...b.innerWaits(), ...b.leaseTree() }), provider.getMeter("test"));
+    stops.push(() => metrics.stop());
+    const worker = b.request({ holder: "w0", job: "claude", amounts: { memory: 1000 }, pid: 10 });
+    b.tick(cap(20_000));
+    b.request({ holder: "w0", job: "vitest", amounts: { memory: 9000 }, pid: 20, parent: worker.id });
+    b.request({ holder: "fleet", job: "git push", amounts: { memory: 500 }, pid: 21, loanMs: 60_000 });
+    b.tick(cap(3000));
+    expect(await collect(reader)).toMatchObject({ [INNER_WAITING_METRIC]: 1, [LOANS_METRIC]: 1, [KEPT_LOANS_METRIC]: 1 });
   });
 
   it("counts the inner leases that ended with their outer lease (h321)", async () => {
