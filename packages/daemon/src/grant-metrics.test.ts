@@ -180,7 +180,7 @@ describe("the metrics of the queue engine", () => {
   it("observes the engine that picks, its starts and its differences by kind, and stops", async () => {
     const reader = new TestReader();
     const provider = new MeterProvider({ readers: [reader] });
-    const view: QueueEngineView = { engine: "scheduler", picks: "broker", starts: 12, differences: { refused: 1, passed: 0, kept: 3 } };
+    const view: QueueEngineView = { engine: "scheduler", picks: "broker", starts: 12, differences: { refused: 1, passed: 0, kept: 3 }, faults: 2 };
     const metrics = queueEngineMetrics(() => view, provider.getMeter("test"));
     const { resourceMetrics } = await reader.collect();
     const points = resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics.flatMap((metric) => metric.dataPoints.map((point) => [metric.descriptor.name, point.value, point.attributes] as const)));
@@ -202,10 +202,10 @@ describe("the metrics of the queue engine", () => {
   it("gives the lines of the log and of the command line", () => {
     const line = engineDifferenceLine({ leaseId: "l1", job: "j".repeat(300), kind: "kept", at: 1 });
     expect(line).toBe(`The scheduler engine differs from the rules of the broker at the lease l1 (${"j".repeat(120)}): it did not pick the lease, but the rules of the broker let it start. The way back: headroom config queue-engine --clear`);
-    expect(queueEngineLine({ engine: "scheduler", picks: "broker", starts: 12, differences: { refused: 1, passed: 0, kept: 3 } })).toBe(
-      "queue-engine: scheduler. The broker picked at the last tick. Starts by the scheduler engine since the start of the daemon: 12. Differences from the rules of the broker: 4 (1 refused, 0 passed, 3 kept).",
+    expect(queueEngineLine({ engine: "scheduler", picks: "broker", starts: 12, differences: { refused: 1, passed: 0, kept: 3 }, faults: 2 })).toBe(
+      "queue-engine: scheduler. The broker picked at the last tick. Starts by the scheduler engine since the start of the daemon: 12. Differences from the rules of the broker: 4 (1 refused, 0 passed, 3 kept). Faults: 2.",
     );
-    expect(queueEngineLine({ engine: "broker", picks: "broker", starts: 0, differences: { refused: 0, passed: 0, kept: 0 } })).toContain("queue-engine: broker. Starts by");
+    expect(queueEngineLine({ engine: "broker", picks: "broker", starts: 0, differences: { refused: 0, passed: 0, kept: 0 }, faults: 0 })).toContain("queue-engine: broker. Starts by");
   });
 });
 

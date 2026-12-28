@@ -1072,7 +1072,7 @@ export function resourceProcedures(
     .output(anything<QueueEngineView>())
     .meta({
       description:
-        "Give the engine that picks the next lease of the queue: the engine of the setting, the engine of the last tick, the leases that the scheduler engine started, and its picks that the rules of the broker do not give.",
+        "Give the engine that picks the next lease of the queue: the engine of the setting, the engine of the last tick, the leases that the scheduler engine started, its picks that the rules of the broker do not give, and the ticks with a fault of the scheduler engine.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false, idempotent: true },

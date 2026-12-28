@@ -41,7 +41,7 @@ export const QUEUE_ENGINE_STARTS_METRIC = "headroom.queue.engine.starts";
 export const QUEUE_ENGINE_DIFFERENCES_METRIC = "headroom.queue.engine.differences";
 /** The attribute of the engine of the setting. */
 export const QUEUE_ENGINE_ATTRIBUTE = "headroom.queue.engine.set";
-/** The attribute of the engine that picked at the last tick. It is `broker` under the pooled policy. */
+/** The attribute of the engine that picked at the last tick. It is `broker` under the pooled policy and after a fault of the scheduler. */
 export const QUEUE_PICKS_ATTRIBUTE = "headroom.queue.engine.picks";
 /** The attribute of the kind of a difference: `refused`, `passed` or `kept`. */
 export const QUEUE_DIFFERENCE_ATTRIBUTE = "headroom.queue.engine.difference";
@@ -136,7 +136,7 @@ export function kindBreakLine(event: KindBreak): string {
 
 /**
  * This function starts the metrics of the engine of the queue. They are the engine that picks, its starts and its
- * differences from the rules of the broker. `read` gives the view of the engine. A read that throws gives no observation, but a count and
+ * differences from the rules of the broker. The counter `headroom.engine.faults` has its faults. `read` gives the view of the engine. A read that throws gives no observation, but a count and
  * an error record, as in `grantMetrics`.
  */
 export function queueEngineMetrics(read: () => QueueEngineView, meter: Meter = metrics.getMeter(SERVICE_NAME), report?: ReadFailureReport): GrantMetrics {
@@ -177,5 +177,5 @@ export function engineDifferenceLine(event: EngineDifferenceEvent): string {
 export function queueEngineLine(view: QueueEngineView): string {
   const { refused, passed, kept } = view.differences;
   const last = view.picks === view.engine ? "" : ` The ${view.picks} picked at the last tick.`;
-  return `queue-engine: ${view.engine}.${last} Starts by the scheduler engine since the start of the daemon: ${view.starts}. Differences from the rules of the broker: ${refused + passed + kept} (${refused} refused, ${passed} passed, ${kept} kept).`;
+  return `queue-engine: ${view.engine}.${last} Starts by the scheduler engine since the start of the daemon: ${view.starts}. Differences from the rules of the broker: ${refused + passed + kept} (${refused} refused, ${passed} passed, ${kept} kept). Faults: ${view.faults}.`;
 }

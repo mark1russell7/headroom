@@ -23,6 +23,15 @@ describe("the telemetry of the faults of the engine", () => {
     await capture.shutdown();
   });
 
+  it("records a fault of the scheduler engine, which picks again at the next tick", async () => {
+    const capture = captureTelemetry();
+    engineFaults(capture.meterProvider.getMeter("test"), capture.loggerProvider.getLogger("test"))({ operation: "queue.pick", error: new RangeError("the engine is broken"), repeat: false });
+    const [record] = await capture.logRecords();
+    expect(record?.body).toBe("The operation queue.pick of the engine failed, and the engine tries it again: the engine is broken");
+    expect(record?.attributes).toMatchObject({ [ENGINE_OPERATION_ATTRIBUTE]: "queue.pick", "exception.type": "RangeError" });
+    await capture.shutdown();
+  });
+
   it("observes the count of the processes with no details, and stops", async () => {
     const reader = new TestReader();
     const provider = new MeterProvider({ readers: [reader] });

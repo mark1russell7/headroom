@@ -39,7 +39,7 @@ describe("the engine of the queue as a setting", () => {
     const engine = start(new Store(":memory:"), { mb: 9000 });
     expect(engine.config().queueEngine).toBe("broker");
     expect(engine.request({ holder: "shop", job: "tests", amounts: { memory: 500 } }).state).toBe("granted");
-    expect(engine.queueEngineView()).toEqual({ engine: "broker", picks: "broker", starts: 0, differences: SAME });
+    expect(engine.queueEngineView()).toEqual({ engine: "broker", picks: "broker", starts: 0, differences: SAME, faults: 0 });
     engine.close();
   });
 
@@ -55,7 +55,7 @@ describe("the engine of the queue as a setting", () => {
     expect([first.get(running.id)?.state, first.get(waits.id)?.state]).toEqual(["granted", "waiting"]);
     first.release(running.id);
     expect(first.get(waits.id)?.state).toBe("granted");
-    expect(first.queueEngineView()).toEqual({ engine: "scheduler", picks: "scheduler", starts: 1, differences: SAME });
+    expect(first.queueEngineView()).toEqual({ engine: "scheduler", picks: "scheduler", starts: 1, differences: SAME, faults: 0 });
     first.close();
 
     const second = start(new Store(path), free);

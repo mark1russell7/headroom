@@ -256,13 +256,14 @@ import {
   type TcpTable,
 } from "./types.ts";
 
-/** One error that the engine caught, so no caller sees it. The engine tries `reap.replay` again. A failed trace stays off. */
+/** One error that the engine caught, so no caller sees it. The engine tries `reap.replay` and `queue.pick` again. A failed trace stays off. */
 export interface EngineFault {
   /**
    * The operation that failed. `reap.replay` is the read of the reap requests after a start of the daemon. `starts.trace` is
-   * the trace of the process starts (H188, H285).
+   * the trace of the process starts (H188, H285). `queue.pick` is the pick of the scheduler engine. The rules of the
+   * broker gave the rest of the picks of that tick, so no lease waits for the fault.
    */
-  readonly operation: "reap.replay" | "starts.trace";
+  readonly operation: "reap.replay" | "starts.trace" | "queue.pick";
   readonly error: unknown;
   /** True when the last try of the operation failed too. */
   readonly repeat: boolean;
@@ -5112,6 +5113,7 @@ export class Engine {
     for (const wait of waits.ended) for (const listener of this.#waitListeners) listener(wait);
     for (const hold of this.#broker.takeHeadHolds()) for (const listener of this.#headHoldListeners) listener(hold);
     for (const event of this.#broker.takeEngineDifferences()) for (const listener of this.#engineDifferenceListeners) listener(event);
+    for (const fault of this.#broker.takePickFaults()) for (const listener of this.#faultListeners) listener({ operation: "queue.pick", ...fault });
     if (changed.length === 0) return changed;
     for (const lease of changed) this.#store.saveLease(lease);
     this.#trackCapHolds(changed);
