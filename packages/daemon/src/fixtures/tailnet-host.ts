@@ -24,6 +24,7 @@ export const READINGS: Readings = {
   leases: { granted: 0, waiting: 0, waitingForCondition: 0 },
   tree: [],
   waits: { oldestMs: 0 },
+  startLog: null,
   guests: null,
   guestsAt: null,
   book: null,

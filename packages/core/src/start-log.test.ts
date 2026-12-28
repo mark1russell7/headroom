@@ -143,6 +143,60 @@ describe("StartLogWriter (H193)", () => {
     db.close();
   });
 
+  it("prunes in parts with commits between them, and ends with the same rows, texts and day counts as one prune", () => {
+    const fill = (file: string): { readonly writer: StartLogWriter; readonly next: () => void } => {
+      let now = T0;
+      let hour = 0;
+      const writer = new StartLogWriter(file, { now: () => now });
+      const next = (): void => {
+        now = T0 + hour * HOUR;
+        writer.write([row(now, 100 + hour, 1, `C:\\tools\\once-${hour}.exe`, "x"), row(now, 200 + hour, 1, "C:\\tools\\each.exe", "y")], [ended(now, 100 + hour, 0)]);
+        hour++;
+      };
+      for (let count = 0; count < 40; count++) next();
+      return { writer, next };
+    };
+    const content = (file: string): unknown[] => {
+      const db = new DatabaseSync(file);
+      try {
+        return [
+          db.prepare("SELECT s.at, s.pid, i.text AS image, c.text AS command FROM starts s LEFT JOIN texts i ON i.id = s.image LEFT JOIN texts c ON c.id = s.command ORDER BY s.rowid").all(),
+          db.prepare("SELECT at, pid FROM exits ORDER BY rowid").all(),
+          db.prepare("SELECT text FROM texts ORDER BY text").all(),
+          db.prepare("SELECT * FROM daily_starts ORDER BY day, image").all(),
+        ];
+      } finally {
+        db.close();
+      }
+    };
+    const whole = fill(path);
+    expect(whole.writer.pruneLeft).toBe(false);
+    whole.writer.prune();
+    expect(whole.writer.pruneLeft).toBe(false);
+    whole.next();
+    whole.writer.prune();
+    whole.writer.close();
+
+    const other = join(folder, "parts.db");
+    const parts = fill(other);
+    let calls = 0;
+    do {
+      const deleted = parts.writer.prune(3);
+      expect(deleted.starts).toBeLessThanOrEqual(3);
+      expect(deleted.exits).toBeLessThanOrEqual(3);
+      expect(deleted.texts).toBeLessThanOrEqual(3);
+      // A new row comes between two parts, and it uses a known text.
+      if (++calls === 2) parts.next();
+    } while (parts.writer.pruneLeft && calls < 100);
+    expect(calls).toBeGreaterThan(10);
+    expect(calls).toBeLessThan(100);
+    parts.writer.prune();
+    parts.writer.close();
+    expect(content(other)).toEqual(content(path));
+    // Each kept row has its texts.
+    expect(JSON.stringify(content(other)[0])).not.toContain('"image":null');
+  });
+
   it("finds a text again after a new writer opens the file", () => {
     const first = new StartLogWriter(path, { now: () => T0 });
     first.write([row(T0, 1, null, "C:\\a.exe", "a")], []);
@@ -157,7 +211,7 @@ describe("StartLogWriter (H193)", () => {
 });
 
 describe("the slow steps of the writer (H199)", () => {
-  /** A monotonic clock that moves `step` ms at each read, so a write or a copy takes `step` ms. */
+  /** A monotonic clock that moves `step` ms at each read. So a copy takes `step` ms, and each of the three parts of a write takes `step` ms. */
   function clock(): { monotonic: () => number; step: number } {
     const state = { at: 0, step: 1, monotonic: () => (state.at += state.step) };
     return state;
@@ -184,7 +238,7 @@ describe("the slow steps of the writer (H199)", () => {
     expect(read()).toEqual([]);
     writer.write([row(now, 4, null, "C:\\fast.exe", "fast")], []);
     expect(read()).toEqual([
-      { at: T0 + 2 * S, kind: "commit", ms: 1, starts: 2, exits: 1, texts: 2, frames: null, checkpointed: null, lagMs: 2050, messageLagMs: 50, queuedMs: 2000 },
+      { at: T0 + 2 * S, kind: "commit", ms: 3, starts: 2, exits: 1, texts: 2, frames: null, checkpointed: null, lagMs: 2050, messageLagMs: 50, queuedMs: 2000, causeKind: "queued", causeMs: 2000 },
     ]);
     writer.close();
   });
@@ -192,12 +246,71 @@ describe("the slow steps of the writer (H199)", () => {
   it("writes a slow commit when the writer closes, and counts it", () => {
     const time = clock();
     const writer = new StartLogWriter(path, { now: () => T0, monotonic: time.monotonic });
-    time.step = 600;
+    time.step = 200;
     writer.write([row(T0, 1, null, "C:\\a.exe", "a")], []);
     const stats = writer.stats();
     writer.close();
     expect(stats).toMatchObject({ slowSteps: 1, slowestWriteMs: 600 });
-    expect(read()).toMatchObject([{ kind: "commit", ms: 600, starts: 1, exits: 0, lagMs: 50, messageLagMs: 50, queuedMs: 0 }]);
+    expect(read()).toMatchObject([{ kind: "commit", ms: 600, starts: 1, exits: 0, lagMs: 50, messageLagMs: 50, queuedMs: 0, causeMs: 200 }]);
+  });
+
+  it("gives each commit above 500 ms the part that was slow: the lock, the rows or the sync", () => {
+    // The clock gives the time of the start, of the lock, of the last row and of the end.
+    const times = [[0, 700, 710, 720], [0, 5, 640, 660], [0, 5, 10, 900]] as const;
+    const reads = times.flat();
+    const writer = new StartLogWriter(path, { now: () => T0, monotonic: () => reads.shift() ?? 0 });
+    for (const [index] of times.entries()) writer.write([row(T0, index + 1, null, "C:\\a.exe", "a")], []);
+    writer.close();
+    expect(read().map(({ ms, causeKind, causeMs }) => [ms, causeKind, causeMs])).toEqual([
+      [720, "commit-lock", 700],
+      [660, "commit-rows", 635],
+      [900, "commit-sync", 890],
+    ]);
+  });
+
+  it("names the copy or the prune that a row waited behind, not a late message", () => {
+    let now = T0;
+    let cost = 0;
+    const time = clock();
+    // The wall clock moves during a step: the second read of the clock in a copy or a prune is after its work.
+    const writer = new StartLogWriter(path, {
+      now: () => {
+        const at = now;
+        now += cost;
+        return at;
+      },
+      monotonic: time.monotonic,
+    });
+    writer.write([row(T0, 1, null, "C:\\a.exe", "a")], []);
+    for (const step of ["checkpoint", "prune"] as const) {
+      const begin = now;
+      cost = 700;
+      writer[step]();
+      cost = 0;
+      now = begin + 700;
+      // The process started 10 ms after the start of the step. Its message waited in the port until the end of the step.
+      writer.write([row(now, 2, null, "C:\\a.exe", "a", { created: msFiletime(begin + 10) })], []);
+      now += S;
+    }
+    writer.close();
+    expect(read().map(({ kind, causeKind, causeMs, messageLagMs }) => [kind, causeKind, causeMs, messageLagMs])).toEqual([
+      ["commit", "behind-checkpoint", 690, 690],
+      ["commit", "behind-prune", 690, 690],
+    ]);
+  });
+
+  it("reads the slow steps of a file with no cause, and of a file with a cause of a newer version", () => {
+    const writer = new StartLogWriter(path, { now: () => T0 });
+    writer.close();
+    const db = new DatabaseSync(path);
+    db.exec("INSERT INTO slow_steps (at, kind, ms, queued_ms, cause, cause_ms) VALUES (1, 'commit', 5, 900, 'a-new-cause', 900)");
+    const [newer] = slowStepsBetween(db, 0, Number.MAX_SAFE_INTEGER);
+    expect(newer).toMatchObject({ causeKind: null });
+    db.exec("ALTER TABLE slow_steps DROP COLUMN cause; ALTER TABLE slow_steps DROP COLUMN cause_ms");
+    const [older] = slowStepsBetween(db, 0, Number.MAX_SAFE_INTEGER);
+    db.close();
+    expect(older).toMatchObject({ causeKind: null, causeMs: null, queuedMs: 900 });
+    for (const step of [newer, older]) expect(step && slowStepCause(step).kind).toBe("queued");
   });
 
   it("copies the WAL into the file only when a commit came since the last copy, and writes a slow copy", () => {
@@ -216,7 +329,7 @@ describe("the slow steps of the writer (H199)", () => {
     writer.close();
     expect(stats).toMatchObject({ checkpoints: 2, slowestCheckpointMs: 700, slowSteps: 1 });
     expect(read()).toEqual([
-      { at: T0, kind: "checkpoint", ms: 700, starts: null, exits: null, texts: null, frames: slow?.frames, checkpointed: slow?.checkpointed, lagMs: null, messageLagMs: null, queuedMs: null },
+      { at: T0, kind: "checkpoint", ms: 700, starts: null, exits: null, texts: null, frames: slow?.frames, checkpointed: slow?.checkpointed, lagMs: null, messageLagMs: null, queuedMs: null, causeKind: "checkpoint", causeMs: 700 },
     ]);
   });
 
@@ -271,7 +384,7 @@ describe("the spreads of the lag and of the commits (H199)", () => {
     const time = { at: 0, step: 2 };
     const writer = new StartLogWriter(path, { now: () => T0, monotonic: () => (time.at += time.step) });
     expect(writer.stats()).toMatchObject({ lagSpread: null, writeSpread: null });
-    // 100 starts with a lag of 1 to 100 ms, in 10 commits of 2 ms each.
+    // 100 starts with a lag of 1 to 100 ms, in 10 commits. Each commit has three parts of 2 ms: the lock, the rows and the sync.
     for (let batch = 0; batch < 10; batch++) {
       writer.write(Array.from({ length: 10 }, (_, i) => lagged(T0, batch * 10 + i + 1, batch * 10 + i + 1)), []);
     }
@@ -281,7 +394,7 @@ describe("the spreads of the lag and of the commits (H199)", () => {
     expect(stats.lagSpread?.max).toBe(100);
     expect(Math.abs((stats.lagSpread?.p50 ?? 0) - 50)).toBeLessThanOrEqual(0.5);
     expect(Math.abs((stats.lagSpread?.p99 ?? 0) - 99)).toBeLessThanOrEqual(1);
-    expect(stats.writeSpread).toEqual({ count: 10, p50: 2, p99: 2, max: 2 });
+    expect(stats.writeSpread).toEqual({ count: 10, p50: 6, p99: 6, max: 6 });
   });
 
   it("does not count an adoption or a row with no creation time in the lag", () => {
@@ -347,7 +460,7 @@ describe("the spreads of the lag and of the commits (H199)", () => {
 
 describe("the cause of a slow step (H199)", () => {
   const commit = (parts: Partial<SlowStep>): SlowStep => ({
-    at: T0, kind: "commit", ms: 3, starts: 4, exits: 2, texts: 1, frames: null, checkpointed: null, lagMs: 2327, messageLagMs: 60, queuedMs: 200, ...parts,
+    at: T0, kind: "commit", ms: 3, starts: 4, exits: 2, texts: 1, frames: null, checkpointed: null, lagMs: 2327, messageLagMs: 60, queuedMs: 200, causeKind: null, causeMs: null, ...parts,
   });
   const context: SlowStepContext = { memoryFreeMb: 1536, commitFreeMb: 10_610, coresUsed: 15.42, cores: 16, tracedPerMinute: 2395.8 };
 
@@ -359,6 +472,17 @@ describe("the cause of a slow step (H199)", () => {
     expect(slowStepCause(commit({ messageLagMs: 2100 }))).toEqual({ kind: "late-message", text: "The message of the job came late: 2,100 ms of the lag of 2,327 ms passed before the reader got it." });
     expect(slowStepCause(commit({ queuedMs: 1900 })).kind).toBe("queued");
     expect(slowStepCause(commit({ queuedMs: 1900 })).text).toBe("The rows waited in the reader: 1,900 ms of the lag of 2,327 ms passed before the commit started.");
+  });
+
+  it("gives the text of the cause that the writer found", () => {
+    const text = (parts: Partial<SlowStep>): string => slowStepCause(commit(parts)).text;
+    expect(text({ ms: 720, causeKind: "commit-lock", causeMs: 700 })).toBe("The commit waited for the write lock of the file: 700 ms of the commit of 720 ms, for 4 starts, 2 exits and 1 new texts.");
+    expect(text({ ms: 660, causeKind: "commit-rows", causeMs: 635 })).toBe("The write of the rows was slow: 635 ms of the commit of 660 ms, for 4 starts, 2 exits and 1 new texts.");
+    expect(text({ ms: 900, causeKind: "commit-sync", causeMs: 890 })).toBe("The sync to the disk was slow: 890 ms of the commit of 900 ms, for 4 starts, 2 exits and 1 new texts.");
+    // The parts of the lag alone name the late message here. The cause of the writer comes first.
+    expect(slowStepCause(commit({ messageLagMs: 1900, causeKind: "behind-prune", causeMs: 1800 }))).toEqual({ kind: "behind-prune", text: "The rows waited behind a prune: 1,800 ms of the lag of 2,327 ms passed in it." });
+    expect(text({ causeKind: "behind-checkpoint", causeMs: 1800 })).toContain("behind a copy of the WAL");
+    expect(text({ causeKind: "behind-commit", causeMs: 1800 })).toContain("behind an earlier commit");
   });
 
   it("names a slow copy of the WAL and a slow prune, and leaves out a sample that is not there", () => {
@@ -883,7 +1007,7 @@ describe("the holder of each start", () => {
     log.close();
     expect(missOf()).toEqual([[GIT, null]]);
     const db = new DatabaseSync(path);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 8 });
     expect(db.prepare("SELECT day, holder, holder_kind, owner, image, starts FROM daily_starts ORDER BY owner").all()).toEqual([
       { day: "2026-11-16", holder: "", holder_kind: "", owner: "", image: "", starts: 2 },
       { day: "2026-11-16", holder: "", holder_kind: "", owner: "bash", image: GIT, starts: 5 },

@@ -51,11 +51,18 @@ describe("the check of the lag of the start log", () => {
     now += 10 * MIN;
     check.poll();
     expect(lines).toHaveLength(2);
-    expect((await capture.metricPoints()).map(({ name, attributes }) => [name, attributes])).toEqual([
+    // A metric that is gone fails here: the list has each name one time.
+    const byName = (a: readonly unknown[], b: readonly unknown[]): number => String(a[0]).localeCompare(String(b[0]));
+    expect((await capture.metricPoints()).map(({ name, attributes }) => [name, attributes]).sort(byName)).toEqual([
       ["headroom.start_log.slow_steps", { "headroom.start_log.cause": "late-message" }],
       ["headroom.start_log.lag.p99", { "headroom.start_log.gate": "above" }],
+      ["headroom.start_log.lag.p50", {}],
+      ["headroom.start_log.lag.max", {}],
       ["headroom.start_log.lag.covered", {}],
-    ]);
+    ].sort(byName));
+    const gate = check.gate();
+    expect(gate?.maxMs).toBe(900);
+    expect(gate?.p50Ms).toBeGreaterThan(890);
     check.stop();
     await capture.shutdown();
   });

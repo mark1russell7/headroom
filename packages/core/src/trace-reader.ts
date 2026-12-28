@@ -7,7 +7,8 @@
  * time of the thread: the cost of the trace. A packet with the stop key stops it. Only `trace-windows.ts` starts this file, on Windows.
  *
  * With a `logPath`, it also writes each start and each exit to the start log (H193), at most `writeEveryMs` after the
- * message. Each start row has the command line and the exact creation time, so the pid of a crash dump names its program.
+ * creation of the process. Each start row has the command line and the exact creation time, so the pid of a crash dump names
+ * its program. `start-log-pace.ts` gives the time of each commit, each copy of the WAL and each prune (H199).
  * An error of the log stops the log, and the trace goes on.
  *
  * The daemon decides the owner of each start, and it sends the owners back on the port `owners`. The thread loop does not
@@ -29,7 +30,8 @@
 import { parentPort, receiveMessageOnPort, workerData, type MessagePort } from "node:worker_threads";
 import koffi from "koffi";
 import { removalArguments, type ChainLink, type RemovalStart } from "./removal-command.ts";
-import { filetimeMs, START_LOG_CHECKPOINT_EVERY_MS, START_LOG_PRUNE_EVERY_MS, START_LOG_REUSE_MS, StartLogWriter, type ExitRow, type StartLogStats, type StartOwner, type StartRow } from "./start-log.ts";
+import { filetimeMs, START_LOG_ADOPT_MS, START_LOG_CHECKPOINT_EVERY_MS, START_LOG_PRUNE_EVERY_MS, START_LOG_PRUNE_ROWS, START_LOG_REUSE_MS, StartLogWriter, type ExitRow, type StartLogStats, type StartOwner, type StartRow } from "./start-log.ts";
+import { StartLogPace } from "./start-log-pace.ts";
 import { missReason } from "./start-misses.ts";
 import type { TraceBatch, TraceEvent } from "./trace.ts";
 import { closeProcess, commandLine, createTime, exitCode, imagePath, openError, openQuery, parentPid, workingFolder } from "./windows-process-facts.ts";
@@ -44,7 +46,7 @@ interface ReaderData {
   readonly stopKey: number;
   /** The file of the start log, or `null` for no log. */
   readonly logPath: string | null;
-  /** The longest time from a message to the commit of its row. */
+  /** The longest time from the creation of a process to the start of the commit of its row. */
   readonly writeEveryMs: number;
   /** The port that gives the owners of the starts (`StartOwner`), or none for no owners. */
   readonly owners?: MessagePort;
@@ -274,19 +276,31 @@ function run(): void {
   const log = openLog(data.logPath);
   let batch: TraceEvent[] = [];
   let postedAt = Date.now();
-  let prunedAt = 0;
-  let checkpointedAt = Date.now();
   let starts: StartRow[] = [];
   let exits: ExitRow[] = [];
   let owners: StartOwner[] = [];
   let removals: RemovalStart[] = [];
-  /** The time of the oldest message whose row waits for its commit. */
-  let waitingSince: number | null = null;
+  const pace = new StartLogPace(
+    {
+      commit: () => {
+        const rows = { starts, exits, owners };
+        starts = [];
+        exits = [];
+        owners = [];
+        logStep(log, (writer) => writer.write(rows.starts, rows.exits, rows.owners), "write");
+      },
+      checkpoint: () => logStep(log, (writer) => writer.checkpoint(), "checkpoint"),
+      prune: () => {
+        logStep(log, (writer) => writer.prune(START_LOG_PRUNE_ROWS), "prune");
+        return log.writer?.pruneLeft ?? false;
+      },
+    },
+    { writeEveryMs: data.writeEveryMs, checkpointEveryMs: START_LOG_CHECKPOINT_EVERY_MS, pruneEveryMs: START_LOG_PRUNE_EVERY_MS, adoptMs: START_LOG_ADOPT_MS },
+  );
   const opened = logStats(log);
   port.postMessage({ events: [], cpuMs: cpuMs(), ...(opened === undefined ? {} : { log: opened }) } satisfies TraceBatch);
   for (;;) {
-    const wait = waitingSince === null ? data.postEveryMs : Math.max(0, waitingSince + data.writeEveryMs - Date.now());
-    const ok = dequeue(data.port, entries, ENTRIES, removed, wait, 0) !== 0;
+    const ok = dequeue(data.port, entries, ENTRIES, removed, pace.waitMs(data.postEveryMs), 0) !== 0;
     const at = Date.now();
     let stop = !ok && lastError() !== WAIT_TIMEOUT;
     // The first pass opens each new process of the packet set, before a process ends (H213). The second pass reads the facts.
@@ -306,16 +320,19 @@ function run(): void {
         if (read.removal !== null) removals.push(read.removal);
         if (read.row !== null) {
           starts.push(read.row);
-          waitingSince ??= at;
+          pace.row(at, read.row.created === null ? null : filetimeMs(read.row.created));
         }
       } else if (message === MESSAGE_EXIT_PROCESS || message === MESSAGE_ABNORMAL_EXIT_PROCESS) {
         const end = ended(key, pid, at);
         batch.push(end.event);
         if (log.writer !== null && end.event.type === "exit") {
           exits.push({ at, key, pid, exitCode: end.event.exitCode, created: end.created });
-          waitingSince ??= at;
+          pace.row(at);
         }
       } else if (message === MESSAGE_ACTIVE_PROCESS_ZERO) batch.push({ type: "empty", key, at });
+      // The facts of one process can take some milliseconds, so the first rows of a large set do not wait for the last ones.
+      // A removal does not wait for a commit.
+      if (removals.length === 0) pace.poll();
     }
     // git can delete the tree in some milliseconds, so a removal does not wait for the commit or for the next batch.
     if (removals.length > 0) {
@@ -328,25 +345,10 @@ function run(): void {
     for (let message = ownerPort && receiveMessageOnPort(ownerPort); ownerPort !== undefined && message !== undefined; message = receiveMessageOnPort(ownerPort)) {
       if (log.writer === null) continue;
       for (const owner of message.message as readonly StartOwner[]) owners.push(owner);
-      if (owners.length > 0) waitingSince ??= at;
+      if (owners.length > 0) pace.row(at);
     }
-    if (waitingSince !== null && (stop || at - waitingSince >= data.writeEveryMs)) {
-      const rows = { starts, exits, owners };
-      logStep(log, (writer) => writer.write(rows.starts, rows.exits, rows.owners), "write");
-      starts = [];
-      exits = [];
-      owners = [];
-      waitingSince = null;
-    }
-    // The copy of the WAL comes after the commit, so its time does not delay the rows of the commit (H199).
-    if (at - checkpointedAt >= START_LOG_CHECKPOINT_EVERY_MS) {
-      logStep(log, (writer) => writer.checkpoint(), "checkpoint");
-      checkpointedAt = at;
-    }
-    if (at - prunedAt >= START_LOG_PRUNE_EVERY_MS) {
-      logStep(log, (writer) => writer.prune(), "prune");
-      prunedAt = at;
-    }
+    // A copy of the WAL and a prune come after the commit, so their time does not delay the rows of the commit (H199).
+    pace.turn(stop);
     if (stop || at - postedAt >= data.postEveryMs) {
       forgetExits(at);
       const stats = logStats(log);
