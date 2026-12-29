@@ -1,4 +1,4 @@
-import { Engine, LEASE_USE_ROW_BYTES, Store, type ProcessInfo, type Sampler, type TreePeak } from "@headroom/core";
+import { Engine, LEASE_USE_ROW_BYTES, Store, type IoWindow, type ProcessInfo, type Sampler, type TreePeak } from "@headroom/core";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { trace } from "@opentelemetry/api";
 import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
@@ -119,6 +119,33 @@ describe("the readings of the real use", () => {
     } finally {
       off();
       metric.stop();
+      engine.close();
+    }
+  });
+
+  it("gives the bytes of a window with no owner, for a daemon that has no sample too", async () => {
+    const engine = engineOver([row(10, 1, 100, 480)]);
+    const WINDOW: IoWindow = { since: 5, minutes: 1428, readMb: 122_880, writeMb: 56_320, read: 0.0004, write: 0, unowned: 0.0003, owners: [{ owner: "session:a", readMb: 122_830, writeMb: 56_320 }], mostFiles: { at: 0, holder: "session:a", files: 939, processes: 8 } };
+    const out: string[] = [];
+    const output = { out: (text: string) => out.push(text), err: (text: string) => out.push(text) };
+    const calls: unknown[][] = [];
+    const connection = { call: async (...args: unknown[]) => (calls.push(args), WINDOW) } as unknown as Connection;
+    try {
+      expect(await call<IoWindow>(engine, "resources.ioShare", {}, () => 100 * 3_600_000)).toMatchObject({ since: 76 * 3_600_000, unowned: null, mostFiles: null });
+      await expect(call(engine, "resources.ioShare", { hours: 169 })).rejects.toThrow();
+      const last = (await capture.spans()).filter((each) => each.name === USE_READING_SPAN).at(-1);
+      expect(last?.attributes["headroom.use.reading"]).toBe("io_share");
+      expect(await useCommand(["io"], connection, output)).toBe(0);
+      expect(calls).toEqual([[["resources", "ioShare"], { hours: 24 }]]);
+      expect(out).toEqual([
+        "The bytes with no owner in the last 24 hours: 0.03 % of all, 0.00 % of 55 GB written, 0.04 % of 120 GB read.",
+        "The store has 1428 of the 1440 minutes.",
+        "     55 GB written    120 GB read  session:a",
+        "The most open files at one time: session:a, with 939 files in 8 processes at 00:00 UTC.",
+      ]);
+      expect(await useCommand(["io", "--hours", "0"], connection, output)).toBe(2);
+      expect(await useCommand(["io"], null, output)).toBe(1);
+    } finally {
       engine.close();
     }
   });

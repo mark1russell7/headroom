@@ -1,11 +1,15 @@
 /**
- * The readings of the real use as procedures: the most memory of a process, and the use of each lease at each minute.
+ * The readings of the real use as procedures:
+ *
+ * - The most memory of a process and of each process below it.
+ * - The use of each lease at each minute.
+ * - The bytes with no owner over a window.
  *
  * Each call is a child span `use reading` with the name of the reading and its result. A counter gives the calls by name
  * and result, so an operator sees a reading that finds nothing or fails. The span and the counter have no process ID, no
  * job name and no holder: they are not small sets.
  */
-import type { Engine, LeaseUse, LeaseUseRows, TreePeak } from "@headroom/core";
+import type { Engine, IoWindow, LeaseUse, LeaseUseRows, TreePeak } from "@headroom/core";
 import { metrics } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
@@ -61,6 +65,11 @@ const LeaseUseInput = z.object({
 });
 type LeaseUseInput = z.infer<typeof LeaseUseInput>;
 
+const IoShareInput = z.object({
+  hours: z.number().int().min(1).max(168).default(24).describe("The window, back from this time, in hours. The store keeps 7 days"),
+});
+type IoShareInput = z.infer<typeof IoShareInput>;
+
 /** The answer of `resources.leaseUse`. */
 export interface LeaseUseAnswer extends LeaseUseRows {
   /** The use of each granted lease at the last read. A lease that uses far less than it states has the state `oversized` with its age. */
@@ -68,7 +77,7 @@ export interface LeaseUseAnswer extends LeaseUseRows {
 }
 
 /** This function gives the procedures of the readings of the real use. */
-export function useProcedures(engine: Pick<Engine, "processPeak" | "leaseUseNow" | "leaseUseRows">, clock: () => number = Date.now): AnyProcedure[] {
+export function useProcedures(engine: Pick<Engine, "processPeak" | "leaseUseNow" | "leaseUseRows" | "ioWindow">, clock: () => number = Date.now): AnyProcedure[] {
   const processPeak = createProcedure()
     .path(["resources", "processPeak"])
     .input(zodAdapter<ProcessPeakInput>(ProcessPeakInput))
@@ -108,5 +117,19 @@ export function useProcedures(engine: Pick<Engine, "processPeak" | "leaseUseNow"
     )
     .build() as AnyProcedure;
 
-  return [processPeak, leaseUse];
+  const ioShare = createProcedure()
+    .path(["resources", "ioShare"])
+    .input(zodAdapter<IoShareInput>(IoShareInput))
+    .output(anything<IoWindow>())
+    .meta({
+      description:
+        "Give the part of the read and written bytes of a window that has no owner, with the owners that moved the most bytes, the count of minutes with a sample, and the holder with the most open files in one sample. The target of the part with no owner is less than 10 %.",
+      args: ["hours"],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async ({ hours }: IoShareInput): Promise<IoWindow> => reading("io_share", () => engine.ioWindow(clock() - hours * 3_600_000), (window) => window.minutes))
+    .build() as AnyProcedure;
+
+  return [processPeak, leaseUse, ioShare];
 }

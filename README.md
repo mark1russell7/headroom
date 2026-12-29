@@ -507,6 +507,7 @@ A job states its memory with `--mem`. headroom compares the use of each granted 
 - `headroom peaks` gives each holder with its largest minute, the largest first. `--minutes 1440` sets the window, `--min 2g` sets the least peak, and `--lease <id>` keeps one lease.
 - `--key <key>` gives the minutes of one holder. Add `--container` for the key of a container. `--json` gives the answer of the procedure `resources.peaks`.
 - `headroom use` gives the measured memory of each granted lease at this time, and of each lease at each minute of a window. `--lease <id>` and `--holder <name>` keep a part of the rows. The procedure is `resources.leaseUse`. It also gives the size of the table.
+- `headroom use io` gives the part of the read and written bytes of a window that has no owner, and the holder with the most open files. `--hours 24` sets the window. The procedure is `resources.ioShare`.
 - `headroom peaks --pid <pid>` gives the most memory in RAM of one process since its start, and of each live process below it. The numbers come from the kernel, so a short high moment counts too. The procedure is `resources.processPeak`.
 - The memory of a container is in the VM of Docker, so the VM process is also a large process. The rows are peaks, not a sum.
 

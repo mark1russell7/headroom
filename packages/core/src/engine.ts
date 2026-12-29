@@ -116,7 +116,7 @@ import {
 } from "./reap.ts";
 import { keptProgram, type KeptProgram } from "./reap-kept.ts";
 import { HandleTracker, handleStatus, type HandleStatus } from "./handles.ts";
-import { ioOwners, unownedShare, type UnownedIo } from "./io-owners.ts";
+import { ioOwners, unownedShare, type IoWindow, type UnownedIo } from "./io-owners.ts";
 import { OversizedLeases, type OversizedEvent, type SizeRead } from "./oversized.ts";
 import { treePeak, type TreePeak } from "./tree-peak.ts";
 import { OPEN_FILES_EVERY_MS, topOpenFiles, type OpenFilesRow } from "./open-files.ts";
@@ -4166,6 +4166,11 @@ export class Engine {
   unownedIo(): UnownedIo {
     const now = this.#now();
     return { read: unownedShare(this.#counters.hour("readBytes", now)), write: unownedShare(this.#counters.hour("writeBytes", now)) };
+  }
+
+  /** This function gives the bytes of each owner since a time, the part with no owner, and the holder with the most open files. */
+  ioWindow(since: number): IoWindow {
+    return this.#store.ioWindow(since);
   }
 
   /** This function closes the minute of the counter tracker. It gives the MB that each owner wrote and read in the minute, for the store. */

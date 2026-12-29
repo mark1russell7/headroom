@@ -1753,7 +1753,21 @@ Thus "GPU memory counts against memory" was already true. The free part of `memo
 - A process that lost its parent while its job runs stays in the lease of its job mark. Thus its memory, its bytes and its open files go to the holder of the lease. A process of an ended lease and a detached process do not.
 - `Status.unownedIo` gives the part of the bytes of the last hour that stays with `other`. The target is less than 10 %. The metric `headroom.io.unowned_ratio` has the same value.
 - Each 5 minutes, the table `open_files` gets the 20 processes with the most open files, with their owner and the holder of their lease. The count is the handles on Windows and the file descriptors on Linux. The procedure `resources.openFiles` gives the samples.
-- An ETW trace of the distinct paths is not in this version. It waits for the proof that the pools do not give the memory of closed files back.
+- `headroom use io --hours 24` gives the same part over a window of the store. It also gives the owners with the most bytes and the count of minutes with a sample. Its last line is the holder with the most open files in one sample. The procedure is `resources.ioShare`.
+
+**The read of 24 hours on 2026-12-29.** It is from the live store of a Linux computer with many worker sessions, up to 12:02 UTC. The store had 1,428 of the 1,440 minutes and 285 samples of the open files.
+
+| Bytes | All | With no owner | Part |
+|---|---|---|---|
+| Written | 56,975 MB | 1 MB | 0.00 % |
+| Read | 124,668 MB | 4 MB | 0.00 % |
+
+- The part with no owner is under the target of 10 %. Over 7 days it was 13.0 % of the writes and 17.8 % of the reads, because that window holds the days before the rule of the owners.
+- The sessions wrote 56,032 MB and read 115,259 MB. The daemon of headroom wrote 937 MB and read 8,600 MB.
+- The holder with the most open files was a worker session that ran the test gates of a library. It had 939 files in 8 processes in one sample. The next two holders had 529 and 461 files.
+- The read has no Windows computer. The same command gives it there after an update of the daemon.
+
+**The decision on the ETW trace of the distinct paths: headroom does not build it.** The trace must name the holder of the bytes and of the open files. The lease, the service and the process tree already name it: 5 MB of 181,643 MB had no owner. The samples of the open files name the holder of each large count. A trace of each file open also needs administrator rights, and it adds work to each open of each program. One result changes this decision: a read of 24 hours on Windows with 10 % or more of the bytes with no owner.
 
 ### H48: handles and orphans
 

@@ -133,3 +133,53 @@ export function unownedShare(bytes: ReadonlyMap<string, number>): number | null 
   for (const amount of bytes.values()) sum += amount;
   return sum <= 0 ? null : (bytes.get("other") ?? 0) / sum;
 }
+
+/** The bytes of a window by owner, from the minutes of the store. */
+export interface IoWindow {
+  readonly since: number;
+  /** The count of minutes with a sample. A daemon that did not run for a part of the window has fewer minutes. */
+  readonly minutes: number;
+  readonly readMb: number;
+  readonly writeMb: number;
+  /** The part of the read bytes with no owner, from 0 to 1, or `null` with no byte. */
+  readonly read: number | null;
+  /** The part of the written bytes with no owner, from 0 to 1, or `null` with no byte. */
+  readonly write: number | null;
+  /** The part of all the bytes with no owner, from 0 to 1, or `null` with no byte. */
+  readonly unowned: number | null;
+  /** The owners with the most bytes, the largest first. */
+  readonly owners: readonly { readonly owner: string; readonly readMb: number; readonly writeMb: number }[];
+  /** The holder with the most open files in one sample of the window, or `null` with no sample. */
+  readonly mostFiles: FilesHolder | null;
+}
+
+/** The open files of one holder in one sample. The sample has only the processes with the most open files. */
+export interface FilesHolder {
+  readonly at: number;
+  /** The holder of the lease of the processes, or their owner outside each lease. */
+  readonly holder: string;
+  readonly files: number;
+  readonly processes: number;
+}
+
+/** The count of owners in the read of a window. */
+const WINDOW_OWNERS = 10;
+
+/** This function gives the read of a window from the MB of each owner. The owner `other` is the part with no owner. */
+export function ioWindow(since: number, minutes: number, owners: readonly { readonly owner: string; readonly readMb: number; readonly writeMb: number }[], mostFiles: FilesHolder | null): IoWindow {
+  const read = new Map(owners.map((each) => [each.owner, each.readMb]));
+  const write = new Map(owners.map((each) => [each.owner, each.writeMb]));
+  const both = new Map(owners.map((each) => [each.owner, each.readMb + each.writeMb]));
+  const sum = (bytes: ReadonlyMap<string, number>): number => Math.round([...bytes.values()].reduce((total, amount) => total + amount, 0));
+  return {
+    since,
+    minutes,
+    readMb: sum(read),
+    writeMb: sum(write),
+    read: unownedShare(read),
+    write: unownedShare(write),
+    unowned: unownedShare(both),
+    owners: owners.toSorted((a, b) => b.readMb + b.writeMb - a.readMb - a.writeMb || a.owner.localeCompare(b.owner)).slice(0, WINDOW_OWNERS),
+    mostFiles,
+  };
+}

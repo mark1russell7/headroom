@@ -35,6 +35,7 @@ import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
 import { KIND_PEAKS_KEPT, KIND_RUN_MIN_MS, runKind } from "./young-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
 import type { CapHistory } from "./cap-replay.ts";
+import { ioWindow, type IoWindow } from "./io-owners.ts";
 import { LEASE_USE_ROW_BYTES, type LeaseUseRow, type LeaseUseTable } from "./lease-use.ts";
 import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
@@ -2275,6 +2276,23 @@ export class Store {
         owner: String(row["owner"]),
         holder: row["holder"] === null ? null : String(row["holder"]),
       }));
+  }
+
+  /** This function gives the bytes of each owner since a time, the part with no owner, and the holder with the most open files. */
+  ioWindow(since: number): IoWindow {
+    const minutes = Number(this.#db.prepare("SELECT COUNT(DISTINCT at) AS minutes FROM owners WHERE at >= ?").get(since)?.["minutes"] ?? 0);
+    const owners = this.#db
+      .prepare("SELECT owner, COALESCE(SUM(read_mb), 0) AS read_mb, COALESCE(SUM(write_mb), 0) AS write_mb FROM owners WHERE at >= ? GROUP BY owner")
+      .all(since)
+      .map((row) => ({ owner: String(row["owner"]), readMb: Number(row["read_mb"]), writeMb: Number(row["write_mb"]) }));
+    const files = this.#db
+      .prepare(
+        `SELECT at, COALESCE(holder, owner) AS file_holder, SUM(files) AS files, COUNT(*) AS processes FROM open_files
+         WHERE at >= ? GROUP BY at, file_holder ORDER BY SUM(files) DESC, at DESC, file_holder LIMIT 1`,
+      )
+      .get(since);
+    const most = files === undefined ? null : { at: Number(files["at"]), holder: String(files["file_holder"]), files: Number(files["files"]), processes: Number(files["processes"]) };
+    return ioWindow(since, minutes, owners, most);
   }
 
   /**

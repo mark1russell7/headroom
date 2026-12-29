@@ -484,6 +484,7 @@ const HELP = `headroom: the memory and job broker of this computer
                Only the 1-minute memory samples of a window: available, committed and the commit limit. A --time is ISO 8601.
   ${USE_USAGE}
                The use of each granted lease now, and the use of the leases at each minute (default: the last 60 minutes).
+               \`io\` gives the bytes of a window with no owner, and the holder with the most open files (default: 24 hours).
   ${REPORT_USAGE}
                How well the leases ask for the memory of their jobs: the share with a measured or fitted amount,
                the request sum over the peak sum, the share over the request, and the wait of the installs.

@@ -121,6 +121,47 @@ describe("the owners of the bytes", () => {
   });
 });
 
+describe("the bytes of a window with no owner", () => {
+  const HOUR = 3_600_000;
+  const bytes = (amounts: Record<string, number>): Map<string, { kind: "other"; mb: number }> => new Map(Object.entries(amounts).map(([owner, mb]) => [owner, { kind: "other", mb }]));
+
+  it("gives the parts with no owner over the window only, and the holder with the most open files in one sample", () => {
+    const store = new Store(":memory:");
+    try {
+      const now = 100 * HOUR;
+      const load = { processes: 1, userObjects: null, gdiObjects: null };
+      // Two days ago, half of the bytes had no owner. This minute is before the window of 24 hours.
+      store.saveSample(now - 48 * HOUR, memory(), [], load, [], bytes({ other: 500, "session:a": 500 }), bytes({ other: 500 }), []);
+      store.saveSample(now - 2 * HOUR, memory(), [], load, [], bytes({ other: 4, "session:a": 36 }), bytes({ "session:b": 100 }), []);
+      store.saveSample(now - HOUR, memory(), [], load, [], bytes({ "session:a": 60 }), bytes({ other: 6, "service:db": 94 }), []);
+      const file = (at: number, pid: number, files: number, owner: string, holder: string | null) => ({ at, pid, name: "node", created: 1, files, owner, holder });
+      store.saveOpenFiles([file(now - 48 * HOUR, 1, 9000, "session:a", null)]);
+      // The largest process is of another holder. The two processes of worker have more files together.
+      store.saveOpenFiles([file(now - HOUR, 1, 300, "session:a", null), file(now - HOUR, 2, 200, "other", "worker"), file(now - HOUR, 3, 250, "other", "worker")]);
+      expect(store.ioWindow(now - 24 * HOUR)).toEqual({
+        since: now - 24 * HOUR,
+        minutes: 2,
+        readMb: 200,
+        writeMb: 100,
+        read: 0.03,
+        write: 0.04,
+        unowned: 10 / 300,
+        owners: [
+          { owner: "session:b", readMb: 100, writeMb: 0 },
+          { owner: "session:a", readMb: 0, writeMb: 96 },
+          { owner: "service:db", readMb: 94, writeMb: 0 },
+          { owner: "other", readMb: 6, writeMb: 4 },
+        ],
+        mostFiles: { at: now - HOUR, holder: "worker", files: 450, processes: 2 },
+      });
+      expect(store.ioWindow(now - 72 * HOUR).unowned).toBeCloseTo(1010 / 1800, 10);
+      expect(store.ioWindow(now)).toMatchObject({ minutes: 0, read: null, write: null, unowned: null, owners: [], mostFiles: null });
+    } finally {
+      store.close();
+    }
+  });
+});
+
 describe("the samples of the open files", () => {
   it("writes one sample in 5 minutes, keeps the 20 processes with the most files, and removes the old rows", () => {
     let now = 1_000_000;
