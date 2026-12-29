@@ -92,7 +92,7 @@ export interface StandingLease {
  * the peaks of the kinds. They are also the head wait and the backfill bound of the hold of the first request (h316).
  * The last one is the time left of a job that ran past its expected run (h318).
  */
-export type ReplayBrokerOptions = Pick<BrokerOptions, "kindPeakOf" | "holdRule" | "holdMargin" | "holdStepMb" | "floorOf" | "headWaitMs" | "headWaitUnknownRunMs" | "backfillMs" | "runLeftMs">;
+export type ReplayBrokerOptions = Pick<BrokerOptions, "kindPeakOf" | "holdRule" | "holdMargin" | "holdStepMb" | "floorOf" | "headWaitMs" | "headWaitUnknownRunMs" | "guessedStart" | "backfillMs" | "runLeftMs">;
 
 /** The part of the broker that a replay uses. A queue with these methods can take the place of the broker in a replay. */
 export type ReplayBroker = Pick<Broker, "request" | "tick" | "release" | "restore" | "restorePeaks" | "forget" | "head">;

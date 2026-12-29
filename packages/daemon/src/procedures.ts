@@ -3,7 +3,7 @@
  */
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
-import { NOT_SUPPORTED, BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
+import { NOT_SUPPORTED, BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, GUESSED_START_RULES, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, START_RATE_RULES, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type HeadView, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
 import type { CodeStatus } from "./code-watch.ts";
 import type { AdmittedLease } from "./client.ts";
 import { markingRefusals } from "./expected-refusal.ts";
@@ -19,7 +19,7 @@ import { SERVER_NAME, type McpGateway, type McpServerState } from "./gateway.ts"
 import { gateCheck, longPathRefusal, nativeLongPath, type NativeGateLog, type NativeImages } from "./native-paths.ts";import { TOOLS_NAME } from "./tools-face.ts";
 
 import { IDLE_RESTART_BOUND_MAX_MS, type IdleRestart, type IdleRestartState, type PendingRestart } from "./restart.ts";
-import { HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
+import { GUESSED_START_ATTRIBUTE, HEAD_WAIT_ATTRIBUTE } from "./head-metrics.ts";
 import { recordLowShare } from "./fit-share-telemetry.ts";
 import { drawAttributes } from "./inner-metrics.ts";
 import { admissionAttributes, recordAdmission } from "./grant-numbers.ts";
@@ -493,6 +493,20 @@ const ConfigSetInput = z.object({
     .describe(
       "The engine that picks the next lease of the queue: broker is the rules of the broker, and scheduler is the lease queue of @mark1russell7/scheduler. The change acts at the next tick, and the leases stay. null gives the default: broker.",
     ),
+  startRateRule: z
+    .enum(START_RATE_RULES)
+    .nullable()
+    .optional()
+    .describe(
+      "The rule that gives the expected start rate of a lease for the start cap. peak: the peak of the 30-second windows of the past runs. window: that peak, but at most all the starts of a run over the 2 minutes of the cap. The value of the cap does not change. null gives the default: peak.",
+    ),
+  guessedStart: z
+    .enum(GUESSED_START_RULES)
+    .nullable()
+    .optional()
+    .describe(
+      "The rule of a later request with a known run, when the start of the first request is a guess. The start is a guess when it comes from the end of a lease with no known run. pass: a request with a run of 10 minutes or less goes first until the first request waited 10 minutes. hold: that request waits. null gives the default: hold.",
+    ),
   alerts: AlertsChangeInput.nullable()
     .optional()
     .describe(
@@ -644,7 +658,10 @@ export function resourceProcedures(
   };
   // h316: the decision span also has the head wait in force, so a trace tells the rule of the queue at the grant. h243: the
   // span of the grant of an inner lease also has the parts of its memory from its chain, from the free room and lent.
-  const decisionAttributes = (lease: Lease) => ({ ...leaseAttributes(lease), [HEAD_WAIT_ATTRIBUTE]: engine.headView().headWaitMs, ...drawAttributes(engine.drawOf(lease.id)) });
+  const decisionAttributes = (lease: Lease) => {
+    const { headWaitMs, guessedStart } = engine.headView();
+    return { ...leaseAttributes(lease), [HEAD_WAIT_ATTRIBUTE]: headWaitMs, [GUESSED_START_ATTRIBUTE]: guessedStart, ...drawAttributes(engine.drawOf(lease.id)) };
+  };
   // In a span of the host, the decision of the engine is a child span with the state of the lease.
   const decide = (request: () => Lease): Lease =>
     inChildSpan(LEASE_DECISION_SPAN, {}, (span) => {
@@ -1081,6 +1098,20 @@ export function resourceProcedures(
     .handler(async (): Promise<QueueEngineView> => engine.queueEngineView())
     .build() as AnyProcedure;
 
+  const head = createProcedure()
+    .path(["resources", "head"])
+    .input(zodAdapter<Empty>(Empty))
+    .output(anything<HeadView>())
+    .meta({
+      description:
+        "Give the hold of the first request of the queue: the wait before the request keeps its place, the request that keeps it now, the leases that started before it, the rule of a guessed start, and the starts that only the rule pass allows.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false, idempotent: true },
+    })
+    .handler(async (): Promise<HeadView> => engine.headView())
+    .build() as AnyProcedure;
+
   const grantNumber = createProcedure()
     .path(["resources", "grantNumber"])
     .input(zodAdapter<Empty>(Empty))
@@ -1267,6 +1298,8 @@ export function resourceProcedures(
           startCap: input.startCap,
           grantPolicy: input.grantPolicy,
           queueEngine: input.queueEngine,
+          guessedStart: input.guessedStart,
+          startRateRule: input.startRateRule,
           alerts: input.alerts,
         };
         return engine.setConfig(change, { by: input.by, ask: input.ask });
@@ -1440,7 +1473,7 @@ export function resourceProcedures(
     .handler(async (): Promise<SafeStopListChange[]> => engine.safeStopListChanges())
     .build() as AnyProcedure;
 
-  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, queue, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops, worktreeRemovals, folderHolders, safeStopChanges, ...roomProcedures(engine), ...useProcedures(engine)];
+  return [status, lease, fits, defer, adopt, wait, startForecast, giveBack, takeBack, release, releaseByHand, cancel, raise, job, renew, daemonMemory, history, peaks, openFiles, pool, grant, queue, head, grantNumber, admitGrant, alerts, pooltags, ports, peer, services, expiry, suggest, configGet, configSet, drain, reapList, reapKept, reap, reapShadow, reapVerdict, reapLog, safeStops, worktreeRemovals, folderHolders, safeStopChanges, ...roomProcedures(engine), ...useProcedures(engine)];
 }
 
 const RestartWhenIdleInput = z.object({

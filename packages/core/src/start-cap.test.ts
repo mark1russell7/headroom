@@ -14,6 +14,8 @@ import {
   startCapConflict,
   startCapLine,
   startCapOf,
+  isStartRateRule,
+  startRateRuleOf,
   startCapSum,
   unseenRate,
   type StartCapFacts,
@@ -126,6 +128,9 @@ describe("the expected start rate of a lease (H197)", () => {
 
   it("keeps the rule peak in the cap until the gate of the kernel pools passes", () => {
     expect(START_CAP_RATE_RULE).toBe("peak");
+    // No setting and an unknown name give the default.
+    expect([undefined, "", "other", "window", "peak"].map(startRateRuleOf)).toEqual(["peak", "peak", "peak", "window", "peak"]);
+    expect(["peak", "window", "other", 1, null].map(isStartRateRule)).toEqual([true, true, false, false, false]);
     // The sum of a grant follows the rule of its facts: 3,400 and 240 pass the cap of 3,500, and 3,400 and 70 do not.
     const both = lease("a", { spawn: { ...spawn("history", 240), windowPerMinute: 70 } });
     expect(startCapConflict(both, [], facts({ machine: 3_400 }))).toContain(START_CAP_WAIT_START);
@@ -337,6 +342,28 @@ describe("the start cap in the engine (H197)", () => {
     reads(1, 150);
     expect(engine.get(e2e.id)?.state).toBe("granted");
     expect(engine.status().startCap?.pass?.passes).toBe(1);
+    engine.close();
+  });
+
+  it("starts a waiting short job at once with the rule window, and holds the next one again with the rule peak", () => {
+    const { engine, store, reads } = setup();
+    engine.setConfig({ startCap: [{ afterMs: 0, perMinute: 1000 }] });
+    // The past run is a first run of 10 seconds: 100 starts, with a peak of 200 a minute. That is 50 a minute over the cap window.
+    store.saveLease(lease("past", { job: "tsc", holder: "shop", state: "released", grantedAt: 0, endedAt: 10_000, processes: 100, peakStartsPerMin: 200, spawn: spawn("history", null, 0) }));
+    // The engine reads the first runs again after 10 minutes.
+    reads(61, 150);
+    const known = engine.request({ holder: "shop", job: "tsc", amounts: {}, ...ttl });
+    expect(known).toMatchObject({ state: "waiting", reason: expect.stringContaining("this job adds 200. The sum of 1,100 is above the cap of 1,000.") });
+    expect([engine.expectedStartRate(known), engine.status().startCap?.prior]).toEqual([200, 200]);
+    // The change starts the lease with no wait for the next tick. A job with no past run has the rate of the rule too.
+    expect(engine.setConfig({ startRateRule: "window" }).startRateRule).toBe("window");
+    expect(engine.get(known.id)?.state).toBe("granted");
+    expect([engine.expectedStartRate(known), engine.status().startCap?.prior]).toEqual([50, 50]);
+    // The way back: the same job waits again.
+    expect(engine.setConfig({ startRateRule: null }).startRateRule).toBe("peak");
+    expect(engine.request({ holder: "shop", job: "tsc", amounts: {}, ...ttl }).state).toBe("waiting");
+    expect(() => engine.setConfig({ startRateRule: "other" as never })).toThrow("must be one of peak, window");
+    expect(engine.config().startRateRule).toBe("peak");
     engine.close();
   });
 

@@ -1,4 +1,4 @@
-import type { Lease, StartCapHold, StartCapStatus } from "@headroom/core";
+import type { Lease, StartCapHold, StartCapStatus, StartRateRule } from "@headroom/core";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { MeterProvider, MetricReader, type DataPoint, type Histogram } from "@opentelemetry/sdk-metrics";
 import { describe, expect, it } from "vitest";
@@ -121,12 +121,15 @@ describe("the metrics of the start cap (H294)", () => {
   it("records the error of the expected rate of each lease at the end of its run, and the error of the kernel pools", async () => {
     const reader = new TestReader();
     const provider = new MeterProvider({ readers: [reader] });
+    let rule: StartRateRule = "window";
     const expected = new Map([["high", 240], ["low", 20], ["none", 100]]);
-    const metrics = startCapMetrics(() => null, (lease) => expected.get(lease.id) ?? 0, provider.getMeter("test"));
+    const metrics = startCapMetrics(() => null, (lease) => expected.get(lease.id) ?? 0, provider.getMeter("test"), () => rule);
     const lease = (id: string, fields: Partial<Lease>): Lease => ({ id, requestedAt: 0, grantedAt: 1_000, endedAt: null, ...fields }) as unknown as Lease;
     const learned = { heavy: false, source: "history", perMinute: 240, runs: 3 } as const;
     metrics.changed([lease("high", { state: "waiting" })]);
     metrics.changed([lease("high", { state: "granted", spawn: learned }), lease("low", { state: "granted" }), lease("none", { state: "granted" })]);
+    // The error keeps the rule of the grant.
+    rule = "peak";
     // A live class of the run does not change the rate that the cap expected at the grant.
     expected.set("high", 5_000);
     metrics.changed([lease("high", { state: "granted", spawn: { ...learned, source: "live", perMinute: 5_000 } })]);
@@ -135,10 +138,10 @@ describe("the metrics of the start cap (H294)", () => {
     metrics.changed([lease("high", { ...ended, processes: 100, peakStartsPerMin: 180 }), lease("low", { ...ended, processes: 100, peakStartsPerMin: 180 }), lease("none", ended)]);
     metrics.poolForecast({ forecastMb: 500, realMb: 300, errorMb: 200 });
     metrics.poolForecast({ forecastMb: 100, realMb: 130, errorMb: -30 });
-    const rule = { "headroom.start_cap.rate.rule": "peak" };
+    const ofGrant = { "headroom.start_cap.rate.rule": "window" };
     expect(await histogram(reader, START_CAP_RATE_ERROR_METRIC)).toEqual([
-      [{ ...rule, [START_CAP_SIDE_ATTRIBUTE]: "over", "headroom.start_cap.rate.known": true }, 1, 190],
-      [{ ...rule, [START_CAP_SIDE_ATTRIBUTE]: "under", "headroom.start_cap.rate.known": false }, 1, 30],
+      [{ ...ofGrant, [START_CAP_SIDE_ATTRIBUTE]: "over", "headroom.start_cap.rate.known": true }, 1, 190],
+      [{ ...ofGrant, [START_CAP_SIDE_ATTRIBUTE]: "under", "headroom.start_cap.rate.known": false }, 1, 30],
     ]);
     expect(await histogram(reader, START_CAP_POOL_ERROR_METRIC)).toEqual([
       [{ [START_CAP_SIDE_ATTRIBUTE]: "over" }, 1, 200],

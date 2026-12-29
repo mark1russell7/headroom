@@ -40,6 +40,7 @@ import { bytesOfTable, LEASE_USE_ROW_BYTES, type LeaseUseRow, type LeaseUseTable
 import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
+import { guessedStartOf, type GuessedStartRule } from "./guessed-start.ts";
 import { queueEngineOf, type QueueEngine } from "./queue-engine.ts";
 import type { GrantGateEntry, GrantNumber } from "./grant-number.ts";
 import type { RoomState } from "./room-grant.ts";
@@ -47,7 +48,7 @@ import type { RoomSharesState } from "./room-shares.ts";
 import type { FloorRefusal } from "./floor-week.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, windowStartRate, type RunStarts, type SpawnClass } from "./spawn.ts";
-import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
+import { FIRST_RUNS, startCapOf, startRateRuleOf, type StartCap, type StartCapHold, type StartCapHoldOutcome, type StartRateRule } from "./start-cap.ts";
 import { isWaitCause, type LeaseWait, type WaitCause } from "./wait-causes.ts";
 import type { RatePoint } from "./starts.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
@@ -1042,6 +1043,10 @@ export interface Config {
   readonly grantPolicy: GrantPolicy;
   /** The engine that picks the next lease of the queue: `broker` (the default) or `scheduler`. */
   readonly queueEngine: QueueEngine;
+  /** The rule of a later request with a known run, when the start of the first request is a guess: `hold` (the default) or `pass`. */
+  readonly guessedStart: GuessedStartRule;
+  /** The rule that gives the expected start rate of a lease for the start cap: `peak` (the default) or `window`. */
+  readonly startRateRule: StartRateRule;
   /**
    * The alert limits that differ from the defaults (H179), by the names of `AlertRules`. A computer with its own lines (for
    * example a hold of the jobs below 2 GB of available memory) sets them here. The default is no differences.
@@ -1530,18 +1535,30 @@ export class Store {
       startCap: startCapOf(values.get("startCap")),
       grantPolicy: grantPolicyOf(values.get("grantPolicy")),
       queueEngine: queueEngineOf(values.get("queueEngine")),
+      guessedStart: guessedStartOf(values.get("guessedStart")),
+      startRateRule: startRateRuleOf(values.get("startRateRule")),
       alerts: alertRulesOf(values.get("alerts")),
     };
   }
 
   /**
    * This function sets one setting. `null` removes it. The value of `health`, `expiry`, `alerts`, `startCap`,
-   * `safeStopImages`, `personHolders`, `outsideBudgets` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `queueEngine` is its name. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * `safeStopImages`, `personHolders`, `outsideBudgets` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `queueEngine`, `guessedStart` and `startRateRule` is its name. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {
     if (value === null) this.#db.prepare("DELETE FROM settings WHERE name = ?").run(name);
     else this.#db.prepare("INSERT INTO settings VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(name, value);
+  }
+
+  /**
+   * This function sets the rule of the expected start rate, and `null` gives the default. A change of the rule in force also
+   * writes its time, because the waits before it come from the other rule.
+   */
+  setStartRateRule(rule: StartRateRule | null, now: number): void {
+    const before = this.config().startRateRule;
+    this.setConfig("startRateRule", rule);
+    if (this.config().startRateRule !== before) this.#db.prepare("INSERT INTO settings VALUES ('startRateRuleAt', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(String(now));
   }
 
   /** This function reads the planned drain from the settings (H34), or gives `null` without a drain. */
@@ -2774,7 +2791,7 @@ export function readCapHistory(path: string, until: number): CapHistory {
       .map((row): RatePoint => [Number(row["at"]), number(row["used"])]);
     const hasHolds = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'start_cap_holds'").get() !== undefined;
     const holds = hasHolds ? db.prepare(`SELECT * FROM start_cap_holds WHERE since < ? ORDER BY ${CAP_HOLD_ORDER}`).all(until).map(capHold) : [];
-    return { leases, pools, rates, holds, cap: startCapOf(settings.get("startCap")), levelMb: autoDrainOf(settings.get("autoDrainMb")), heavyLimit: spawnLimitOf(settings.get("spawnHeavy")) };
+    return { leases, pools, rates, holds, cap: startCapOf(settings.get("startCap")), rateRule: startRateRuleOf(settings.get("startRateRule")), rateRuleSince: number(settings.get("startRateRuleAt")), levelMb: autoDrainOf(settings.get("autoDrainMb")), heavyLimit: spawnLimitOf(settings.get("spawnHeavy")) };
   } finally {
     db.close();
   }

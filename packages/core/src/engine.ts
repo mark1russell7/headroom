@@ -45,6 +45,7 @@ import {
 } from "./docker.ts";
 import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
+import { GUESSED_START_RULES, isGuessedStartRule, type GuessedStartRule } from "./guessed-start.ts";
 import { isQueueEngine, QUEUE_ENGINES, type QueueEngine } from "./queue-engine.ts";
 import type { StartMisses } from "./start-misses.ts";
 import type { EndedWait } from "./wait-causes.ts";
@@ -58,7 +59,8 @@ import {
   START_CAP_NOTICE_EVERY_MS,
   START_CAP_PASS_GAP_MS,
   START_CAP_PROGRESS_MS,
-  START_CAP_RATE_RULE,
+  START_RATE_RULES,
+  isStartRateRule,
   START_CAP_SHORT_WAIT_REASON,
   START_CAP_WAIT_START,
   expectedRate,
@@ -69,6 +71,7 @@ import {
   startCapSources,
   startCapSum,
   type StartCap,
+  type StartRateRule,
   type StartCapFacts,
   type StartCapForecast,
   type StartCapHold,
@@ -594,6 +597,10 @@ export interface ConfigChange {
   readonly grantPolicy?: GrantPolicy | null | undefined;
   /** The engine that picks the next lease of the queue. `null` gives the default: the rules of the broker. */
   readonly queueEngine?: QueueEngine | null | undefined;
+  /** The rule of a later request with a known run, when the start of the first request is a guess. `null` gives the default: `hold`. */
+  readonly guessedStart?: GuessedStartRule | null | undefined;
+  /** The rule that gives the expected start rate of a lease for the start cap. `null` gives the default: `peak`. */
+  readonly startRateRule?: StartRateRule | null | undefined;
   /** The cores that the broker keeps for Mark (H23): a number from 0 to the count of processors. `null` gives the default of 2. */
   readonly cpuReserve?: number | null | undefined;
   /** The presence rules (H33): true for on, false for off. `null` gives the default: on. */
@@ -1091,7 +1098,7 @@ export class Engine {
   #gridFile: string | null;
   #outsideSettings: OutsideBudgetSettings;
   /** The facts of the conditions at one time, so one tick reads the settings one time (H31). It also keeps the limit of H47. */
-  #facts: { readonly at: number; readonly facts: ConditionFacts; readonly floor: number; readonly spawnHeavy: number; readonly startCap: StartCap } | null = null;
+  #facts: { readonly at: number; readonly facts: ConditionFacts; readonly floor: number; readonly spawnHeavy: number; readonly startCap: StartCap; readonly rateRule: StartRateRule } | null = null;
   /** H294: the start of the wait for the start cap of each waiting lease, by lease id. The store keeps a copy for a restart. */
   readonly #capHolds = new Map<string, { readonly since: number; readonly reason: string }>();
   /** H294: the leases that waited for the start cap at the start of the daemon. They keep their wait until a read of the starts. */
@@ -1115,7 +1122,7 @@ export class Engine {
   /** The listeners of the picks of the scheduler engine that the rules of the broker do not give. */
   readonly #engineDifferenceListeners = new Set<(event: EngineDifferenceEvent) => void>();
   /** The expected start rate of a job with no runs and the time of its read (H197). The engine reads it again after 10 minutes. */
-  #firstRuns: { readonly at: number; readonly rate: number | null } | null = null;
+  #firstRuns: ({ readonly at: number } & Readonly<Record<StartRateRule, number | null>>) | null = null;
   /** The cost of a start in the last window that the forecast of the kernel pools can use, with the end of that window. */
   #poolForecast: { readonly at: number; readonly cost: StartCost } | null = null;
   /** The listeners of the errors of the forecast of the kernel pools, one error for each hour. */
@@ -1276,6 +1283,7 @@ export class Engine {
       // h296: the grant policy of the memory, and the table of the peak ratios of each lease for the pooled margin.
       grant: this.#store.config().grantPolicy,
       queueEngine: this.#store.config().queueEngine,
+      guessedStart: this.#store.config().guessedStart,
       ratios: (lease) => this.#ratiosOf(lease),
       // h308: the hold of a long lease follows its measured use, with the margin from data and the floor of its command.
       holdMargin: (id) => (id === MEMORY ? this.#holdMargin : LONG_HOLD_MARGIN),
@@ -3334,6 +3342,14 @@ export class Engine {
     if (queueEngine !== undefined && queueEngine !== null && !isQueueEngine(queueEngine)) {
       throw withErrorKind(new RangeError(`The engine of the queue must be one of ${QUEUE_ENGINES.join(", ")}`), "invalid");
     }
+    const guessedStart = change.guessedStart;
+    if (guessedStart !== undefined && guessedStart !== null && !isGuessedStartRule(guessedStart)) {
+      throw withErrorKind(new RangeError(`The rule of a guessed start must be one of ${GUESSED_START_RULES.join(", ")}`), "invalid");
+    }
+    const startRateRule = change.startRateRule;
+    if (startRateRule !== undefined && startRateRule !== null && !isStartRateRule(startRateRule)) {
+      throw withErrorKind(new RangeError(`The rule of the expected start rate must be one of ${START_RATE_RULES.join(", ")}`), "invalid");
+    }
     const personHolders = change.personHolders === undefined || change.personHolders === null ? change.personHolders : checkPersonHolders(change.personHolders);
     // The check is the last one, because its refusal is an event. It reads the stored folder of the asks, not the folder of this change.
     const listChange = safeStopImages === undefined ? null : this.#safeStopListChange(safeStopImages ?? SAFE_STOP_IMAGES_DEFAULT, author);
@@ -3413,6 +3429,11 @@ export class Engine {
       this.#store.setConfig("queueEngine", queueEngine);
       this.#broker.setQueueEngine(this.#store.config().queueEngine);
     }
+    if (guessedStart !== undefined) {
+      this.#store.setConfig("guessedStart", guessedStart);
+      this.#broker.setGuessedStart(this.#store.config().guessedStart);
+    }
+    if (startRateRule !== undefined) this.#store.setStartRateRule(startRateRule, this.#now());
     if (alerts !== undefined) {
       // H179: an empty set is no setting. The next sample examines the new limits.
       this.#store.setConfig("alerts", alerts === null || Object.keys(alerts).length === 0 ? null : JSON.stringify(alerts));
@@ -3429,8 +3450,9 @@ export class Engine {
     }
     // H31: a new floor or a new usage file can let a waiting lease start. H23: a smaller CPU reserve can too. H47: a higher
     // limit can too. H33: a change of the presence rules can too. H197: a higher start cap can too. h296: a pooled margin can too.
-    // The other engine of the queue can pick a lease that waits.
-    if (floor !== undefined || usageFile !== undefined || reserve !== undefined || limit !== undefined || presence || startCap !== undefined || grantPolicy !== undefined || queueEngine !== undefined) {
+    // The other engine of the queue can pick a lease that waits. The rule of a guessed start can let one pass.
+    // The rule of the start rate can put the sum of the start cap under the cap.
+    if (floor !== undefined || usageFile !== undefined || reserve !== undefined || limit !== undefined || presence || startCap !== undefined || grantPolicy !== undefined || queueEngine !== undefined || guessedStart !== undefined || startRateRule !== undefined) {
       this.#facts = null;
       this.#persist(this.#broker.tick(this.capacity()));
     }
@@ -3664,8 +3686,8 @@ export class Engine {
    * compare it with the real rate of the run.
    */
   expectedStartRate(lease: Pick<Lease, "spawn" | "startBudget">): number {
-    const { spawnHeavy } = this.#store.config();
-    return expectedRate(lease, this.#firstRunRate(this.#now()) ?? spawnHeavy, spawnHeavy, START_CAP_RATE_RULE);
+    const { spawnHeavy, startRateRule } = this.#store.config();
+    return expectedRate(lease, this.#firstRunRate(this.#now(), startRateRule) ?? spawnHeavy, spawnHeavy, startRateRule);
   }
 
   /**
@@ -4529,7 +4551,7 @@ export class Engine {
    * This function gives the facts of the conditions at this time, and the battery floor (H31). It reads the settings one
    * time for each time. Only a condition that reads the usage reads the usage file, and the reader keeps it for 30 seconds.
    */
-  #conditionFacts(): { readonly facts: ConditionFacts; readonly floor: number; readonly spawnHeavy: number; readonly startCap: StartCap } {
+  #conditionFacts(): { readonly facts: ConditionFacts; readonly floor: number; readonly spawnHeavy: number; readonly startCap: StartCap; readonly rateRule: StartRateRule } {
     const now = this.#now();
     if (this.#facts !== null && this.#facts.at === now) return this.#facts;
     const config = this.#store.config();
@@ -4577,7 +4599,7 @@ export class Engine {
         return starts;
       },
     };
-    this.#facts = { at: now, facts, floor: config.batteryFloor, spawnHeavy: config.spawnHeavy, startCap: config.startCap };
+    this.#facts = { at: now, facts, floor: config.batteryFloor, spawnHeavy: config.spawnHeavy, startCap: config.startCap, rateRule: config.startRateRule };
     return this.#facts;
   }
 
@@ -4594,20 +4616,20 @@ export class Engine {
    * long, so the cap after the slow start applies.
    */
   #startCapFacts(pass = true): StartCapFacts {
-    const { facts, spawnHeavy, startCap } = this.#conditionFacts();
+    const { facts, spawnHeavy, startCap, rateRule } = this.#conditionFacts();
     const forecast = this.#forecastRate();
     return {
       now: facts.now,
       machine: facts.starts,
       sinceBootMs: facts.now - this.#bootedAt,
       cap: startCap,
-      prior: this.#firstRunRate(facts.now) ?? spawnHeavy,
+      prior: this.#firstRunRate(facts.now, rateRule) ?? spawnHeavy,
       heavyLimit: spawnHeavy,
       windowMs: RECENT_STARTS_MS,
       progressMs: START_CAP_PROGRESS_MS,
       forecast,
       pass: pass ? this.#capPassOf(facts.now, forecast) : null,
-      rateRule: START_CAP_RATE_RULE,
+      rateRule,
       boundMs: START_CAP_BOUND_MS,
       // After the first window, a failed read of the starts does not hold the restored leases.
       restored: facts.now - this.#startedAt < RECENT_STARTS_MS ? this.#capRestored : undefined,
@@ -4697,13 +4719,17 @@ export class Engine {
 
   /**
    * This function gives the expected start rate of a job with no runs (H197). It is the 90th percentile of the real rates
-   * of the last first runs, by the rule of the cap. It reads the store again after 10 minutes, or after a clock that went
+   * of the last first runs, by the given rule. It reads the store again after 10 minutes, or after a clock that went
    * back. It gives `null` with no first runs.
    */
-  #firstRunRate(now: number): number | null {
+  #firstRunRate(now: number, rule: StartRateRule): number | null {
     const last = this.#firstRuns;
-    if (last === null || now - last.at >= FIRST_RUNS_READ_MS || now < last.at) this.#firstRuns = { at: now, rate: percentile90(this.#store.firstRunStarts().map((run) => (START_CAP_RATE_RULE === "window" ? run.window : run.peak))) };
-    return this.#firstRuns?.rate ?? null;
+    if (last === null || now - last.at >= FIRST_RUNS_READ_MS || now < last.at) {
+      const runs = this.#store.firstRunStarts();
+      // Both rules stay in the memory, so a change of the setting needs no new read.
+      this.#firstRuns = { at: now, peak: percentile90(runs.map((run) => run.peak)), window: percentile90(runs.map((run) => run.window)) };
+    }
+    return this.#firstRuns?.[rule] ?? null;
   }
 
   /** This function gives the start cap for the status (H197). */
@@ -4723,7 +4749,7 @@ export class Engine {
       notices: this.#capNotices,
       sources: cap === null ? [] : startCapSources(this.#starts.owners, cap),
     };
-    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting: waits.length, prior: Math.round(facts.prior), priorFrom: this.#firstRunRate(facts.now) === null ? "limit" : "first-runs", forecast, cap, pass };
+    return { steps: facts.cap, sinceBootMs: facts.sinceBootMs, machine: facts.machine, waiting: waits.length, prior: Math.round(facts.prior), priorFrom: this.#firstRunRate(facts.now, this.#conditionFacts().rateRule) === null ? "limit" : "first-runs", forecast, cap, pass };
   }
 
   /**

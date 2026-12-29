@@ -7,6 +7,7 @@ import type { Lease } from "./broker.ts";
 import {
   bootsOf,
   capShareGate,
+  countedFrom,
   otherStarts,
   poolForecastErrors,
   poolLevelGate,
@@ -225,7 +226,7 @@ describe("the records of the store for the replay of the cap", () => {
     spawn: { heavy: false, source: "history", perMinute: null, runs: 0 },
     ...fields,
   });
-  const base: CapHistory = { leases: [], pools: [], rates: [], holds: [], cap: [{ afterMs: 0, perMinute: 1000 }], levelMb: 6144, heavyLimit: 600 };
+  const base: CapHistory = { leases: [], pools: [], rates: [], holds: [], cap: [{ afterMs: 0, perMinute: 1000 }], rateRule: "peak", rateRuleSince: null, levelMb: 6144, heavyLimit: 600 };
 
   it("learns the rate of each lease only from the runs that ended before its request", () => {
     const leases = [row("a", START), row("b", START + 2 * MINUTE, { peakStartsPerMin: 400 }), row("c", START + 2 * MINUTE + 1)];
@@ -281,6 +282,24 @@ describe("the records of the store for the replay of the cap", () => {
   });
 });
 
+describe("the time from which the store has the counts of the starts", () => {
+  const run = (minute: number, counted: boolean) => ({ requestedAt: START + minute * MINUTE, counted });
+
+  it("is the first hour with a count for 90 percent of the runs, and not before the window", () => {
+    const old = [run(0, false), run(30, false)];
+    const mixed = Array.from({ length: 10 }, (_, index) => run(60 + index, index < 8));
+    const full = Array.from({ length: 10 }, (_, index) => run(120 + index, index > 0));
+    const all = [...old, ...mixed, ...full];
+    const end = START + 3 * HOUR;
+    // The second hour has 80 percent of the counts, and the third has 90.
+    expect(countedFrom(all, START, end)).toBe(START + 2 * HOUR);
+    expect(countedFrom(all, START + 2 * HOUR + 2 * MINUTE, end)).toBe(START + 2 * HOUR + 2 * MINUTE);
+    // A run after the end does not count, and a window with no counted hour has no time.
+    expect(countedFrom(all, START, START + 2 * HOUR)).toBeNull();
+    expect(countedFrom([], START, end)).toBeNull();
+  });
+});
+
 describe("the gates of a change of the start cap", () => {
   const wait = (waitMs: number, capHoldMs: number): { id: string; waitMs: number; capHoldMs: number } => ({ id: "a", waitMs, capHoldMs });
 
@@ -326,11 +345,17 @@ describe("the history of the cap from a store file", () => {
     store.saveLease(lease("late", START + HOUR));
     store.openCapHold({ leaseId: "a", job: "pnpm push", holder: "shop", since: START, reason: START_CAP_WAIT_START });
     store.closeCapHold("a", START + 1000, "granted");
+    // The default with no setting is no change, so it has no time.
+    store.setStartRateRule("peak", START - HOUR);
+    expect(readCapHistory(path, START + 30 * MINUTE)).toMatchObject({ rateRule: "peak", rateRuleSince: null });
+    store.setStartRateRule("window", START);
+    store.setStartRateRule("window", START + MINUTE);
     store.close();
     const history = readCapHistory(path, START + 30 * MINUTE);
     expect(history.leases).toEqual([{ id: "a", job: "pnpm push", holder: "shop", requestedAt: START, grantedAt: START + 1000, endedAt: START + MINUTE, processes: 80, peakStartsPerMin: 120, spawn: learned(100), startBudget: 90 }]);
     expect(history.holds).toMatchObject([{ leaseId: "a", since: START, until: START + 1000, outcome: "granted" }]);
     expect(history.heavyLimit).toBeGreaterThan(0);
+    expect(history).toMatchObject({ rateRule: "window", rateRuleSince: START });
     expect(history.cap.length).toBeGreaterThan(0);
   });
 });
