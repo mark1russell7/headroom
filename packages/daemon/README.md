@@ -104,6 +104,8 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.queue.engine` | gauge | `1` | `headroom.queue.engine.set`, `headroom.queue.engine.picks` | The engine that picks the next lease of the queue |
 | `headroom.queue.engine.differences` | counter | `{pick}` | `headroom.queue.engine.difference` | The picks of the scheduler engine that the rules of the broker do not give |
 | `headroom.queue.engine.starts` | counter | `{lease}` | none | The leases that the scheduler engine started |
+| `headroom.queue.guessed_passes` | counter | `{lease}` | none | The grants ahead of a first request with a guessed start, by the rule `pass` |
+| `headroom.queue.guessed_start` | gauge | `1` | `headroom.queue.guessed_start.rule` | The rule of a later request when the start of the first request is a guess |
 | `headroom.queue.head_held` | gauge | `{lease}` | none | A first request keeps its place |
 | `headroom.queue.head_hold.duration` | histogram | `s` | `headroom.queue.head_hold.end` | The time in which a first request kept its place |
 | `headroom.queue.head_hold.overruns` | counter | `{overrun}` | none | The reserved starts of a first request that passed while it waited |

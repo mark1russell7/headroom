@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LOAN_MAX_DEFAULT_MS } from "./broker.ts";
+import type { GuessedStartRule } from "./guessed-start.ts";
 import { HOLD_STEP_MB, LONG_HOLD_MARGIN, longHold, uncappedHold } from "./long-hold.ts";
 import { HOLDS_POLICY } from "./pool.ts";
 import { poolReplay, type PoolLease, type PoolMemorySample, type PoolReplayRun, type ReplayBrokerOptions, type StandingLease } from "./pool-replay.ts";
@@ -271,14 +272,14 @@ describe("the bound of the two pushes of 08:02 with no loan in the replay of 202
  */
 describe("the two pushes of 08:02 on a loan in the replay of 2026-12-12", () => {
   const LATE = ["push-55", "push-56"];
-  const run = (requests: (lease: PoolLease) => PoolLease, kindPeakMb: number | null): PoolReplayRun =>
+  const run = (requests: (lease: PoolLease) => PoolLease, kindPeakMb: number | null, guessedStart: GuessedStartRule = "hold"): PoolReplayRun =>
     poolReplay(leasesOf(2400).map(requests), memory, {
       policy: HOLDS_POLICY,
       ramp: 0,
       reserveMb: RESERVE_MB,
       folds: [START, STOP],
       standing: standing(2400),
-      broker: { kindPeakOf: (lease) => (lease.kind === WORKER_KIND ? kindPeakMb : null) },
+      broker: { kindPeakOf: (lease) => (lease.kind === WORKER_KIND ? kindPeakMb : null), guessedStart },
       drainMs: 30 * 60_000,
     });
   const waitsOf = (each: PoolReplayRun): Map<string, number> => new Map(each.waits.map((wait) => [wait.id, wait.waitMs / 1000]));
@@ -331,17 +332,45 @@ describe("the two pushes of 08:02 on a loan in the replay of 2026-12-12", () => 
     expect(Math.max(...past.map((push) => waits.get(push.id) ?? Number.NaN))).toBeGreaterThan(30 * 60);
   });
 
-  it("gives the pushes before 07:55 long waits when each push has a known run or a loan, also with no loan in the replay (H178)", () => {
+  /** The requests of a live push: a known run from its past runs, a loan, or the two of them. */
+  const KNOWN: Readonly<Record<string, (push: PoolLease) => PoolLease>> = {
+    run: (push) => ({ ...push, runMs: 62_000 }),
+    loan: (push) => ({ ...onLoan(push), loanMs: LOAN_MAX_DEFAULT_MS }),
+    both: (push) => ({ ...onLoan(push), loanMs: LOAN_MAX_DEFAULT_MS, runMs: 62_000 }),
+  };
+  const known = (name: string, rule: GuessedStartRule): PoolReplayRun => run((lease) => (lease.id.startsWith("push-") ? (KNOWN[name]?.(lease) ?? lease) : lease), OWN_PEAK_MB, rule);
+  const pushSeconds = (each: PoolReplayRun): (number | undefined)[] => {
+    const waits = waitsOf(each);
+    return pushes.map((push) => waits.get(push.id));
+  };
+
+  it("starts each push in 2 minutes when it has a loan and a known run, with the rule pass of a guessed start", () => {
+    for (const name of ["loan", "both"]) {
+      const on = known(name, "pass");
+      expect(pushSeconds(on), name).toEqual([0, 1, 0, 0, 0, 0, 0, 22]);
+      expect(Math.max(...pushSeconds(on).map((wait) => wait ?? Number.NaN)), name).toBeLessThanOrEqual(120);
+      expect(notStarted(on), name).toBe(0);
+      expect(on.leastAvailableMb, name).toBeGreaterThanOrEqual(RESERVE_MB);
+    }
+    // A push with a known run and no loan has the waits of a push with no known run.
+    expect(pushSeconds(known("run", "pass"))).toEqual([91, 0, 0, 17, 0, 0, 763, 770]);
+  });
+
+  it("gives the pushes before 07:55 waits of 4 to 8 minutes with the rule hold (the flip)", () => {
     // The first request keeps its place after its long wait. The broker takes each job with no known run as a job that can end
     // at any time, so it expects the first request at once. A later job with a known run, or with the end of a loan, then waits.
-    // A job with no known run goes first. The loans do not cause these waits, and they make three of them shorter.
-    const each = (change: (push: PoolLease) => PoolLease): (number | undefined)[] => {
-      const waits = waitsOf(run((lease) => (lease.id.startsWith("push-") ? change(lease) : lease), OWN_PEAK_MB));
-      return pushes.map((push) => waits.get(push.id));
+    expect(pushSeconds(known("run", "hold"))).toEqual([407, 438, 324, 326, 0, 0, 763, 770]);
+    expect(pushSeconds(known("loan", "hold"))).toEqual([407, 373, 279, 296, 0, 0, 0, 22]);
+    expect(pushSeconds(known("both", "hold"))).toEqual([407, 373, 279, 296, 0, 0, 0, 22]);
+  });
+
+  it("gives no longer sum and no longer largest wait of all leases with the rule pass", () => {
+    const facts = (each: PoolReplayRun): number[] => {
+      const waits = [...waitsOf(each).values()];
+      return [waits.reduce((all, wait) => all + wait, 0), Math.max(...waits)];
     };
-    expect(each((push) => ({ ...push, runMs: 62_000 }))).toEqual([407, 438, 324, 326, 0, 0, 763, 770]);
-    expect(each((push) => ({ ...onLoan(push), loanMs: LOAN_MAX_DEFAULT_MS }))).toEqual([407, 373, 279, 296, 0, 0, 0, 22]);
-    expect(each((push) => ({ ...onLoan(push), loanMs: LOAN_MAX_DEFAULT_MS, runMs: 62_000 }))).toEqual([407, 373, 279, 296, 0, 0, 0, 22]);
+    expect(["run", "loan", "both"].map((name) => facts(known(name, "hold")))).toEqual([[5710, 770], [3957, 672], [3957, 672]]);
+    expect(["run", "loan", "both"].map((name) => facts(known(name, "pass")))).toEqual([[4373, 770], [2696, 672], [2696, 672]]);
   });
 
   it("gives the two pushes longer waits when the inner jobs ask for less, because an inner job that starts holds the room", () => {

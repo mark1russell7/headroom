@@ -1,5 +1,5 @@
 /**
- * `headroom report cap [--days 7 | --from T --to T] [--kind push] [--derive] [--json]`: the replay of the start cap.
+ * `headroom report cap [--days 7 | --from T --to T] [--kind push] [--counted] [--derive] [--json]`: the replay of the start cap.
  *
  * The report opens the store read-only and replays the leases of the window on the real broker with the start cap. It
  * answers three questions:
@@ -17,8 +17,11 @@
  * The procedure `report.cap` gives the report, and the command is its CLI face. The command uses it in its own process, not
  * in the daemon. A replay of some days is one long step, and the hook and the leases wait for such a step.
  *
- * A gate with no data gives "no read", not a pass. Change `START_CAP_RATE_RULE` only after the two gates pass on the
- * store of the computer.
+ * With `--counted`, the window starts at the first hour with the counts of the process starts. Without these counts, the
+ * replay has no starts of the jobs, and its cap holds fewer leases than the real cap.
+ *
+ * A gate with no data gives "no read", not a pass. Change the setting `startRateRule` only after the two gates pass on
+ * the store of the computer.
  */
 
 import {
@@ -26,6 +29,7 @@ import {
   CAP_DERIVE_WAIT_MS,
   capDeriveMostLate,
   capShareGate,
+  countedFrom,
   countText,
   deriveStartCap,
   HOLDS_POLICY,
@@ -38,7 +42,6 @@ import {
   readPoolHistory,
   realCapWaits,
   replayStartCap,
-  START_CAP_RATE_RULE,
   type CapDerivation,
   type CapHistory,
   type CapShareGate,
@@ -63,7 +66,7 @@ import { startCapText } from "./parse.ts";
 import { inChildSpan } from "./spans.ts";
 
 /** The usage of the report. */
-export const CAP_REPORT_USAGE = "headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--derive] [--json]";
+export const CAP_REPORT_USAGE = "headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--json]";
 
 /** The minutes of the waits of one replay, by their part. */
 export interface WaitMinutes {
@@ -108,6 +111,12 @@ export interface CapReport {
    * the replay has no starts of the jobs.
    */
   readonly counted: number;
+  /** The first hour of the asked window with the counts of the process starts, or `null` with no such hour. */
+  readonly countsFrom: number | null;
+  /** The rule of the setting `startRateRule`. The gate of the cap share uses the replay with this rule. */
+  readonly rateRule: StartRateRule;
+  /** The time of the last change of the rule, when it is after the start of the window, else `null`. The gate of the cap share is then no read. */
+  readonly rateRuleSince: number | null;
   readonly pools: PoolLevelGate;
   readonly rates: { readonly all: readonly RateErrors[]; readonly firsts: readonly RateErrors[] };
   /** `null` with no pair of hours with a cost. */
@@ -121,6 +130,8 @@ export interface CapReportOptions {
   readonly from: number;
   readonly to: number;
   readonly kind?: string | undefined;
+  /** True: the window starts at the first hour with the counts of the process starts. */
+  readonly counted?: boolean | undefined;
   readonly derive?: boolean | undefined;
   readonly reserveMb: number;
 }
@@ -146,7 +157,11 @@ function waitMinutes(rule: StartRateRule, waits: readonly ReplayWait[]): WaitMin
 
 /** This function gives the report of a history. The replay has the rule of the holds, with each job at its peak from its grant. */
 export function capReport(pool: PoolHistory, history: CapHistory, options: CapReportOptions): CapReport {
-  const { from, to, kind = null, reserveMb } = options;
+  const { to, kind = null, reserveMb } = options;
+  const startCounts = new Set(history.leases.filter((row) => row.processes !== null).map((row) => row.id));
+  // Only the leases of the replay: a probe with no memory is not in it, and it has no count.
+  const countsFrom = countedFrom(pool.leases.map(({ id, requestedAt }) => ({ requestedAt, counted: startCounts.has(id) })), options.from, to);
+  const from = options.counted === true ? (countsFrom ?? options.from) : options.from;
   const cap = replayStartCap(history);
   const run = (rateRule: StartRateRule, steps: StartCap = cap.cap, stopLate?: PoolReplayOptions["stopLate"]): PoolReplayRun =>
     poolReplay(pool.leases, pool.memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb, folds: [from, to], startCap: { ...cap, cap: steps, rateRule }, stopLate });
@@ -157,16 +172,17 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
   const of = (each: PoolReplayRun): ReplayWait[] => each.waits.filter((wait) => ids.has(wait.id));
   const real = realCapWaits(counted, history.holds);
   const errors = poolForecastErrors(cap, from, to);
-  const startCounts = new Set(history.leases.filter((row) => row.processes !== null).map((row) => row.id));
   const withCount = counted.filter((lease) => startCounts.has(lease.id)).length;
-  const share = capShareGate(real, of(peak));
+  // The gate compares the real waits with the replay of the rule that gave them. After a change in the window, there is no such replay.
+  const rateRuleSince = history.rateRuleSince !== null && history.rateRuleSince > from ? history.rateRuleSince : null;
+  const share = capShareGate(real, of(history.rateRule === "window" ? window : peak));
   // The light and the middle jobs of all the kinds: a spawn-heavy job can wait longer, because it brings the starts.
   const inWindow = pool.leases.filter((lease) => lease.requestedAt >= from && lease.requestedAt < to);
   const deriveIds = new Set(inWindow.filter((lease) => cap.starts.get(lease.id)?.spawn.heavy === false).map((lease) => lease.id));
   // A low cap gives a long queue, and a replay of a long queue takes minutes. The replay stops when the cap cannot pass.
   const stopLate = { capMs: CAP_DERIVE_WAIT_MS, most: capDeriveMostLate(deriveIds.size), counts: (id: string): boolean => deriveIds.has(id) };
   const waitsWith = (steps: StartCap): CapTryWaits => {
-    const { waits, stopped } = run(START_CAP_RATE_RULE, steps, stopLate);
+    const { waits, stopped } = run(history.rateRule, steps, stopLate);
     return { waitsMs: waits.filter((wait) => deriveIds.has(wait.id)).map((wait) => wait.split.capMs), stopped };
   };
   return {
@@ -175,8 +191,11 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
     kind,
     real: { leases: real.length, total: real.reduce((sum, wait) => sum + wait.waitMs, 0) / MINUTE_MS, capHold: real.reduce((sum, wait) => sum + wait.capHoldMs, 0) / MINUTE_MS, held: real.filter((wait) => wait.capHoldMs > 0).length },
     waits: [waitMinutes("peak", of(peak)), waitMinutes("window", of(window))],
-    share: withCount === 0 ? { ...share, passed: null } : share,
+    share: withCount === 0 || rateRuleSince !== null ? { ...share, passed: null } : share,
     counted: withCount,
+    countsFrom,
+    rateRule: history.rateRule,
+    rateRuleSince,
     pools: poolLevelGate(peak.pools, window.pools, history.levelMb),
     rates: rateErrors(history, cap, from, to),
     forecast:
@@ -194,9 +213,9 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
 }
 
 /** This function reads the report from a store file. It opens the file read-only. */
-export function readCapReport(path: string, from: number, to: number, kind?: string, derive?: boolean): CapReport {
+export function readCapReport(path: string, { from, to, kind, counted, derive }: CapReportInput): CapReport {
   const { history, reserveMb } = readPoolHistory(path, to);
-  return capReport(history, readCapHistory(path, to), { from, to, kind, derive, reserveMb: reserveMb ?? MEMORY_RESERVE_DEFAULT_MB });
+  return capReport(history, readCapHistory(path, to), { from, to, kind, counted, derive, reserveMb: reserveMb ?? MEMORY_RESERVE_DEFAULT_MB });
 }
 
 /** This function writes the result of a gate. */
@@ -248,8 +267,10 @@ export function capReportLines(report: CapReport): string[] {
       (each) =>
         `Replay, rule ${each.rule}: ${each.total.toFixed(1)} min. Memory ${each.memory.toFixed(1)}, first request ${each.first.toFixed(1)}, cap ${each.cap.toFixed(1)}, other ${each.other.toFixed(1)}. Under a hold of the cap: ${each.capHold.toFixed(1)} (${shareText(each.leases === 0 ? null : each.held / each.leases)} of the leases).${each.notStarted === 0 ? "" : ` Not started: ${each.notStarted}.`}`,
     ),
-    `Gate of the cap share: ${verdict(share.passed)}. Real ${shareText(share.realShare)}, replay ${shareText(share.replayShare)}, at most ${shareText(share.tolerance)} of the real share apart.`,
+    `Gate of the cap share, rule ${report.rateRule}: ${verdict(share.passed)}. Real ${shareText(share.realShare)}, replay ${shareText(share.replayShare)}, at most ${shareText(share.tolerance)} of the real share apart.`,
+    ...(report.rateRuleSince === null ? [] : [`The rule of the start rate changed at ${new Date(report.rateRuleSince).toISOString()}. The real waits before that time come from the other rule, so the gate of the cap share gives no read. Give --from with that time.`]),
     `Leases with a count of their process starts: ${countText(report.counted)} of ${countText(real.leases)}.${real.leases > 0 && report.counted === 0 ? " The replay has no starts of the jobs, so the gate of the cap share gives no read." : ""}`,
+    ...(report.countsFrom === null || report.countsFrom <= report.from ? [] : [`The counts of the process starts begin at ${new Date(report.countsFrom).toISOString()}. Give --counted to start the window there.`]),
     `Gate of the kernel pools with the rule window: ${verdict(pools.passed)}. ${pools.passedLevel.length} of ${pools.tested} tested hours pass the level of ${gb(pools.levelMb)}. ${pools.overBefore} hours were above it before. Largest rise: ${Math.round(pools.mostRiseMb)} MB.`,
     report.rates.all.length === 0 ? "The expected start rate of a lease: no read." : "The expected start rate of a lease:",
     ...report.rates.all.map((each) => rateLine(each, "all jobs")),
@@ -271,6 +292,7 @@ export interface CapReportInput {
   readonly from: number;
   readonly to: number;
   readonly kind?: string | undefined;
+  readonly counted?: boolean | undefined;
   readonly derive?: boolean | undefined;
 }
 
@@ -279,6 +301,7 @@ const CapReportSchema: z.ZodType<CapReportInput> = z
     from: z.number().int().min(0).describe("The start of the window in ms since the epoch"),
     to: z.number().int().min(1).describe("The end of the window in ms since the epoch, not in the window"),
     kind: z.string().min(1).max(64).optional().describe("The kind of the jobs whose waits the report counts, for example push. Default: all the jobs."),
+    counted: z.boolean().optional().describe("True: start the window at the first hour with the counts of the process starts. The answer has the new start."),
     derive: z.boolean().optional().describe("True: also derive the start cap from the window, with one more replay for each tried cap."),
   })
   .refine((input) => input.from < input.to, "The start of the window is not before its end.");
@@ -302,6 +325,8 @@ export function capReportProcedures(read: (input: CapReportInput) => CapReport):
           span?.setAttributes({
             "headroom.report.leases": result.real.leases,
             "headroom.report.leases.counted": result.counted,
+            "headroom.report.counted_window": input.counted === true,
+            "headroom.start_cap.rate.rule": result.rateRule,
             "headroom.report.cap_share.gate": verdict(result.share.passed),
             "headroom.report.kernel_pools.gate": verdict(result.pools.passed),
             ...(result.derived === null ? {} : { "headroom.report.derived_cap": result.derived.cap === null ? "no read" : startCapText(result.derived.cap), "headroom.report.derived_cap.days": result.derived.days }),
@@ -314,7 +339,7 @@ export function capReportProcedures(read: (input: CapReportInput) => CapReport):
 }
 
 /** This function reads the window of the command. For a wrong option, it gives the text of the error. */
-export function capReportInput(values: { readonly days?: string | undefined; readonly from?: string | undefined; readonly to?: string | undefined; readonly kind?: string | undefined; readonly derive?: boolean | undefined }, now: number): CapReportInput | string {
+export function capReportInput(values: { readonly days?: string | undefined; readonly from?: string | undefined; readonly to?: string | undefined; readonly kind?: string | undefined; readonly counted?: boolean | undefined; readonly derive?: boolean | undefined }, now: number): CapReportInput | string {
   const { days, kind } = values;
   if (days !== undefined && (values.from !== undefined || values.to !== undefined)) return "--days and --from give the same window. Give only one of them.";
   if (values.to !== undefined && values.from === undefined) return "--to needs --from.";
@@ -323,7 +348,7 @@ export function capReportInput(values: { readonly days?: string | undefined; rea
   const from = values.from === undefined ? to - Number(days ?? 7) * DAY_MS : Date.parse(values.from);
   if (Number.isNaN(to) || Number.isNaN(from)) return "--from and --to take a time such as 2026-12-01T08:00Z.";
   if (from >= to) return "The start of the window is not before its end.";
-  return { from: Math.round(from), to, ...(kind === undefined ? {} : { kind }), ...(values.derive === true ? { derive: true } : {}) };
+  return { from: Math.round(from), to, ...(kind === undefined ? {} : { kind }), ...(values.counted === true ? { counted: true } : {}), ...(values.derive === true ? { derive: true } : {}) };
 }
 
 /** The `headroom report cap` command: the CLI face of `report.cap`. Its exit code is 0 with a report, and 2 for a wrong option. */
@@ -331,7 +356,7 @@ export async function capReportCommand(argv: readonly string[], printer: Pick<Pr
   let input: CapReportInput | string;
   let json = false;
   try {
-    const { values } = parseArgs({ args: [...argv], options: { days: { type: "string" }, from: { type: "string" }, to: { type: "string" }, kind: { type: "string" }, derive: { type: "boolean" }, json: { type: "boolean" } } });
+    const { values } = parseArgs({ args: [...argv], options: { days: { type: "string" }, from: { type: "string" }, to: { type: "string" }, kind: { type: "string" }, counted: { type: "boolean" }, derive: { type: "boolean" }, json: { type: "boolean" } } });
     json = values.json === true;
     input = capReportInput(values, now());
   } catch (error) {
@@ -341,7 +366,7 @@ export async function capReportCommand(argv: readonly string[], printer: Pick<Pr
     printer.error(`${input}\nUsage: ${CAP_REPORT_USAGE}`);
     return 2;
   }
-  const call = callerOf(defineModule("@headroom/report", capReportProcedures(({ from, to, kind, derive }) => readCapReport(path, from, to, kind, derive))));
+  const call = callerOf(defineModule("@headroom/report", capReportProcedures((window) => readCapReport(path, window))));
   const report = await call<CapReport>(["report", "cap"], input, { interceptors: [tracingInterceptor({ onSpan: () => undefined })] });
   if (json) printer.json(report);
   else for (const line of capReportLines(report)) printer.line(line);

@@ -15,6 +15,12 @@ export const HEAD_WAIT_METRIC = "headroom.queue.head_wait";
 export const HEAD_HELD_METRIC = "headroom.queue.head_held";
 /** The grants ahead of the first request while it keeps its place, since the start of the daemon. */
 export const BACKFILLS_METRIC = "headroom.queue.backfills";
+/** The backfill starts by the rule `pass` of a guessed start, since the start of the daemon. */
+export const GUESSED_PASSES_METRIC = "headroom.queue.guessed_passes";
+/** 1, with the attribute `GUESSED_START_ATTRIBUTE`: the rule in force when the start of the first request is a guess. */
+export const GUESSED_START_METRIC = "headroom.queue.guessed_start";
+/** The attribute with the rule of a guessed start: `pass` or `hold`. The lease decision span has it too. */
+export const GUESSED_START_ATTRIBUTE = "headroom.queue.guessed_start.rule";
 /** The length of each ended hold of the first request, in seconds, with the attribute `HEAD_HOLD_END_ATTRIBUTE`. */
 export const HEAD_HOLD_METRIC = "headroom.queue.head_hold.duration";
 /** The reserved starts of a first request that passed while the request still waited. */
@@ -36,9 +42,11 @@ export function headMetrics(read: () => HeadView, meter: Meter = metrics.getMete
   const wait = meter.createObservableGauge(HEAD_WAIT_METRIC, { description: "The head wait in force", unit: "s" });
   const held = meter.createObservableGauge(HEAD_HELD_METRIC, { description: "A first request keeps its place", unit: "{lease}" });
   const backfills = meter.createObservableCounter(BACKFILLS_METRIC, { description: "The grants ahead of the first request while it keeps its place", unit: "{lease}" });
+  const passes = meter.createObservableCounter(GUESSED_PASSES_METRIC, { description: "The grants ahead of a first request with a guessed start, by the rule pass", unit: "{lease}" });
+  const rule = meter.createObservableGauge(GUESSED_START_METRIC, { description: "The rule of a later request when the start of the first request is a guess", unit: "1" });
   const holds = meter.createHistogram(HEAD_HOLD_METRIC, { description: "The time in which a first request kept its place", unit: "s" });
   const overruns = meter.createCounter(HEAD_OVERRUNS_METRIC, { description: "The reserved starts of a first request that passed while it waited", unit: "{overrun}" });
-  const observables = [wait, held, backfills];
+  const observables = [wait, held, backfills, passes, rule];
   const observe = (result: BatchObservableResult): void => {
     let view: HeadView;
     try {
@@ -49,6 +57,8 @@ export function headMetrics(read: () => HeadView, meter: Meter = metrics.getMete
     result.observe(wait, view.headWaitMs / 1000);
     result.observe(held, view.held === null ? 0 : 1);
     result.observe(backfills, view.backfills);
+    result.observe(passes, view.guessedPasses);
+    result.observe(rule, 1, { [GUESSED_START_ATTRIBUTE]: view.guessedStart });
   };
   meter.addBatchObservableCallback(observe, observables);
   return {
@@ -58,4 +68,9 @@ export function headMetrics(read: () => HeadView, meter: Meter = metrics.getMete
     },
     stop: () => meter.removeBatchObservableCallback(observe, observables),
   };
+}
+
+/** This function gives the line of `headroom config guessed-start`: the rule in force, and the counts since the start of the daemon. */
+export function guessedStartLine(view: HeadView): string {
+  return `guessed-start: ${view.guessedStart}. Starts before a first request that kept its place, since the start of the daemon: ${view.backfills}. Starts by the rule pass: ${view.guessedPasses}.`;
 }

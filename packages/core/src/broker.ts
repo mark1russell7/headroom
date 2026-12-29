@@ -26,6 +26,7 @@ import { waitCycles, type WaitGraphNode } from "./wait-graph.ts";
 import { conditionCause, shortCause, WaitClocks, type LeaseWait, type WaitChanges } from "./wait-causes.ts";
 import { isItemId } from "./item-ranks.ts";
 import { newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
+import { GUESSED_START_DEFAULT, type GuessedStartRule } from "./guessed-start.ts";
 import type { StoreIdentity } from "./store.ts";
 import { applyRoomOrder, attachedRoom, roomReport, settleRoom, type RoomAnswer, type RoomOrder, type RoomReport, type RoomState } from "./room-grant.ts";
 
@@ -475,6 +476,8 @@ interface Hold {
   readonly head: Lease;
   readonly startAt: number | null;
   readonly extra: Record<string, number> | null;
+  /** True when `startAt` comes from the end of a lease with no known run. That lease can end at any time, so the start is a guess. */
+  readonly guessed: boolean;
 }
 
 /** The capacity at one time. */
@@ -568,6 +571,8 @@ export interface BrokerOptions {
    * can go before it. The default is 10 minutes (`HEAD_WAIT_UNKNOWN_RUN_MS`).
    */
   readonly headWaitUnknownRunMs?: number | undefined;
+  /** The rule of a guessed start of the first request. The default is `GUESSED_START_DEFAULT`. `setGuessedStart()` changes it. */
+  readonly guessedStart?: GuessedStartRule | undefined;
   /**
    * This function gives the expected run time of the job of a lease in ms, or `null` when no run is known (H178). The
    * engine takes it from the last runs of the job. The default knows no run. Then a later request goes before a first
@@ -785,7 +790,7 @@ export interface HoldGrowth {
 
 /**
  * The view of the head of the queue (h316). The metrics read the head wait in force, the first request that keeps its
- * place, and the count of the backfill starts.
+ * place and the count of the backfill starts. They also read the rule of a guessed start.
  */
 export interface HeadView {
   /** The head wait in force, in ms: after it, the first request keeps its place (H178). */
@@ -794,6 +799,10 @@ export interface HeadView {
   readonly held: string | null;
   /** The later leases that started before a first request that kept its place, since the start of the broker. */
   readonly backfills: number;
+  /** The rule of a later request with a known run, when the start of the first request is a guess. */
+  readonly guessedStart: GuessedStartRule;
+  /** The backfill starts by the rule `pass` of a guessed start, since the start of the broker. */
+  readonly guessedPasses: number;
 }
 
 /**
@@ -962,6 +971,7 @@ export class Broker {
   readonly #runLeftMs: (lease: Lease, elapsedMs: number) => number | null;
   readonly #backfillMs: number;
   readonly #headWaitUnknownRunMs: number;
+  #guessedStart: GuessedStartRule;
   readonly #defaultTtlMs: number;
   readonly #conflict: (lease: Lease, other: Lease) => string | null;
   readonly #groupConflict: GroupConflict;
@@ -1009,6 +1019,7 @@ export class Broker {
   #headHeld: string | null = null;
   /** The later leases that started before a first request that kept its place (h316). */
   #backfills = 0;
+  #guessedPasses = 0;
   /** The holds of the first request, with their lengths and their overruns (h318). */
   readonly #headHolds = new HeadHolds();
   /** The grace time of a cycle of waits (h243). */
@@ -1070,6 +1081,7 @@ export class Broker {
     this.#runLeftMs = options.runLeftMs ?? (() => 0);
     this.#backfillMs = options.backfillMs ?? 600_000;
     this.#headWaitUnknownRunMs = options.headWaitUnknownRunMs ?? HEAD_WAIT_UNKNOWN_RUN_MS;
+    this.#guessedStart = options.guessedStart ?? GUESSED_START_DEFAULT;
     this.#defaultTtlMs = options.defaultTtlMs ?? 300_000;
     this.#conflict = options.conflict ?? (() => null);
     this.#groupConflict = options.groupConflict ?? (() => null);
@@ -1175,9 +1187,9 @@ export class Broker {
     return this.#grantedRoom === null || amount <= this.#grantedRoom.targetMb || this.#ancestors(lease).length > 0 ? null : this.#roomShort(amount);
   }
 
-  /** This function gives the head wait in force, the first request that keeps its place, and the backfill starts (h316). */
+  /** This function gives the head wait in force, the first request that keeps its place and the backfill starts (h316). It also gives the rule of a guessed start. */
   head(): HeadView {
-    return { headWaitMs: this.#headWaitMs, held: this.#headHeld, backfills: this.#backfills };
+    return { headWaitMs: this.#headWaitMs, held: this.#headHeld, backfills: this.#backfills, guessedStart: this.#guessedStart, guessedPasses: this.#guessedPasses };
   }
 
   /** This function gives the holds of the first request that ended since the last call (h318). */
@@ -1212,6 +1224,11 @@ export class Broker {
     const events = this.#engineEvents;
     this.#engineEvents = [];
     return events;
+  }
+
+  /** This function changes the rule of a guessed start. The next tick uses it. The leases do not change. */
+  setGuessedStart(rule: GuessedStartRule): void {
+    this.#guessedStart = rule;
   }
 
   /** This function changes the engine of the queue. The next tick uses it. The leases do not change. */
@@ -1347,7 +1364,7 @@ export class Broker {
 
   /** This function makes a copy of the leases, adds the request and ticks one time. It gives the copy and the request after the tick. */
   #dryTick(request: LeaseRequest, capacity: Capacity, spawn?: SpawnClass): { readonly copy: Broker; readonly lease: Lease | undefined } {
-    const copy = new Broker({ ...this.#options, grant: this.#grant, queueEngine: this.#queueEngine, newId: () => DRY_TICK_ID });
+    const copy = new Broker({ ...this.#options, grant: this.#grant, queueEngine: this.#queueEngine, guessedStart: this.#guessedStart, newId: () => DRY_TICK_ID });
     for (const [id, lease] of this.#leases) copy.#leases.set(id, lease);
     for (const id of this.#held) copy.#held.add(id);
     for (const id of this.#rejoin) copy.#rejoin.add(id);
@@ -2085,7 +2102,10 @@ export class Broker {
         granted.push(next);
         changed.push(next);
         // h316: a later lease that starts while the first request keeps its place is a backfill start.
-        if (hold !== null && !inner) this.#backfills += 1;
+        if (hold !== null && !inner) {
+          this.#backfills += 1;
+          if (this.#onlyPasses(lease, hold, now)) this.#guessedPasses += 1;
+        }
         return true;
       }
       before.push(lease);
@@ -2110,7 +2130,7 @@ export class Broker {
       }
       // The first request keeps its place after a long wait: from now on, a later request goes first only when it cannot delay it.
       // A lease that a person waits on keeps it from its first tick.
-      if (index === 0 && (forPerson(lease) || now - waitsSince(lease) > this.#headWaitMs)) hold = this.#holdFor(lease, capacity, open, granted, now);
+      if (index === 0 && this.#keepsPlace(lease, now)) hold = this.#holdFor(lease, capacity, open, granted, now);
       return false;
     };
     // The policy of the scheduler reads the amounts of the leases, so the broker picks under the pooled policy.
@@ -2145,7 +2165,7 @@ export class Broker {
         if (failed === null) {
           let operation: PickOperation = "queue.ask";
           try {
-            const question = this.#questionOf(asked, { now, capacity, free, kept, granted, before: innerBefore, next: innerNext });
+            const question = this.#questionOf(asked, { now, capacity, free, kept, granted, before: innerBefore, next: innerNext, hold });
             operation = "queue.pick";
             pick = this.#answerOf(asked, question);
             answered ||= question.waiting.length > 0;
@@ -2197,13 +2217,17 @@ export class Broker {
    * lease that waits for a rule of the host is not in the question. The first request stays in it with a gate, because it
    * can hold its place.
    */
-  #questionOf(queue: readonly Queued[], at: { readonly now: number; readonly capacity: Capacity; readonly free: Readonly<Record<string, number>>; readonly kept: Readonly<Record<string, number>>; readonly granted: readonly Lease[]; readonly before: readonly Lease[]; readonly next: readonly Lease[] }): EngineState {
+  #questionOf(queue: readonly Queued[], at: { readonly now: number; readonly capacity: Capacity; readonly free: Readonly<Record<string, number>>; readonly kept: Readonly<Record<string, number>>; readonly granted: readonly Lease[]; readonly before: readonly Lease[]; readonly next: readonly Lease[]; readonly hold: Hold | null }): EngineState {
     const { now, capacity, granted } = at;
     const open: Record<string, number> = { ...at.free };
     for (const [id, part] of Object.entries(at.kept)) open[id] = (open[id] ?? 0) - part;
     const reserve = this.#room(MEMORY, capacity).reserve;
     const ends = granted.map((lease) => ({ lease, at: this.#endOfRun(lease, now) }));
-    const placeOfLease = (lease: Lease): QueuePlace => ({ since: waitsSince(lease), priority: lease.priority, person: forPerson(lease), itemClass: this.#itemClass(lease), runMs: this.#runOf(lease) });
+    // The policy knows only the runs. A lease that goes before a guessed start is thus a lease with no known run for it.
+    const head = queue.find((each) => each.index === 0)?.lease;
+    const hold = at.hold ?? (head === undefined || this.#guessedStart === "hold" || !this.#keepsPlace(head, now) ? null : this.#holdFor(head, capacity, open, granted, now));
+    const passes = (lease: Lease): boolean => hold !== null && lease.id !== hold.head.id && this.#passesHead(lease, hold, now);
+    const placeOfLease = (lease: Lease): QueuePlace => ({ since: waitsSince(lease), priority: lease.priority, person: forPerson(lease), itemClass: this.#itemClass(lease), runMs: passes(lease) ? null : this.#runOf(lease) });
     const before = [...at.before];
     const next = [...at.next];
     const waiting: EngineWaiter[] = [];
@@ -2560,16 +2584,18 @@ export class Broker {
     const left = [...granted];
     const need = heldAmounts(head);
     const ends = granted.map((lease) => ({ lease, at: endOf(lease) })).sort((a, b) => a.at - b.at);
+    let guessed = false;
     for (const { lease, at } of ends) {
       if (at === Number.POSITIVE_INFINITY) break;
+      guessed ||= this.#runOf(lease) === null;
       for (const id of Object.keys(heldAmounts(lease))) room[id] = (room[id] ?? 0) + this.#backOf(lease, id, capacity, now);
       left.splice(left.indexOf(lease), 1);
       if (this.#shortOf(need, room) === null && this.#conflictOf(head, left) === null) {
         const extra = Object.fromEntries(Object.entries(room).map(([id, value]) => [id, value - (need[id] ?? 0)]));
-        return { head, startAt: at, extra };
+        return { head, startAt: at, extra, guessed };
       }
     }
-    return { head, startAt: null, extra: null };
+    return { head, startAt: null, extra: null, guessed: false };
   }
 
   /**
@@ -2785,6 +2811,34 @@ export class Broker {
   }
 
   /**
+   * This function tells if a lease goes before the first request with no look at the start of that request. A lease with no
+   * known run does so for `headWaitUnknownRunMs`. With the rule `pass`, a lease with a known run of `backfillMs` or less
+   * does so too when that start is a guess. No lease goes before a request that a person waits on.
+   */
+  #passesHead(lease: Lease, hold: Hold, now: number): boolean {
+    if (forPerson(hold.head) || now - waitsSince(hold.head) > this.#headWaitUnknownRunMs) return false;
+    const run = this.#runOf(lease);
+    return run === null || (this.#guessedStart === "pass" && hold.guessed && run <= this.#backfillMs);
+  }
+
+  /** This function tells if a first request keeps its place: after `headWaitMs` of wait, or at once when a person waits on it. */
+  #keepsPlace(head: Lease, now: number): boolean {
+    return forPerson(head) || now - waitsSince(head) > this.#headWaitMs;
+  }
+
+  /** This function tells if a lease fits in the extra room of a hold. */
+  #inExtra(lease: Lease, hold: Hold): boolean {
+    const extra = hold.extra;
+    return extra !== null && Object.entries(heldAmounts(lease)).every(([id, amount]) => amount <= (extra[id] ?? 0));
+  }
+
+  /** This function tells if a lease with a known run goes before the first request only because of the rule `pass`. */
+  #onlyPasses(lease: Lease, hold: Hold, now: number): boolean {
+    const run = this.#runOf(lease);
+    return run !== null && this.#passesHead(lease, hold, now) && now + run > (hold.startAt ?? now + this.#backfillMs) && !this.#inExtra(lease, hold);
+  }
+
+  /**
    * This function tells why a lease that fits at this time cannot go before the first request of a hold (H178). It gives
    * `null` when the lease can go. The lease can go when its expected end comes before the start of the first request.
    * When that start is not known, the lease can go when its expected run time is at most `backfillMs`. A lease with no
@@ -2795,14 +2849,12 @@ export class Broker {
    */
   #delays(lease: Lease, hold: Hold, now: number, free: Record<string, number>, granted: readonly Lease[], capacity: Capacity): string | null {
     const run = this.#runOf(lease);
-    // h316: the rule cannot tell the end of a job with no known run. So that job keeps the old head wait.
-    if (run === null && !forPerson(hold.head) && now - waitsSince(hold.head) <= this.#headWaitUnknownRunMs) return null;
+    if (this.#passesHead(lease, hold, now)) return null;
     const end = run === null ? Number.POSITIVE_INFINITY : now + run;
     if (end <= (hold.startAt ?? now + this.#backfillMs)) return null;
     const extra = hold.extra;
-    const held = heldAmounts(lease);
-    if (extra !== null && Object.entries(held).every(([id, amount]) => amount <= (extra[id] ?? 0))) {
-      for (const [id, amount] of Object.entries(held)) extra[id] = (extra[id] ?? 0) - amount;
+    if (extra !== null && this.#inExtra(lease, hold)) {
+      for (const [id, amount] of Object.entries(heldAmounts(lease))) extra[id] = (extra[id] ?? 0) - amount;
       return null;
     }
     // H187: when other processes hold the room of the first request, a later lease can go in the cap of that room.

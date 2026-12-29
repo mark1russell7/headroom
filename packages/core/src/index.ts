@@ -226,6 +226,8 @@ export {
   CAP_SHARE_TOLERANCE,
   capShare,
   capShareGate,
+  COUNTED_SHARE,
+  countedFrom,
   otherStarts,
   poolForecastErrors,
   poolLevelGate,
@@ -241,6 +243,7 @@ export type { CapDerivation, CapTry, CapTryWaits } from "./cap-derive.ts";
 export type { CapHistory, CapLeaseRow, CapShareGate, CapWait, LeaseStarts, PoolLevelGate, PoolLevelHour, PoolsSample, RateErrors, ReplayPools, ReplayStartCap, StartSample, WaitPart, WaitSplit } from "./cap-replay.ts";
 export { comparePicks, recordedPicks, replayPicks } from "./pick-replay.ts";
 export type { LeasePick, PickComparison, PickDifference, PickWaits } from "./pick-replay.ts";
+export { GUESSED_START_DEFAULT, GUESSED_START_RULES, guessedStartOf, isGuessedStartRule, type GuessedStartRule } from "./guessed-start.ts";
 export { isQueueEngine, nextPick, QUEUE_ENGINES, queueEngineOf } from "./queue-engine.ts";
 export type { EngineRun, EngineState, EngineWaiter, QueueEngine, QueuePlace } from "./queue-engine.ts";
 export {
@@ -305,6 +308,7 @@ export {
   START_CAP_STEPS_MAX,
   START_CAP_WAIT_START,
   START_RATE_RULES,
+  isStartRateRule,
   startCapAlertText,
   startCapConflict,
   startCapForecast,
@@ -316,6 +320,7 @@ export {
   StartCapPasses,
   startCapSources,
   startCapSum,
+  startRateRuleOf,
   unseenRate,
 } from "./start-cap.ts";
 export type {
