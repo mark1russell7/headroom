@@ -36,8 +36,9 @@ function hostLines(each: HostReadings): string[] {
 /** This function gives the lines of `headroom hosts`. */
 export function hostReadingsLines(answer: HostReadingsAnswer, minutes: number): string[] {
   return [
-    ...(answer.hosts.length === 0 ? [`The sink has no readings of the last ${minutes} minutes.`] : answer.hosts.flatMap(hostLines)),
-    ...(answer.unnamed === 0 ? [] : [`${answer.unnamed} points have no name of a computer.`]),
+    ...(answer.hosts.length > 0 ? answer.hosts.flatMap(hostLines) : answer.unnamed > 0 || answer.failed.length > 0 ? [] : [`The sink has no readings of the last ${minutes} minutes.`]),
+    ...(answer.unnamed === 0 ? [] : [`${answer.unnamed} points have no name of a computer. An old sink does not send the name.`]),
+    ...(answer.failed.length === 0 ? [] : [`The sink gave no answer for ${answer.failed.join(", ")}.`]),
     ...(answer.cut.length === 0 ? [] : [`The sink has more points of ${answer.cut.join(", ")} than one answer holds. Use a shorter window.`]),
   ];
 }

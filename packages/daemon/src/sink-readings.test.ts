@@ -5,25 +5,23 @@ import { MB, type Status, type SystemMemory } from "@headroom/core";
 import { seedOf } from "@mark1russell7/rigor-generators";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
-import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
-import { resourceFromAttributes } from "@opentelemetry/resources";
 import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { invokeProcedure } from "@procedures/client";
 import fc from "fast-check";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Connection } from "./client.ts";
-import { startRealSink, type RealSink } from "./fixtures/real-sink.ts";
+import { sendReadings, startRealSink, type RealSink } from "./fixtures/real-sink.ts";
 import { hostReadingsLines, hostsCommand } from "./hosts-cli.ts";
 import { LEASES_METRIC, MEMORY_COMMIT_METRIC, MEMORY_PRESSURE_METRIC, MEMORY_TOTAL_METRIC, readingMetrics, readingsOf, STARTS_METRIC, type Readings } from "./readings.ts";
-import { SERVICE_NAME } from "./spans.ts";
 import {
   HOST_METRICS,
   HOST_READINGS_FORMAT,
   hostReadingsOf,
   hostReadingsProcedure,
   resultOf,
+  wholeCollections,
   SINK_READINGS_FAILED,
   SINK_READINGS_HOSTS_ATTRIBUTE,
   SINK_READINGS_METRIC,
@@ -63,18 +61,6 @@ const SECOND: Readings = {
 const partOf = ({ host, memory: ram, pressure, starts, disks, leases, waits }: Readings) => ({ host, memory: ram, pressure, starts, disks, leases, waits });
 const seen = ({ at: _at, missing: _missing, ...part }: HostReadingsAnswer["hosts"][number]) => part;
 
-/** This function sends the readings of one computer to the sink, as the daemon of that computer does. */
-async function send(endpoint: string, host: string | null, read: () => Readings, service = SERVICE_NAME): Promise<void> {
-  const provider = new MeterProvider({
-    resource: resourceFromAttributes({ "service.name": service, ...(host === null ? {} : { [HOST_NAME_ATTRIBUTE]: host }) }),
-    readers: [new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter({ url: `${endpoint}/v1/metrics` }), exportIntervalMillis: 3_600_000 })],
-  });
-  const metrics = readingMetrics(read, provider.getMeter(service));
-  // The shutdown exports one time.
-  await provider.shutdown();
-  metrics.stop();
-}
-
 describe("the readings of each computer from a store file of the sink", () => {
   const folder = mkdtempSync(join(tmpdir(), "headroom-sink-"));
   let sink: RealSink;
@@ -93,12 +79,12 @@ describe("the readings of each computer from a store file of the sink", () => {
     });
     sink = await startRealSink(join(folder, "sink.db"));
     // An old collection of host-a: a drive that is gone, and other values. The newest collection replaces it.
-    await send(sink.endpoint, "host-a", () => ({ ...FIRST, disks: [{ mount: "/old", freeMb: 1, totalMb: 2, dropMbPerHour: 0 }], leases: { granted: 9, waiting: 9, waitingForCondition: 9 } }));
+    await sendReadings(sink.endpoint, "host-a", () => ({ ...FIRST, disks: [{ mount: "/old", freeMb: 1, totalMb: 2, dropMbPerHour: 0 }], leases: { granted: 9, waiting: 9, waitingForCondition: 9 } }));
     await new Promise((resolve) => setTimeout(resolve, 5));
-    await send(sink.endpoint, "host-a", () => FIRST);
-    await send(sink.endpoint, "host-b", () => SECOND);
+    await sendReadings(sink.endpoint, "host-a", () => FIRST);
+    await sendReadings(sink.endpoint, "host-b", () => SECOND);
     // Another service with the same metric names is no computer of headroom.
-    await send(sink.endpoint, "host-c", () => FIRST, "another-service");
+    await sendReadings(sink.endpoint, "host-c", () => FIRST, "another-service");
   });
   afterAll(async () => {
     await sink.stop();
@@ -110,7 +96,7 @@ describe("the readings of each computer from a store file of the sink", () => {
     expect(statSync(join(folder, "sink.db")).size).toBeGreaterThan(0);
     const output = await invokeProcedure(hostReadingsProcedure(() => sink.endpoint), {});
     const answer = (output as { readonly value: HostReadingsAnswer }).value;
-    expect(answer).toMatchObject({ format: HOST_READINGS_FORMAT, unnamed: 0, cut: [] });
+    expect(answer).toMatchObject({ format: HOST_READINGS_FORMAT, unnamed: 0, cut: [], failed: [] });
     expect(answer.hosts.map(seen)).toEqual([partOf(FIRST), partOf(SECOND)]);
     expect(answer.hosts.map((host) => host.missing)).toEqual([[], [MEMORY_PRESSURE_METRIC]]);
     for (const host of answer.hosts) expect(host.at).toBeGreaterThan(answer.since);
@@ -133,7 +119,7 @@ describe("the readings of each computer from a store file of the sink", () => {
     const folderOfOne = mkdtempSync(join(tmpdir(), "headroom-sink-"));
     const one = await startRealSink(join(folderOfOne, "sink.db"));
     try {
-      await send(one.endpoint, null, () => SECOND);
+      await sendReadings(one.endpoint, null, () => SECOND);
       const answer = await sinkReadings({ baseUrl: one.endpoint });
       expect(answer.hosts).toEqual([]);
       // Four of the memory, one of the starts, three of the drive, three of the leases and one of the wait.
@@ -184,9 +170,23 @@ describe("the readings of the points", () => {
   });
 
   it("gives the result partial for a missing metric other than the memory stalls", () => {
-    expect(resultOf([])).toBe("empty");
-    expect(resultOf([{ missing: [MEMORY_PRESSURE_METRIC] }])).toBe("found");
-    expect(resultOf([{ missing: [] }, { missing: [LEASES_METRIC] }])).toBe("partial");
+    const all = { unnamed: 0, failed: [] };
+    expect(resultOf({ ...all, hosts: [] })).toBe("empty");
+    expect(resultOf({ ...all, hosts: [{ missing: [MEMORY_PRESSURE_METRIC] }] })).toBe("found");
+    expect(resultOf({ ...all, hosts: [{ missing: [] }, { missing: [LEASES_METRIC] }] })).toBe("partial");
+    // A sink that does not send the resource has readings, so the result is not empty.
+    expect(resultOf({ ...all, hosts: [], unnamed: 12 })).toBe("unnamed");
+    expect(resultOf({ ...all, hosts: [], failed: [LEASES_METRIC] })).toBe("partial");
+  });
+
+  it("drops the oldest collection of a cut answer, because the cut can go through it", () => {
+    const states = ["granted", "waiting", "condition"].map((state) => ({ "headroom.lease.state": state }));
+    const whole = states.map((attributes, value) => point(LEASES_METRIC, value, 20, attributes, "host-b"));
+    const part = [point(LEASES_METRIC, 1, 10, states[0])];
+    expect(wholeCollections([...whole, ...part], 4)).toEqual(whole);
+    expect(wholeCollections([...whole, ...part], 5)).toEqual([...whole, ...part]);
+    // With the part, host-a has a metric that is not in `missing` and leases that are null.
+    expect(hostReadingsOf([...whole, ...part]).hosts[0]).toMatchObject({ host: "host-a", leases: null });
   });
 
   it("gives the smaller rate as a lower bound when the SDK sends the series of before and after a change of exact", () => {
@@ -226,6 +226,7 @@ describe("headroom hosts", () => {
     hosts: [{ ...partOf(FIRST), at: 0, missing: [] }, { ...partOf(SECOND), memory: null, at: 0, missing: [MEMORY_TOTAL_METRIC] }],
     unnamed: 2,
     cut: [LEASES_METRIC],
+    failed: [MEMORY_TOTAL_METRIC],
   };
   const run = async (args: readonly string[], connected = true) => {
     const out: string[] = [];
@@ -246,12 +247,13 @@ describe("headroom hosts", () => {
     const { code, out, calls } = await run(["--minutes", "5"]);
     expect(code).toBe(0);
     expect(calls).toEqual([["readings.hosts", { minutes: 5 }]]);
-    expect(out.filter((line) => !line.startsWith(" "))).toEqual([expect.stringMatching(/^host-a at /), expect.stringMatching(/^host-b at /), "2 points have no name of a computer.", expect.stringContaining(LEASES_METRIC)]);
+    expect(out.filter((line) => !line.startsWith(" "))).toEqual([expect.stringMatching(/^host-a at /), expect.stringMatching(/^host-b at /), "2 points have no name of a computer. An old sink does not send the name.", `The sink gave no answer for ${MEMORY_TOTAL_METRIC}.`, expect.stringContaining(LEASES_METRIC)]);
     expect(out).toContain("  Leases: 3 granted, 2 wait for room, 1 wait for a condition");
     expect(out).toContain("  Longest wait: 90 s");
     expect(out).toContain("  Process starts: at least 7 in a minute");
     expect(out).toContain(`  Not in the sink: ${MEMORY_TOTAL_METRIC}`);
-    expect(hostReadingsLines({ ...answer, hosts: [], unnamed: 0, cut: [] }, 5)).toEqual(["The sink has no readings of the last 5 minutes."]);
+    expect(hostReadingsLines({ ...answer, hosts: [], unnamed: 0, cut: [], failed: [] }, 5)).toEqual(["The sink has no readings of the last 5 minutes."]);
+    expect(hostReadingsLines({ ...answer, hosts: [], cut: [], failed: [] }, 5)).toEqual([expect.stringContaining("2 points have no name")]);
   });
 
   it("gives the answer as JSON, and refuses a bad window and a daemon that does not run", async () => {

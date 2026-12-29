@@ -299,7 +299,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // during the load. A bad settings file does not stop the daemon: the daemon then keeps each span in the process.
   const spanExport = await exportProcessors(otelEnvPath());
   if (spanExport.problem !== undefined) log(`headroom does not export its spans: the settings file ${otelEnvPath()} is bad: ${spanExport.problem}`);
-  sinkUrl = spanExport.endpoint;
+  sinkUrl = spanExport.metricsSink;
   if (spanExport.endpoint !== undefined) {
     log(`headroom exports its ${exportedSignals(spanExport)} to ${spanExport.endpoint}`);
   }

@@ -2202,7 +2202,7 @@ A search program can run after its parent ends, and no session knows that the pr
 
 **The problem.** A person types `pnpm exec vitest run a.test.ts`, and a program calls the procedure `vitest.run`. The two do the same work, so they need one key. The first mapper read 58 of 3604 typed commands (1.6%). It did not know `--maxWorkers`, and most commands have that option.
 
-**The mapper.** `readCommand` in `packages/daemon/src/command-call.ts` is pure. It reads the words of the process, and gives the call, the typed input or a reason. The rules are data: one table of options for each of the five commands. The mapper opens `pnpm exec`, `npx`, `node` with the script of a tool in `node_modules`, a path in `node_modules/.bin`, and a shell with plain words.
+**The mapper.** `readCommand` in `packages/daemon/src/command-call.ts` is pure. It reads the words of the process, and gives the call, the typed input or a reason. The rules are data: one table of options for each of the five commands. The mapper opens `pnpm exec`, `npx`, `node` with the script of a tool in `node_modules`, a path in `node_modules/.bin`, and a shell with plain words. The folder of `node_modules` must be at or above the folder of the command. Else the tool is one of another project, and the command keeps its text.
 
 **The laws.** `command-call.test.ts` holds them as seeded properties:
 
@@ -2214,7 +2214,7 @@ A search program can run after its parent ends, and no session knows that the pr
 
 **The procedure.** `command.map` of `packages/leased` gives the procedure and the typed input of a command line. A command maps only when the installed procedure takes each input. The procedures of version 0.75 have no input for the count of workers, so they take 73 of the 3604 commands. A release with more inputs raises that count with no change here.
 
-**The prediction.** The ladder did not change. A replay of the same seven days tested one more rung, the runs of the same call. 1433 typed commands had no run of the same text, and only 79 of them had a run of the same call. With the rung, 7.6% of them used more than their amount. Without it, 3.8% did, because the floor of the last run already uses the call.
+**The prediction.** The ladder did not change. A replay of the same seven days tested one more rung, the runs of the same call. 1433 typed commands had no run of the same text, and only 79 of them had a run of the same call. With the rung, 7.6% of them used more than their amount. Without it, 3.8% did, because the floor of the last run already uses the call. These numbers are one reading of the ledger of one computer on 2026-12-29. The ledger is not in this repository, so no test repeats them.
 
 ### The rank file of the work items
 

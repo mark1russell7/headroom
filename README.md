@@ -1657,9 +1657,9 @@ headroom hosts
 headroom hosts --minutes 60 --json
 ```
 
-- **The answer.** Each computer has its memory, memory stalls, process starts, drives, leases and longest wait. A line names each metric that the sink does not have.
+- **The answer.** Each computer has its memory, memory stalls, process starts, drives, leases and longest wait. A line names each metric that the sink does not have. When the sink answers only some of the requests, the other metrics stay in the answer.
 - **The window.** The query reads the last 10 minutes. `--minutes` gives a number from 1 to 1440.
-- **The address.** The daemon asks the sink of its own export (`otel.env`). A caller cannot give another address.
+- **The address.** The daemon asks the sink that gets its own metrics (`otel.env`). With no export, it asks the sink of this computer. A caller cannot give another address.
 - **The procedure.** The command calls `readings.hosts` in `sink-readings.ts`. Each query gives a span and a count in `headroom.sink_readings.queries`. A failed query also gives a log record.
 
 The guest names are in the answer. The reader of the tailnet needs the token, and the site that reads them applies its own team cut before it shows a name. The listener has no other limit on the names.

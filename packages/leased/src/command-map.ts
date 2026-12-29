@@ -34,9 +34,12 @@ export interface MappedCommand {
   readonly call: JobCall;
 }
 
-/** This function gives the procedure of a command and its typed input, or the reason why the command has none. */
-export async function procedureOfCommand(argv: readonly string[], registry: Pick<ProcedureRegistryLike, "get" | "resolve">): Promise<MappedCommand | UnmappedReason> {
-  const read = readCommand(argv);
+/**
+ * This function gives the procedure of a command and its typed input, or the reason why the command has none. `folder` is the
+ * absolute path of the folder of the command. With no folder, a tool with an absolute path has the reason `program`.
+ */
+export async function procedureOfCommand(argv: readonly string[], registry: Pick<ProcedureRegistryLike, "get" | "resolve">, folder?: string): Promise<MappedCommand | UnmappedReason> {
+  const read = readCommand(argv, folder);
   if (typeof read === "string") return read;
   if (read.byName) return "script";
   const name = read.call.procedure;
@@ -53,6 +56,7 @@ export async function procedureOfCommand(argv: readonly string[], registry: Pick
 
 interface CommandMapInput {
   readonly argv: readonly string[];
+  readonly folder?: string | undefined;
 }
 
 interface CommandMapOutput {
@@ -62,6 +66,7 @@ interface CommandMapOutput {
 
 const CommandMapInput: z.ZodType<CommandMapInput> = z.object({
   argv: z.array(z.string()).min(1).describe("The program and its arguments, each one as a separate text"),
+  folder: z.string().min(1).optional().describe("The absolute path of the folder of the command, for a tool with an absolute path"),
 });
 
 const CommandMapOutput: z.ZodType<CommandMapOutput> = z.object({
@@ -75,8 +80,8 @@ const CommandMapOutput: z.ZodType<CommandMapOutput> = z.object({
   reason: z.enum(["program", "option", "word", "script", "procedure", "input"]).nullable().describe("Why the command has no procedure"),
 });
 
-async function commandMap({ argv }: CommandMapInput, ctx: ProcedureContext): Promise<CommandMapOutput> {
-  const found = ctx.registry === undefined ? "procedure" : await procedureOfCommand(argv, ctx.registry);
+async function commandMap({ argv, folder }: CommandMapInput, ctx: ProcedureContext): Promise<CommandMapOutput> {
+  const found = ctx.registry === undefined ? "procedure" : await procedureOfCommand(argv, ctx.registry, folder);
   const mapped = typeof found === "string" ? null : found;
   const reason = typeof found === "string" ? found : null;
   countCommand(mapped?.procedure ?? null, reason ?? "mapped");

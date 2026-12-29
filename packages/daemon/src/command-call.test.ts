@@ -29,7 +29,7 @@ describe("callOfCommand", () => {
     ["docker build -t shop:1 -f Dockerfile.dev --no-cache .", { procedure: "docker.build", kind: "build", input: { dockerfile: "Dockerfile.dev", noCache: true, context: "." } }],
   ];
   it.each(cases)("maps %s", (command, call) => {
-    expect(callOfCommand(words(command))).toEqual({ filter: null, input: {}, ...call });
+    expect(callOfCommand(words(command), "/work/shop/packages/core")).toEqual({ filter: null, input: {}, ...call });
   });
 
   it.each<[string, UnreadReason]>([
@@ -64,6 +64,15 @@ describe("callOfCommand", () => {
   ])("gives no call for %s", (command, reason) => {
     expect(readCommand(words(command))).toBe(reason);
     expect(callOfCommand(words(command))).toBeNull();
+  });
+
+  it("reads a tool with an absolute path only when its node_modules is at or above the folder of the command", () => {
+    const tool = "/work/shop/node_modules/.bin/vitest";
+    for (const folder of ["/work/shop", "/work/shop/", "/work/shop/packages/core"]) expect(callOfCommand([tool, "run"], folder), folder).toMatchObject({ procedure: "vitest.run" });
+    for (const folder of [undefined, "/work", "/work/shop-two", "/work/other"]) expect(readCommand([tool, "run"], folder), folder).toBe("program");
+    expect(callOfCommand(["C:\\Work\\shop\\node_modules\\.bin\\tsc.cmd"], "c:\\work\\shop\\packages")).toMatchObject({ procedure: "tsc.check" });
+    expect(readCommand(["/work/shop/../other/node_modules/.bin/vitest", "run"], "/work/shop/packages")).toBe("program");
+    expect(callOfCommand(["sh", "-c", `${tool} run`], "/work/shop")).toMatchObject({ procedure: "vitest.run" });
   });
 
   it("reads a plain line of a shell, and no other line", () => {

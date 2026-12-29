@@ -196,29 +196,38 @@ interface Opened {
   readonly byName: boolean;
 }
 
+/** This function gives the text of a folder for a comparison: with `/` between its parts and at its end. Windows paths have no case. */
+function folderText(folder: string): string {
+  const path = `${folder.replace(/\\/g, "/").replace(/\/+$/, "")}/`;
+  return /^[A-Za-z]:\//.test(path) ? path.toLowerCase() : path;
+}
+
 /**
- * This function gives the part of a path after its last `node_modules`, or `null`. The folder is one of the project: an
- * absolute path, or a folder at or above the current folder.
+ * This function gives the part of a path after its last `node_modules`, or `null`. The folder of `node_modules` is at or above
+ * the folder of the command. Else the tool is one of another project. With no `folder`, an absolute path gives `null`.
  */
-function inModules(word: string): string | null {
+function inModules(word: string, folder: string | undefined): string | null {
   const path = word.replace(/\\/g, "/");
   const at = path.lastIndexOf("node_modules/");
-  const before = path.slice(0, Math.max(at, 0));
-  if (at < 0 || !(/^(?:\.\/)?(?:\.\.\/)*$/.test(before) || (/^(?:\/|[A-Za-z]:\/)/.test(before) && before.endsWith("/")))) return null;
-  return path.slice(at + "node_modules/".length);
+  if (at < 0) return null;
+  const before = path.slice(0, at);
+  const above = /^(?:\/|[A-Za-z]:\/)/.test(before)
+    ? folder !== undefined && before.endsWith("/") && !/\/\.\.?\//.test(before) && folderText(folder).startsWith(folderText(before))
+    : /^(?:\.\/)?(?:\.\.\/)*$/.test(before);
+  return above ? path.slice(at + "node_modules/".length) : null;
 }
 
 /** This function gives the tool that a word starts, or `null`: its name, or its path in `node_modules/.bin`. */
-function toolOf(word: string): string | null {
+function toolOf(word: string, folder: string | undefined): string | null {
   const name = programName(word);
   if (!PROJECT_TOOLS.has(name)) return null;
-  const path = /[\\/]/.test(word) ? inModules(word) : `.bin/${word}`;
+  const path = /[\\/]/.test(word) ? inModules(word, folder) : `.bin/${word}`;
   return path !== null && /^\.bin\/[\w-]+(?:\.(?:cmd|exe|ps1))?$/i.test(path) ? name : null;
 }
 
 /** This function gives the words of a tool of the project with its name in place of its path. */
-function toolWords(words: readonly string[]): readonly string[] | null {
-  const tool = toolOf(words[0] ?? "");
+function toolWords(words: readonly string[], folder: string | undefined): readonly string[] | null {
+  const tool = toolOf(words[0] ?? "", folder);
   return tool === null ? null : [tool, ...words.slice(1)];
 }
 
@@ -226,22 +235,22 @@ function toolWords(words: readonly string[]): readonly string[] | null {
  * This function takes the programs that start another program from the front: `pnpm exec`, `npx`, `node` and a shell with
  * a plain script. It also reads the options of pnpm there. It gives a reason when it does not know the program or an option.
  */
-function opened(argv: readonly string[]): Opened | UnreadReason {
+function opened(argv: readonly string[], folder: string | undefined): Opened | UnreadReason {
   const [first = "", ...rest] = argv;
   const plain = (words: readonly string[] | null, input: Record<string, CallValue> = {}, byName = false): Opened | UnreadReason => (words === null ? "program" : { words, input, byName });
   switch (programName(first)) {
     case "bash":
     case "sh": {
       const [option, script = "", ...more] = rest;
-      return option === "-c" && more.length === 0 && PLAIN_SCRIPT.test(script) ? opened(script.trim().split(/ +/)) : "program";
+      return option === "-c" && more.length === 0 && PLAIN_SCRIPT.test(script) ? opened(script.trim().split(/ +/), folder) : "program";
     }
     case "node": {
-      const tool = TOOL_SCRIPTS.get(inModules(rest[0] ?? "") ?? "");
+      const tool = TOOL_SCRIPTS.get(inModules(rest[0] ?? "", folder) ?? "");
       return plain(tool === undefined ? null : [tool, ...rest.slice(1)]);
     }
     case "npx": {
       const at = rest.findIndex((word) => !NPX_FLAGS.has(word));
-      return plain(at < 0 ? null : toolWords(rest.slice(at)));
+      return plain(at < 0 ? null : toolWords(rest.slice(at), folder));
     }
     case "docker":
       return plain(["docker", ...rest]);
@@ -253,10 +262,10 @@ function opened(argv: readonly string[]): Opened | UnreadReason {
       if (sub === "install" || sub === "i") return plain(["pnpm", "install", ...more], input);
       // A recursive run starts the program one time in each package, so it is not one call.
       if (input["recursive"] !== undefined) return "option";
-      return plain(toolWords(sub === "exec" ? more : rest.slice(at)), input, sub !== "exec");
+      return plain(toolWords(sub === "exec" ? more : rest.slice(at), folder), input, sub !== "exec");
     }
     default:
-      return plain(toolWords(argv));
+      return plain(toolWords(argv, folder));
   }
 }
 
@@ -314,10 +323,11 @@ function readWords(words: readonly string[], rule: Pick<CommandRule, "options" |
 
 /**
  * This function reads a command: the call of its procedure and each input that the command states. It gives a reason for a
- * command that it does not read. It reads the arguments of the process, so each one is a plain word.
+ * command that it does not read. It reads the arguments of the process, so each one is a plain word. `folder` is the absolute
+ * path of the folder of the command. The function needs it only for a tool with an absolute path.
  */
-export function readCommand(argv: readonly string[]): ReadCommand | UnreadReason {
-  const start = opened(argv);
+export function readCommand(argv: readonly string[], folder?: string): ReadCommand | UnreadReason {
+  const start = opened(argv, folder);
   if (typeof start === "string") return start;
   const { words } = start;
   const two = RULES.get(words.slice(0, 2).join(" "));
@@ -341,7 +351,7 @@ export function readCommand(argv: readonly string[]): ReadCommand | UnreadReason
 }
 
 /** This function maps a command to the call of its procedure, or gives `null` for a command that the mapper does not read. */
-export function callOfCommand(argv: readonly string[]): JobCall | null {
-  const read = readCommand(argv);
+export function callOfCommand(argv: readonly string[], folder?: string): JobCall | null {
+  const read = readCommand(argv, folder);
   return typeof read === "string" ? null : read.call;
 }

@@ -108,7 +108,7 @@ describe("a call through the middleware", () => {
     // Node starts the script of a tool of the project. The false pnpm and the false docker have no path of a tool.
     const program = ["pnpm", "docker"].includes(start?.name ?? "") ? command.slice(0, 1) : [process.execPath, start?.script ?? ""];
     const { filter, ...rest } = callOf(name, input) ?? { filter: undefined };
-    expect(callOfCommand([...program, ...(start?.args ?? [])])).toEqual({ ...rest, filter: filter ?? null });
+    expect(callOfCommand([...program, ...(start?.args ?? [])], host.project.cwd)).toEqual({ ...rest, filter: filter ?? null });
   });
 
   it("gives the peak of a procedure to the same command of a person", { timeout: 60_000 }, async () => {

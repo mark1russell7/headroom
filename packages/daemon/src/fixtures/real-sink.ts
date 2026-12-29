@@ -2,6 +2,12 @@
 import { Server, type AddressInfo } from "node:net";
 import { embeddedProcess, localDev } from "@mark1russell7/service";
 import { declare } from "@mark1russell7/otel-sink";
+import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
+import { resourceFromAttributes } from "@opentelemetry/resources";
+import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { readingMetrics, type Readings } from "../readings.ts";
+import { SERVICE_NAME } from "../spans.ts";
+import { HOST_NAME_ATTRIBUTE } from "../telemetry.ts";
 
 /** The running sink. */
 export interface RealSink {
@@ -31,4 +37,16 @@ export async function startRealSink(path: string): Promise<RealSink> {
   } finally {
     Server.prototype.listen = listen;
   }
+}
+
+/** This function sends the readings of one computer to the sink, as the daemon of that computer does. */
+export async function sendReadings(endpoint: string, host: string | null, read: () => Readings, service: string = SERVICE_NAME): Promise<void> {
+  const provider = new MeterProvider({
+    resource: resourceFromAttributes({ "service.name": service, ...(host === null ? {} : { [HOST_NAME_ATTRIBUTE]: host }) }),
+    readers: [new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter({ url: `${endpoint}/v1/metrics` }), exportIntervalMillis: 3_600_000 })],
+  });
+  const metrics = readingMetrics(read, provider.getMeter(service));
+  // The shutdown exports one time.
+  await provider.shutdown();
+  metrics.stop();
 }

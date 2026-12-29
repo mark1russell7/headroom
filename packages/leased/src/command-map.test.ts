@@ -61,6 +61,12 @@ describe("procedureOfCommand", () => {
     expect(await procedureOfCommand(words(command), registry)).toBe(reason);
   });
 
+  it("reads a tool with an absolute path only for a folder of its project", async () => {
+    const argv = ["node", "/work/shop/node_modules/vitest/vitest.mjs", "run", "a.test.ts"];
+    expect(await call("command.map", { argv, folder: "/work/shop/packages/core" })).toMatchObject({ mapped: { procedure: "vitest.run" }, reason: null });
+    for (const folder of ["/work/other", undefined]) expect(await call("command.map", { argv, folder })).toEqual({ mapped: null, reason: "program" });
+  });
+
   it("gives no procedure without the procedure or its resource model", async () => {
     expect(await procedureOfCommand(["vitest", "run"], createRegistry())).toBe("procedure");
   });

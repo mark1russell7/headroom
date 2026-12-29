@@ -11,6 +11,8 @@
  *   End: a release of `@procedures/sink` with the field `resource`.
  * - With the cumulative export, the SDK of a daemon sends the last value of a series again and again, also when its drive is
  *   gone. Thus a drive stays in the answer until the daemon starts again.
+ * - One request that fails does not stop the query: its metric is in `failed` and in `missing` of each computer. When each
+ *   request fails, the query fails.
  * - A metric with no point in the window is in `missing` of its computer. A computer with no point in the window is not in the answer.
  */
 import { MB } from "@headroom/core";
@@ -67,13 +69,15 @@ export const SINK_TIMEOUT_MS = 10_000;
 export const SINK_READINGS_SPAN = "sink readings";
 /** The count of the queries, with the attribute `headroom.sink_readings.result`. */
 export const SINK_READINGS_METRIC = "headroom.sink_readings.queries";
-/** The result of a query: `found`, `partial`, `empty` or `failed` (`resultOf`). */
+/** The result of a query: `found`, `partial`, `unnamed`, `empty` or `failed` (`resultOf`). */
 export const SINK_READINGS_RESULT_ATTRIBUTE = "headroom.sink_readings.result";
 /** The count of the computers in the answer. */
 export const SINK_READINGS_HOSTS_ATTRIBUTE = "headroom.sink_readings.hosts";
 
-/** The body of the log record of a query that failed. */
-export const SINK_READINGS_FAILED = "The query of the readings in the sink failed";
+/** The body of the log record of a query with a failed request. */
+export const SINK_READINGS_FAILED = "A query of the readings in the sink failed";
+/** The metrics whose request failed, in the log record. */
+export const SINK_READINGS_METRICS_ATTRIBUTE = "headroom.sink_readings.failed_metrics";
 
 /** One metric point of the sink, with the fields that the query reads. */
 export interface HostPoint {
@@ -113,6 +117,8 @@ export interface HostReadingsAnswer {
   readonly unnamed: number;
   /** The metrics with more points than one answer of the sink holds. The oldest points of the window are not in the answer. */
   readonly cut: readonly string[];
+  /** The metrics whose request failed. Each computer has them in `missing`. */
+  readonly failed: readonly string[];
 }
 
 /** This function gives the readings of one computer from its points. */
@@ -196,17 +202,31 @@ export interface SinkReadingsOptions {
   readonly baseUrl?: string | undefined;
   /** The window of the query in minutes. */
   readonly minutes?: number | undefined;
+  /** The longest wait for one answer in ms. The default is `SINK_TIMEOUT_MS`. */
+  readonly timeoutMs?: number | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly now?: (() => number) | undefined;
 }
 
 /**
- * This function gives the result of a query for the span and the count. `partial` tells of a computer with a missing metric.
- * The memory stalls do not count, because a computer with no PSI sends none.
+ * This function gives the result of a query for the span and the count. `partial` tells of a failed request or of a computer
+ * with a missing metric. The memory stalls do not count there, because a computer with no PSI sends none. `unnamed` tells of
+ * a sink with points and no name of a computer, for example a sink that does not send the resource.
  */
-export function resultOf(hosts: readonly Pick<HostReadings, "missing">[]): "found" | "partial" | "empty" {
-  if (hosts.length === 0) return "empty";
+export function resultOf({ hosts, unnamed, failed }: { readonly hosts: readonly Pick<HostReadings, "missing">[]; readonly unnamed: number; readonly failed: readonly string[] }): "found" | "partial" | "unnamed" | "empty" {
+  if (failed.length > 0) return "partial";
+  if (hosts.length === 0) return unnamed > 0 ? "unnamed" : "empty";
   return hosts.some((host) => host.missing.some((metric) => metric !== MEMORY_PRESSURE_METRIC)) ? "partial" : "found";
+}
+
+/**
+ * This function removes the points that a cut answer can have in part. The sink gives the newest points first, so the cut goes
+ * through the oldest collection of the answer. An answer below the limit does not change.
+ */
+export function wholeCollections(points: readonly HostPoint[], limit: number = HOST_POINTS_MAX): readonly HostPoint[] {
+  if (points.length < limit) return points;
+  const oldest = points.reduce((least, point) => Math.min(least, point.timeMs), Number.POSITIVE_INFINITY);
+  return points.filter((point) => point.timeMs > oldest);
 }
 
 /** This function counts one query by its result. */
@@ -217,21 +237,21 @@ function countQuery(result: string): void {
     .add(1, { [SINK_READINGS_RESULT_ATTRIBUTE]: result });
 }
 
-/** This function sends the requests of the query, one for each metric, and gives the points of each answer in the order of `HOST_METRICS`. */
-async function pointsOfSink(since: number, options: SinkReadingsOptions): Promise<HostPoint[][]> {
+/** This function sends the requests of the query, one for each metric. It gives the points or the error of each one, in the order of `HOST_METRICS`. */
+async function pointsOfSink(since: number, options: SinkReadingsOptions): Promise<PromiseSettledResult<HostPoint[]>[]> {
   // The daemon loads the two packages at the first query, so they do not use its memory before that.
   const [{ DEFAULT_SINK_URL, readSinkAnswer, sendToSink, SINK_ROUTES, sinkRequest }, { createHostFetch }] = await Promise.all([import("@procedures/sink"), import("@procedures/http")]);
   const baseUrl = options.baseUrl ?? DEFAULT_SINK_URL;
   const url = new URL(baseUrl);
   const port = url.port !== "" ? url.port : url.protocol === "https:" ? "443" : "80";
   const fetch = createHostFetch({ allow: [`${url.hostname}:${port}`], publicHosts: false });
-  return Promise.all(
+  return Promise.allSettled(
     HOST_METRICS.map(async (name) => {
       const request = sinkRequest({ route: "points", name, window: { since, limit: HOST_POINTS_MAX, service: SERVICE_NAME } }, baseUrl);
       const answer = await sendToSink(
         fetch,
         { method: "GET", url: request.url, template: SINK_ROUTES.points, headers: request.headers },
-        { baseUrl, timeoutMs: SINK_TIMEOUT_MS, signal: options.signal },
+        { baseUrl, timeoutMs: options.timeoutMs ?? SINK_TIMEOUT_MS, signal: options.signal },
       );
       // This read gives the errors of the sink: a bad status, an old sink and an answer with a wrong shape.
       readSinkAnswer("points", answer.status, answer.text);
@@ -240,24 +260,37 @@ async function pointsOfSink(since: number, options: SinkReadingsOptions): Promis
   );
 }
 
-/** This function asks the sink for the readings of each computer. An error of the sink rejects with the error of `@procedures/sink`. */
+/** This function writes the log record of the requests that failed: the metrics and the first error. */
+function recordFailure(error: unknown, failed: readonly string[]): void {
+  diagnostics(SERVICE_NAME).warn(SINK_READINGS_FAILED, {
+    "error.type": errorType(error),
+    "exception.message": error instanceof Error ? error.message : String(error),
+    [SINK_READINGS_METRICS_ATTRIBUTE]: failed.join(" "),
+  });
+}
+
+/**
+ * This function asks the sink for the readings of each computer. When each request fails, it rejects with the first error of
+ * `@procedures/sink`.
+ */
 export async function sinkReadings(options: SinkReadingsOptions = {}): Promise<HostReadingsAnswer> {
   const since = (options.now ?? Date.now)() - (options.minutes ?? HOST_WINDOW_MINUTES) * 60_000;
   return inChildSpanAsync(SINK_READINGS_SPAN, {}, async (span) => {
-    let answers: HostPoint[][];
-    try {
-      answers = await pointsOfSink(since, options);
-    } catch (error) {
+    const answers = await pointsOfSink(since, options);
+    const failed = HOST_METRICS.filter((_, index) => answers[index]?.status === "rejected");
+    const error: unknown = answers.find((answer) => answer.status === "rejected")?.reason;
+    if (failed.length > 0) recordFailure(error, failed);
+    if (failed.length === answers.length) {
       countQuery("failed");
-      diagnostics(SERVICE_NAME).warn(SINK_READINGS_FAILED, { "error.type": errorType(error), "exception.message": error instanceof Error ? error.message : String(error) });
       throw error;
     }
-    const { hosts, unnamed } = hostReadingsOf(answers.flat());
-    const result = resultOf(hosts);
+    const points = answers.map((answer) => (answer.status === "fulfilled" ? answer.value : []));
+    const cut = HOST_METRICS.filter((_, index) => (points[index]?.length ?? 0) >= HOST_POINTS_MAX);
+    const { hosts, unnamed } = hostReadingsOf(points.flatMap((list) => wholeCollections(list)));
+    const result = resultOf({ hosts, unnamed, failed });
     span?.setAttributes({ [SINK_READINGS_RESULT_ATTRIBUTE]: result, [SINK_READINGS_HOSTS_ATTRIBUTE]: hosts.length });
     countQuery(result);
-    const cut = HOST_METRICS.filter((_, index) => (answers[index]?.length ?? 0) >= HOST_POINTS_MAX);
-    return { format: HOST_READINGS_FORMAT, since, hosts, unnamed, cut };
+    return { format: HOST_READINGS_FORMAT, since, hosts, unnamed, cut, failed };
   });
 }
 
@@ -276,7 +309,7 @@ const hostSchema = z
   })
   .strict();
 const outputSchema: z.ZodType<HostReadingsAnswer> = z
-  .object({ format: z.literal(HOST_READINGS_FORMAT), since: numberOf, hosts: z.array(hostSchema), unnamed: numberOf, cut: z.array(z.string()) })
+  .object({ format: z.literal(HOST_READINGS_FORMAT), since: numberOf, hosts: z.array(hostSchema), unnamed: numberOf, cut: z.array(z.string()), failed: z.array(z.string()) })
   .strict();
 
 const HostReadingsInput = z

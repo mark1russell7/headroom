@@ -529,7 +529,9 @@ export function jobKey(argv: readonly string[], facts: FolderFacts, call: JobCal
  */
 export function keyOfRun(argv: readonly string[], cwd: string, call: JobCall | null = null, env: Readonly<Record<string, string | undefined>> = process.env): JobKey | null {
   try {
-    return call === null ? jobKey(argv, readFacts(jobFolder(argv, cwd)), undefined, env) : jobKey(argv, readFacts(cwd), call, env);
+    if (call !== null) return jobKey(argv, readFacts(cwd), call, env);
+    const folder = jobFolder(argv, cwd);
+    return jobKey(argv, readFacts(folder), callOfCommand(argv, folder), env);
   } catch {
     return null;
   }

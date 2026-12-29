@@ -81,8 +81,15 @@ export interface SpanExport {
   readonly loggerProvider?: NodeContextOptions["loggerProvider"];
   /** The value of `OTEL_EXPORTER_OTLP_ENDPOINT`, or `undefined` when the daemon does not export. */
   readonly endpoint: string | undefined;
+  /** The base URL of the sink that gets the metrics, or `undefined` when the daemon does not export metrics. */
+  readonly metricsSink?: string | undefined;
   /** The cause when the settings file is bad. The daemon then does not export. */
   readonly problem?: string;
+}
+
+/** This function gives the base URL of the sink of the metrics. A variable of the metrics replaces the variable of all signals. */
+function metricsSinkOf(env: NodeJS.ProcessEnv): string | undefined {
+  return env["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"]?.replace(/\/v1\/metrics\/?$/, "") || env["OTEL_EXPORTER_OTLP_ENDPOINT"];
 }
 
 /**
@@ -101,7 +108,7 @@ export async function exportProcessors(file: string, env: NodeJS.ProcessEnv = pr
     const exporting = spanProcessors.length > 0 || meterProvider !== undefined || loggerProvider !== undefined;
     return {
       spanProcessors,
-      ...(meterProvider === undefined ? {} : { meterProvider }),
+      ...(meterProvider === undefined ? {} : { meterProvider, metricsSink: metricsSinkOf(env) }),
       ...(loggerProvider === undefined ? {} : { loggerProvider }),
       endpoint: exporting ? env["OTEL_EXPORTER_OTLP_ENDPOINT"] : undefined,
     };
