@@ -16,7 +16,7 @@ export const SIZE_GAPS_METRIC = "headroom.lease.size.gaps";
 export const SIZE_GAP_ATTRIBUTE = "headroom.lease.size.gap";
 /** The name of the log record of a difference. */
 export const SIZE_GAP_EVENT = "headroom.lease.size_gap";
-/** The peak of each ended job over its prediction. */
+/** The peak of a job over its prediction, when its client releases the lease. */
 export const PEAK_RATIO_METRIC = "headroom.lease.peak.ratio";
 /** A typed size and a prediction are far apart above this factor. */
 export const SIZE_GAP_FACTOR = 2;
@@ -43,6 +43,9 @@ export function sizeGapOf(statedMb: number, predictedMb: number): Pick<SizeGap, 
   return factor > SIZE_GAP_FACTOR ? { direction: statedMb > predictedMb ? "over" : "under", statedMb, predictedMb, factor } : null;
 }
 
+/** This function gives the amount that `--mem auto` gives: the ladder, or the floor when it is larger. */
+const predictionOf = (ladderMb: number, floorMb: number | null | undefined): number => Math.max(ladderMb, floorMb ?? 0);
+
 /** The request of a lease, as this file reads it. */
 export interface SizedRequest {
   readonly job: string;
@@ -61,7 +64,7 @@ export function noteSizeGap(engine: Pick<Engine, "leaseKeyRow" | "suggest">, req
   try {
     const row = engine.leaseKeyRow(lease.id);
     if (row === null || row.predictedMb === null) return null;
-    const found = sizeGapOf(statedMb, Math.max(row.predictedMb, row.floorMb ?? 0));
+    const found = sizeGapOf(statedMb, predictionOf(row.predictedMb, row.floorMb));
     if (found === null) return null;
     const { interval } = engine.suggest(request.job, request.holder, request.key);
     const gap: SizeGap = { ...found, rung: row.rung, runs: row.runs, ...(interval === undefined ? {} : { interval }) };
@@ -93,15 +96,26 @@ export function sizeGapLine(gap: SizeGap, mb: (value: number) => string): string
   return `headroom: the typed size of ${mb(gap.statedMb)} is ${gap.factor.toFixed(1)} times ${gap.direction} the prediction of ${mb(gap.predictedMb)} (rung ${gap.rung}, ${runs}). The typed size stays.${intervalText(gap.interval, mb)}`;
 }
 
-/** This function records the peak of an ended lease over its prediction. A lease with no peak or no prediction gives no point. */
+/**
+ * This function records the peak of a released lease over its prediction. A lease with no peak or no prediction gives no
+ * point. A failure of the read gives no point too, because the release must write its other records.
+ */
 export function recordPeakRatio(engine: Pick<Engine, "leaseKeyRow">, lease: Pick<Lease, "id" | "peakMb">): void {
-  const row = engine.leaseKeyRow(lease.id);
   const peakMb = lease.peakMb ?? null;
-  if (row === null || row.predictedMb === null || peakMb === null) return;
-  const ratio = peakMb / row.predictedMb;
-  trace.getActiveSpan()?.setAttributes({ "headroom.memory.suggested_mb": row.predictedMb, "headroom.lease.peak_mb": peakMb });
+  if (peakMb === null) return;
+  let row: ReturnType<Engine["leaseKeyRow"]>;
+  try {
+    row = engine.leaseKeyRow(lease.id);
+  } catch (error) {
+    trace.getActiveSpan()?.recordException(error instanceof Error ? error : String(error));
+    return;
+  }
+  if (row === null || row.predictedMb === null) return;
+  const predictedMb = predictionOf(row.predictedMb, row.floorMb);
+  const ratio = peakMb / predictedMb;
+  trace.getActiveSpan()?.setAttributes({ "headroom.memory.suggested_mb": predictedMb, "headroom.lease.peak_mb": peakMb });
   metrics
     .getMeter(SERVICE_NAME)
-    .createHistogram(PEAK_RATIO_METRIC, { description: "The peak memory of each ended job over the prediction at its request", unit: "1", advice: { explicitBucketBoundaries: RATIO_BUCKETS } })
+    .createHistogram(PEAK_RATIO_METRIC, { description: "The peak memory of each job over the prediction at its request, when its client releases the lease", unit: "1", advice: { explicitBucketBoundaries: RATIO_BUCKETS } })
     .record(ratio, { "headroom.job.kind": row.key.kind, "headroom.memory.rung": row.rung });
 }

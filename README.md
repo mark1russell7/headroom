@@ -1345,7 +1345,7 @@ headroom: --mem auto gives 884 MB: the floor of this command, the peak of its la
 
 - A run with `--key` has the door too, because it gives its procedure.
 - A command with an option that the mapper does not know has no door. The rule of the nearest key gives its memory.
-- With `--limit` and no `--mem`, the door stays closed. Thus no job gets a limit that nobody stated.
+- With `--limit` or `--loan` and no `--mem`, the door stays closed. Thus no job gets a limit that nobody stated.
 - The door sets no memory limit, also with `learned-limit` on.
 - The lease records its peak. The metric `headroom.lease.peak.ratio` gives the peak over the prediction.
 

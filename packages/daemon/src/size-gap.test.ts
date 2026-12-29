@@ -7,12 +7,12 @@ import { context, metrics, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import fc from "fast-check";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdmittedLease } from "./client.ts";
 import { DeferredStarts } from "./deferred.ts";
 import { keyOfRun } from "./job-key.ts";
 import { resourceProcedures } from "./procedures.ts";
-import { PEAK_RATIO_METRIC, SIZE_GAP_EVENT, SIZE_GAP_FACTOR, SIZE_GAPS_METRIC, sizeGapLine, sizeGapOf } from "./size-gap.ts";
+import { PEAK_RATIO_METRIC, recordPeakRatio, SIZE_GAP_EVENT, SIZE_GAP_FACTOR, SIZE_GAPS_METRIC, sizeGapLine, sizeGapOf } from "./size-gap.ts";
 
 const undo: (() => void)[] = [];
 afterEach(() => {
@@ -64,7 +64,7 @@ function host() {
     return (await (procedure.handler as unknown as (value: unknown, context: unknown) => Promise<AdmittedLease>)(parsed, {})) as AdmittedLease;
   };
   const ask = (memory: number, more: Record<string, unknown> = {}): Promise<AdmittedLease> => call("resources.lease", { holder: "tests", job: JOB, amounts: { memory }, pid: process.pid, key, ...more });
-  return { call, ask, key };
+  return { call, ask, key, engine };
 }
 
 describe("sizeGapOf", () => {
@@ -126,18 +126,45 @@ describe("a typed size that is far from the prediction", () => {
   });
 });
 
-describe("the peak of an ended job over its prediction", () => {
+/** This function gives a read of the points of the peak ratio. */
+function ratios() {
+  const reader = new TestReader();
+  metrics.setGlobalMeterProvider(new MeterProvider({ readers: [reader] }));
+  undo.push(() => metrics.disable());
+  return async () => {
+    const { resourceMetrics } = await reader.collect();
+    const found = resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics).find((metric) => metric.descriptor.name === PEAK_RATIO_METRIC);
+    return (found?.dataPoints ?? []).map((each) => [each.attributes, each.value]);
+  };
+}
+
+describe("the peak of a released job over its prediction", () => {
+  it("compares with the floor when it is larger, because --mem auto gives the floor then", async () => {
+    const points = ratios();
+    const row = { key: { kind: "test" }, rung: "job", runs: 3, predictedMb: 500, floorMb: 884 } as unknown as ReturnType<Engine["leaseKeyRow"]>;
+    recordPeakRatio({ leaseKeyRow: () => row }, { id: "a", peakMb: 442 });
+    expect(await points()).toEqual([[expect.anything(), expect.objectContaining({ count: 1, sum: 0.5 })]]);
+  });
+
+  it("stops no release when the read of the prediction fails", async () => {
+    const { call, ask, engine } = host();
+    const points = ratios();
+    const lease = await ask(704);
+    const read = vi.spyOn(engine, "leaseKeyRow").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    expect(await call("resources.release", { id: lease.id, reason: "the job ended", peakMb: 352, exitCode: 0 })).toMatchObject({ id: lease.id, peakMb: 352 });
+    expect(read).toHaveBeenCalled();
+    expect(await points()).toEqual([]);
+  });
+
   it("gives one point for each lease, also when the release comes two times", async () => {
     const { call, ask } = host();
-    const reader = new TestReader();
-    metrics.setGlobalMeterProvider(new MeterProvider({ readers: [reader] }));
-    undo.push(() => metrics.disable());
+    const points = ratios();
     const lease = await ask(704);
     const release = { id: lease.id, reason: "the job ended", peakMb: 352, exitCode: 0 };
     await call("resources.release", release);
     await call("resources.release", release);
-    const { resourceMetrics } = await reader.collect();
-    const found = resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics).find((metric) => metric.descriptor.name === PEAK_RATIO_METRIC);
-    expect(found?.dataPoints.map((each) => [each.attributes, each.value])).toEqual([[{ "headroom.job.kind": "test", "headroom.memory.rung": "job" }, expect.objectContaining({ count: 1, sum: 352 / 704 })]]);
+    expect(await points()).toEqual([[{ "headroom.job.kind": "test", "headroom.memory.rung": "job" }, expect.objectContaining({ count: 1, sum: 352 / 704 })]]);
   });
 });

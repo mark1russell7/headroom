@@ -22,9 +22,11 @@ describe("doorOf", () => {
     expect(["node a.mjs", "git status", "git commit -m push", "vitest run --unknown-option"].map((command) => door(command))).toEqual([null, null, null, null]);
   });
 
-  it("stays closed with a stated size, also with auto, and with --limit", () => {
+  it("stays closed with a stated size, also with auto, and with --limit or --loan", () => {
     expect(["2g", "auto"].map((mem) => door("git push", { mem }))).toEqual([null, null]);
     expect(door("git push", { limit: true })).toBeNull();
+    // A loan sets a memory limit, so its amount comes from the person.
+    expect(door("vitest run", { loan: "60s" })).toBeNull();
     expect(door("git push", { limit: false })).toBe(PUSH_DOOR);
   });
 

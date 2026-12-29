@@ -18,6 +18,8 @@ export interface DoorOptions {
   readonly mem?: string | undefined;
   /** True with `--limit`. The door gives no memory there, because the limit is then a limit that nobody asked for. */
   readonly limit?: boolean | undefined;
+  /** The time of `--loan`. A loan sets a memory limit too, so the door stays closed and the run must state its memory. */
+  readonly loan?: string | undefined;
 }
 
 /**
@@ -25,7 +27,7 @@ export interface DoorOptions {
  * The typed call of `--key` comes first. The door is a help for the amount: a folder that it cannot read stops no run.
  */
 export function doorOf(argv: readonly string[], cwd: string, call: JobCall | null, options: DoorOptions): string | null {
-  if (options.mem !== undefined || options.limit === true) return null;
+  if (options.mem !== undefined || options.limit === true || options.loan !== undefined) return null;
   if (call !== null) return call.procedure;
   try {
     return callOfCommand(argv, jobFolder(argv, cwd))?.procedure ?? (kindOfWords(argv) === "push" ? PUSH_DOOR : null);

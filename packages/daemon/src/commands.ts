@@ -1332,7 +1332,7 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
   const keep = values.keep === true;
   // H219: the time limit of a loan. A wrong value stops the run here.
   // The door: a run that states no memory takes the predicted amount of its command. Then the run is as one with --mem auto.
-  const door = doorOf(positionals, process.cwd(), call, { mem: values.mem, limit: values.limit });
+  const door = doorOf(positionals, process.cwd(), call, { mem: values.mem, limit: values.limit, loan: values.loan });
   const mem = door === null ? values.mem : "auto";
   const loan = loanOption(values.loan, { mem, keep });
   if (loan !== null && typeof loan === "object") {
