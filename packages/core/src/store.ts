@@ -35,6 +35,8 @@ import { HOLD_GROWTHS_KEPT } from "./long-hold.ts";
 import { KIND_PEAKS_KEPT, KIND_RUN_MIN_MS, runKind } from "./young-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
 import type { CapHistory } from "./cap-replay.ts";
+import { ioWindow, type IoWindow } from "./io-owners.ts";
+import { bytesOfTable, LEASE_USE_ROW_BYTES, type LeaseUseRow, type LeaseUseTable } from "./lease-use.ts";
 import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
@@ -313,7 +315,8 @@ CREATE INDEX IF NOT EXISTS floor_refusals_at ON floor_refusals (at);
 
 /**
  * The table of the measured use of each granted lease at each memory sample, in whole MB. The key is the table, with no
- * second index, so a row takes approximately 25 bytes. Ten leases for 7 days are approximately 100,000 rows.
+ * second index, so a row takes approximately 57 bytes (`LEASE_USE_ROW_BYTES`). `leaseUseBytes` gives the size of the table
+ * for a count of leases: ten leases that run for 7 days are approximately 100,000 rows and 5.7 MB.
  */
 const LEASE_USE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS lease_use (
@@ -818,6 +821,16 @@ function withCurves(db: DatabaseSync, leases: readonly PoolLease[]): PoolLease[]
     const curve: UsePoint[] = read.all(lease.id, lease.grantedAt, lease.endedAt).map((row) => ({ afterMs: Number(row["at"]) - lease.grantedAt, mb: Number(row["mb"]) }));
     return curve.length === 0 ? lease : { ...lease, curve };
   });
+}
+
+/** The window and the filters of the rows of the use of the leases. */
+export interface LeaseUseQuery {
+  /** The time of the oldest row. */
+  readonly since: number;
+  readonly lease?: string | undefined;
+  readonly holder?: string | undefined;
+  /** The largest count of rows. With no limit, each row of the window is in the answer. */
+  readonly limit?: number | undefined;
 }
 
 /** The options of `poolLeases`. */
@@ -2207,6 +2220,34 @@ export class Store {
     });
   }
 
+  /**
+   * This function gives the measured use of the leases from `since` on, the newest row first. The job, the holder and the
+   * granted memory come from the row of the lease.
+   */
+  leaseUseRows(options: LeaseUseQuery): LeaseUseRow[] {
+    return this.#db
+      .prepare(
+        `SELECT u.at, u.lease_id, l.holder, l.job, json_extract(l.amounts, '$.memory') AS granted_mb, u.mb FROM lease_use u JOIN leases l ON l.id = u.lease_id
+         WHERE u.at >= ? AND (? IS NULL OR u.lease_id = ?) AND (? IS NULL OR l.holder = ?) ORDER BY u.at DESC, u.lease_id LIMIT ?`,
+      )
+      .all(options.since, options.lease ?? null, options.lease ?? null, options.holder ?? null, options.holder ?? null, options.limit ?? -1)
+      .map((row) => ({
+        at: Number(row["at"]),
+        lease: String(row["lease_id"]),
+        holder: String(row["holder"]),
+        job: String(row["job"]),
+        grantedMb: Number(row["granted_mb"] ?? 0),
+        usedMb: Number(row["mb"]),
+      }));
+  }
+
+  /** This function gives the size of the table of the use of the leases. */
+  leaseUseTable(): LeaseUseTable {
+    const rows = Number(this.#db.prepare("SELECT COUNT(*) AS rows FROM lease_use").get()?.["rows"] ?? 0);
+    const bytes = bytesOfTable(() => Number(this.#db.prepare("SELECT SUM(pgsize) AS bytes FROM dbstat WHERE name = 'lease_use'").get()?.["bytes"] ?? 0));
+    return { rows, bytes, lawBytes: rows * LEASE_USE_ROW_BYTES };
+  }
+
   /** This function writes one sample of the processes with the most open files. */
   saveOpenFiles(rows: readonly OpenFilesRow[]): void {
     if (rows.length === 0) return;
@@ -2230,6 +2271,23 @@ export class Store {
         owner: String(row["owner"]),
         holder: row["holder"] === null ? null : String(row["holder"]),
       }));
+  }
+
+  /** This function gives the bytes of each owner since a time, the part with no owner, and the holder with the most open files. */
+  ioWindow(since: number): IoWindow {
+    const minutes = Number(this.#db.prepare("SELECT COUNT(DISTINCT at) AS minutes FROM owners WHERE at >= ?").get(since)?.["minutes"] ?? 0);
+    const owners = this.#db
+      .prepare("SELECT owner, COALESCE(SUM(read_mb), 0) AS read_mb, COALESCE(SUM(write_mb), 0) AS write_mb FROM owners WHERE at >= ? GROUP BY owner")
+      .all(since)
+      .map((row) => ({ owner: String(row["owner"]), readMb: Number(row["read_mb"]), writeMb: Number(row["write_mb"]) }));
+    const files = this.#db
+      .prepare(
+        `SELECT at, COALESCE(holder, owner) AS file_holder, SUM(files) AS files, COUNT(*) AS processes FROM open_files
+         WHERE at >= ? GROUP BY at, file_holder ORDER BY SUM(files) DESC, at DESC, file_holder LIMIT 1`,
+      )
+      .get(since);
+    const most = files === undefined ? null : { at: Number(files["at"]), holder: String(files["file_holder"]), files: Number(files["files"]), processes: Number(files["processes"]) };
+    return ioWindow(since, minutes, owners, most);
   }
 
   /**

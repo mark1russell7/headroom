@@ -78,6 +78,11 @@ export interface Sampler {
    * Linux has it. On Windows, each process of the read has its count of handles.
    */
   openFiles?(pid: number): number | undefined;
+  /**
+   * This function reads the most memory of a process in RAM since its start, in MB, or gives `undefined` for an ended
+   * process. Only Linux has it. On Windows, each process of the read has its peak.
+   */
+  peakMb?(pid: number): number | undefined;
   /** This function reads the free space of the fixed drives. It does not read a network drive or a removable drive, because they can stop the read. */
   disks?(): DiskSpace[];
   /** This function reads the counters of the same drives: the bytes read, the bytes written and the busy time (H37). */

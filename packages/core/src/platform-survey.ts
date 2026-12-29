@@ -47,6 +47,7 @@ export const PLATFORM_PARTS: readonly PlatformPart[] = [
   { area: "sampler", part: "poolTags", windows: "NtQuerySystemInformation (the pool tags)", file: W, linux: "/proc/slabinfo (it needs root)", state: "not needed" },
   { area: "sampler", part: "gui", windows: "GetGuiResources", file: W, linux: "no desktop objects", state: "not needed" },
   { area: "sampler", part: "openFiles", windows: null, file: null, linux: "the count of /proc/<pid>/fd. On Windows, processes gives the handles", state: "done" },
+  { area: "sampler", part: "peakMb", windows: null, file: null, linux: "VmHWM of /proc/<pid>/status. On Windows, processes gives the peaks", state: "done" },
   { area: "sampler", part: "disks", windows: "GetLogicalDrives, GetDriveTypeW, statfs", file: W, linux: "statfs of each mount", state: "done" },
   { area: "sampler", part: "driveCounters", windows: "GetLogicalDrives, GetDriveTypeW, CreateFileW, DeviceIoControl (IOCTL_DISK_PERFORMANCE)", file: W, linux: "/sys/dev/block/<device>/stat", state: "done" },
   { area: "sampler", part: "network", windows: "GetIfTable2", file: W, linux: "/proc/net/dev and /sys/class/net", state: "done" },

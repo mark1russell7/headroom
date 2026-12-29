@@ -23,6 +23,8 @@ export const SPI_USER_TIME = 0x28;
 export const SPI_KERNEL_TIME = 0x30;
 export const SPI_PROCESS_ID = 0x50;
 export const SPI_HANDLE_COUNT = 0x60;
+/** `PeakWorkingSetSize`: the highest working set since the start of the process. */
+export const SPI_PEAK_WORKING_SET = 0x88;
 export const SPI_WORKING_SET = 0x90;
 /** `PagefileUsage`: the private commit, the same value as `PrivateUsage` of `K32GetProcessMemoryInfo`. */
 export const SPI_PAGEFILE_USAGE = 0xb8;
@@ -41,6 +43,8 @@ export interface ProcessTotals {
   readonly handles: number;
   /** The working set: `WorkingSetSize`. It includes the pages that the process shares with other processes. */
   readonly workingBytes: number;
+  /** The highest working set since the start of the process: `PeakWorkingSetSize`. */
+  readonly peakWorkingBytes: number;
   /** The private working set: `WorkingSetPrivateSize`. Only this process uses these pages in RAM (H49). */
   readonly privateWorkingBytes: number;
   /** The private memory: `PagefileUsage`, the same value as `PrivateUsage` of `K32GetProcessMemoryInfo`. */
@@ -66,6 +70,7 @@ export function parseSystemProcesses(buffer: Buffer, length: number): Map<number
         writeBytes: Number(buffer.readBigInt64LE(at + SPI_WRITE_TRANSFER)),
         handles: buffer.readUInt32LE(at + SPI_HANDLE_COUNT),
         workingBytes: Number(buffer.readBigUInt64LE(at + SPI_WORKING_SET)),
+        peakWorkingBytes: Number(buffer.readBigUInt64LE(at + SPI_PEAK_WORKING_SET)),
         privateWorkingBytes: Number(buffer.readBigUInt64LE(at + SPI_PRIVATE_WORKING_SET)),
         privateBytes: Number(buffer.readBigUInt64LE(at + SPI_PAGEFILE_USAGE)),
       });

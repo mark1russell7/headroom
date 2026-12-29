@@ -126,6 +126,11 @@ export interface ProcessInfo {
    * holds kernel memory. Only the Windows sampler reads it, from `HandleCount` of `SystemProcessInformation`.
    */
   readonly handles?: number | undefined;
+  /**
+   * The most memory of the process in RAM since its start, in MB, with the pages that it shares. Only the Windows sampler
+   * gives it here, from `PeakWorkingSetSize` of `SystemProcessInformation`. On Linux, `Sampler.peakMb` reads it.
+   */
+  readonly peakMb?: number | undefined;
 }
 
 /** One sample of the computer. The process list is empty when the sample did not read the processes. */

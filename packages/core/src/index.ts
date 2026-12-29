@@ -421,7 +421,7 @@ export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakRe
 export { noteOwnStart, OWN_STARTS_BUDGET, OwnStartCounter, ownStartPath, ownStartsLine, overOwnBudget, type HelperStarts, type OwnPathStarts, type OwnStartPath, type OwnStarts } from "./own-starts.ts";
 export { certificateAddress, checkExpiry, EXPIRY_MAX, expiries, expiryText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
 export { floorRefusals, keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readCapHistory, readPoolHistory, readResourceSamples, readRolesFile } from "./store.ts";
-export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, PoolHistory } from "./store.ts";
+export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, LeaseUseQuery, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
 export { FLOOR_MARGIN_LEVEL, FLOOR_MARGIN_QUANTILE, floorGrowths, floorMargin, floorWeek } from "./floor-week.ts";
@@ -484,8 +484,8 @@ export { gainAt, gainPerMinute, HANDLE_HOLDERS_SHOWN, HandleTracker, handleStatu
 export type { HandleHolder, HandleStatus } from "./handles.ts";
 export type { KernelJump, KernelJumpCount } from "./kernel-jump.ts";
 export type { FlaggedReaderCount, ReaderRule } from "./orphan-readers.ts";
-export { ioOwners, unownedShare } from "./io-owners.ts";
-export type { IoOwners, UnownedIo } from "./io-owners.ts";
+export { ioOwners, ioWindow, unownedShare } from "./io-owners.ts";
+export type { FilesHolder, IoOwners, IoWindow, UnownedIo } from "./io-owners.ts";
 export { OPEN_FILES_EVERY_MS, OPEN_FILES_TOP, topOpenFiles } from "./open-files.ts";
 export type { OpenFilesRow } from "./open-files.ts";
 export {
@@ -935,8 +935,10 @@ export {
   statedStartBudget,
 } from "./start-budget.ts";
 export type { JobOverBudget, MachineStartRate, PaceStep, StartBudget, StartLimit, StartReads, StartPaceRule, StartRung, StartSlow, StartState } from "./start-budget.ts";
-export { isOver, leaseUse, overNoticeText, overNowText, OVER_NOTICE_EVERY_MS, overText } from "./lease-use.ts";
-export type { LeaseUse, OverRules } from "./lease-use.ts";
+export { isOver, LEASE_USE_ROW_BYTES, leaseUse, leaseUseBytes, overNoticeText, overNowText, OVER_NOTICE_EVERY_MS, overText } from "./lease-use.ts";
+export type { LeaseUse, LeaseUseRow, LeaseUseRows, LeaseUseTable, OverRules } from "./lease-use.ts";
+export { isSmallUse, OVERSIZED_AFTER_MS, OVERSIZED_MIN_MB, OVERSIZED_PART, OversizedLeases } from "./oversized.ts";
+export type { Oversized, OversizedChange, OversizedEvent, SizeRead } from "./oversized.ts";
 export { leaseContainers, leaseMemoryMb } from "./lease-containers.ts";
 export type { LeaseContainerFrom, LeaseContainers, LeaseContainerUse, LeasedContainer } from "./lease-containers.ts";
 export { LEASE_ROOT_SLACK_MS, LeaseRoots } from "./lease-roots.ts";
@@ -945,6 +947,8 @@ export { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker } from "./memory-peaks.ts";
 export type { MemoryPeak, PeakContainer, PeakKind, PeakPoint, PeaksAnswer, PeakSummary } from "./memory-peaks.ts";
 export { peakMbOf, processPeak } from "./process-peak.ts";
 export type { PeakFiles } from "./process-peak.ts";
+export { treePeak } from "./tree-peak.ts";
+export type { ProcessPeak, TreePeak } from "./tree-peak.ts";
 export {
   COVER_AFTER_MS,
   COVERS_PER_READ,

@@ -3,7 +3,7 @@
  * file because `cli.ts` starts its command at each import, so a test cannot import it.
  */
 
-import { conditionsText, diskSize, driveNotes, driveSize, NO_GRID_WAIT, NO_NIGHT_WAIT, NO_USAGE_FILE_WAIT, spreadText, unmetText, type DiskStatus, type Lease, type LeaseDraw, type Leaseless, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
+import { conditionsText, diskSize, driveNotes, driveSize, elapsedText, NO_GRID_WAIT, NO_NIGHT_WAIT, NO_USAGE_FILE_WAIT, spreadText, unmetText, type DiskStatus, type Lease, type LeaseDraw, type Leaseless, type LeaseUse, type MemoryPressure, type SystemMemory } from "@headroom/core";
 import { loanText } from "./loan.ts";
 
 /** The command that sets the registry of the roles, as an instruction. */
@@ -96,7 +96,7 @@ export function treeRow(row: string, depth: number): string {
 /**
  * This function gives the memory use of a granted lease for its row (H62), for example "uses 1.2 GB, peak 3.0 GB, over:
  * 6.1 times its amount". A long lease with a hold below its stated memory also gives its hold (h308), for example "holds
- * 764 MB of 2.3 GB". It gives `null` with no use, for example from a daemon of an older version.
+ * 764 MB of 2.3 GB". A lease that uses far less than it states for a long time gives that state and its age. It gives `null` with no use, for example from a daemon of an older version.
  */
 export function leaseUseText(use: LeaseUse | undefined): string | null {
   if (use === undefined || (use.usedMb === null && use.peakMb === null)) return null;
@@ -105,6 +105,7 @@ export function leaseUseText(use: LeaseUse | undefined): string | null {
   const parts = [use.usedMb === null ? "no measure now" : `uses ${diskSize(use.usedMb)}${counted}`];
   if (use.peakMb !== null) parts.push(`peak ${diskSize(use.peakMb)}`);
   if (use.heldMb !== undefined && use.heldMb < use.statedMb) parts.push(`holds ${diskSize(use.heldMb)} of ${diskSize(use.statedMb)}`);
+  if (use.oversized !== undefined) parts.push(`oversized for ${elapsedText(use.oversized.ageMs)}: ${diskSize(use.oversized.unusedMb)} with no use`);
   const text = parts.join(", ");
   return use.over ? `${text}, over: ${use.times ?? "many"} times its amount` : text;
 }

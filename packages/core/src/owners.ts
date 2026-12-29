@@ -526,7 +526,7 @@ const NO_PIDS: ReadonlySet<number> = new Set();
  * This function gives the processes of the tree of a process: the process and all of its descendants. The walk does not
  * go into a descendant in `skip` or its own descendants (h243). The root is always in the tree.
  */
-function treeOf(root: ProcessInfo, processes: readonly ProcessInfo[], skip: ReadonlySet<number>): ProcessInfo[] {
+export function treeOf(root: ProcessInfo, processes: readonly ProcessInfo[], skip: ReadonlySet<number> = NO_PIDS): ProcessInfo[] {
   const children = childrenOf(processes);
   const tree: ProcessInfo[] = [];
   const seen = new Set<number>();

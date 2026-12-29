@@ -196,6 +196,7 @@ function processes(): ProcessInfo[] {
         readBytes: total?.readBytes,
         writeBytes: total?.writeBytes,
         handles: total?.handles,
+        peakMb: total === undefined ? undefined : total.peakWorkingBytes / MB,
         ...(title === null ? {} : { title }),
       });
       entry.dwSize = entrySize;
