@@ -2178,7 +2178,7 @@ A search program can run after its parent ends, and no session knows that the pr
 
 **The problem.** The amount of `--mem auto` came from the past runs of the same job name. In the 7 days before 2026-11-16, 6932 leases had a memory request and a peak. 40.9% of them asked for the default of 1024 MB. The requests were 2.12 times the peaks, and 5.1% of the leases used more than their request. Most job names are new: a `--job` name or a command with a new path.
 
-**The key.** The client of `headroom run` sends a `JobKey` with `resources.lease`, `resources.defer` and `resources.suggest`. The field `key` is optional, and the inputs are not strict, so a daemon of before H78 ignores it. `packages/daemon/src/job-key.ts` makes the key with `node:fs` only. It reuses `autoSlots` of `slots.ts` for the kind `browser`. A client that knows its job sends a typed call with `--key`, and `job-call.ts` checks it. The same file maps five typed commands to the same calls.
+**The key.** The client of `headroom run` sends a `JobKey` with `resources.lease`, `resources.defer` and `resources.suggest`. The field `key` is optional, and the inputs are not strict, so a daemon of before H78 ignores it. `packages/daemon/src/job-key.ts` makes the key with `node:fs` only. It reuses `autoSlots` of `slots.ts` for the kind `browser`. A client that knows its job sends a typed call with `--key`, and `job-call.ts` checks it. `command-call.ts` maps five typed commands to the same calls (H79).
 
 **The ladder.** `predictMemory` in `packages/core/src/predict.ts` is pure. It takes the reads of the store as functions, and calls a read only when each rung before it has no run. The rungs are `job`, `key`, `repo`, `fit`, `kind` and `none`. The core compares only the fields of the key with `IS`, so a `null` field matches only a `null` field. The rung `job` leaves out the runs with a key of another repository.
 
@@ -2199,6 +2199,24 @@ A search program can run after its parent ends, and no session knows that the pr
 - No rule of the grid held both gates. The lowest ratio at the over gate was 2.06. Within one job, the peaks vary much: the rung `job` alone gave 1.69 at 4.3% over.
 - The leases of before H78 have no key. Thus the replay tests only the rungs `job` and `kind`. The target of 90% measured or fitted has no read until the leases with a key fill the rungs `key`, `repo` and `fit`.
 - The wait of the install leases of a replay is no read, because the replay does not run the queue. As the leases ran, its 90th percentile was 2.95 minutes.
+
+### H79: a typed command and its procedure
+
+**The problem.** A person types `pnpm exec vitest run a.test.ts`, and a program calls the procedure `vitest.run`. The two do the same work, so they need one key. The first mapper read 58 of 3604 typed commands (1.6%). It did not know `--maxWorkers`, and most commands have that option.
+
+**The mapper.** `readCommand` in `packages/daemon/src/command-call.ts` is pure. It reads the words of the process, and gives the call, the typed input or a reason. The rules are data: one table of options for each of the five commands. The mapper opens `pnpm exec`, `npx`, `node` with the script of a tool in `node_modules`, a path in `node_modules/.bin`, and a shell with plain words. The folder of `node_modules` must be at or above the folder of the command. Else the tool is one of another project, and the command keeps its text.
+
+**The laws.** `command-call.test.ts` holds them as seeded properties:
+
+- The arguments of a mapped call map back to the same call. `lease-run.test.ts` holds the same law for the real arguments that each procedure starts.
+- One unknown option at each place gives no call.
+- For `vitest run`, the parser of vitest is the oracle. When the mapper gives a call, vitest reads the same inputs.
+
+**The share.** `fixtures/typed-commands.ts` has the 3604 typed commands of seven days on one computer, 2026-12-22 to 2026-12-29. A mask replaces each name and path. The mapper reads 3437 of them (95.4%). The others have an unknown option (104) or an unknown start (63), for example `timeout 200 npx vitest run`. A test fails when the count changes.
+
+**The procedure.** `command.map` of `packages/leased` gives the procedure and the typed input of a command line. A command maps only when the installed procedure takes each input. The procedures of version 0.75 have no input for the count of workers, so they take 73 of the 3604 commands. A release with more inputs raises that count with no change here.
+
+**The prediction.** The ladder did not change. A replay of the same seven days tested one more rung, the runs of the same call. 1433 typed commands had no run of the same text, and only 79 of them had a run of the same call. With the rung, 7.6% of them used more than their amount. Without it, 3.8% did, because the floor of the last run already uses the call. These numbers are one reading of the ledger of one computer on 2026-12-29. The ledger is not in this repository, so no test repeats them.
 
 ### The rank file of the work items
 

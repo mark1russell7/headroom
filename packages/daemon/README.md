@@ -142,6 +142,7 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.safe_stop.outcomes` | counter | `{stop}` | `headroom.safe_stop.outcome` | The results of the stop decisions of the safe stop |
 | `headroom.scope.command.duration` | histogram | `s` | `process.executable.name`, `headroom.scope.operation`, `error.type`, `process.exit.code` | The duration of the runs of busctl and systemctl |
 | `headroom.scope.starts` | counter | `{start}` | `headroom.scope.kind`, `headroom.scope.refusal`, `error.type`, `headroom.scope.disk_cap` | The starts of the limits of a lease, by form and by refusal |
+| `headroom.sink_readings.queries` | counter | `{query}` | `headroom.sink_readings.result` | The queries of the readings of each computer in the sink |
 | `headroom.start_cap.hold.duration` | histogram | `s` | `headroom.start_cap.outcome`, `headroom.start_cap.source`, `headroom.start_cap.source.programs` | The wait of each hold of the start cap |
 | `headroom.start_cap.notices` | counter | `{notice}` | none | The notices of the start cap to the sources of the starts |
 | `headroom.start_cap.oldest_wait` | gauge | `s` | none | The longest wait for the start cap of a waiting lease |

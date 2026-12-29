@@ -5,12 +5,15 @@
 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 /** One start of a false tool. */
 export interface ToolStart {
   readonly name: string;
   readonly args: readonly string[];
+  /** The path of the script that ran. */
+  readonly script: string;
   readonly pid: number;
   /** The process that the tool started in a process group of its own, or `null`. */
   readonly child: number | null;
@@ -37,7 +40,7 @@ module.exports = (name) => {
   const held = Buffer.alloc(60e6, 1);
   const stay = process.env.${STAY} === "1";
   const child = stay ? spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }).pid : null;
-  appendFileSync(process.env.LEASED_TEST_LOG, JSON.stringify({ name, args, pid: process.pid, child, lease: process.env.HEADROOM_LEASE ?? null, trace: process.env.TRACEPARENT ?? null }) + "\\n");
+  appendFileSync(process.env.LEASED_TEST_LOG, JSON.stringify({ name, args, script: process.argv[1], pid: process.pid, child, lease: process.env.HEADROOM_LEASE ?? null, trace: process.env.TRACEPARENT ?? null }) + "\\n");
   const report = args.indexOf("--outputFile.json");
   if (report >= 0) writeFileSync(args[report + 1], JSON.stringify({ success: true, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0 }));
   if (stay) setInterval(() => held.length, 1000);
@@ -52,16 +55,17 @@ export function falseProject(): FalseProject {
   const tool = join(cwd, "tool.cjs");
   writeFileSync(tool, TOOL);
   const script = (name: string): string => `#!${process.execPath}\nrequire(${JSON.stringify(tool)})(${JSON.stringify(name)});\n`;
-  const install = (name: string, bin: string): void => {
-    const folder = join(cwd, "node_modules", name);
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, "package.json"), JSON.stringify({ name, version: "0.0.0", bin: { [bin]: "bin.cjs" } }));
-    writeFileSync(join(folder, "bin.cjs"), script(bin));
+  // Each tool has the script path of the real package, so a test can map the real arguments of a start back to its call.
+  const install = (name: string, bin: string, path: string): void => {
+    const file = join(cwd, "node_modules", name, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(join(cwd, "node_modules", name, "package.json"), JSON.stringify({ name, version: "0.0.0", bin: { [bin]: path } }));
+    writeFileSync(file, path.endsWith(".mjs") ? `import start from ${JSON.stringify(pathToFileURL(tool).href)};\nstart(${JSON.stringify(bin)});\n` : script(bin));
   };
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ name: "false-project", version: "0.0.0", private: true }));
-  install("vitest", "vitest");
-  install("typescript", "tsc");
-  install("@playwright/test", "playwright");
+  install("vitest", "vitest", "vitest.mjs");
+  install("typescript", "tsc", "bin/tsc");
+  install("@playwright/test", "playwright", "cli.js");
   // The procedures of pnpm start the script of npm_execpath, and docker comes from PATH.
   const pnpm = join(cwd, "pnpm.cjs");
   writeFileSync(pnpm, script("pnpm"));

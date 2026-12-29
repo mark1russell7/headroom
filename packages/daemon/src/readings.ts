@@ -48,6 +48,14 @@ export const OLDEST_WAIT_METRIC = "headroom.lease.oldest_wait";
 export const MOUNTPOINT_ATTRIBUTE = "system.filesystem.mountpoint";
 /** The attribute of the state of the space of a drive, from the semantic conventions of OpenTelemetry. */
 export const FILESYSTEM_STATE_ATTRIBUTE = "system.filesystem.state";
+/** The attribute of the kind of a memory stall: `some` or `full`. */
+export const PRESSURE_KIND_ATTRIBUTE = "headroom.pressure.kind";
+/** The attribute of the window of a memory stall: `10s` or `60s`. */
+export const PRESSURE_WINDOW_ATTRIBUTE = "headroom.pressure.window";
+/** The attribute that tells if the rate of the process starts is exact. */
+export const STARTS_EXACT_ATTRIBUTE = "headroom.starts.exact";
+/** The attribute of the state of the leases: `granted`, `waiting` or `condition`. */
+export const LEASE_STATE_ATTRIBUTE = "headroom.lease.state";
 /** The label that stands for the home folder of the user in `Readings.disks` and in the mount point of the metrics. */
 export const HOME_LABEL = "home";
 
@@ -226,19 +234,19 @@ export function readingMetrics(read: () => Readings, meter: Meter = metrics.getM
         ["full", "10s", stalls.fullAvg10],
         ["full", "60s", stalls.fullAvg60],
       ] as const) {
-        result.observe(pressure, value, { "headroom.pressure.kind": kind, "headroom.pressure.window": window });
+        result.observe(pressure, value, { [PRESSURE_KIND_ATTRIBUTE]: kind, [PRESSURE_WINDOW_ATTRIBUTE]: window });
       }
     }
-    result.observe(starts, readings.starts.perMinute, { "headroom.starts.exact": readings.starts.exact });
+    result.observe(starts, readings.starts.perMinute, { [STARTS_EXACT_ATTRIBUTE]: readings.starts.exact });
     for (const disk of readings.disks) {
       const attributes = { [MOUNTPOINT_ATTRIBUTE]: disk.mount };
       result.observe(diskUsage, disk.freeMb * MB, { ...attributes, [FILESYSTEM_STATE_ATTRIBUTE]: "free" });
       result.observe(diskTotal, disk.totalMb * MB, attributes);
       result.observe(diskDrop, disk.dropMbPerHour, attributes);
     }
-    result.observe(leases, readings.leases.granted, { "headroom.lease.state": "granted" });
-    result.observe(leases, readings.leases.waiting, { "headroom.lease.state": "waiting" });
-    result.observe(leases, readings.leases.waitingForCondition, { "headroom.lease.state": "condition" });
+    result.observe(leases, readings.leases.granted, { [LEASE_STATE_ATTRIBUTE]: "granted" });
+    result.observe(leases, readings.leases.waiting, { [LEASE_STATE_ATTRIBUTE]: "waiting" });
+    result.observe(leases, readings.leases.waitingForCondition, { [LEASE_STATE_ATTRIBUTE]: "condition" });
     result.observe(oldest, readings.waits.oldestMs / 1000);
   };
   meter.addBatchObservableCallback(observe, observables);

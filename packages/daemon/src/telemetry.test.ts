@@ -213,6 +213,12 @@ describe("the export of the spans", () => {
     expect(env).toEqual({});
   });
 
+  it("gives the sink of the metrics when the metrics have an endpoint of their own", async () => {
+    const env = { OTEL_EXPORTER_OTLP_PROTOCOL: "http/json", OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9", OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "http://127.0.0.1:19/v1/metrics" };
+    const missing = join(tmpdir(), "headroom-no-such-file.env");
+    expect((await exportProcessors(missing, env)).metricsSink).toBe("http://127.0.0.1:19");
+  });
+
   it("gives no processor and the name of the package when the settings name an exporter that the daemon does not install", async () => {
     // The daemon installs only the exporters as OTLP JSON. A settings file with protobuf must not stop the daemon.
     const folder = mkdtempSync(join(tmpdir(), "headroom-otel-"));
@@ -242,6 +248,7 @@ describe("the export of the spans", () => {
     // The exporters read their endpoint from `process.env`, so the daemon gives `process.env`.
     const exporting = await exportProcessors(settings);
     expect(exporting.endpoint).toBe(endpoint);
+    expect(exporting.metricsSink).toBe(endpoint);
     expect(process.env["HEADROOM_OTHER"]).toBeUndefined();
     expect(exporting.meterProvider).toBeTypeOf("function");
     expect(exporting.loggerProvider).toBeTypeOf("function");

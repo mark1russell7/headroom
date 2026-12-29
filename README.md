@@ -1650,6 +1650,18 @@ This read has a target for a window of 3 days: 99.5 % of the calls are good. Als
 
 The sink can keep the readings of each host for 30 days. The file [`docs/data/readings-retention.json`](docs/data/readings-retention.json) has one metric rule for each reading, with sizes for two hosts with two drives each. The sizes of the rules are 285 MiB in sum. For three hosts, `node packages/daemon/src/readings-retention.ts 3` prints the file with 428 MiB. With more hosts than the file has room for, the sink removes the oldest points before 30 days. Examine the free room of the sink first: the field `bytes` has the sum. Put its list `metrics` into the file that the variable `SINK_RETENTION` of the sink names, and start the sink again. With no rule, the sink keeps the readings for 7 days, together with the points of all other services. The rules are data in `readings-retention.ts`.
 
+`headroom hosts` asks the sink for the newest readings of each computer:
+
+```sh
+headroom hosts
+headroom hosts --minutes 60 --json
+```
+
+- **The answer.** Each computer has its memory, memory stalls, process starts, drives, leases and longest wait. A line names each metric that the sink does not have. When the sink answers only some of the requests, the other metrics stay in the answer.
+- **The window.** The query reads the last 10 minutes. `--minutes` gives a number from 1 to 1440.
+- **The address.** The daemon asks the sink that gets its own metrics (`otel.env`). With no export, it asks the sink of this computer. A caller cannot give another address.
+- **The procedure.** The command calls `readings.hosts` in `sink-readings.ts`. Each query gives a span and a count in `headroom.sink_readings.queries`. A failed query also gives a log record.
+
 The guest names are in the answer. The reader of the tailnet needs the token, and the site that reads them applies its own team cut before it shows a name. The listener has no other limit on the names.
 
 The settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json`, `parent.json`, `worker.json` and `workers.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.

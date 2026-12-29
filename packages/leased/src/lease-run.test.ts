@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { JobState, Lease, Suggestion } from "@headroom/core";
-import { callOfCommand, callText, parseCall } from "@headroom/daemon/src/job-call.ts";
+import { callOfCommand } from "@headroom/daemon/src/command-call.ts";
+import { callText, parseCall } from "@headroom/daemon/src/job-call.ts";
 import { keyOfRun } from "@headroom/daemon/src/job-key.ts";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { context, trace } from "@opentelemetry/api";
@@ -97,6 +98,27 @@ describe("a call through the middleware", () => {
     const fromCommand = callOfCommand(command);
     const { filter, ...rest } = callOf(name, input) ?? { filter: undefined };
     expect(fromCommand).toEqual({ ...rest, filter: filter ?? null });
+  });
+
+  it.skipIf(process.platform === "win32").each(FIVE)("%s starts a command that maps back to the same call", { timeout: 60_000 }, async (name) => {
+    const { input } = CASES[name] ?? { input: {} };
+    await call(name, inputOf(name));
+    const start = host.project.starts().at(-1);
+    const { command = [] } = CASES[name] ?? {};
+    // Node starts the script of a tool of the project. The false pnpm and the false docker have no path of a tool.
+    const program = ["pnpm", "docker"].includes(start?.name ?? "") ? command.slice(0, 1) : [process.execPath, start?.script ?? ""];
+    const { filter, ...rest } = callOf(name, input) ?? { filter: undefined };
+    expect(callOfCommand([...program, ...(start?.args ?? [])], host.project.cwd)).toEqual({ ...rest, filter: filter ?? null });
+  });
+
+  it("gives the peak of a procedure to the same command of a person", { timeout: 60_000 }, async () => {
+    await call("tsc.check", inputOf("tsc.check"));
+    const [run] = await host.daemon.call<JobState[]>(["resources", "job"], { query: host.project.starts().at(-1)?.lease ?? "no lease" });
+    const typed = ["pnpm", "exec", ...(CASES["tsc.check"]?.command ?? [])];
+    const suggestion = await host.daemon.call<Suggestion>(["resources", "suggest"], { job: typed.join(" "), key: keyOfRun(typed, host.project.cwd) });
+    expect(run?.peakMb).toBeGreaterThan(60);
+    expect(suggestion.floor?.run.id).toBe(run?.id);
+    expect(suggestion.memoryMb).toBeGreaterThanOrEqual(run?.peakMb ?? Number.NaN);
   });
 
   it("gives the trace of the caller to the command, and a point of the histogram", { timeout: 60_000 }, async () => {

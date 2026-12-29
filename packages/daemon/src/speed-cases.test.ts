@@ -10,11 +10,11 @@ const base = mkdtempSync(join(tmpdir(), "headroom-speed-"));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
 describe("the cases of the speed gate", () => {
-  it("runs the readings of this checkout, with the same hash at each load", async () => {
-    expect(Object.keys(CASES)).toEqual(["readings of 10 leases", "readings of 1000 leases"]);
-    for (const load of Object.values(CASES)) {
+  it("runs the readings and the mapper of this checkout, with the same hash at each load", async () => {
+    expect(Object.keys(CASES)).toEqual(["readings of 10 leases", "readings of 1000 leases", "100 reads of a command with 3 files", "a read of a command with 1000 files"]);
+    for (const [id, load] of Object.entries(CASES)) {
       const [first, second] = [await load(root), await load(root)];
-      expect(first?.run()).toMatchObject({ host: "bench" });
+      expect(first?.run()).toMatchObject(id.startsWith("readings") ? { host: "bench" } : { call: { procedure: "vitest.run" } });
       expect(first?.hash).toMatch(/^[0-9a-f]{64}$/);
       expect(second?.hash).toBe(first?.hash);
     }

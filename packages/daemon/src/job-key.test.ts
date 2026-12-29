@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { sha256Hex } from "@mark1russell7/rigor-generators";
 import { afterEach, describe, expect, it } from "vitest";
 import { countPackages, filterOf, jobFolder, jobKey, keyOfRun, kindOf, memoryAutoLine, NO_FACTS, normalizeCommand, readFacts, testSetOf, type FolderFacts } from "./job-key.ts";
@@ -201,6 +201,10 @@ describe("readFacts and keyOfRun (H78)", () => {
 
   it("gives the key of a command of headroom run from its folder", () => {
     const { shop } = repos();
+    // The path of a tool counts for the folder of the command: `--dir` changes it.
+    const tool = join(shop, "node_modules", ".bin", "tsc");
+    expect(keyOfRun([tool, "--noEmit"], shop)?.command).toBe(keyOfRun(["tsc", "--noEmit"], shop)?.command);
+    expect(keyOfRun([tool, "--noEmit"], dirname(shop))?.command).not.toBe(keyOfRun(["tsc", "--noEmit"], dirname(shop))?.command);
     expect(keyOfRun(["sh", "-c", "cd packages/core && pnpm test"], shop)).toEqual({
       kind: "test",
       repo: "shop",

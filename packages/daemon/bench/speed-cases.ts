@@ -4,17 +4,26 @@
  *
  * `readingsOf` runs at each collection of the metrics, for each call of `readings.status` and for each host that reads this
  * one. Its cost grows with the count of the leases. The large case shows a cost that grows as the square of the count.
+ *
+ * `readCommand` runs in the client of each `headroom run` and in the hook of each command. The long case shows a cost that grows
+ * as the square of the count of words.
  */
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Lease } from "@headroom/core";
 import { canonicalJson, sha256Hex } from "@mark1russell7/rigor-generators";
 import type { SpeedArm, SpeedCase } from "@mark1russell7/rigor-bench/speed-gate";
+import type { readCommand } from "../src/command-call.ts";
 import type { readingsOf } from "../src/readings.ts";
 
 /** The part of the module of the readings that a case loads. A base commit from before the function does not have it. */
 interface ReadingsModule {
   readonly readingsOf?: typeof readingsOf;
+}
+/** The part of the module of the mapper that a case loads. */
+interface CommandModule {
+  readonly readCommand?: typeof readCommand;
 }
 type StatusPart = Parameters<typeof readingsOf>[0];
 
@@ -65,8 +74,32 @@ function readingsCase(count: number): SpeedCase {
   };
 }
 
+/** This function gives a command with `files` test files. */
+export function commandOf(files: number): readonly string[] {
+  return ["pnpm", "exec", "vitest", "run", "--maxWorkers=1", "--config", "unit.config.ts", ...Array.from({ length: files }, (_, index) => `src/part-${index}.test.ts`)];
+}
+
+/** This function gives the case of the mapper: `times` reads of a command with `files` test files. */
+function commandCase(files: number, times: number): SpeedCase {
+  return async (root: string): Promise<SpeedArm | undefined> => {
+    const file = join(root, "packages/daemon/src/command-call.ts");
+    if (!existsSync(file)) return undefined;
+    const { readCommand: read } = (await import(pathToFileURL(file).href)) as CommandModule;
+    if (read === undefined) return undefined;
+    const argv = commandOf(files);
+    const run = (): unknown => {
+      let last: unknown;
+      for (let time = 0; time < times; time++) last = read(argv);
+      return last;
+    };
+    return { run, hash: sha256Hex(canonicalJson(read(argv))) };
+  };
+}
+
 /** The cases by id. */
 export const CASES: Readonly<Record<string, SpeedCase>> = {
   "readings of 10 leases": readingsCase(10),
   "readings of 1000 leases": readingsCase(1000),
+  "100 reads of a command with 3 files": commandCase(3, 100),
+  "a read of a command with 1000 files": commandCase(1000, 1),
 };

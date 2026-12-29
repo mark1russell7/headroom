@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { callOfCommand, callText, parseCall, type JobCall } from "./job-call.ts";
+import { callText, parseCall, type JobCall } from "./job-call.ts";
 import { jobKey, NO_FACTS } from "./job-key.ts";
 
 const FACTS = { ...NO_FACTS, repo: "shop", lock: "0123456789abcdef", packages: 12, warm: true, folder: "packages/core" };
@@ -40,41 +40,6 @@ describe("callText", () => {
 
   it("leaves out an input that says nothing", () => {
     expect(callText({ procedure: "pnpm.install", input: { frozen: false, packages: [], cwd: "" } })).toBe("pnpm.install");
-  });
-});
-
-describe("callOfCommand", () => {
-  const cases: readonly [string, Pick<JobCall, "procedure" | "kind"> & Partial<JobCall>][] = [
-    ["pnpm install", { procedure: "pnpm.install", kind: "install" }],
-    ["pnpm i --frozen-lockfile", { procedure: "pnpm.install", kind: "install", input: { frozen: true } }],
-    ["pnpm --filter core -F=web install", { procedure: "pnpm.install", kind: "install", filter: ["core", "web"] }],
-    ["pnpm exec vitest run a.test.ts b.test.ts --coverage", { procedure: "vitest.run", kind: "test", input: { include: ["a.test.ts", "b.test.ts"], coverage: true } }],
-    ["npx vitest run --exclude=e2e", { procedure: "vitest.run", kind: "test", input: { exclude: ["e2e"] } }],
-    ["pnpm tsc --noEmit -p tsconfig.test.json", { procedure: "tsc.check", kind: "typecheck", input: { noEmit: true, project: "tsconfig.test.json" } }],
-    ["npx playwright test shop.spec.ts --project=chromium", { procedure: "playwright.test", kind: "browser", input: { files: ["shop.spec.ts"], projects: ["chromium"] } }],
-    ["docker build -t shop:1 -f Dockerfile.dev --no-cache .", { procedure: "docker.build", kind: "build", input: { dockerfile: "Dockerfile.dev", noCache: true, context: "." } }],
-  ];
-  it.each(cases)("maps %s", (command, call) => {
-    expect(callOfCommand(command.split(" "))).toEqual({ filter: null, input: {}, ...call });
-  });
-
-  it.each([
-    "pnpm test", // a script of the project
-    "pnpm install --reporter silent", // an option that the mapper does not know
-    "docker build --build-arg TOKEN=x .", // the value can be a secret
-    "vitest", // the watch mode
-    "tsc src/a.ts", // no input for the files
-    "docker build . other",
-    "CI=1 pnpm install",
-    "vitest run --exclude", // no value
-    "node scripts/gen.mjs",
-  ])("gives no call for %s", (command) => {
-    expect(callOfCommand(command.split(" "))).toBeNull();
-  });
-
-  it("gives no call for a shell line", () => {
-    expect(callOfCommand(["sh", "-c", "pnpm install && pnpm test"])).toBeNull();
-    expect(callOfCommand(["pnpm install && rm x"])).toBeNull();
   });
 });
 
