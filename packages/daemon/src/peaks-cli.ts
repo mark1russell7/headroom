@@ -7,12 +7,12 @@
  */
 
 import { parseArgs } from "node:util";
-import { diskSize, utcMinutes, type PeakKind, type PeakPoint, type PeaksAnswer, type PeakSummary } from "@headroom/core";
+import { diskSize, utcMinutes, type PeakKind, type PeakPoint, type PeaksAnswer, type PeakSummary, type TreePeak } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { parseMemory } from "./parse.ts";
 import { printerOutput } from "./print.ts";
 
-export const PEAKS_USAGE = "headroom peaks [--minutes <n>] [--min <amount>] [--lease <id>] [--key <key> [--container]] [--limit <n>] [--json]";
+export const PEAKS_USAGE = "headroom peaks [--minutes <n>] [--min <amount>] [--lease <id>] [--key <key> [--container]] [--limit <n>] [--json] | headroom peaks --pid <pid> [--json]";
 
 /** The outputs of the command. The tests replace them. */
 export interface PeaksOutput {
@@ -57,6 +57,26 @@ export function peaksLinesOf(answer: PeaksAnswer, minutes: number, kind: PeakKin
   return lines;
 }
 
+/** This function gives the lines of `headroom peaks --pid`: the most memory of the process and of each process below it. */
+export function treePeakLines(peak: TreePeak): string[] {
+  const known = peak.unknown === 0 ? "" : ` ${peak.unknown} of them gave no peak.`;
+  return [
+    `The process ${peak.root.pid} (${peak.root.name}) used up to ${peak.root.peakMb === null ? "an unknown amount" : diskSize(peak.root.peakMb)} in RAM since its start.`,
+    `Its tree has ${peak.processes.length} live ${peak.processes.length === 1 ? "process" : "processes"}, and the sum of the peaks is ${diskSize(peak.sumMb)}.${known}`,
+    `  ${"PEAK".padStart(8)}  ${"NOW".padStart(8)}  ${"PID".padStart(8)}  NAME`,
+    ...peak.processes.map((each) => `  ${(each.peakMb === null ? "-" : diskSize(each.peakMb)).padStart(8)}  ${diskSize(each.workingMb).padStart(8)}  ${String(each.pid).padStart(8)}  ${each.name}`),
+  ];
+}
+
+/** This function writes the most memory of one process and its tree, and gives the exit code. */
+async function showTreePeak(pid: number, json: boolean, connection: Connection, output: PeaksOutput): Promise<number> {
+  const peak = await connection.call<TreePeak | null>(["resources", "processPeak"], { pid });
+  if (json) output.out(JSON.stringify(peak, null, 2));
+  else if (peak === null) output.err(`No process ${pid} runs.`);
+  else for (const line of treePeakLines(peak)) output.out(line);
+  return peak === null ? 1 : 0;
+}
+
 /** This function gives the output of `headroom peaks`, and its exit code. */
 export async function peaksCommand(argv: readonly string[], connection: Connection | null, output: PeaksOutput = CONSOLE): Promise<number> {
   const { values } = parseArgs({
@@ -68,6 +88,7 @@ export async function peaksCommand(argv: readonly string[], connection: Connecti
       key: { type: "string" },
       container: { type: "boolean" },
       limit: { type: "string" },
+      pid: { type: "string" },
       json: { type: "boolean" },
     },
   });
@@ -75,6 +96,11 @@ export async function peaksCommand(argv: readonly string[], connection: Connecti
   const limit = Number(values.limit ?? 30);
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 10_080 || !Number.isInteger(limit) || limit < 1 || limit > 500) {
     output.err(`Usage: ${PEAKS_USAGE}. --minutes is 1 to 10080, and --limit is 1 to 500.`);
+    return 1;
+  }
+  const pid = values.pid === undefined ? null : Number(values.pid);
+  if (pid !== null && (!Number.isInteger(pid) || pid < 1)) {
+    output.err(`Not a process ID: ${values.pid}`);
     return 1;
   }
   let minMb = 0;
@@ -88,6 +114,7 @@ export async function peaksCommand(argv: readonly string[], connection: Connecti
     output.err("headroom does not run.");
     return 1;
   }
+  if (pid !== null) return showTreePeak(pid, values.json === true, connection, output);
   const kind: PeakKind = values.container === true ? "container" : "process";
   const answer = await connection.call<PeaksAnswer>(["resources", "peaks"], {
     minutes,

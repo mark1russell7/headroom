@@ -11,6 +11,7 @@ import { holdLinuxProcess } from "./linux-pidfd.ts";
 import { linuxReboot, linuxServices, systemdUnit } from "./linux-system.ts";
 import { CLOCK_TICKS, parseBootTime, readBootTime, ticksToMs } from "./linux-clock.ts";
 import { deviceNumbers, parseBlockStat, type DriveCounters } from "./disk-speed.ts";
+import { peakMbOf } from "./process-peak.ts";
 import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
 import { isEnded, parseStat } from "./linux-stat.ts";
@@ -485,6 +486,16 @@ export function linuxSampler(root = "/proc", sys = "/sys", alive: (pid: number) 
     }
   }
 
+  /** This function reads the most memory of a process since its start. It does not start the number again. */
+  function peakMb(pid: number): number | undefined {
+    try {
+      return peakMbOf(readFileSync(`${root}/${pid}/status`, "utf8"));
+    } catch {
+      // The process ended.
+      return undefined;
+    }
+  }
+
   /** This function reads the rows of one connection with their processes, for `resources.peer` (H272). */
   function tcpEndpoints(localPort: number, remotePort: number): TcpEndpoints[] {
     return linuxTcpEndpoints(localPort, remotePort, root);
@@ -517,7 +528,7 @@ export function linuxSampler(root = "/proc", sys = "/sys", alive: (pid: number) 
     return starts === undefined ? undefined : before + starts;
   }
 
-  return { memory, processes, processTree, commandLine, unitOf, jobLease, processStart, holdProcess: (pid) => holdLinuxProcess(pid, processStart), programPath, stdoutKind, openFiles, disks: () => linuxDisks(), driveCounters: () => linuxDriveCounters(), network, networkCost, tcp, tcpEndpoints, servicesOfProcess, processSequence, startTrace, bootedAt: () => Date.now() - uptime() * 1000, pendingReboot: () => linuxReboot(), close: () => {} };
+  return { memory, processes, processTree, commandLine, unitOf, jobLease, processStart, holdProcess: (pid) => holdLinuxProcess(pid, processStart), programPath, stdoutKind, openFiles, peakMb, disks: () => linuxDisks(), driveCounters: () => linuxDriveCounters(), network, networkCost, tcp, tcpEndpoints, servicesOfProcess, processSequence, startTrace, bootedAt: () => Date.now() - uptime() * 1000, pendingReboot: () => linuxReboot(), close: () => {} };
 }
 
 /** The process of the kernel that starts each kernel thread. */

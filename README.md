@@ -506,6 +506,7 @@ A job states its memory with `--mem`. headroom compares the use of each granted 
 
 - `headroom peaks` gives each holder with its largest minute, the largest first. `--minutes 1440` sets the window, `--min 2g` sets the least peak, and `--lease <id>` keeps one lease.
 - `--key <key>` gives the minutes of one holder. Add `--container` for the key of a container. `--json` gives the answer of the procedure `resources.peaks`.
+- `headroom peaks --pid <pid>` gives the most memory in RAM of one process since its start, and of each live process below it. The numbers come from the kernel, so a short high moment counts too. The procedure is `resources.processPeak`.
 - The memory of a container is in the VM of Docker, so the VM process is also a large process. The rows are peaks, not a sum.
 
 ### Forecasts (H32)
@@ -1861,7 +1862,7 @@ The bridge sends the messages of the session to the gateway. When the gateway do
 
 - The procedures use `@procedures/client`. The host is `runProcedureHost` of `@procedures/server`, on the runner of `@mark1russell7/service`.
 - The database is `node:sqlite`, with one file in WAL mode and the pragma `synchronous` NORMAL. A new lease, each change of the state of a lease and the key of a new lease are synced writes (H204). A synced write is on the disk when the call returns. The field `syncs` of `headroom status --json` gives their count, their time and the longest one.
-- `processPeak` of `packages/core` gives the most memory of a Linux process since the last read, from the kernel. It starts the number again at each read.
+- `processPeak` of `packages/core` gives the most memory of a Linux process since the last read, from the kernel. It starts the number again at each read. `treePeak` gives the most memory of a process and of each process below it, on Linux and on Windows. It changes nothing, so each caller can ask for it.
 - The daemon is one Node process. Its target is less than 160 MB of private memory. `docs/RESOURCES.md` tells where that memory goes.
 
 ## License

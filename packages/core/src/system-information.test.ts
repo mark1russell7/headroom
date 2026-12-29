@@ -25,6 +25,7 @@ interface FakeProcess {
   readonly threads: number;
   readonly privateWorkingMb: number;
   readonly workingMb: number;
+  readonly peakMb?: number;
   readonly privateMb: number;
   readonly handles: number;
 }
@@ -48,6 +49,7 @@ function fakeBuffer(processes: readonly FakeProcess[], extra = 0): { buffer: Buf
     buffer.writeBigInt64LE(20_000_000n, at + 0x30);
     buffer.writeBigUInt64LE(BigInt(each.pid), at + 0x50);
     buffer.writeUInt32LE(each.handles, at + 0x60);
+    buffer.writeBigUInt64LE(BigInt((each.peakMb ?? each.workingMb) * MB), at + 0x88);
     buffer.writeBigUInt64LE(BigInt(each.workingMb * MB), at + 0x90);
     buffer.writeBigUInt64LE(BigInt(each.privateMb * MB), at + 0xb8);
     buffer.writeBigUInt64LE(BigInt(each.privateMb * MB), at + 0xc8);
@@ -59,7 +61,7 @@ function fakeBuffer(processes: readonly FakeProcess[], extra = 0): { buffer: Buf
 }
 
 const COMPRESSION: FakeProcess = { pid: 3140, threads: 0, privateWorkingMb: 197, workingMb: 197, privateMb: 5, handles: 0 };
-const VM: FakeProcess = { pid: 7804, threads: 3, privateWorkingMb: 1417, workingMb: 1419, privateMb: 2238, handles: 214 };
+const VM: FakeProcess = { pid: 7804, threads: 3, privateWorkingMb: 1417, workingMb: 1419, peakMb: 3021, privateMb: 2238, handles: 214 };
 
 describe("parseSystemProcesses (H49)", () => {
   it("reads the memory, the times, the I/O bytes and the handles at the offsets of 64-bit Windows", () => {
@@ -71,6 +73,7 @@ describe("parseSystemProcesses (H49)", () => {
       writeBytes: 8192,
       handles: 214,
       workingBytes: 1419 * MB,
+      peakWorkingBytes: 3021 * MB,
       privateWorkingBytes: 1417 * MB,
       privateBytes: 2238 * MB,
     });

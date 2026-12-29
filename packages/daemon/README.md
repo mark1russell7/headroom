@@ -86,6 +86,7 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.memory.commit_limit` | gauge | `MiBy` | none | The limit of the commit charge |
 | `headroom.memory.pressure` | gauge | `%` | `headroom.pressure.kind`, `headroom.pressure.window` | The part of the time in which tasks waited for memory |
 | `headroom.memory.suggestions` | counter | `{suggestion}` | `headroom.job.kind`, `headroom.memory.rung` | The memory suggestions of --mem auto |
+| `headroom.use.readings` | counter | `{reading}` | `headroom.use.reading`, `headroom.use.result` | The readings of the real use, by name and result |
 | `headroom.metrics.read_failures` | counter | `{read}` | `headroom.metrics.source`, `error.type` | The failed reads of the gauges |
 | `headroom.native_paths.checks` | counter | `{check}` | `headroom.native_paths.source`, `headroom.native_paths.refused` | The checks of the gate of long native paths |
 | `headroom.network.metered` | gauge | `1` | none | 1 while the network is metered |

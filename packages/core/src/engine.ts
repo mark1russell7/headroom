@@ -117,6 +117,7 @@ import {
 import { keptProgram, type KeptProgram } from "./reap-kept.ts";
 import { HandleTracker, handleStatus, type HandleStatus } from "./handles.ts";
 import { ioOwners, unownedShare, type UnownedIo } from "./io-owners.ts";
+import { treePeak, type TreePeak } from "./tree-peak.ts";
 import { OPEN_FILES_EVERY_MS, topOpenFiles, type OpenFilesRow } from "./open-files.ts";
 import {
   checkSafeStopImages,
@@ -4080,6 +4081,11 @@ export class Engine {
   /** This function gives the samples of the processes with the most open files at or after a time, the newest first. */
   openFiles(since: number, limit: number): OpenFilesRow[] {
     return this.#store.openFilesSince(since, limit);
+  }
+
+  /** This function gives the most memory of a process and of each process below it, or `null` for a process that does not run. */
+  processPeak(pid: number): TreePeak | null {
+    return treePeak(pid, this.#processes, (info) => info.peakMb ?? this.#sampler.peakMb?.(info.pid));
   }
 
   /** This function gives the part of the bytes of the last hour with no owner. */
