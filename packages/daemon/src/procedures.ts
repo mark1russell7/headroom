@@ -3,7 +3,7 @@
  */
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
-import { NOT_SUPPORTED, BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, GUESSED_START_RULES, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, START_RATE_RULES, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type HeadView, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
+import { NOT_SUPPORTED, BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, GUESSED_START_RULES, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, START_RATE_RULES, WAITED_MAX_MS, writeLife, START_LOG_DAILY_KEEP_DAYS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type HeadView, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
 import type { CodeStatus } from "./code-watch.ts";
 import type { AdmittedLease } from "./client.ts";
 import { markingRefusals } from "./expected-refusal.ts";
@@ -33,6 +33,7 @@ import { GRANT_ADMISSION_SPAN, inChildSpan, itemAttributes, jobStartTrace, LEASE
 import { DAY_MINUTES, selfMemory, type SelfMemory } from "./self-memory.ts";
 import { trace } from "@opentelemetry/api";
 import { tracedSuggestion } from "./suggest-telemetry.ts";
+import { DAILY_DAYS_DEFAULT, DAILY_GROUPS, readStartsDailyInWorker, tracedStartsDaily, type StartsDailyAnswer, type StartsDailyInput } from "./starts-daily.ts";
 import { MATCH_HOURS_DEFAULT, MATCH_HOURS_MAX, MATCH_TEXT_MAX, readStartsMatchInWorker, tracedStartsMatch, type StartsMatchAnswer, type StartsMatchInput } from "./starts-match.ts";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { roomProcedures } from "./rooms.ts";
@@ -1598,14 +1599,21 @@ const StartsMatchProcedureInput = z.object({
 });
 type StartsMatchProcedureInput = z.infer<typeof StartsMatchProcedureInput>;
 
+const StartsDailyProcedureInput = z.object({
+  days: z.number().int().min(1).max(START_LOG_DAILY_KEEP_DAYS).default(DAILY_DAYS_DEFAULT).describe(`The count of the UTC days, the last one is today (default: ${DAILY_DAYS_DEFAULT})`),
+  by: z.enum(DAILY_GROUPS).default("program").describe("The groups of a day: the program of the parent and the program, or the owner of headroom status"),
+});
+type StartsDailyProcedureInput = z.infer<typeof StartsDailyProcedureInput>;
+
 /**
- * This function gives the procedures of the start log: `starts.match`. `path` is the file of the log. The read runs in a
- * worker thread by default, so the scan of the log does not stop the event loop of the daemon.
+ * This function gives the procedures of the start log: `starts.match` and `starts.daily`. `path` is the file of the log.
+ * Each read runs in a worker thread by default, so it does not stop the event loop of the daemon.
  */
 export function startsProcedures(
   path: string,
   read: (input: StartsMatchInput) => Promise<StartsMatchAnswer | null> | StartsMatchAnswer | null = readStartsMatchInWorker,
   now: () => number = Date.now,
+  readDaily: (input: StartsDailyInput) => Promise<StartsDailyAnswer | null> | StartsDailyAnswer | null = readStartsDailyInWorker,
 ): AnyProcedure[] {
   const match = createProcedure()
     .path(["starts", "match"])
@@ -1621,7 +1629,20 @@ export function startsProcedures(
     .handler(async (input: StartsMatchProcedureInput): Promise<StartsMatchAnswer | null> => tracedStartsMatch({ path, text: input.text, hours: input.hours, now: now() }, read))
     .build() as AnyProcedure;
 
-  return [match];
+  const daily = createProcedure()
+    .path(["starts", "daily"])
+    .input(zodAdapter<StartsDailyProcedureInput>(StartsDailyProcedureInput))
+    .output(anything<StartsDailyAnswer | null>())
+    .meta({
+      description: "Give the process starts of each UTC day of the last days, by program or by owner. A day with no start in the log has no rows. null: the start log is not there.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async (input: StartsDailyProcedureInput): Promise<StartsDailyAnswer | null> => tracedStartsDaily({ path, days: input.days, by: input.by, now: now() }, readDaily))
+    .build() as AnyProcedure;
+
+  return [match, daily];
 }
 
 const NativeInput = z.object({

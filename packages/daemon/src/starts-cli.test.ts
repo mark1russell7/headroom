@@ -180,9 +180,9 @@ describe("headroom starts (H193)", () => {
 });
 
 describe("the starts of each day", () => {
-  it("gives each day of the span with its total and its rows, by the program of the parent and the program", () => {
+  it("gives each day of the span with its total and its rows, by the program of the parent and the program", async () => {
     const output = capture();
-    expect(startsCommand(["--daily", "--days", "2"], path, output, { now: () => T0 })).toBe(0);
+    expect(await startsCommand(["--daily", "--days", "2"], path, output, { now: () => T0 })).toBe(0);
     const text = output.lines.join("\n");
     expect(text).toContain("The process starts of each UTC day of the last 2 days, by the program of the parent and the program:");
     expect(text).toContain("2026-11-15: no start in the log.");
@@ -194,22 +194,22 @@ describe("the starts of each day", () => {
     expect(text.indexOf("2026-11-15")).toBeLessThan(text.indexOf("2026-11-16"));
   });
 
-  it("gives the rows of 7 days as JSON by default", () => {
+  it("gives the rows of 7 days as JSON by default", async () => {
     const output = capture();
-    expect(startsCommand(["--daily", "--json"], path, output, { now: () => T0 + 6 * 86_400_000 })).toBe(0);
+    expect(await startsCommand(["--daily", "--json"], path, output, { now: () => T0 + 6 * 86_400_000 })).toBe(0);
     const rows = JSON.parse(output.lines.join("\n")) as { day: string; owner: string | null; image: string | null; starts: number }[];
     expect(rows).toHaveLength(3);
     expect(rows.every((each) => each.day === "2026-11-16")).toBe(true);
     expect(rows).toContainEqual({ day: "2026-11-16", owner: "bash", image: "C:\\nodejs\\node.exe", starts: 1 });
     // One day after the 7 days, the day of the rows is out of the span.
     const later = capture();
-    expect(startsCommand(["--daily", "--json"], path, later, { now: () => T0 + 7 * 86_400_000 })).toBe(0);
+    expect(await startsCommand(["--daily", "--json"], path, later, { now: () => T0 + 7 * 86_400_000 })).toBe(0);
     expect(JSON.parse(later.lines.join("\n"))).toEqual([]);
   });
 
-  it("gives the starts of each day by the owner of headroom status with --by holder", () => {
+  it("gives the starts of each day by the owner of headroom status with --by holder", async () => {
     const output = capture();
-    expect(startsCommand(["--daily", "--days", "2", "--by", "holder"], path, output, { now: () => T0 })).toBe(0);
+    expect(await startsCommand(["--daily", "--days", "2", "--by", "holder"], path, output, { now: () => T0 })).toBe(0);
     const text = output.lines.join("\n");
     expect(text).toContain("The process starts of each UTC day of the last 2 days, by the owner of headroom status:");
     expect(text).toContain("2026-11-15: no start in the log.");
@@ -219,25 +219,25 @@ describe("the starts of each day", () => {
     expect(text).toContain("(not known) is a start with no owner");
     // The default stays by the program, and --by program gives the same text.
     const programs = capture();
-    expect(startsCommand(["--daily", "--days", "2", "--by", "program"], path, programs, { now: () => T0 })).toBe(0);
+    expect(await startsCommand(["--daily", "--days", "2", "--by", "program"], path, programs, { now: () => T0 })).toBe(0);
     const plain = capture();
-    expect(startsCommand(["--daily", "--days", "2"], path, plain, { now: () => T0 })).toBe(0);
+    expect(await startsCommand(["--daily", "--days", "2"], path, plain, { now: () => T0 })).toBe(0);
     expect(programs.lines).toEqual(plain.lines);
   });
 
-  it("gives the rows by holder as JSON", () => {
+  it("gives the rows by holder as JSON", async () => {
     const output = capture();
-    expect(startsCommand(["--daily", "--by", "holder", "--json"], path, output, { now: () => T0 })).toBe(0);
+    expect(await startsCommand(["--daily", "--by", "holder", "--json"], path, output, { now: () => T0 })).toBe(0);
     expect(JSON.parse(output.lines.join("\n"))).toEqual([
       { day: "2026-11-16", holder: "session:client", holderKind: "session", starts: 2 },
       { day: "2026-11-16", holder: null, holderKind: null, starts: 1 },
     ]);
   });
 
-  it("refuses wrong arguments", () => {
+  it("refuses wrong arguments", async () => {
     for (const args of [["--daily", "--days", "0"], ["--daily", "--days", "401"], ["--daily", "--days", "2.5"], ["--days", "3"], ["--daily", "--top"], ["--daily", "--hours", "2"], ["--daily", "12"], ["--daily", "--by", "x"], ["--by", "holder"], ["--daily", "--by", "holder", "--top"], ["--daily", "--owners"]]) {
       const output = capture();
-      expect(startsCommand(args, path, output)).toBe(2);
+      expect(await startsCommand(args, path, output), args.join(" ")).toBe(2);
       expect(output.errors.join("\n")).toContain("Usage: headroom starts");
     }
   });

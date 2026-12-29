@@ -950,6 +950,7 @@ On 2026-11-15 and 2026-11-16, 4 bugchecks stopped this computer, each with the c
 - A start with no holder counts under the holder `(not known)`. This is a row before step 6 of the file, or a start whose daemon stopped before the holder came.
 - Before a prune deletes the start rows, it adds them to the counts of each day in the table `daily_starts`. The key is the day, holder, holder kind, owner and program. Step 6 of the file adds the holder. A count from before step 6 keeps the holder `''`. The same transaction does the two steps, so each row counts one time. The table keeps 400 days.
 - A day of `--daily` is the counts of the table plus the rows of the day that the log still has. The text gives the top 15 rows of each day.
+- The procedure `starts.daily` of the daemon gives the same counts, with one entry for each day of the span. A day with no start has no rows. The read runs in a worker thread.
 - After an unclean stop, the daemon writes the starts of the 2 minutes before the last row of the stopped daemon to `~/.headroom/starts-before-<time>.json`.
 
 **The status.** The line `Start log` of `headroom status` gives the rows since the start of the daemon and the part with a command line. It also gives the count of the adoptions and the longest time from the creation of a new process to its commit. That time is what a bugcheck can lose.
