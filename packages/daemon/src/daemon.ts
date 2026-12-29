@@ -79,6 +79,7 @@ import { NO_NODE } from "./node-watch.ts";
 import { startLagCheck, type StartLagCheck } from "./start-lag-check.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { daemonPolicy, daemonRegistry, DEFAULT_PORT, SLEEP_GAP_MS, type ServeOptions } from "./serve-parts.ts";
+import { hostReadingsProcedure } from "./sink-readings.ts";
 import { SLOW_SAMPLE_IDS } from "./starts-cli.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
 import { defaultRoots, readWorktreePlan, readWorktreeRecord, worktreeRulesKey } from "./worktree-cli.ts";
@@ -261,6 +262,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   let link: RoomLink | null = null;
   let startLag: StartLagCheck | null = null;
   const hostHops: CanaryHop[] = [];
+  let sinkUrl: string | undefined;
   const registry = daemonRegistry([
     ...resourceProcedures(engine, () => idle.pending(), deferred, () => code.status()),
     ...nativeProcedures(nativeImages, refusalLog),
@@ -277,6 +279,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ...outsideProcedures(outside, outsideSettings),
     // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
     readingsProcedure(() => readingsOf(engine.status(), computer, NO_NODE, { startLog: startLag?.gate() ?? null })),
+    // H329: the readings of each computer, from the sink that gets the metrics of this daemon.
+    hostReadingsProcedure(() => sinkUrl),
     // H336: the last round of the canary lease. The canary starts after the start of the telemetry.
     canaryProcedure(() => canary?.readings() ?? []),
     // H333: the last round of the link to the parent of this broker.
@@ -295,6 +299,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // during the load. A bad settings file does not stop the daemon: the daemon then keeps each span in the process.
   const spanExport = await exportProcessors(otelEnvPath());
   if (spanExport.problem !== undefined) log(`headroom does not export its spans: the settings file ${otelEnvPath()} is bad: ${spanExport.problem}`);
+  sinkUrl = spanExport.endpoint;
   if (spanExport.endpoint !== undefined) {
     log(`headroom exports its ${exportedSignals(spanExport)} to ${spanExport.endpoint}`);
   }

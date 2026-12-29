@@ -199,6 +199,7 @@ import { DOCKER_USAGE, dockerCommand } from "./docker-cli.ts";
 import { unownedText } from "./io-metrics.ts";
 import { peerLines } from "./peer-lines.ts";
 import { PEAKS_USAGE, peaksCommand } from "./peaks-cli.ts";
+import { HOSTS_USAGE, hostsCommand } from "./hosts-cli.ts";
 import { USE_USAGE, useCommand } from "./use-cli.ts";
 import { PEER_ERRORS, PEER_HELP, PEER_USAGE } from "./peer-face.ts";
 import { sessionFromEnv, sessionRefFromEnv, sessionRefFromTree } from "./holder.ts";
@@ -493,6 +494,8 @@ const HELP = `headroom: the memory and job broker of this computer
   ${USE_USAGE}
                The use of each granted lease now, and the use of the leases at each minute (default: the last 60 minutes).
                \`io\` gives the bytes of a window with no owner, and the holder with the most open files (default: 24 hours).
+  ${HOSTS_USAGE}
+               The newest readings of each computer that sends its metrics to the sink (default: the last 10 minutes).
   ${REPORT_USAGE}
                How well the leases ask for the memory of their jobs: the share with a measured or fitted amount,
                the request sum over the peak sum, the share over the request, and the wait of the installs.
@@ -2874,6 +2877,8 @@ Usage: ${HISTORY_USAGE}`), 2);
       return peaksCommand(rest, connect());
     case "use":
       return useCommand(rest, connect(), { out: (text) => printer.line(text), err: (text) => printer.error(text) });
+    case "hosts":
+      return hostsCommand(rest, connect(), { out: (text) => printer.line(text), err: (text) => printer.error(text) });
     case "disk":
       return diskCommand(rest, connect());
     case "worktree":

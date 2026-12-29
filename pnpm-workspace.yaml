@@ -8,6 +8,14 @@ allowBuilds:
   esbuild: true
   # koffi takes its native library from an optional package of its platform. Its install script only checks it.
   koffi: true
+  # The sink of the tests brings protobufjs. Its script only examines a version.
+  protobufjs: false
+
+# The daemon installs only the exporters as OTLP JSON. The sink of the tests brings the protobuf exporters, and the hoist of
+# pnpm lets each package find them. Without this rule, a test of the daemon finds a package that its install does not have.
+hoistPattern:
+  - "*"
+  - "!@opentelemetry/exporter-*-otlp-proto"
 
 minimumReleaseAgeExclude:
   # Our own packages: the release train updates them, so the release age check of pnpm does not apply to them.
