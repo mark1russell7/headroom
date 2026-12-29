@@ -6,8 +6,9 @@
  * The client removes the file after a release that the daemon accepted. The daemon removes the files of the ended leases.
  */
 
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { writeFileAtomicSync } from "@mark1russell7/files/atomic";
 import type { JobUsage } from "./resources.ts";
 
 /** The end of a job, as its client gave it. The fields are the fields of the release call. */
@@ -37,7 +38,7 @@ export function leaseEndPath(dir: string, id: string): string | null {
 }
 
 /**
- * This function writes the end of a job. It writes a temporary file first and then renames it. Thus a reader does not see
+ * This function writes the end of a job. It writes the file in one step. Thus a reader does not see
  * half a file at any time. It gives `false` when the write fails, because the release call comes next in any case.
  */
 export function writeLeaseEnd(dir: string, end: LeaseEnd): boolean {
@@ -45,9 +46,8 @@ export function writeLeaseEnd(dir: string, end: LeaseEnd): boolean {
   if (path === null) return false;
   try {
     mkdirSync(dir, { recursive: true });
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify(end)}\n`);
-    renameSync(temporary, path);
+    // The record is for a restart of the daemon, not for a stop of the computer. Thus the client does not wait for the disk.
+    writeFileAtomicSync(path, `${JSON.stringify(end)}\n`, { fsync: false });
     return true;
   } catch {
     return false;

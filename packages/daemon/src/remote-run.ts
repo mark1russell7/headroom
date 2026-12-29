@@ -11,9 +11,10 @@
  * run here: it ends with `NOT_STARTED`.
  */
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { renameWithRetry } from "@mark1russell7/files/atomic";
 import { BAD_ANSWER, BAD_SETTINGS, placeLease, settingsFault, type MachineOffer, type Place } from "@headroom/core";
 import { retry } from "@mark1russell7/service";
 import { errorMessage } from "@mark1russell7/text";
@@ -368,7 +369,7 @@ async function takeResult(options: RemoteRunOptions, worker: WorkerEntry, result
       appendFileSync(part, Buffer.from(answer.data, "base64"));
       offset = answer.offset;
     }
-    renameSync(part, path);
+    await renameWithRetry(part, path);
   } finally {
     rmSync(part, { force: true });
   }

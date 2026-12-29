@@ -6,8 +6,9 @@
  * starts (H34), and `headroom reboot-plan` tells where the file is and its age.
  */
 
-import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
+import { writeFileAtomicSync } from "@mark1russell7/files/atomic";
 import { readSessions, utcClock, type ResumePlanFile, type SessionInfo } from "@headroom/core";
 import { resumePlanPath } from "./paths.ts";
 
@@ -61,13 +62,11 @@ export function resumePlanFile(path: string = resumePlanPath()): ResumePlanFile 
 }
 
 /**
- * This function writes the resume plan of the live sessions to its file, and gives the file. It writes a temporary file
- * first and then moves it, so a reader does not see half a plan.
+ * This function writes the resume plan of the live sessions to its file, and gives the file. It writes the file
+ * in one step, so a reader does not see half a plan.
  */
 export function writeResumePlan(path: string = resumePlanPath(), sessions: readonly SessionInfo[] = readSessions(), at: number = Date.now()): ResumePlanFile {
   mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.tmp`;
-  writeFileSync(temporary, resumePlanMarkdown(sessions, at));
-  renameSync(temporary, path);
+  writeFileAtomicSync(path, resumePlanMarkdown(sessions, at));
   return resumePlanFile(path) ?? { path, at };
 }

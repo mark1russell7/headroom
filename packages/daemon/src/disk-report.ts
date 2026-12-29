@@ -9,9 +9,10 @@
 
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statfsSync, type Dirent } from "node:fs";
-import { mkdir, readdir, realpath, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
+import { writeFileAtomic } from "@mark1russell7/files/atomic";
 import { diskSize, isLeaseId, KEEP_MARK, type DiskSpace, type OpenJournal } from "@headroom/core";
 import { changeLines, changeOf, type ReportChange } from "./disk-change.ts";
 import { driveWrites, writesLines, type DriveWrites, type SavedPosition } from "./disk-writes.ts";
@@ -690,12 +691,10 @@ export function reportLines(report: DiskReport, savedTo: string | null): string[
   return lines;
 }
 
-/** This function saves a report as JSON. It writes a new file and then renames it, so a reader does not get half a file. */
+/** This function saves a report as JSON. It writes the file in one step, so a reader does not get half a file. */
 export async function saveReport(path: string, report: DiskReport): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  const next = `${path}.${process.pid}.tmp`;
-  await writeFile(next, `${JSON.stringify(report, null, 2)}\n`);
-  await rename(next, path);
+  await writeFileAtomic(path, `${JSON.stringify(report, null, 2)}\n`);
 }
 
 /** This function reads a saved report, or gives `null` when the file is absent or not valid. */
