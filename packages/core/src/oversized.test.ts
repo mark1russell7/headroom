@@ -1,11 +1,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { random } from "@mark1russell7/rigor-generators";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { Engine } from "./engine.ts";
-import { LEASE_USE_ROW_BYTES, leaseUseBytes } from "./lease-use.ts";
+import { bytesOfTable, LEASE_USE_ROW_BYTES, leaseUseBytes } from "./lease-use.ts";
 import { isSmallUse, OVERSIZED_AFTER_MS, OversizedLeases, type OversizedEvent } from "./oversized.ts";
 import { Store } from "./store.ts";
 import type { ProcessInfo } from "./types.ts";
@@ -225,12 +225,27 @@ describe("the rows of the use of the leases", () => {
   });
 });
 
+/** This function gives IDs with the length of a UUID, the same for each run. */
+function leaseIds(count: number): string[] {
+  const draw = random(`lease ids ${count}`);
+  return Array.from({ length: count }, () => Array.from({ length: 36 }, () => draw.int(0, 15).toString(16)).join(""));
+}
+
 describe("the law of the size of the table", () => {
+  it("gives no bytes for a SQLite with no table dbstat, and gives each other error to the caller", () => {
+    const failing = (message: string) => () => {
+      throw new Error(message);
+    };
+    expect(bytesOfTable(() => 4096)).toBe(4096);
+    expect(bytesOfTable(failing("no such table: dbstat"))).toBeNull();
+    expect(() => bytesOfTable(failing("database disk image is malformed"))).toThrow("malformed");
+  });
+
   it("gives the bytes of a real store for each count of leases, within 15 percent", () => {
     const minutes = 600;
     const sizes = [10, 20, 40].map((held) => {
       const store = new Store(storePath());
-      const ids = Array.from({ length: held }, () => randomUUID());
+      const ids = leaseIds(held);
       try {
         const start = Date.UTC(2026, 11, 29);
         for (let minute = 0; minute < minutes; minute += 1) store.saveLeaseUse(start + minute * MIN, new Map(ids.map((id, index) => [id, 200 + index * 37 + minute])));

@@ -9,6 +9,7 @@ import type { Connection } from "./client.ts";
 import { OVERSIZED_AGE_METRIC, OVERSIZED_EVENT, OVERSIZED_LEASES_METRIC, OVERSIZED_UNUSED_METRIC, oversizedMetrics, recordOversized } from "./oversized-metrics.ts";
 import { peaksCommand } from "./peaks-cli.ts";
 import { resourceProcedures } from "./procedures.ts";
+import { READ_FAILURES_METRIC, READ_SOURCE_ATTRIBUTE } from "./read-failures.ts";
 import { startTelemetry } from "./telemetry.ts";
 import { useCommand } from "./use-cli.ts";
 import { USE_READING_SPAN, USE_READINGS_METRIC, useProcedures, type LeaseUseAnswer } from "./use-procedures.ts";
@@ -125,6 +126,31 @@ describe("the readings of the real use", () => {
       off();
       metric.stop();
       engine.close();
+    }
+  });
+
+  it("writes the end of the state as an info record, with its age and the last use", async () => {
+    const before = (await capture.logRecords()).length;
+    recordOversized({ change: "ended", lease: "0123456789", holder: "worker", job: "report", statedMb: 2700, usedMb: 2000, since: 0, ageMs: 3_600_000, unusedMb: 700 });
+    const [record, ...rest] = (await capture.logRecords()).slice(before);
+    expect(rest).toEqual([]);
+    expect(record).toMatchObject({ eventName: OVERSIZED_EVENT, severityText: "INFO", attributes: { "headroom.lease.oversized.change": "ended", "headroom.lease.oversized.age_s": 3600 } });
+    expect(record?.body).toBe("The lease 01234567 (report of worker) is not oversized now. The state had an age of 1 h, and the last use was 2 GB of 2.6 GB.");
+  });
+
+  it("counts a failed read of the gauges, and gives no value for it", async () => {
+    const metric = oversizedMetrics(() => {
+      throw new Error("the read failed");
+    });
+    try {
+      // The callback counts the failure during a collection, so the next collection has the count.
+      await capture.metricReader.collect();
+      const all = (await capture.metricReader.collect()).resourceMetrics.scopeMetrics.flatMap((scope) => scope.metrics);
+      const points = (name: string) => all.filter((each) => each.descriptor.name === name).flatMap((each) => [...each.dataPoints]);
+      expect(points(READ_FAILURES_METRIC).map((point) => point.attributes[READ_SOURCE_ATTRIBUTE])).toEqual(["oversized leases"]);
+      expect(points(OVERSIZED_LEASES_METRIC)).toEqual([]);
+    } finally {
+      metric.stop();
     }
   });
 

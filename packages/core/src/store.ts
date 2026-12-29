@@ -36,7 +36,7 @@ import { KIND_PEAKS_KEPT, KIND_RUN_MIN_MS, runKind } from "./young-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
 import type { CapHistory } from "./cap-replay.ts";
 import { ioWindow, type IoWindow } from "./io-owners.ts";
-import { LEASE_USE_ROW_BYTES, type LeaseUseRow, type LeaseUseTable } from "./lease-use.ts";
+import { bytesOfTable, LEASE_USE_ROW_BYTES, type LeaseUseRow, type LeaseUseTable } from "./lease-use.ts";
 import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
@@ -2244,12 +2244,7 @@ export class Store {
   /** This function gives the size of the table of the use of the leases. */
   leaseUseTable(): LeaseUseTable {
     const rows = Number(this.#db.prepare("SELECT COUNT(*) AS rows FROM lease_use").get()?.["rows"] ?? 0);
-    let bytes: number | null = null;
-    try {
-      bytes = Number(this.#db.prepare("SELECT SUM(pgsize) AS bytes FROM dbstat WHERE name = 'lease_use'").get()?.["bytes"] ?? 0);
-    } catch {
-      // This SQLite has no table `dbstat`.
-    }
+    const bytes = bytesOfTable(() => Number(this.#db.prepare("SELECT SUM(pgsize) AS bytes FROM dbstat WHERE name = 'lease_use'").get()?.["bytes"] ?? 0));
     return { rows, bytes, lawBytes: rows * LEASE_USE_ROW_BYTES };
   }
 

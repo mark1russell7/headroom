@@ -199,3 +199,13 @@ export function overNoticeText(use: LeaseUse): string {
 function excess(use: LeaseUse): number {
   return Math.max(0, (use.peakMb ?? 0) - use.statedMb);
 }
+
+/** This function gives the result of a read of the table `dbstat`, or `null` for a SQLite with no such table. Each other error goes to the caller. */
+export function bytesOfTable(read: () => number): number | null {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("no such table: dbstat")) return null;
+    throw error;
+  }
+}
