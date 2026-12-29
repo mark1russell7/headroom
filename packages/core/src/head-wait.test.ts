@@ -233,6 +233,10 @@ describe("the first request under the rule pass of a guessed start", () => {
     expect(hold.over).toBe(0);
     expect(pass.allMin).toBeLessThan(hold.allMin);
     expect(pass.over).toBeGreaterThan(0);
+    // The doc comment of the rule states these numbers for 1500 queues. These queues are the first 300 of them, so no number is higher.
+    expect(pass.over).toBeLessThanOrEqual(14);
+    expect(hold.firstS).toBeLessThanOrEqual(437);
+    expect(pass.firstS).toBeLessThanOrEqual(651);
     // The jobs go first for 10 minutes, and then the jobs that run end: at most 2.5 times the longest run.
     expect(pass.firstS * SECOND).toBeLessThanOrEqual(HEAD_WAIT_UNKNOWN_RUN_MS + 2.5 * RUN_MAX_MS + 2 * TICK_MS);
   }, 120_000);

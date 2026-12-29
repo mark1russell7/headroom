@@ -1551,6 +1551,16 @@ export class Store {
     else this.#db.prepare("INSERT INTO settings VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(name, value);
   }
 
+  /**
+   * This function sets the rule of the expected start rate, and `null` gives the default. A change of the rule in force also
+   * writes its time, because the waits before it come from the other rule.
+   */
+  setStartRateRule(rule: StartRateRule | null, now: number): void {
+    const before = this.config().startRateRule;
+    this.setConfig("startRateRule", rule);
+    if (this.config().startRateRule !== before) this.#db.prepare("INSERT INTO settings VALUES ('startRateRuleAt', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(String(now));
+  }
+
   /** This function reads the planned drain from the settings (H34), or gives `null` without a drain. */
   drain(): Drain | null {
     const row = this.#db.prepare("SELECT value FROM settings WHERE name = 'drain'").get();
@@ -2781,7 +2791,7 @@ export function readCapHistory(path: string, until: number): CapHistory {
       .map((row): RatePoint => [Number(row["at"]), number(row["used"])]);
     const hasHolds = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'start_cap_holds'").get() !== undefined;
     const holds = hasHolds ? db.prepare(`SELECT * FROM start_cap_holds WHERE since < ? ORDER BY ${CAP_HOLD_ORDER}`).all(until).map(capHold) : [];
-    return { leases, pools, rates, holds, cap: startCapOf(settings.get("startCap")), rateRule: startRateRuleOf(settings.get("startRateRule")), levelMb: autoDrainOf(settings.get("autoDrainMb")), heavyLimit: spawnLimitOf(settings.get("spawnHeavy")) };
+    return { leases, pools, rates, holds, cap: startCapOf(settings.get("startCap")), rateRule: startRateRuleOf(settings.get("startRateRule")), rateRuleSince: number(settings.get("startRateRuleAt")), levelMb: autoDrainOf(settings.get("autoDrainMb")), heavyLimit: spawnLimitOf(settings.get("spawnHeavy")) };
   } finally {
     db.close();
   }

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Broker, PERSON_PRIORITY, type Capacity } from "./broker.ts";
 import { Engine } from "./engine.ts";
 import { GUESSED_START_DEFAULT, GUESSED_START_RULES, guessedStartOf, isGuessedStartRule, type GuessedStartRule } from "./guessed-start.ts";
-import type { QueueEngine } from "./queue-engine.ts";
+import { nextPick, type EngineState, type QueueEngine } from "./queue-engine.ts";
 import type { Sampler } from "./sampler.ts";
 import { Store } from "./store.ts";
 
@@ -21,10 +21,10 @@ afterEach(() => {
 });
 
 /** This function makes a queue: `running` has 5000 MB, and a first request of 7000 MB waited `waitedMs`. */
-function queueOf(guessedStart: GuessedStartRule | undefined, options: { readonly running?: string; readonly priority?: number; readonly waitedMs?: number; readonly queueEngine?: QueueEngine } = {}) {
+function queueOf(guessedStart: GuessedStartRule | undefined, options: { readonly running?: string; readonly priority?: number; readonly waitedMs?: number; readonly queueEngine?: QueueEngine; readonly pickNext?: (state: EngineState) => string | null } = {}) {
   let now = 1_000_000;
   let next = 0;
-  const broker = new Broker({ now: () => now, newId: () => `l${++next}`, isAlive: () => true, used: () => 0, reserveMb: 1000, runMs: (lease) => RUNS[lease.job] ?? null, guessedStart, queueEngine: options.queueEngine });
+  const broker = new Broker({ now: () => now, newId: () => `l${++next}`, isAlive: () => true, used: () => 0, reserveMb: 1000, runMs: (lease) => RUNS[lease.job] ?? null, guessedStart, queueEngine: options.queueEngine, pickNext: options.pickNext });
   broker.request({ holder: "shop", job: options.running ?? "service", amounts: { memory: 5000 }, pid: 7 });
   broker.tick(CAPACITY);
   const first = broker.request({ holder: "shop", job: "gate", amounts: { memory: 7000 }, pid: 8, ...(options.priority === undefined ? {} : { priority: options.priority }) });
@@ -49,6 +49,44 @@ describe("the rule of a guessed start of the first request", () => {
     expect([off.ask("push"), off.ask("probe")]).toEqual(["waiting", "granted"]);
     expect(off.broker.head()).toEqual({ headWaitMs: MINUTE, held: off.first.id, backfills: 1, guessedStart: "hold", guessedPasses: 0 });
     for (const { broker } of [on, off]) expect(broker.queueEngine().differences).toEqual({ refused: 0, passed: 0, kept: 0 });
+  });
+
+  it("hides the known run of a job from the scheduler only while the first request keeps its place", () => {
+    /** The run of the push in the questions for the scheduler. */
+    const runs = (rule: GuessedStartRule, waitedMs: number): (number | null)[] => {
+      const seen = new Set<number | null>();
+      const pickNext = (state: EngineState): string | null => {
+        for (const each of state.waiting) if (each.id === "l3") seen.add(each.runMs);
+        return nextPick(state);
+      };
+      expect(queueOf(rule, { queueEngine: "scheduler", waitedMs, pickNext }).ask("push")).toBe(rule === "hold" && waitedMs > MINUTE ? "waiting" : "granted");
+      return [...seen];
+    };
+    for (const rule of GUESSED_START_RULES) expect(runs(rule, 20_000), rule).toEqual([MINUTE]);
+    expect([runs("hold", 2 * MINUTE), runs("pass", 2 * MINUTE)]).toEqual([[MINUTE], [null]]);
+  });
+
+  it("counts only the starts that the rule hold refuses", () => {
+    // The first request also waits for a build with a known run of 5 minutes. A job of 1 minute ends before it with each rule.
+    for (const rule of GUESSED_START_RULES) {
+      let now = 1_000_000;
+      let next = 0;
+      const broker = new Broker({ now: () => now, newId: () => `l${++next}`, isAlive: () => true, used: () => 0, reserveMb: 1000, runMs: (lease) => RUNS[lease.job] ?? null, guessedStart: rule });
+      const lease = (job: string, memory: number): string => broker.request({ holder: "shop", job, amounts: { memory }, pid: 7 + next }).id;
+      const state = (id: string): string | undefined => broker.get(id)?.state;
+      lease("service", 2000);
+      lease("build", 3000);
+      broker.tick(CAPACITY);
+      lease("gate", 7000);
+      broker.tick(CAPACITY);
+      now += 2 * MINUTE;
+      const push = lease("push", 500);
+      broker.tick(CAPACITY);
+      expect([state(push), broker.head().guessedPasses], rule).toEqual(["granted", 0]);
+      const limit = lease("limit", 500);
+      broker.tick(CAPACITY);
+      expect([state(limit), broker.head().guessedPasses], rule).toEqual(rule === "pass" ? ["granted", 1] : ["waiting", 0]);
+    }
   });
 
   it("is hold with no option", () => {

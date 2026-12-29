@@ -226,7 +226,7 @@ describe("the records of the store for the replay of the cap", () => {
     spawn: { heavy: false, source: "history", perMinute: null, runs: 0 },
     ...fields,
   });
-  const base: CapHistory = { leases: [], pools: [], rates: [], holds: [], cap: [{ afterMs: 0, perMinute: 1000 }], rateRule: "peak", levelMb: 6144, heavyLimit: 600 };
+  const base: CapHistory = { leases: [], pools: [], rates: [], holds: [], cap: [{ afterMs: 0, perMinute: 1000 }], rateRule: "peak", rateRuleSince: null, levelMb: 6144, heavyLimit: 600 };
 
   it("learns the rate of each lease only from the runs that ended before its request", () => {
     const leases = [row("a", START), row("b", START + 2 * MINUTE, { peakStartsPerMin: 400 }), row("c", START + 2 * MINUTE + 1)];
@@ -345,14 +345,17 @@ describe("the history of the cap from a store file", () => {
     store.saveLease(lease("late", START + HOUR));
     store.openCapHold({ leaseId: "a", job: "pnpm push", holder: "shop", since: START, reason: START_CAP_WAIT_START });
     store.closeCapHold("a", START + 1000, "granted");
-    expect(readCapHistory(path, START + 30 * MINUTE).rateRule).toBe("peak");
-    store.setConfig("startRateRule", "window");
+    // The default with no setting is no change, so it has no time.
+    store.setStartRateRule("peak", START - HOUR);
+    expect(readCapHistory(path, START + 30 * MINUTE)).toMatchObject({ rateRule: "peak", rateRuleSince: null });
+    store.setStartRateRule("window", START);
+    store.setStartRateRule("window", START + MINUTE);
     store.close();
     const history = readCapHistory(path, START + 30 * MINUTE);
     expect(history.leases).toEqual([{ id: "a", job: "pnpm push", holder: "shop", requestedAt: START, grantedAt: START + 1000, endedAt: START + MINUTE, processes: 80, peakStartsPerMin: 120, spawn: learned(100), startBudget: 90 }]);
     expect(history.holds).toMatchObject([{ leaseId: "a", since: START, until: START + 1000, outcome: "granted" }]);
     expect(history.heavyLimit).toBeGreaterThan(0);
-    expect(history.rateRule).toBe("window");
+    expect(history).toMatchObject({ rateRule: "window", rateRuleSince: START });
     expect(history.cap.length).toBeGreaterThan(0);
   });
 });

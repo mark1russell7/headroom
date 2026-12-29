@@ -315,6 +315,8 @@ export interface CapHistory {
   readonly cap: StartCap;
   /** The rule of the expected start rate of the computer (the setting `startRateRule`). */
   readonly rateRule: StartRateRule;
+  /** The time of the last change of that rule, or `null` with no change. The waits before it come from the other rule. */
+  readonly rateRuleSince: number | null;
   readonly levelMb: number;
   readonly heavyLimit: number;
 }

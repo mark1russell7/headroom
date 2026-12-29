@@ -115,6 +115,8 @@ export interface CapReport {
   readonly countsFrom: number | null;
   /** The rule of the setting `startRateRule`. The gate of the cap share uses the replay with this rule. */
   readonly rateRule: StartRateRule;
+  /** The time of the last change of the rule, when it is after the start of the window, else `null`. The gate of the cap share is then no read. */
+  readonly rateRuleSince: number | null;
   readonly pools: PoolLevelGate;
   readonly rates: { readonly all: readonly RateErrors[]; readonly firsts: readonly RateErrors[] };
   /** `null` with no pair of hours with a cost. */
@@ -171,7 +173,8 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
   const real = realCapWaits(counted, history.holds);
   const errors = poolForecastErrors(cap, from, to);
   const withCount = counted.filter((lease) => startCounts.has(lease.id)).length;
-  // The real waits come from the rule of the setting, so the gate compares them with the replay of the same rule.
+  // The gate compares the real waits with the replay of the rule that gave them. After a change in the window, there is no such replay.
+  const rateRuleSince = history.rateRuleSince !== null && history.rateRuleSince > from ? history.rateRuleSince : null;
   const share = capShareGate(real, of(history.rateRule === "window" ? window : peak));
   // The light and the middle jobs of all the kinds: a spawn-heavy job can wait longer, because it brings the starts.
   const inWindow = pool.leases.filter((lease) => lease.requestedAt >= from && lease.requestedAt < to);
@@ -188,10 +191,11 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
     kind,
     real: { leases: real.length, total: real.reduce((sum, wait) => sum + wait.waitMs, 0) / MINUTE_MS, capHold: real.reduce((sum, wait) => sum + wait.capHoldMs, 0) / MINUTE_MS, held: real.filter((wait) => wait.capHoldMs > 0).length },
     waits: [waitMinutes("peak", of(peak)), waitMinutes("window", of(window))],
-    share: withCount === 0 ? { ...share, passed: null } : share,
+    share: withCount === 0 || rateRuleSince !== null ? { ...share, passed: null } : share,
     counted: withCount,
     countsFrom,
     rateRule: history.rateRule,
+    rateRuleSince,
     pools: poolLevelGate(peak.pools, window.pools, history.levelMb),
     rates: rateErrors(history, cap, from, to),
     forecast:
@@ -264,6 +268,7 @@ export function capReportLines(report: CapReport): string[] {
         `Replay, rule ${each.rule}: ${each.total.toFixed(1)} min. Memory ${each.memory.toFixed(1)}, first request ${each.first.toFixed(1)}, cap ${each.cap.toFixed(1)}, other ${each.other.toFixed(1)}. Under a hold of the cap: ${each.capHold.toFixed(1)} (${shareText(each.leases === 0 ? null : each.held / each.leases)} of the leases).${each.notStarted === 0 ? "" : ` Not started: ${each.notStarted}.`}`,
     ),
     `Gate of the cap share, rule ${report.rateRule}: ${verdict(share.passed)}. Real ${shareText(share.realShare)}, replay ${shareText(share.replayShare)}, at most ${shareText(share.tolerance)} of the real share apart.`,
+    ...(report.rateRuleSince === null ? [] : [`The rule of the start rate changed at ${new Date(report.rateRuleSince).toISOString()}. The real waits before that time come from the other rule, so the gate of the cap share gives no read. Give --from with that time.`]),
     `Leases with a count of their process starts: ${countText(report.counted)} of ${countText(real.leases)}.${real.leases > 0 && report.counted === 0 ? " The replay has no starts of the jobs, so the gate of the cap share gives no read." : ""}`,
     ...(report.countsFrom === null || report.countsFrom <= report.from ? [] : [`The counts of the process starts begin at ${new Date(report.countsFrom).toISOString()}. Give --counted to start the window there.`]),
     `Gate of the kernel pools with the rule window: ${verdict(pools.passed)}. ${pools.passedLevel.length} of ${pools.tested} tested hours pass the level of ${gb(pools.levelMb)}. ${pools.overBefore} hours were above it before. Largest rise: ${Math.round(pools.mostRiseMb)} MB.`,

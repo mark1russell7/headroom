@@ -2104,7 +2104,7 @@ export class Broker {
         // h316: a later lease that starts while the first request keeps its place is a backfill start.
         if (hold !== null && !inner) {
           this.#backfills += 1;
-          if (this.#runOf(lease) !== null && this.#passesHead(lease, hold, now)) this.#guessedPasses += 1;
+          if (this.#onlyPasses(lease, hold, now)) this.#guessedPasses += 1;
         }
         return true;
       }
@@ -2130,7 +2130,7 @@ export class Broker {
       }
       // The first request keeps its place after a long wait: from now on, a later request goes first only when it cannot delay it.
       // A lease that a person waits on keeps it from its first tick.
-      if (index === 0 && (forPerson(lease) || now - waitsSince(lease) > this.#headWaitMs)) hold = this.#holdFor(lease, capacity, open, granted, now);
+      if (index === 0 && this.#keepsPlace(lease, now)) hold = this.#holdFor(lease, capacity, open, granted, now);
       return false;
     };
     // The policy of the scheduler reads the amounts of the leases, so the broker picks under the pooled policy.
@@ -2225,7 +2225,7 @@ export class Broker {
     const ends = granted.map((lease) => ({ lease, at: this.#endOfRun(lease, now) }));
     // The policy knows only the runs. A lease that goes before a guessed start is thus a lease with no known run for it.
     const head = queue.find((each) => each.index === 0)?.lease;
-    const hold = at.hold ?? (head === undefined || this.#guessedStart === "hold" ? null : this.#holdFor(head, capacity, open, granted, now));
+    const hold = at.hold ?? (head === undefined || this.#guessedStart === "hold" || !this.#keepsPlace(head, now) ? null : this.#holdFor(head, capacity, open, granted, now));
     const passes = (lease: Lease): boolean => hold !== null && lease.id !== hold.head.id && this.#passesHead(lease, hold, now);
     const placeOfLease = (lease: Lease): QueuePlace => ({ since: waitsSince(lease), priority: lease.priority, person: forPerson(lease), itemClass: this.#itemClass(lease), runMs: passes(lease) ? null : this.#runOf(lease) });
     const before = [...at.before];
@@ -2821,6 +2821,23 @@ export class Broker {
     return run === null || (this.#guessedStart === "pass" && hold.guessed && run <= this.#backfillMs);
   }
 
+  /** This function tells if a first request keeps its place: after `headWaitMs` of wait, or at once when a person waits on it. */
+  #keepsPlace(head: Lease, now: number): boolean {
+    return forPerson(head) || now - waitsSince(head) > this.#headWaitMs;
+  }
+
+  /** This function tells if a lease fits in the extra room of a hold. */
+  #inExtra(lease: Lease, hold: Hold): boolean {
+    const extra = hold.extra;
+    return extra !== null && Object.entries(heldAmounts(lease)).every(([id, amount]) => amount <= (extra[id] ?? 0));
+  }
+
+  /** This function tells if a lease with a known run goes before the first request only because of the rule `pass`. */
+  #onlyPasses(lease: Lease, hold: Hold, now: number): boolean {
+    const run = this.#runOf(lease);
+    return run !== null && this.#passesHead(lease, hold, now) && now + run > (hold.startAt ?? now + this.#backfillMs) && !this.#inExtra(lease, hold);
+  }
+
   /**
    * This function tells why a lease that fits at this time cannot go before the first request of a hold (H178). It gives
    * `null` when the lease can go. The lease can go when its expected end comes before the start of the first request.
@@ -2836,9 +2853,8 @@ export class Broker {
     const end = run === null ? Number.POSITIVE_INFINITY : now + run;
     if (end <= (hold.startAt ?? now + this.#backfillMs)) return null;
     const extra = hold.extra;
-    const held = heldAmounts(lease);
-    if (extra !== null && Object.entries(held).every(([id, amount]) => amount <= (extra[id] ?? 0))) {
-      for (const [id, amount] of Object.entries(held)) extra[id] = (extra[id] ?? 0) - amount;
+    if (extra !== null && this.#inExtra(lease, hold)) {
+      for (const [id, amount] of Object.entries(heldAmounts(lease))) extra[id] = (extra[id] ?? 0) - amount;
       return null;
     }
     // H187: when other processes hold the room of the first request, a later lease can go in the cap of that room.

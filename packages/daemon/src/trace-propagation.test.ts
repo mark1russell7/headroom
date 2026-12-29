@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { Engine, STORE_NAMESPACE, type Lease, type Sampler } from "@headroom/core";
+import { Engine, STORE_NAMESPACE, type HeadView, type Lease, type Sampler } from "@headroom/core";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { runInIncomingSpan } from "@mark1russell7/otel-ts/incoming-span";
 import { SpanKind, trace } from "@opentelemetry/api";
@@ -108,6 +108,7 @@ describe("the trace of a call to the daemon", () => {
     const starts = countStarts();
     const lease = await connection.call<AdmittedLease>(["resources", "lease"], { holder: "shop", job: "pnpm test", amounts: { memory: 512 }, ttlMs: 60_000, kind: "test-run" });
     await connection.call<Lease>(["resources", "release"], { id: lease.id, reason: "the job ended" });
+    expect((await connection.call<HeadView>(["resources", "head"], {})).guessedStart).toBe("hold");
     // Each process start leaks kernel memory on Windows. The trace context of a call starts no process.
     expect(starts.count()).toBe(0);
     expect(lease.state).toBe("granted");
@@ -120,6 +121,10 @@ describe("the trace of a call to the daemon", () => {
     const client = spans.find((span) => span.name === "resources.lease" && span.kind === SpanKind.CLIENT);
     expect(client?.parentSpanContext?.spanId).toBe(ids.spanId);
     expect(server?.parentSpanContext?.spanId).toBe(client?.spanContext().spanId);
+    // The view of the first request has a span on each side of the call, in the same trace.
+    const headSpans = (kind: SpanKind) => spans.find((span) => span.name === "resources.head" && span.kind === kind);
+    expect(headSpans(SpanKind.SERVER)?.parentSpanContext?.spanId).toBe(headSpans(SpanKind.CLIENT)?.spanContext().spanId);
+    expect(headSpans(SpanKind.SERVER)?.spanContext().traceId).toBe(ids.traceId);
     const decision = spans.find((span) => span.name === LEASE_DECISION_SPAN);
     expect(decision?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId);
     // h316: the decision span has the head wait in force, and tells that the lease has a kind.

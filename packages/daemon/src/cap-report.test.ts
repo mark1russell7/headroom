@@ -95,12 +95,20 @@ describe("headroom report cap", () => {
     const before = readCapReport(path, window);
     // With the rule window, the job adds 100 a minute: the sum is the cap, so the replay has no wait for it.
     expect(before.waits.map((each) => [each.rule, each.capHold > 0])).toEqual([["peak", true], ["window", false]]);
-    const store = new Store(path);
-    store.setConfig("startRateRule", "window");
-    store.close();
-    const after = readCapReport(path, window);
-    expect([before.rateRule, before.share.passed]).toEqual(["peak", true]);
-    expect([after.rateRule, after.share.passed]).toEqual(["window", false]);
+    expect([before.rateRule, before.rateRuleSince, before.share.passed]).toEqual(["peak", null, true]);
+    /** The report after a change of the rule at this minute. */
+    const changedAt = (minute: number, rule: "peak" | "window"): CapReport => {
+      const store = new Store(path);
+      store.setStartRateRule(rule, START + minute * MINUTE);
+      store.close();
+      return readCapReport(path, window);
+    };
+    const after = changedAt(0, "window");
+    expect([after.rateRule, after.rateRuleSince, after.share.passed]).toEqual(["window", null, false]);
+    // After a change in the window, the real waits before it come from the other rule: there is no read, and no pass or fail.
+    const mixed = changedAt(100, "peak");
+    expect([mixed.rateRule, mixed.rateRuleSince, mixed.share.passed]).toEqual(["peak", START + 100 * MINUTE, null]);
+    expect(capReportLines(mixed).join("\n")).toContain("The rule of the start rate changed at 2026-01-05T09:40:00.000Z.");
   });
 
   it("reads the real waits, their part under a hold, the two rules and the gates from a store", () => {

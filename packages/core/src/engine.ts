@@ -3433,7 +3433,7 @@ export class Engine {
       this.#store.setConfig("guessedStart", guessedStart);
       this.#broker.setGuessedStart(this.#store.config().guessedStart);
     }
-    if (startRateRule !== undefined) this.#store.setConfig("startRateRule", startRateRule);
+    if (startRateRule !== undefined) this.#store.setStartRateRule(startRateRule, this.#now());
     if (alerts !== undefined) {
       // H179: an empty set is no setting. The next sample examines the new limits.
       this.#store.setConfig("alerts", alerts === null || Object.keys(alerts).length === 0 ? null : JSON.stringify(alerts));
