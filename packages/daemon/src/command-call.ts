@@ -12,7 +12,7 @@
  * The rules are data. The names of the inputs are the names of the inputs of the procedures.
  */
 
-import type { JobKind } from "@headroom/core";
+import { trimEndSlashes, type JobKind } from "@headroom/core";
 import { isTexts, type CallValue, type JobCall } from "./job-call.ts";
 import { programName } from "./slots.ts";
 
@@ -198,7 +198,7 @@ interface Opened {
 
 /** This function gives the text of a folder for a comparison: with `/` between its parts and at its end. Windows paths have no case. */
 function folderText(folder: string): string {
-  const path = `${folder.replace(/\\/g, "/").replace(/\/+$/, "")}/`;
+  const path = `${trimEndSlashes(folder).replace(/\\/g, "/")}/`;
   return /^[A-Za-z]:\//.test(path) ? path.toLowerCase() : path;
 }
 

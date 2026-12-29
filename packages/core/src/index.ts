@@ -93,6 +93,7 @@ export {
   summarize,
   treeProcesses,
   treeProcessSteps,
+  trimEndSlashes,
   unpushedByHead,
   worktreeRulesSource,
   WORKTREE_CLEAN_EVERY_MS,
