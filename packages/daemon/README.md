@@ -78,6 +78,9 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.lease.no_run.ends` | counter | `{lease}` | `headroom.lease.no_run.cause`, `headroom.lease.detached` | The leases that ended with no run of their job |
 | `headroom.lease.oldest_wait` | gauge | `s` | none | The longest wait of a lease that waits for room |
 | `headroom.lease.over_notices` | counter | `{notice}` | none | The notices to the holders of jobs that use more memory than their leases state |
+| `headroom.lease.oversized` | gauge | `{lease}` | none | The leases whose jobs use far less than they state for a long time |
+| `headroom.lease.oversized.age` | gauge | `s` | none | The age of the oldest oversized lease |
+| `headroom.lease.oversized.unused` | gauge | `MiBy` | none | The stated memory of the oversized leases with no use |
 | `headroom.lease.queue.wait.duration` | histogram | `s` | `headroom.lease.state`, `headroom.lease.detached` | The wait of each lease from its request to its grant or its end |
 | `headroom.lease.wait.time` | counter | `s` | `headroom.wait.cause`, `headroom.wait.granted` | The time that the leases waited, by cause |
 | `headroom.leases` | gauge | `{lease}` | `headroom.lease.state` | The active leases |
@@ -86,7 +89,6 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.memory.commit_limit` | gauge | `MiBy` | none | The limit of the commit charge |
 | `headroom.memory.pressure` | gauge | `%` | `headroom.pressure.kind`, `headroom.pressure.window` | The part of the time in which tasks waited for memory |
 | `headroom.memory.suggestions` | counter | `{suggestion}` | `headroom.job.kind`, `headroom.memory.rung` | The memory suggestions of --mem auto |
-| `headroom.use.readings` | counter | `{reading}` | `headroom.use.reading`, `headroom.use.result` | The readings of the real use, by name and result |
 | `headroom.metrics.read_failures` | counter | `{read}` | `headroom.metrics.source`, `error.type` | The failed reads of the gauges |
 | `headroom.native_paths.checks` | counter | `{check}` | `headroom.native_paths.source`, `headroom.native_paths.refused` | The checks of the gate of long native paths |
 | `headroom.network.metered` | gauge | `1` | none | 1 while the network is metered |
@@ -161,6 +163,7 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.trace.cpu.time` | counter | `s` | none | The processor time of the reader of the start trace |
 | `headroom.trace.losses` | counter | `{loss}` | none | The times that the system dropped messages of the start trace |
 | `headroom.trace.missed_starts` | counter | `{start}` | `headroom.trace.miss.reason` | The process starts that the trace missed |
+| `headroom.use.readings` | counter | `{reading}` | `headroom.use.reading`, `headroom.use.result` | The readings of the real use, by name and result |
 | `headroom.wait_cycles` | counter | `{cycle}` | `headroom.wait_cycle.action` | The cycles of waits between leases that the broker ended |
 | `headroom.worktree_removal.look.duration` | histogram | `s` | `headroom.worktree_removal.outcome` | The time of the look for links in the tree of a removal |
 | `headroom.worktree_removal.seen` | counter | `{removal}` | `headroom.worktree_removal.outcome` | The git worktree remove commands that the start trace saw |

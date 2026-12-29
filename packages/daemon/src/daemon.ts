@@ -71,6 +71,7 @@ import { selfMemoryMetrics } from "./self-memory.ts";
 import { stoppedMetrics, StoppedNotices } from "./stopped-notices.ts";
 import { daemonVersion, exportedSignals, exportProcessors, startTelemetry, withDiagnostics } from "./telemetry.ts";
 import { diskProcedures, gatewayProcedures, nativeProcedures, resourceProcedures, serviceProcedures, startsProcedures, type RefusalLog } from "./procedures.ts";
+import { oversizedLine, oversizedMetrics, recordOversized } from "./oversized-metrics.ts";
 import { READ_SOURCE_ATTRIBUTE, type ReadFailureReport } from "./read-failures.ts";
 import { IdleRestart, idleRestartLine, recordIdleRestart } from "./restart.ts";
 import { reportProcedures } from "./reports.ts";
@@ -440,6 +441,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     breakMetrics.broke(event);
     log(kindBreakLine(event));
   });
+  // The leases that use far less than they state for a long time: gauges, and one log record for each change.
+  const sizeMetrics = oversizedMetrics(() => engine.leaseUseNow(), undefined, gaugeReadFailed);
+  const offOversized = engine.onOversized((event) => {
+    recordOversized(event);
+    log(oversizedLine(event));
+  });
   // h305: the inner leases that wait, and the wait of each inner lease. With claims, an inner job does not wait.
   // h243: the counts of the lease trees go with the waits of the inner leases.
   // The count of the jobs whose client ended with no release.
@@ -632,6 +639,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     reapMetrics.stop();
     offRemoval();
     offKindBreak();
+    offOversized();
+    sizeMetrics.stop();
     offSafeStopList();
     capMetrics.stop();
     poolMetrics.stop();

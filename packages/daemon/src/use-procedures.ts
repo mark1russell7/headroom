@@ -1,11 +1,11 @@
 /**
- * The readings of the real use as procedures: the most memory of a process.
+ * The readings of the real use as procedures: the most memory of a process, and the use of each lease at each minute.
  *
  * Each call is a child span `use reading` with the name of the reading and its result. A counter gives the calls by name
  * and result, so an operator sees a reading that finds nothing or fails. The span and the counter have no process ID, no
  * job name and no holder: they are not small sets.
  */
-import type { Engine, TreePeak } from "@headroom/core";
+import type { Engine, LeaseUse, LeaseUseRows, TreePeak } from "@headroom/core";
 import { metrics } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
@@ -53,8 +53,22 @@ const ProcessPeakInput = z.object({
 });
 type ProcessPeakInput = z.infer<typeof ProcessPeakInput>;
 
+const LeaseUseInput = z.object({
+  minutes: z.number().int().min(1).max(10_080).default(60).describe("The window, back from now, in minutes. The store keeps 7 days"),
+  lease: z.string().min(1).optional().describe("Keep only the rows of this lease"),
+  holder: z.string().min(1).optional().describe("Keep only the leases of this holder"),
+  limit: z.number().int().min(1).max(10_000).default(1000).describe("The largest count of rows, the newest first"),
+});
+type LeaseUseInput = z.infer<typeof LeaseUseInput>;
+
+/** The answer of `resources.leaseUse`. */
+export interface LeaseUseAnswer extends LeaseUseRows {
+  /** The use of each granted lease at the last read. A lease that uses far less than it states has the state `oversized` with its age. */
+  readonly now: readonly LeaseUse[];
+}
+
 /** This function gives the procedures of the readings of the real use. */
-export function useProcedures(engine: Pick<Engine, "processPeak">): AnyProcedure[] {
+export function useProcedures(engine: Pick<Engine, "processPeak" | "leaseUseNow" | "leaseUseRows">, clock: () => number = Date.now): AnyProcedure[] {
   const processPeak = createProcedure()
     .path(["resources", "processPeak"])
     .input(zodAdapter<ProcessPeakInput>(ProcessPeakInput))
@@ -71,5 +85,28 @@ export function useProcedures(engine: Pick<Engine, "processPeak">): AnyProcedure
     )
     .build() as AnyProcedure;
 
-  return [processPeak];
+  const leaseUse = createProcedure()
+    .path(["resources", "leaseUse"])
+    .input(zodAdapter<LeaseUseInput>(LeaseUseInput))
+    .output(anything<LeaseUseAnswer>())
+    .meta({
+      description:
+        "Give the measured memory of each granted lease now, and of each lease at each minute of a window, with its job and its granted memory. A lease that uses at most half of its memory for 30 minutes, with 1 GB or more unused, has the state oversized with its age. The answer also has the size of the table.",
+      args: [],
+      output: "json",
+      effects: { reads: ["headroom"], writes: [], destructive: false },
+    })
+    .handler(async ({ minutes, lease, holder, limit }: LeaseUseInput): Promise<LeaseUseAnswer> =>
+      reading(
+        "lease_use",
+        () => ({
+          now: engine.leaseUseNow().filter((use) => (lease === undefined || use.id === lease) && (holder === undefined || use.holder === holder)),
+          ...engine.leaseUseRows({ since: clock() - minutes * 60_000, lease, holder, limit }),
+        }),
+        (answer) => answer.rows.length,
+      ),
+    )
+    .build() as AnyProcedure;
+
+  return [processPeak, leaseUse];
 }

@@ -1,32 +1,35 @@
-import { Engine, Store, type ProcessInfo, type Sampler, type TreePeak } from "@headroom/core";
+import { Engine, LEASE_USE_ROW_BYTES, Store, type ProcessInfo, type Sampler, type TreePeak } from "@headroom/core";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { trace } from "@opentelemetry/api";
+import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Connection } from "./client.ts";
+import { OVERSIZED_AGE_METRIC, OVERSIZED_EVENT, OVERSIZED_LEASES_METRIC, OVERSIZED_UNUSED_METRIC, oversizedMetrics, recordOversized } from "./oversized-metrics.ts";
 import { peaksCommand } from "./peaks-cli.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { startTelemetry } from "./telemetry.ts";
-import { USE_READING_SPAN, USE_READINGS_METRIC } from "./use-procedures.ts";
+import { useCommand } from "./use-cli.ts";
+import { USE_READING_SPAN, USE_READINGS_METRIC, useProcedures, type LeaseUseAnswer } from "./use-procedures.ts";
 
 const row = (pid: number, ppid: number, workingMb: number, peakMb: number): ProcessInfo => ({ pid, ppid, name: `p${pid}`, privateMb: workingMb, workingMb, peakMb });
 
 /** This function gives an engine over a fake table of processes and a fake clock. */
-function engineOver(list: readonly ProcessInfo[]): Engine {
+function engineOver(list: readonly ProcessInfo[], now: () => number = () => 1_000_000): Engine {
   const sampler: Sampler = {
     memory: () => ({ totalMb: 32_000, availableMb: 16_000, commitMb: 20_000, commitLimitMb: 64_000, kernelPagedMb: 0, kernelNonpagedMb: 0 }),
     processes: () => [...list],
     close: () => undefined,
   };
-  const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => 1_000_000, sessionsDir: "/nowhere" });
+  const engine = new Engine({ sampler, store: new Store(":memory:"), now, sessionsDir: "/nowhere" });
   engine.tick();
   return engine;
 }
 
 /** This function calls a procedure of the daemon through its schema, in a span as the host gives it. */
-async function call<T>(engine: Engine, path: string, input: unknown): Promise<T> {
-  const procedure = resourceProcedures(engine).find((each) => each.path.join(".") === path);
+async function call<T>(engine: Engine, path: string, input: unknown, clock?: () => number): Promise<T> {
+  const procedure = (clock === undefined ? resourceProcedures(engine) : useProcedures(engine, clock)).find((each) => each.path.join(".") === path);
   if (procedure === undefined) throw new Error(`no procedure ${path}`);
   const parsed = (procedure.input as unknown as { parse(value: unknown): unknown }).parse(input);
   return trace.getTracer("test").startActiveSpan("caller", async (span) => {
@@ -47,6 +50,7 @@ describe("the readings of the real use", () => {
       version: "0.0.0-test",
       spanProcessors: [new SimpleSpanProcessor({ exporter: capture.spanExporter })],
       meterProvider: (resource) => new MeterProvider({ resource, readers: [capture.metricReader] }),
+      loggerProvider: (resource) => new LoggerProvider({ resource, processors: [new SimpleLogRecordProcessor({ exporter: capture.logExporter })] }),
       env: {},
     });
   });
@@ -67,6 +71,54 @@ describe("the readings of the real use", () => {
       const counts = (await capture.metricPoints()).filter((point) => point.name === USE_READINGS_METRIC).map((point) => point.attributes["headroom.use.result"]);
       expect(counts.sort()).toEqual(["empty", "found"]);
     } finally {
+      engine.close();
+    }
+  });
+
+  it("gives the use of each lease now and at each minute, with the state oversized and its age", async () => {
+    let now = 1_000_000;
+    const engine = engineOver([row(process.pid, 1, 480, 2600)], () => now);
+    const metric = oversizedMetrics(() => engine.leaseUseNow());
+    const off = engine.onOversized((event) => recordOversized(event));
+    try {
+      const lease = engine.request({ holder: "worker", job: "report", amounts: { memory: 2700 }, ttlMs: 3_600_000, pid: process.pid });
+      for (let minute = 0; minute < 40; minute += 1) {
+        now += 60_000;
+        engine.tick();
+        engine.renew(lease.id);
+      }
+      const answer = await call<LeaseUseAnswer>(engine, "resources.leaseUse", { minutes: 5, limit: 3 }, () => now);
+      expect(answer.now).toEqual([expect.objectContaining({ id: lease.id, statedMb: 2700, usedMb: 480, oversized: { since: 1_060_000, ageMs: 39 * 60_000, unusedMb: 2220 } })]);
+      expect(answer.rows).toHaveLength(3);
+      expect(answer.rows[0]).toEqual({ at: now, lease: lease.id, holder: "worker", job: "report", grantedMb: 2700, usedMb: 480 });
+      expect(answer.table).toMatchObject({ rows: 40, lawBytes: 40 * LEASE_USE_ROW_BYTES });
+      expect((await call<LeaseUseAnswer>(engine, "resources.leaseUse", { holder: "other" }, () => now)).now).toEqual([]);
+      await expect(call(engine, "resources.leaseUse", { minutes: 0 })).rejects.toThrow();
+
+      const values = Object.fromEntries(
+        (await capture.metricReader.collect()).resourceMetrics.scopeMetrics
+          .flatMap((scope) => scope.metrics)
+          .filter((each) => each.descriptor.name.startsWith(OVERSIZED_LEASES_METRIC))
+          .map((each) => [each.descriptor.name, each.dataPoints[0]?.value]),
+      );
+      expect(values).toEqual({ [OVERSIZED_LEASES_METRIC]: 1, [OVERSIZED_UNUSED_METRIC]: 2220, [OVERSIZED_AGE_METRIC]: 39 * 60 });
+      const records = (await capture.logRecords()).filter((record) => record.eventName === OVERSIZED_EVENT);
+      expect(records.map((record) => [record.severityText, record.attributes["headroom.lease.id"]])).toEqual([["WARN", lease.id]]);
+      expect(String(records[0]?.body)).toBe(`The lease ${lease.id.slice(0, 8)} (report of worker) is oversized: it states 2.6 GB and used at most half of that for 30 min, 480 MB now. headroom does not stop it.`);
+
+      const out: string[] = [];
+      const output = { out: (text: string) => out.push(text), err: (text: string) => out.push(text) };
+      const calls: unknown[][] = [];
+      const connection = { call: async (...args: unknown[]) => (calls.push(args), answer) } as unknown as Connection;
+      expect(await useCommand(["--minutes", "5", "--holder", "worker"], connection, output)).toBe(0);
+      expect(calls).toEqual([[["resources", "leaseUse"], { minutes: 5, limit: 100, lease: undefined, holder: "worker" }]]);
+      expect(out[1]).toBe(`  ${lease.id.slice(0, 8)}  report of worker: states 2.6 GB, uses 480 MB, peak 480 MB, holds 600 MB of 2.6 GB, oversized for 39 min: 2.2 GB with no use`);
+      expect(out[4]).toMatch(/^ {2}\d\d:\d\d UTC {4}480 MB {4}2\.6 GB {2}[0-9a-f]{8} {2}report$/);
+      expect(await useCommand(["--minutes", "x"], connection, output)).toBe(2);
+      expect(await useCommand([], null, output)).toBe(1);
+    } finally {
+      off();
+      metric.stop();
       engine.close();
     }
   });

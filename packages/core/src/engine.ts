@@ -117,6 +117,7 @@ import {
 import { keptProgram, type KeptProgram } from "./reap-kept.ts";
 import { HandleTracker, handleStatus, type HandleStatus } from "./handles.ts";
 import { ioOwners, unownedShare, type UnownedIo } from "./io-owners.ts";
+import { OversizedLeases, type OversizedEvent, type SizeRead } from "./oversized.ts";
 import { treePeak, type TreePeak } from "./tree-peak.ts";
 import { OPEN_FILES_EVERY_MS, topOpenFiles, type OpenFilesRow } from "./open-files.ts";
 import {
@@ -229,7 +230,7 @@ import { checkExpiry, expiries, type CertificateRead, type Expiry, type ExpiryRe
 import { checkHealth, type ServiceHealth } from "./services.ts";
 import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, startsSumConflict, windowRate, type SpawnClass } from "./spawn.ts";
 import { PEAK_RULE, PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
-import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreIdentity, type StoreSyncs, type LeaseFloor } from "./store.ts";
+import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreIdentity, type StoreSyncs, type LeaseFloor, type LeaseUseQuery } from "./store.ts";
 import { checkJobTemp, sweepJobTemp } from "./temp.ts";
 import { leaseTreeOrder, liveTempIds } from "@mark1russell7/scheduler/lease-tree";
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
@@ -239,7 +240,7 @@ import { adoptMarked, LEASE_ROOT_SLACK_MS, LeaseRoots, type LeaseRoot } from "./
 import { LeaselessProcesses, NO_LEASELESS, type Leaseless } from "./leaseless.ts";
 import { startLoop } from "./loops.ts";
 import { diskSize } from "./units.ts";
-import { OVER_NOTICE_EVERY_MS, overNoticeText, type LeaseUse } from "./lease-use.ts";
+import { OVER_NOTICE_EVERY_MS, overNoticeText, type LeaseUse, type LeaseUseRows } from "./lease-use.ts";
 import {
   MEMORY,
   type BatteryRead,
@@ -936,6 +937,11 @@ export class Engine {
   readonly #kindPeaks = new Map<string, number | null>();
   /** The listeners of the young leases with a use above the hold of their kind. */
   readonly #kindBreakListeners = new Set<(event: KindBreak) => void>();
+  readonly #oversizedListeners = new Set<(event: OversizedEvent) => void>();
+  /** The leases that use far less than they state. */
+  readonly #oversized = new OversizedLeases();
+  /** The last measured memory of each granted lease, with the time of its read. The end of a lease writes it to the store. */
+  #lastUse = new Map<string, { readonly at: number; readonly mb: number }>();
   /** The start budget of each granted lease (H233), read from the store one time at its first use. */
   readonly #startBudgets = new Map<string, StartBudget>();
   readonly #now: () => number;
@@ -1324,6 +1330,7 @@ export class Engine {
     // h289: the measured peaks of the granted leases. A restart does not start the long run of each lease again.
     this.#broker.restorePeaks(this.#store.leasePeaks());
     this.#broker.restoreWaits(this.#store.leaseWaits());
+    this.#restoreSizes();
     this.#holdMargin = holdMargin(this.#store.holdGrowths(MEMORY));
     this.#restoreCapHolds();
     this.#bootedAt = this.#sampler.bootedAt?.() ?? 0;
@@ -1672,6 +1679,7 @@ export class Engine {
     // H33: the presence of this tick comes before the admission, so a lease that waits for Mark starts at once.
     this.#readPresence(now);
     const changed = this.#readOnly ? this.#measureOnly() : this.#admit(now);
+    if (this.#processesAt === now) this.#readSizes(now);
     if (now - this.#recordedAt >= this.#recordEveryMs) {
       this.#recordedAt = now;
       const minute = this.#closeMinute(now);
@@ -3592,6 +3600,12 @@ export class Engine {
     return () => this.#listeners.delete(listener);
   }
 
+  /** This function calls the listener when a lease starts or stops to be oversized. It gives a function that removes the listener. */
+  onOversized(listener: (event: OversizedEvent) => void): () => void {
+    this.#oversizedListeners.add(listener);
+    return () => this.#oversizedListeners.delete(listener);
+  }
+
   /**
    * This function calls the listener when a young lease uses more than the hold of its kind. From that measure, the
    * lease holds its stated amount. It gives a function that removes the listener.
@@ -3694,7 +3708,11 @@ export class Engine {
   /** This function gives the use of each granted lease against its stated memory. */
   #leaseUses(holds?: ReadonlyMap<string, number>): LeaseUse[] {
     const leases = this.#broker.leases().filter((lease) => lease.state === "granted");
-    return leaseUses({ leases, processes: this.#processes, leasePeaks: this.#leasePeaks(), leaseContainers: this.#readings?.leaseContainers }, this.#alertRules, holds);
+    const uses = leaseUses({ leases, processes: this.#processes, leasePeaks: this.#leasePeaks(), leaseContainers: this.#readings?.leaseContainers }, this.#alertRules, holds);
+    return uses.map((use) => {
+      const oversized = this.#oversized.of(use.id);
+      return oversized === null ? use : { ...use, oversized };
+    });
   }
 
   /**
@@ -4000,6 +4018,52 @@ export class Engine {
   }
 
   /**
+   * This function reads the size of each granted lease against its use, after a read of the processes. It keeps the last
+   * measure of each lease for its end, and tells the listeners of each lease that starts or stops to be oversized.
+   */
+  #readSizes(now: number): void {
+    const granted = new Map(this.#broker.leases().flatMap((lease) => (lease.state === "granted" ? [[lease.id, lease] as const] : [])));
+    const reads = new Map<string, SizeRead>();
+    const last = new Map<string, { readonly at: number; readonly mb: number }>();
+    for (const [id, usedMb] of this.#leaseUseNow()) {
+      const lease = granted.get(id);
+      const statedMb = lease?.amounts[MEMORY];
+      // A lease of this moment has no job yet: the read has only its client.
+      if (lease === undefined || (lease.grantedAt ?? now) >= now) continue;
+      last.set(id, { at: now, mb: usedMb });
+      if (statedMb !== undefined) reads.set(id, { statedMb, usedMb });
+    }
+    for (const [id, use] of this.#lastUse) if (granted.has(id) && !last.has(id)) last.set(id, use);
+    this.#lastUse = last;
+    for (const change of this.#oversized.read(now, reads, (id) => granted.has(id))) {
+      const lease = granted.get(change.lease) ?? this.#broker.get(change.lease);
+      for (const listener of this.#oversizedListeners) listener({ ...change, holder: lease?.holder ?? null, job: lease?.job ?? null });
+    }
+  }
+
+  /**
+   * This function writes the last measure of each lease that ended, at the time of its read. The minute sample misses a
+   * job of less than a minute. A measure that the minute sample has already gets no second row.
+   */
+  #saveLastUse(changed: readonly Lease[]): void {
+    for (const lease of changed) {
+      const last = this.#lastUse.get(lease.id);
+      if (lease.state === "granted" || last === undefined) continue;
+      this.#lastUse.delete(lease.id);
+      if (last.at > this.#recordedAt) this.#store.saveLeaseUse(last.at, new Map([[lease.id, last.mb]]));
+    }
+  }
+
+  /** This function reads the rows of the granted leases, so the age of an oversized lease continues after a restart. */
+  #restoreSizes(): void {
+    for (const lease of this.#broker.leases()) {
+      if (lease.state !== "granted") continue;
+      for (const row of this.#store.leaseUseRows({ since: this.#startedAt - this.#retentionMs, lease: lease.id }).toReversed())
+        this.#oversized.read(row.at, new Map([[lease.id, { statedMb: row.grantedMb, usedMb: row.usedMb }]]), () => true);
+    }
+  }
+
+  /**
    * This function gives the part of a granted lease that its job uses, from the admit part of the kind of the id. It
    * gives `null` when no read measures the job (H187).
    */
@@ -4081,6 +4145,16 @@ export class Engine {
   /** This function gives the samples of the processes with the most open files at or after a time, the newest first. */
   openFiles(since: number, limit: number): OpenFilesRow[] {
     return this.#store.openFilesSince(since, limit);
+  }
+
+  /** This function gives the measured use of the leases from the store, with the job and the granted memory, and the size of the table. */
+  leaseUseRows(query: LeaseUseQuery): LeaseUseRows {
+    return { rows: this.#store.leaseUseRows(query), table: this.#store.leaseUseTable() };
+  }
+
+  /** This function gives the use of each granted lease at the last read, with its state `oversized`. */
+  leaseUseNow(): LeaseUse[] {
+    return this.#leaseUses(this.#leaseHolds());
   }
 
   /** This function gives the most memory of a process and of each process below it, or `null` for a process that does not run. */
@@ -5123,6 +5197,7 @@ export class Engine {
     for (const fault of this.#broker.takePickFaults()) for (const listener of this.#faultListeners) listener(fault);
     if (changed.length === 0) return changed;
     for (const lease of changed) this.#store.saveLease(lease);
+    this.#saveLastUse(changed);
     this.#trackCapHolds(changed);
     for (const listener of this.#listeners) listener(changed);
     this.#notice(changed);

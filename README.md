@@ -506,8 +506,18 @@ A job states its memory with `--mem`. headroom compares the use of each granted 
 
 - `headroom peaks` gives each holder with its largest minute, the largest first. `--minutes 1440` sets the window, `--min 2g` sets the least peak, and `--lease <id>` keeps one lease.
 - `--key <key>` gives the minutes of one holder. Add `--container` for the key of a container. `--json` gives the answer of the procedure `resources.peaks`.
+- `headroom use` gives the measured memory of each granted lease at this time, and of each lease at each minute of a window. `--lease <id>` and `--holder <name>` keep a part of the rows. The procedure is `resources.leaseUse`. It also gives the size of the table.
 - `headroom peaks --pid <pid>` gives the most memory in RAM of one process since its start, and of each live process below it. The numbers come from the kernel, so a short high moment counts too. The procedure is `resources.processPeak`.
 - The memory of a container is in the VM of Docker, so the VM process is also a large process. The rows are peaks, not a sum.
+
+**A lease that is far larger than its use.** A job can hold its lease for hours after its work ends. On 2026-12-29, two jobs held leases of 2.7 GB for more than four hours after their results, and each used approximately 480 MB. The peak of such a job stays high, so headroom reads the use at each time.
+
+- A lease is `oversized` when its job uses at most half of the stated memory for 30 minutes, and leaves 1 GB or more without use. One read above that limit ends the state.
+- `headroom status` and `headroom use` show the state with its age and the memory with no use. The age continues after a restart of the daemon.
+- The gauges `headroom.lease.oversized`, `headroom.lease.oversized.unused` and `headroom.lease.oversized.age` give the count, the memory and the age of the oldest one. Each start and each end of the state is a log record and a line of the log.
+- headroom does not stop the job. The holder or the owner of the computer does that.
+
+**The size of the table.** The table `lease_use` grows with the count of the leases that run at one time. A row takes approximately 57 bytes. Each held lease adds 1,440 rows for each day, and each ended lease adds at most one row. Thus a held lease takes 0.6 MB for the 7 days, and ten held leases take 5.7 MB. Ten thousand short jobs take 0.6 MB. The function `leaseUseBytes` gives the size, and a test holds it against a real store.
 
 ### Forecasts (H32)
 
@@ -1471,7 +1481,7 @@ The pooled policy counts each granted lease at its measured use and its peak so 
 
 `headroom report pool [--days 7] [--level 0.99] [--zone <name>] [--json]` is the gate. It opens the store read-only and replays the leases of each day on the real broker, under the holds and under the pooled policy. Each day learns its tables only from the leases that ended before it. The days are civil days of the time zone `--zone`, an IANA name. The default is the zone of the computer.
 
-The store keeps the measured use of each granted lease at each minute, for 7 days (the table `lease_use`). The replay gives each lease its measured use. When the measures cover 90 % of the run time of the leases, the gate of the measured use decides.
+The store keeps the measured use of each granted lease at each minute, for 7 days (the table `lease_use`). The end of a lease adds the last measure of its job, because the minute sample misses a short job. A job that no read measured has no row. The replay gives each lease its measured use. When the measures cover 90 % of the run time of the leases, the gate of the measured use decides.
 
 An older history has only the peak of each lease. For it, the replay has two models of the use. Ramp 0 is the peak from the grant. Ramp 1 is a straight line to the peak at the end. The gate passes when the p90 of the waits goes down and the risk does not go up beyond its noise floor. The risk is the share of the minutes with a use above the memory less the reserve. The floor is the noise of an A/A run (the holds again, on a second grid of ticks), and at least 0.1 points. The flip replays the pooled policy with each peak ratio at half its value. The risk goes up, so the gate fails.
 

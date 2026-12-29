@@ -9,11 +9,13 @@
  *   take the same room from the others.
  * - The free memory for new leases counts the use of each lease, also above its amount (H187). Thus an over lease does not
  *   make the broker grant memory that is not there. The finding tells the holder that its amount is wrong.
+ * - A lease is oversized when its job uses far less than the lease states for a long time (`oversized.ts`).
  * - The hold of a lease is the part of the memory that the grant check counts for it (h308). After 30 minutes of measures,
  *   it follows the measured use, below the stated memory. The over finding reads the stated memory, not the hold.
  */
 
 import type { Lease } from "./broker.ts";
+import type { Oversized } from "./oversized.ts";
 import { diskSize } from "./units.ts";
 
 /** The id of the memory in the amounts of a lease. */
@@ -51,6 +53,48 @@ export interface LeaseUse {
    * a long lease. A daemon of an older version gives none.
    */
   readonly heldMb?: number;
+  /** The state of a lease that uses far less than it states for a long time. Another lease has none. */
+  readonly oversized?: Oversized;
+}
+
+/** The use of one lease at one time, from the store. */
+export interface LeaseUseRow {
+  readonly at: number;
+  readonly lease: string;
+  readonly holder: string;
+  readonly job: string;
+  /** The memory amount of the lease, in MB. */
+  readonly grantedMb: number;
+  /** The measured memory of its job, in MB. */
+  readonly usedMb: number;
+}
+
+/** The rows of the use of the leases, and the size of their table. */
+export interface LeaseUseRows {
+  /** The rows of the window, the newest first. */
+  readonly rows: readonly LeaseUseRow[];
+  readonly table: LeaseUseTable;
+}
+
+/** The size of the table of the use of the leases. */
+export interface LeaseUseTable {
+  readonly rows: number;
+  /** The bytes of the pages of the table, or `null` when this SQLite does not give them. */
+  readonly bytes: number | null;
+  /** The bytes that `leaseUseBytes` gives for this count of rows. */
+  readonly lawBytes: number;
+}
+
+/** The bytes of one row of the table of the use of the leases, with its part of the pages. A test fits it on a real store. */
+export const LEASE_USE_ROW_BYTES = 57;
+
+/**
+ * This function gives the size of the table of the use of the leases, in bytes. It is a law over the count of the leases.
+ * Each held lease adds one row for each minute, and each ended lease adds at most one last row. `held` is the mean count
+ * of the leases that run at one time. `ended` is the count of the leases that end in the kept time.
+ */
+export function leaseUseBytes(held: number, ended: number, keptMs: number, everyMs = 60_000): number {
+  return LEASE_USE_ROW_BYTES * ((held * keptMs) / everyMs + ended);
 }
 
 /** This function tells if a peak is far above the stated memory. A stated memory of 0 is over at a peak of `overMinMb`. */
