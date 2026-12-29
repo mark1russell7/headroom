@@ -128,6 +128,9 @@ import {
   startCapPassLine,
   START_CAP_DEFAULT,
   isGrantPolicy,
+  GUESSED_START_DEFAULT,
+  GUESSED_START_RULES,
+  isGuessedStartRule,
   isQueueEngine,
   parseGrantPolicy,
   QUEUE_ENGINES,
@@ -156,6 +159,7 @@ import {
   type Peer,
   type PoolTags,
   type PoolView,
+  type HeadView,
   type QueueEngineView,
   type ProcessInfo,
   type Sampler,
@@ -184,6 +188,7 @@ import { diskCommand } from "./disk-cli.ts";
 import { clientArgs, detachedLine, detachedLogPath, noDaemonLine, requeueCommand, routeLine, startDetachedClient, tellParent, waitForDaemon, windowsRelayLaunch } from "./detach.ts";
 import { GPU_USAGE, gpuCommand } from "./gpu-cli.ts";
 import { queueEngineLine } from "./grant-metrics.ts";
+import { guessedStartLine } from "./head-metrics.ts";
 import { CACHE_SPLIT_USAGE, cacheSplitCommand } from "./cache-split-cli.ts";
 import { SLOW_SAMPLE_IDS, STARTS_USAGE, startsCommand } from "./starts-cli.ts";
 import { HISTORY_USAGE, historyWindow, MEMORY_USAGE, memoryCommand, WINDOW_OPTIONS } from "./history-cli.ts";
@@ -2086,6 +2091,14 @@ function printConfig(config: Config): void {
         : "queue-engine: scheduler. The lease queue of @mark1russell7/scheduler picks the next lease. The way back is headroom config queue-engine --clear.",
     );
   }
+  // A daemon of an older version has no setting guessedStart.
+  if (config.guessedStart !== undefined) {
+    printer.line(
+      config.guessedStart === "hold"
+        ? "guessed-start: hold (the default). A job with a known run waits for a first request whose start is a guess."
+        : "guessed-start: pass. A job with a known run of 10 minutes or less goes before a first request whose start is a guess, for 10 minutes. The way back is headroom config guessed-start --clear.",
+    );
+  }
   // H179: a daemon of an older version has no setting alerts.
   if (config.alerts !== undefined) for (const line of alertsLines(config.alerts)) printer.line(line);
 }
@@ -2129,6 +2142,23 @@ async function queueEngineConfig(connection: Connection, value: string | undefin
     return 0;
   }
   printConfig(await connection.call<Config>(["config", "set"], { queueEngine: value ?? null }));
+  return 0;
+}
+
+/** The usage of `headroom config guessed-start`. */
+const GUESSED_START_USAGE = `Usage: headroom config guessed-start (show the rule and its starts), headroom config guessed-start ${GUESSED_START_RULES.join("|")}, or headroom config guessed-start --clear (the default: ${GUESSED_START_DEFAULT})`;
+
+/**
+ * `headroom config guessed-start hold|pass` sets the rule of a later request with a known run, when the start of the first
+ * request is a guess. `--clear` gives the default. With no value, the command shows the rule and the count of its starts.
+ */
+async function guessedStartConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  if (extra || (clear && value !== undefined) || (value !== undefined && !isGuessedStartRule(value))) return (printer.error(GUESSED_START_USAGE), 2);
+  if (value === undefined && !clear) {
+    printer.line(guessedStartLine(await connection.call<HeadView>(["resources", "head"], {})));
+    return 0;
+  }
+  printConfig(await connection.call<Config>(["config", "set"], { guessedStart: value ?? null }));
   return 0;
 }
 
@@ -2491,9 +2521,10 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "start-cap" || name === "startCap") return startCapConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "grant-policy" || name === "grantPolicy") return grantPolicyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "queue-engine" || name === "queueEngine") return queueEngineConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "guessed-start" || name === "guessedStart") return guessedStartConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     printer.error(
-      `Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, ${OUTSIDE_CONFIG_USAGE}, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config queue-engine broker|scheduler, headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>`,
+      `Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, ${OUTSIDE_CONFIG_USAGE}, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config queue-engine broker|scheduler, headroom config guessed-start hold|pass, headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>`,
     );
     return 2;
   }

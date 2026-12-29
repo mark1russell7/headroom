@@ -45,6 +45,7 @@ import {
 } from "./docker.ts";
 import { leaseContainers, type LeaseContainers } from "./lease-containers.ts";
 import { PEAK_LIMIT, PEAK_MIN_MB, PeakTracker, type PeakKind, type PeaksAnswer } from "./memory-peaks.ts";
+import { GUESSED_START_RULES, isGuessedStartRule, type GuessedStartRule } from "./guessed-start.ts";
 import { isQueueEngine, QUEUE_ENGINES, type QueueEngine } from "./queue-engine.ts";
 import type { StartMisses } from "./start-misses.ts";
 import type { EndedWait } from "./wait-causes.ts";
@@ -594,6 +595,8 @@ export interface ConfigChange {
   readonly grantPolicy?: GrantPolicy | null | undefined;
   /** The engine that picks the next lease of the queue. `null` gives the default: the rules of the broker. */
   readonly queueEngine?: QueueEngine | null | undefined;
+  /** The rule of a later request with a known run, when the start of the first request is a guess. `null` gives the default: `hold`. */
+  readonly guessedStart?: GuessedStartRule | null | undefined;
   /** The cores that the broker keeps for Mark (H23): a number from 0 to the count of processors. `null` gives the default of 2. */
   readonly cpuReserve?: number | null | undefined;
   /** The presence rules (H33): true for on, false for off. `null` gives the default: on. */
@@ -1276,6 +1279,7 @@ export class Engine {
       // h296: the grant policy of the memory, and the table of the peak ratios of each lease for the pooled margin.
       grant: this.#store.config().grantPolicy,
       queueEngine: this.#store.config().queueEngine,
+      guessedStart: this.#store.config().guessedStart,
       ratios: (lease) => this.#ratiosOf(lease),
       // h308: the hold of a long lease follows its measured use, with the margin from data and the floor of its command.
       holdMargin: (id) => (id === MEMORY ? this.#holdMargin : LONG_HOLD_MARGIN),
@@ -3334,6 +3338,10 @@ export class Engine {
     if (queueEngine !== undefined && queueEngine !== null && !isQueueEngine(queueEngine)) {
       throw withErrorKind(new RangeError(`The engine of the queue must be one of ${QUEUE_ENGINES.join(", ")}`), "invalid");
     }
+    const guessedStart = change.guessedStart;
+    if (guessedStart !== undefined && guessedStart !== null && !isGuessedStartRule(guessedStart)) {
+      throw withErrorKind(new RangeError(`The rule of a guessed start must be one of ${GUESSED_START_RULES.join(", ")}`), "invalid");
+    }
     const personHolders = change.personHolders === undefined || change.personHolders === null ? change.personHolders : checkPersonHolders(change.personHolders);
     // The check is the last one, because its refusal is an event. It reads the stored folder of the asks, not the folder of this change.
     const listChange = safeStopImages === undefined ? null : this.#safeStopListChange(safeStopImages ?? SAFE_STOP_IMAGES_DEFAULT, author);
@@ -3413,6 +3421,10 @@ export class Engine {
       this.#store.setConfig("queueEngine", queueEngine);
       this.#broker.setQueueEngine(this.#store.config().queueEngine);
     }
+    if (guessedStart !== undefined) {
+      this.#store.setConfig("guessedStart", guessedStart);
+      this.#broker.setGuessedStart(this.#store.config().guessedStart);
+    }
     if (alerts !== undefined) {
       // H179: an empty set is no setting. The next sample examines the new limits.
       this.#store.setConfig("alerts", alerts === null || Object.keys(alerts).length === 0 ? null : JSON.stringify(alerts));
@@ -3429,8 +3441,8 @@ export class Engine {
     }
     // H31: a new floor or a new usage file can let a waiting lease start. H23: a smaller CPU reserve can too. H47: a higher
     // limit can too. H33: a change of the presence rules can too. H197: a higher start cap can too. h296: a pooled margin can too.
-    // The other engine of the queue can pick a lease that waits.
-    if (floor !== undefined || usageFile !== undefined || reserve !== undefined || limit !== undefined || presence || startCap !== undefined || grantPolicy !== undefined || queueEngine !== undefined) {
+    // The other engine of the queue can pick a lease that waits. The rule of a guessed start can let one pass.
+    if (floor !== undefined || usageFile !== undefined || reserve !== undefined || limit !== undefined || presence || startCap !== undefined || grantPolicy !== undefined || queueEngine !== undefined || guessedStart !== undefined) {
       this.#facts = null;
       this.#persist(this.#broker.tick(this.capacity()));
     }

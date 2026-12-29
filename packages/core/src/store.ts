@@ -40,6 +40,7 @@ import { bytesOfTable, LEASE_USE_ROW_BYTES, type LeaseUseRow, type LeaseUseTable
 import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
 import { grantPolicyOf, type GrantPolicy } from "./pool.ts";
+import { guessedStartOf, type GuessedStartRule } from "./guessed-start.ts";
 import { queueEngineOf, type QueueEngine } from "./queue-engine.ts";
 import type { GrantGateEntry, GrantNumber } from "./grant-number.ts";
 import type { RoomState } from "./room-grant.ts";
@@ -1042,6 +1043,8 @@ export interface Config {
   readonly grantPolicy: GrantPolicy;
   /** The engine that picks the next lease of the queue: `broker` (the default) or `scheduler`. */
   readonly queueEngine: QueueEngine;
+  /** The rule of a later request with a known run, when the start of the first request is a guess: `hold` (the default) or `pass`. */
+  readonly guessedStart: GuessedStartRule;
   /**
    * The alert limits that differ from the defaults (H179), by the names of `AlertRules`. A computer with its own lines (for
    * example a hold of the jobs below 2 GB of available memory) sets them here. The default is no differences.
@@ -1530,13 +1533,14 @@ export class Store {
       startCap: startCapOf(values.get("startCap")),
       grantPolicy: grantPolicyOf(values.get("grantPolicy")),
       queueEngine: queueEngineOf(values.get("queueEngine")),
+      guessedStart: guessedStartOf(values.get("guessedStart")),
       alerts: alertRulesOf(values.get("alerts")),
     };
   }
 
   /**
    * This function sets one setting. `null` removes it. The value of `health`, `expiry`, `alerts`, `startCap`,
-   * `safeStopImages`, `personHolders`, `outsideBudgets` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `queueEngine` is its name. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * `safeStopImages`, `personHolders`, `outsideBudgets` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `queueEngine` and `guessedStart` is its name. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {

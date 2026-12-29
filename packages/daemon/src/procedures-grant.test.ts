@@ -1,4 +1,4 @@
-import { Engine, HOLDS_POLICY, Store, type Config, type PoolView, type QueueEngineView, type Sampler } from "@headroom/core";
+import { Engine, HOLDS_POLICY, Store, type Config, type HeadView, type PoolView, type QueueEngineView, type Sampler } from "@headroom/core";
 import { describe, expect, it } from "vitest";
 import { resourceProcedures } from "./procedures.ts";
 
@@ -26,6 +26,26 @@ describe("the procedures of the queue engine", () => {
     expect(await call<QueueEngineView>("resources.queue", {})).toEqual({ engine: "scheduler", picks: "scheduler", starts: 0, differences, faults: 0 });
     await expect(call<Config>("config.set", { queueEngine: "other" })).rejects.toThrow();
     expect((await call<Config>("config.set", { queueEngine: null })).queueEngine).toBe("broker");
+    engine.close();
+  });
+});
+
+describe("the procedures of the hold of the first request", () => {
+  it("sets the rule of a guessed start through config.set, refuses an unknown rule at the input, and gives the view through resources.head", async () => {
+    const engine = new Engine({ sampler, store: new Store(":memory:"), now: () => 10_000_000, sessionsDir: "/nowhere" });
+    const procedures = resourceProcedures(engine);
+    const call = async <T>(path: string, input: unknown): Promise<T> => {
+      const procedure = procedures.find((each) => each.path.join(".") === path);
+      if (procedure === undefined) throw new Error(`no procedure ${path}`);
+      const parsed = (procedure.input as unknown as { parse(value: unknown): unknown }).parse(input);
+      return (await (procedure.handler as unknown as (value: unknown, context: unknown) => Promise<T>)(parsed, {})) as T;
+    };
+    const view = { headWaitMs: 60_000, held: null, backfills: 0, guessedStart: "hold", guessedPasses: 0 };
+    expect(await call<HeadView>("resources.head", {})).toEqual(view);
+    expect((await call<Config>("config.set", { guessedStart: "pass" })).guessedStart).toBe("pass");
+    expect(await call<HeadView>("resources.head", {})).toEqual({ ...view, guessedStart: "pass" });
+    await expect(call<Config>("config.set", { guessedStart: "other" })).rejects.toThrow();
+    expect((await call<Config>("config.set", { guessedStart: null })).guessedStart).toBe("hold");
     engine.close();
   });
 });

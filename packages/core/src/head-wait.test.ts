@@ -3,6 +3,7 @@ import { uniformDouble } from "@mark1russell7/rigor-testkit/arbitrary";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { Broker, HEAD_WAIT_DEFAULT_MS, HEAD_WAIT_UNKNOWN_RUN_MS, PERSON_PRIORITY, type Capacity, type Lease } from "./broker.ts";
+import { GUESSED_START_DEFAULT, type GuessedStartRule } from "./guessed-start.ts";
 
 const SECOND = 1000;
 const MINUTE = 60_000;
@@ -29,7 +30,7 @@ describe("the hold of the first request after 1 minute of wait (h316)", () => {
       // The time that an overdue job has left (H225): the build has 3 minutes, each other job 1 minute.
       runLeftMs: (lease) => (lease.job === "build" ? 3 * MINUTE : MINUTE),
     });
-    expect(broker.head()).toEqual({ headWaitMs: MINUTE, held: null, backfills: 0 });
+    expect(broker.head()).toEqual({ headWaitMs: MINUTE, held: null, backfills: 0, guessedStart: "hold", guessedPasses: 0 });
     const build = broker.request({ holder: "graph", job: "build", amounts: { memory: 5000 }, pid: 7 });
     broker.tick(CAPACITY);
     // The first request needs all the room: it starts at the end of the build, 5 minutes from now.
@@ -42,7 +43,7 @@ describe("the hold of the first request after 1 minute of wait (h316)", () => {
     const short = broker.request({ holder: "lag", job: "short", amounts: { memory: 1500 }, pid: 9 });
     broker.tick(CAPACITY);
     expect(broker.get(short.id)?.state).toBe("granted");
-    expect(broker.head()).toEqual({ headWaitMs: MINUTE, held: gate.id, backfills: 1 });
+    expect(broker.head()).toEqual({ headWaitMs: MINUTE, held: gate.id, backfills: 1, guessedStart: "hold", guessedPasses: 0 });
 
     // The build and the short job run past their expected runs. The start of the first request moves to 3 minutes from
     // now, the end of the build. A job of 4 minutes would delay it, and a job of 2 minutes ends before it.
@@ -52,7 +53,7 @@ describe("the hold of the first request after 1 minute of wait (h316)", () => {
     broker.tick(CAPACITY);
     expect(broker.get(other.id)).toMatchObject({ state: "waiting", reason: "waits for the first request (gate): its run of 4 min would delay that request" });
     expect(broker.get(tiny.id)?.state).toBe("granted");
-    expect(broker.head()).toEqual({ headWaitMs: MINUTE, held: gate.id, backfills: 2 });
+    expect(broker.head()).toEqual({ headWaitMs: MINUTE, held: gate.id, backfills: 2, guessedStart: "hold", guessedPasses: 0 });
     // No lease that went first stops: each one runs to its own end.
     for (const lease of [build, short, tiny]) expect(broker.get(lease.id)?.state).toBe("granted");
 
@@ -79,7 +80,7 @@ describe("the hold of the first request after 1 minute of wait (h316)", () => {
     const probe = broker.request({ holder: "lag", job: "probe", amounts: { memory: 500 }, pid: 9 });
     broker.tick(CAPACITY);
     expect(broker.get(probe.id)?.state).toBe("granted");
-    expect(broker.head()).toEqual({ headWaitMs: MINUTE, held: gate.id, backfills: 1 });
+    expect(broker.head()).toEqual({ headWaitMs: MINUTE, held: gate.id, backfills: 1, guessedStart: "hold", guessedPasses: 0 });
 
     // After 10 minutes of wait, a job with no known run waits for the first request too.
     now += 9 * MINUTE;
@@ -123,7 +124,7 @@ const FIRST_WAIT_BOUND_MS = MINUTE + 3 * RUN_MAX_MS + 2 * TICK_MS;
 const QUEUE_END_MS = 6 * 60 * MINUTE;
 
 /** This function runs a queue on a broker with a head wait. The jobs arrive, run and end on a simulated clock. */
-function runQueue(jobs: readonly Job[], headWaitMs: number): JobRecord[] {
+function runQueue(jobs: readonly Job[], headWaitMs: number, guessedStart: GuessedStartRule = GUESSED_START_DEFAULT): JobRecord[] {
   let now = 0;
   let next = 0;
   const indexOf = new Map<string, number>();
@@ -131,7 +132,7 @@ function runQueue(jobs: readonly Job[], headWaitMs: number): JobRecord[] {
     const job = jobs[indexOf.get(lease.id) ?? -1];
     return job === undefined || job.factor === null ? null : Math.round(job.runS * SECOND * job.factor);
   };
-  const broker = new Broker({ now: () => now, newId: () => `j${next++}`, isAlive: () => true, used: () => 0, reserveMb: 1000, headWaitMs, runMs: expected });
+  const broker = new Broker({ now: () => now, newId: () => `j${next++}`, isAlive: () => true, used: () => 0, reserveMb: 1000, headWaitMs, guessedStart, runMs: expected });
   const order = jobs.map((job, index) => ({ job, index })).sort((a, b) => a.job.atS - b.job.atS || a.index - b.index);
   const records: JobRecord[] = jobs.map((job) => ({ requestedAt: job.atS * SECOND, firstAt: null, grantedAt: null, stopped: false }));
   const ends = new Map<string, number>();
@@ -213,6 +214,28 @@ describe("no starvation in the queue (h316)", () => {
     const counterexample = result.counterexample?.[0];
     expect(counterexample === undefined ? null : starvation(runQueue(counterexample, OLD_HEAD_WAIT_MS))).toMatch(/waited .* s as the first request/);
   });
+});
+
+/**
+ * The cost of the rule `pass` of a guessed start. A job with a known run goes before a first request whose start is a
+ * guess, so a first request can wait past the bound. This is the reason for the default `hold`.
+ */
+describe("the first request under the rule pass of a guessed start", () => {
+  /** The facts of the queues: the queues over the bound, the longest wait of a first request in s, and the sum of all waits in minutes. */
+  const costOf = (rule: GuessedStartRule): { over: number; firstS: number; allMin: number } => {
+    const runs = fc.sample(queues, { seed: SEED, numRuns: 300 }).map((jobs) => runQueue(jobs, HEAD_WAIT_DEFAULT_MS, rule));
+    const waits = runs.flat().map((record) => ({ first: (record.grantedAt ?? Number.NaN) - (record.firstAt ?? record.grantedAt ?? 0), all: (record.grantedAt ?? Number.NaN) - record.requestedAt }));
+    return { over: runs.filter((run) => starvation(run) !== null).length, firstS: Math.max(...waits.map((wait) => wait.first)) / SECOND, allMin: Math.round(waits.reduce((sum, wait) => sum + wait.all, 0) / MINUTE) };
+  };
+
+  it("makes the sum of all waits smaller, but some first requests wait past the bound, and each one starts in a longer bound", () => {
+    const [hold, pass] = [costOf("hold"), costOf("pass")];
+    expect(hold.over).toBe(0);
+    expect(pass.allMin).toBeLessThan(hold.allMin);
+    expect(pass.over).toBeGreaterThan(0);
+    // The jobs go first for 10 minutes, and then the jobs that run end: at most 2.5 times the longest run.
+    expect(pass.firstS * SECOND).toBeLessThanOrEqual(HEAD_WAIT_UNKNOWN_RUN_MS + 2.5 * RUN_MAX_MS + 2 * TICK_MS);
+  }, 120_000);
 });
 
 describe("a lease that a person waits on", () => {
