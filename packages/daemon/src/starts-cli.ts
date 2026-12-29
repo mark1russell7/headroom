@@ -440,7 +440,8 @@ async function dailyCommand(
   const lines = [`The process starts of each UTC day of the last ${days === 1 ? "day" : `${days} days`}, by ${what}:`];
   for (const { day, starts, rows: list } of answer.days) {
     if (list.length === 0) {
-      lines.push(`${day}: no start in the log.`);
+      if (answer.firstDay === null) lines.push(`${day}: not measured. The log is empty.`);
+      else lines.push(day < answer.firstDay ? `${day}: not measured. The log starts on ${answer.firstDay}.` : `${day}: no start in the log.`);
       continue;
     }
     lines.push(`${day}: ${starts.toLocaleString("en-US")} starts.`);

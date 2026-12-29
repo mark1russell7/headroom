@@ -1634,7 +1634,7 @@ export function startsProcedures(
     .input(zodAdapter<StartsDailyProcedureInput>(StartsDailyProcedureInput))
     .output(anything<StartsDailyAnswer | null>())
     .meta({
-      description: "Give the process starts of each UTC day of the last days, by program or by owner. A day with no start in the log has no rows. null: the start log is not there.",
+      description: "Give the process starts of each UTC day of the last days, by program or by owner. A day with no start in the log has no rows. firstDay is the first day of the log: it did not measure the days before it. null: the start log is not there.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },

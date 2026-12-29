@@ -10,9 +10,9 @@
  */
 
 import { existsSync } from "node:fs";
-import { dailyByHolder, dailyByProgram, dailyStarts, openStartLog, type DailyHolderStarts, type DailyProgramStarts } from "@headroom/core";
-import { metrics, type Meter } from "@opentelemetry/api";
-import { inChildSpanAsync, SERVICE_NAME } from "./spans.ts";
+import { dailyByHolder, dailyByProgram, dailyStarts, firstDailyDay, openStartLog, type DailyHolderStarts, type DailyProgramStarts } from "@headroom/core";
+import type { Meter } from "@opentelemetry/api";
+import { measuredReport } from "./report-run.ts";
 import { workerResult } from "./worker-result.ts";
 
 /** The days of `--daily` with no `--days`. */
@@ -24,7 +24,7 @@ export type DailyGroup = (typeof DAILY_GROUPS)[number];
 
 /** The name of the span of one read of the daily starts. */
 export const STARTS_DAILY_SPAN = "starts daily";
-/** The reads of the daily starts, with the attribute `headroom.starts.daily.outcome`: `read`, `no_log` or `error`. */
+/** The reads of the daily starts, with the attribute `headroom.report.outcome`: `pass`, `none` (no start log) or `error`. */
 export const STARTS_DAILY_READS_METRIC = "headroom.starts.daily.reads";
 /** The time of a read of the daily starts, in seconds. */
 export const STARTS_DAILY_DURATION_METRIC = "headroom.starts.daily.duration";
@@ -37,13 +37,15 @@ export interface StartsOfDay {
   readonly day: string;
   /** All the starts of the day in the log. */
   readonly starts: number;
-  /** The groups of the day, in the order of the log. A day with no start in the log has none. */
+  /** The groups of the day, the most starts first. A day with no start in the log has none. */
   readonly rows: readonly (DailyProgramStarts | DailyHolderStarts)[];
 }
 
 /** The answer of the procedure `starts.daily`. */
 export interface StartsDailyAnswer {
   readonly by: DailyGroup;
+  /** The first UTC day with a count in the log, or `null` for an empty log. The log did not measure a day before it. */
+  readonly firstDay: string | null;
   /** One entry for each day of the span, the oldest day first. */
   readonly days: readonly StartsOfDay[];
 }
@@ -71,7 +73,7 @@ export function readStartsDaily(input: StartsDailyInput): StartsDailyAnswer | nu
       const own = rows.filter((row) => row.day === day);
       return { day, starts: own.reduce((sum, row) => sum + row.starts, 0), rows: own };
     });
-    return { by: input.by, days };
+    return { by: input.by, firstDay: firstDailyDay(db), days };
   } finally {
     db.close();
   }
@@ -83,33 +85,28 @@ export function readStartsDailyInWorker(input: StartsDailyInput): Promise<Starts
 }
 
 /**
- * This function does a read in a span `starts daily`, and records its outcome and its time. With no `meter`, the meter
- * comes from the global provider at the time of the call. Thus a read after the start of the telemetry records its metrics.
+ * This function does a read in a span `starts daily`, and records its outcome and its time (`measuredReport`). With no
+ * `meter`, the meter comes from the global provider at the time of the call.
  */
-export async function tracedStartsDaily(
+export function tracedStartsDaily(
   input: StartsDailyInput,
   read: (input: StartsDailyInput) => Promise<StartsDailyAnswer | null> | StartsDailyAnswer | null,
-  meter: Meter = metrics.getMeter(SERVICE_NAME),
+  meter?: Meter,
 ): Promise<StartsDailyAnswer | null> {
-  const reads = meter.createCounter(STARTS_DAILY_READS_METRIC, { description: "The reads of the starts of each day", unit: "{read}" });
-  const duration = meter.createHistogram(STARTS_DAILY_DURATION_METRIC, { description: "The time of a read of the starts of each day", unit: "s" });
-  const started = performance.now();
-  let outcome = "error";
-  try {
-    return await inChildSpanAsync(STARTS_DAILY_SPAN, { "headroom.starts.daily.days": input.days, "headroom.starts.daily.by": input.by }, async (span) => {
-      const answer = await read(input);
-      outcome = answer === null ? "no_log" : "read";
-      span?.setAttribute("headroom.starts.daily.outcome", outcome);
-      if (answer !== null) {
-        span?.setAttributes({
-          "headroom.starts.daily.days_with_starts": answer.days.filter((day) => day.starts > 0).length,
-          "headroom.starts.daily.starts": answer.days.reduce((sum, day) => sum + day.starts, 0),
-        });
-      }
-      return answer;
-    });
-  } finally {
-    reads.add(1, { "headroom.starts.daily.outcome": outcome });
-    duration.record((performance.now() - started) / 1000, { "headroom.starts.daily.outcome": outcome });
-  }
+  return measuredReport(
+    { span: STARTS_DAILY_SPAN, runs: STARTS_DAILY_READS_METRIC, duration: STARTS_DAILY_DURATION_METRIC, what: "the reads of the starts of each day" },
+    { "headroom.starts.daily.days": input.days, "headroom.starts.daily.by": input.by },
+    meter,
+    async () => read(input),
+    (answer) =>
+      answer === null
+        ? { outcome: "none", attributes: {} }
+        : {
+            outcome: "pass",
+            attributes: {
+              "headroom.starts.daily.days_with_starts": answer.days.filter((day) => day.starts > 0).length,
+              "headroom.starts.daily.starts": answer.days.reduce((sum, day) => sum + day.starts, 0),
+            },
+          },
+  );
 }

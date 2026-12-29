@@ -156,8 +156,8 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.start_log.lag.p50` | gauge | `s` | none | The median of the time from the creation of a process to its row on the disk, over 24 hours |
 | `headroom.start_log.lag.p99` | gauge | `s` | `headroom.start_log.gate` | The p99 of the time from the creation of a process to its row on the disk, over 24 hours |
 | `headroom.start_log.slow_steps` | counter | `{step}` | `headroom.start_log.cause` | The slow steps of the writer of the start log |
-| `headroom.starts.daily.duration` | histogram | `s` | `headroom.starts.daily.outcome` | The time of a read of the starts of each day |
-| `headroom.starts.daily.reads` | counter | `{read}` | `headroom.starts.daily.outcome` | The reads of the starts of each day |
+| `headroom.starts.daily.duration` | histogram | `s` | `headroom.report.outcome` | The duration of the reads of the starts of each day |
+| `headroom.starts.daily.reads` | counter | `{report}` | `headroom.report.outcome` | The runs of the reads of the starts of each day |
 | `headroom.starts.match.duration` | histogram | `s` | `headroom.starts.match.outcome` | The time of a read of the starts whose command line holds a text |
 | `headroom.starts.match.reads` | counter | `{read}` | `headroom.starts.match.outcome` | The reads of the starts whose command line holds a text |
 | `headroom.store.starts` | counter | `{start}` | `headroom.store.start` | The starts of the daemon, by the state of its store |

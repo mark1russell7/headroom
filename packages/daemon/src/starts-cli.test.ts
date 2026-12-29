@@ -185,7 +185,7 @@ describe("the starts of each day", () => {
     expect(await startsCommand(["--daily", "--days", "2"], path, output, { now: () => T0 })).toBe(0);
     const text = output.lines.join("\n");
     expect(text).toContain("The process starts of each UTC day of the last 2 days, by the program of the parent and the program:");
-    expect(text).toContain("2026-11-15: no start in the log.");
+    expect(text).toContain("2026-11-15: not measured. The log starts on 2026-11-16.");
     // The adoption of explorer.exe is no start.
     expect(text).toContain("2026-11-16: 3 starts.");
     expect(text).not.toContain("explorer.exe");
@@ -212,7 +212,7 @@ describe("the starts of each day", () => {
     expect(await startsCommand(["--daily", "--days", "2", "--by", "holder"], path, output, { now: () => T0 })).toBe(0);
     const text = output.lines.join("\n");
     expect(text).toContain("The process starts of each UTC day of the last 2 days, by the owner of headroom status:");
-    expect(text).toContain("2026-11-15: no start in the log.");
+    expect(text).toContain("2026-11-15: not measured. The log starts on 2026-11-16.");
     expect(text).toContain("2026-11-16: 3 starts.");
     expect(text).toMatch(/\n {10}2 {2}session:client +session\n/);
     expect(text).toMatch(/\n {10}1 {2}\(not known\)\n/);
