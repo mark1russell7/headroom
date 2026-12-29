@@ -1549,6 +1549,8 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
     holder,
     job,
     amounts,
+    // An amount that the client took from a prediction or from the default is not a typed size.
+    ...(mem === "auto" ? { memoryAuto: true } : {}),
     pid: process.pid,
     ...(values.priority ? { priority: Number(values.priority) } : {}),
     ...(log === null ? {} : { log }),

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { JobState, RunReport } from "@headroom/core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CASES } from "./fixtures/cases.ts";
@@ -31,10 +32,10 @@ afterAll(async () => {
 });
 
 /** This function runs a command through `headroom run`, and gives its report and its lines. */
-async function run(name: string, options: readonly string[] = []): Promise<{ readonly report: RunReport; readonly lines: string }> {
+async function run(name: string, options: readonly string[] = [], node: readonly string[] = []): Promise<{ readonly report: RunReport; readonly lines: string }> {
   const file = join(host.home, `report-${name}.json`);
   const [program = "", ...rest] = HEADROOM;
-  const child = spawn(program, [...rest, "run", ...options, "--report", file, "--", ...(COMMANDS[name] ?? [])], { cwd: host.project.cwd, stdio: ["ignore", "ignore", "pipe"] });
+  const child = spawn(program, [...node, ...rest, "run", ...options, "--report", file, "--", ...(COMMANDS[name] ?? [])], { cwd: host.project.cwd, stdio: ["ignore", "ignore", "pipe"] });
   let lines = "";
   child.stderr.setEncoding("utf8").on("data", (text: string) => (lines += text));
   await new Promise((done) => child.once("close", done));
@@ -71,5 +72,29 @@ describe.skipIf(process.platform === "win32")("a common command with no size", (
     expect(typed.report).toMatchObject({ outcome: "ran", leaseMb: 1000 });
     expect(typed.lines).toMatch(/the typed size of .* times over the prediction of .* The typed size stays\./);
     expect(typed.lines).not.toContain("this run states no memory");
+  });
+
+  // The next tests start after the commands above, so `vitest.run` has past runs.
+  it("does not call the default amount a typed size, when the prediction does not come", { timeout: 60_000 }, async () => {
+    // The client cannot read the prediction, and the daemon has one. Thus the default of 1 GB is far from it.
+    const preload = join(host.home, "no-suggest.mjs");
+    writeFileSync(preload, `const send = globalThis.fetch;
+globalThis.fetch = (url, init) => (/resources[/.]suggest/.test(String(url?.url ?? url)) ? Promise.reject(new Error("no prediction")) : send(url, init));`);
+    const { report, lines } = await run("vitest.run", [], ["--import", pathToFileURL(preload).href]);
+    expect(report).toMatchObject({ outcome: "ran", rung: null, predictedMb: null, leaseMb: 1024 });
+    expect(lines).not.toContain("the typed size of");
+  });
+
+  it("gets no learned limit from the door, and gets one from --mem auto", { timeout: 60_000 }, async () => {
+    const setLimit = (learnedLimit: boolean | null): Promise<unknown> => host.daemon.call(["config", "set"], { learnedLimit });
+    await setLimit(true);
+    try {
+      const door = await run("vitest.run");
+      expect(door.report).toMatchObject({ outcome: "ran", rung: "job" });
+      expect(door.lines).not.toContain("the job cannot use more than");
+      expect((await run("vitest.run", ["--mem", "auto"])).lines).toContain("the job cannot use more than");
+    } finally {
+      await setLimit(null);
+    }
   });
 });

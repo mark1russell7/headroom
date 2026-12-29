@@ -52,6 +52,8 @@ export interface SizedRequest {
   readonly holder: string;
   readonly amounts: Readonly<Record<string, number>>;
   readonly key?: JobKey | null | undefined;
+  /** True when nobody typed the memory: it comes from `--mem auto` or from the door. */
+  readonly memoryAuto?: boolean | undefined;
 }
 
 /**
@@ -60,7 +62,7 @@ export interface SizedRequest {
  */
 export function noteSizeGap(engine: Pick<Engine, "leaseKeyRow" | "suggest">, request: SizedRequest, lease: Pick<Lease, "id">): SizeGap | null {
   const statedMb = request.amounts["memory"];
-  if (statedMb === undefined || request.key === undefined || request.key === null) return null;
+  if (statedMb === undefined || request.memoryAuto === true || request.key === undefined || request.key === null) return null;
   try {
     const row = engine.leaseKeyRow(lease.id);
     if (row === null || row.predictedMb === null) return null;

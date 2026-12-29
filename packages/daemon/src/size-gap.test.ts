@@ -104,11 +104,11 @@ describe("a typed size that is far from the prediction", () => {
     expect((await capture.spans()).some((span) => span.attributes["headroom.lease.size.gap"] === "over")).toBe(true);
   });
 
-  it("gives no note for a size near the prediction, for a job with no run and for a request with no key", async () => {
+  it("gives no note for a size near the prediction, for a job with no run, for a request with no key and for an amount of --mem auto", async () => {
     const { ask, key } = host();
     const capture = captured();
-    const quiet = [await ask(704), await ask(1408), await ask(4000, { job: "tsc -p b", key: { ...key, kind: "typecheck", command: "tsc -p b" } }), await ask(4000, { key: undefined })];
-    expect(quiet.map((lease) => lease.sizeGap)).toEqual([undefined, undefined, undefined, undefined]);
+    const quiet = [await ask(704), await ask(1408), await ask(4000, { job: "tsc -p b", key: { ...key, kind: "typecheck", command: "tsc -p b" } }), await ask(4000, { key: undefined }), await ask(4000, { memoryAuto: true })];
+    expect(quiet.map((lease) => lease.sizeGap)).toEqual([undefined, undefined, undefined, undefined, undefined]);
     expect(await pointsOf(capture, SIZE_GAPS_METRIC)).toEqual([]);
   });
 
@@ -116,6 +116,8 @@ describe("a typed size that is far from the prediction", () => {
     const { call, key } = host();
     const lease = await call("resources.defer", { holder: "tests", job: JOB, amounts: { memory: 4000 }, log: "/tmp/size-gap.log", key, start: { args: [], cwd: "/", env: {} } });
     expect(lease.sizeGap).toMatchObject({ direction: "over", factor: 4000 / 704 });
+    const auto = await call("resources.defer", { holder: "tests", job: JOB, amounts: { memory: 4000 }, memoryAuto: true, log: "/tmp/size-gap.log", key, start: { args: [], cwd: "/", env: {} } });
+    expect(auto.sizeGap).toBeUndefined();
   });
 
   it("gives one line to the caller", () => {
