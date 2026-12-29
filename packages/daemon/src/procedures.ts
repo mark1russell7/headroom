@@ -11,6 +11,7 @@ import { countedRequest } from "./floor-count.ts";
 import { countLeft } from "./job-left.ts";
 import { countLimitStop } from "./limit-count.ts";
 import { nearRequest } from "./near-request.ts";
+import { noteSizeGap, recordPeakRatio } from "./size-gap.ts";
 import { connectionOf } from "./caller.ts";
 import type { DeferredStarts } from "./deferred.ts";
 import { REQUEUE_MAX } from "./detach.ts";
@@ -743,8 +744,10 @@ export function resourceProcedures(
           kind: input.kind,
         }));
         span?.setAttributes({ ...decisionAttributes(decided), ...itemAttributes(decided, engine.itemClassOf(decided)) });
+        // The memory of the nearest key is not a typed size.
+        const sizeGap = near === null ? noteSizeGap(engine, input, decided) : null;
         // The job start is a child of the decision, because the decision admitted the job.
-        return near === null ? admitted(decided) : { ...admitted(decided), near };
+        return { ...admitted(decided), ...(near === null ? {} : { near }), ...(sizeGap === null ? {} : { sizeGap }) };
       })),
     )
     .build() as AnyProcedure;
@@ -794,7 +797,7 @@ export function resourceProcedures(
       output: "json",
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false },
     })
-    .handler(async (input: DeferInput): Promise<Lease> => {
+    .handler(async (input: DeferInput): Promise<AdmittedLease> => {
       if (deferred === null) throw withErrorKind(new Error("This host has no queue of detached jobs"), NOT_SUPPORTED);
       const { start, ...request } = input;
       // The queue keeps the context of the decision. The daemon starts the client at the grant, in a job start span below it.
@@ -803,7 +806,8 @@ export function resourceProcedures(
         const near = nearRequest(engine, request);
         const lease = countedRequest(true, () => engine.request({ ...request, ...(near === null ? {} : { amounts: { ...request.amounts, memory: near.memoryMb } }), detached: true }));
         deferred.add(lease.id, { ...start, log: input.log });
-        return engine.get(lease.id) ?? lease;
+        const sizeGap = near === null ? noteSizeGap(engine, request, lease) : null;
+        return { ...(engine.get(lease.id) ?? lease), ...(sizeGap === null ? {} : { sizeGap }) };
       }));
     })
     .build() as AnyProcedure;
@@ -893,7 +897,10 @@ export function resourceProcedures(
     .handler(async (input: ReleaseInput): Promise<Lease> => {
       const exit = input.exitCode === undefined && input.signal === undefined ? undefined : { code: input.exitCode ?? null, signal: input.signal ?? null };
       const usage = usageOf(input.usage);
+      // A second release of a lease changes nothing, so it gives no second point.
+      const before = engine.get(input.id)?.state;
       const lease = found(engine.release(input.id, input.reason, input.peakMb, usage, exit, input.processes), input.id);
+      if (before === "granted") recordPeakRatio(engine, lease);
       countLimitStop(usage);
       if (input.left !== undefined) countLeft(input.id, input.left);
       if (input.scope !== undefined) recordScope(input.id, input.scope);

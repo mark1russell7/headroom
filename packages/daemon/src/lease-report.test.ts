@@ -123,6 +123,18 @@ describe("readLeaseReport (H78)", () => {
   });
 });
 
+describe("the intervals of the predictions", () => {
+  it("gives the share of the peaks in their intervals, or no read with too few runs", () => {
+    // 60 runs of one job with the peaks 401 to 419 MB in turn. Then one run is far above them.
+    const runs = Array.from({ length: 60 }, (_, at) => lease(`l${at}`, "pnpm test", START + at * 10 * MINUTE, 1000, at === 59 ? 2000 : 401 + (at % 19)));
+    const report = leaseReport(runs, 7, START + DAY);
+    // The first 19 leases have fewer than 19 past runs, so their intervals state less than the level.
+    expect(report.intervals).toMatchObject({ leases: 41, aboveShare: 1 / 41 });
+    expect(leaseReportLines(report).filter((line) => line.includes("The intervals of the predictions"))).toEqual([expect.stringMatching(/of 41 leases, and they state 9\d\.\d%\. 2\.4% of the peaks were above them\.$/)]);
+    expect(leaseReportLines(leaseReport(runs.slice(0, 3), 7, START + DAY)).join("\n")).toContain("The intervals of the predictions: no read");
+  });
+});
+
 describe("The floor section of the report (H215)", () => {
   const key = { kind: "build" as const, repo: "visuals", lock: "0123456789abcdef", filter: ".", warm: true, packages: 400, command: "pnpm -s build" };
   /** A keyed lease of the bundle build: its request at `at`, a run of half a minute. */

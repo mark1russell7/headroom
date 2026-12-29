@@ -15,7 +15,7 @@ const output = await invokePath(["vitest", "run"], { cwd: "packages/core" }, {
 ## What the middleware does
 
 - It reads the resource model of a procedure: the field `job` of its metadata. A procedure with no such field gets no lease.
-- It gives the typed call to `headroom run --mem auto`. The daemon predicts the memory from the past runs of the call, its repository and its kind. This package has no prediction of its own.
+- It gives the typed call to `headroom run --mem auto`. The daemon predicts the memory from the past runs of the call, its repository and its kind. This package has no prediction of its own. A person who types the same command after `headroom run --` gets the same amount with no size (`lease-door.test.ts`).
 - The command starts after the grant. Its peak goes to the history, and the next prediction uses it.
 - The trace of the caller goes to the command in `TRACEPARENT`.
 - When the caller stops the call, headroom stops each process of the job and ends the lease. The call then ends with `ABORTED`, or with `TIMEOUT` after a time limit.

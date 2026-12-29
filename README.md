@@ -54,6 +54,7 @@ Run a heavy job under a lease. The job waits until the memory is free. When the 
 
 ```sh
 headroom run --mem 2g -- pnpm test
+headroom run -- vitest run     # a common command needs no size
 headroom run --slot docker --mem 1g -- docker compose up -d mongo
 ```
 
@@ -1330,6 +1331,31 @@ The signature of a command names one command in one place. It is the kind, the r
 headroom: refused: The lease of 500 MB is below the floor of 884 MB for this command. The same command used 803 MB at its peak in the previous run (job visuals bundle, id abcdef01), of visuals, which ended 2026-11-19 02:41Z. The floor is that peak times 1.1. Start it with --mem auto, or with --mem 884m or more. To start it below the floor, give the reason: --below-peak "<reason>".
 headroom: --mem auto gives 884 MB: the floor of this command, the peak of its last run (803 MB, job visuals bundle) times 1.1.
 ```
+
+**The door of `headroom run`.** A common command needs no size. The run reads the command, finds its procedure, and takes the predicted amount, as with `--mem auto`. These commands have the door:
+
+| Command | Procedure |
+| --- | --- |
+| `vitest run` | `vitest.run` |
+| `pnpm install` | `pnpm.install` |
+| `tsc` | `tsc.check` |
+| `playwright test` | `playwright.test` |
+| `docker build` | `docker.build` |
+| `git push` | `git.push` |
+
+- A run with `--key` has the door too, because it gives its procedure.
+- A command with an option that the mapper does not know has no door. The rule of the nearest key gives its memory.
+- With `--limit` and no `--mem`, the door stays closed. Thus no job gets a limit that nobody stated.
+- The door sets no memory limit, also with `learned-limit` on.
+- The lease records its peak. The metric `headroom.lease.peak.ratio` gives the peak over the prediction.
+
+**A typed size stays.** The daemon compares it with the prediction. When one is more than two times the other, the run prints one line. The daemon also writes a log record and counts the request in `headroom.lease.size.gaps`:
+
+```text
+headroom: the typed size of 3.9 GB is 5.7 times over the prediction of 704 MB (rung job, 3 runs). The typed size stays. The next peak is from 480 MB to 520 MB, with a chance of 50%.
+```
+
+**The interval of a prediction.** The amount is one number, and the interval tells how far the next peak can be from the past runs. Its two ends are peaks of the runs of the rung. It makes no assumption about the shape of the peaks. The chance is 90% with 19 runs or more, and less with fewer runs. One run gives no interval line, because one peak tells nothing about the spread. `headroom report leases` compares the chance with the peaks that came.
 
 **A request with no memory or no key (H217).** The floor of its nearest key gives the memory of the lease. The first of these sources with a run counts:
 

@@ -413,9 +413,11 @@ export {
   LIGHT_KINDS,
   KIND_RUNS,
   LEGACY_RULE,
+  PEAK_INTERVAL_LEVEL,
   PEAK_RULE,
   PUSH_RULE,
   PEAK_RUNS,
+  peakInterval,
   predictMemory,
   predictRunLeftMs,
   predictRunMs,
@@ -423,7 +425,7 @@ export {
   RUNGS,
 } from "./predict.ts";
 export { afterLimitStop, LIMIT_STOP_FACTOR, limitStopOf, type LimitedEnd } from "./limit-stop.ts";
-export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak, StopRung } from "./predict.ts";
+export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakInterval, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak, StopRung } from "./predict.ts";
 export { noteOwnStart, OWN_STARTS_BUDGET, OwnStartCounter, ownStartPath, ownStartsLine, overOwnBudget, type HelperStarts, type OwnPathStarts, type OwnStartPath, type OwnStarts } from "./own-starts.ts";
 export { certificateAddress, checkExpiry, EXPIRY_MAX, expiries, expiryText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
 export { floorRefusals, keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readCapHistory, readPoolHistory, readResourceSamples, readRolesFile } from "./store.ts";
@@ -435,10 +437,10 @@ export type { BelowPeakStart, FloorMargin, FloorRefusal, FloorWeek, RefusalOutco
 export { hasHead, nearAmount, nearFloor } from "./near-amount.ts";
 export type { NearAmount, NearReads, NearRequest, NearSource } from "./near-amount.ts";
 export { checkPersonHolders, FORCE_REFUSED_CODE, ForceRefusedError, isPersonHolder, PERSON_HOLDERS_MAX } from "./person.ts";
-export { chooseRule, holdsGates, holdsOver, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
+export { chooseRule, holdsGates, holdsOver, intervalCover, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
 export { replayFloor, replayNear } from "./replay.ts";
 export { redactCommand } from "./redact.ts";
-export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, NearReplay, NearRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
+export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, IntervalCover, NearReplay, NearRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
 export { FALSE_PAUSE_GATE, holdsPaceGate, PACE_FACTORS, paceMeasures, pauseMinutes, readStartRuns, replayPace, startRuns } from "./pace-replay.ts";
 export type { PaceMeasures, PaceReplayOptions, PaceRow, StartRun } from "./pace-replay.ts";
 export { BOOK_DIFFERENCE_KINDS, bookDifferences, bookEntryOf, MEMORY_TOLERANCE } from "./book.ts";

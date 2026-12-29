@@ -48,6 +48,10 @@ export interface RunReport {
   readonly runs: number | null;
   /** The amount in MB that the past runs gave, or `null` when no past run gave one. */
   readonly predictedMb: number | null;
+  /** The low end of the interval of the next peak in MB, or `null` with no prediction. */
+  readonly predictedLowMb: number | null;
+  /** The high end of that interval in MB, or `null` with no prediction. */
+  readonly predictedHighMb: number | null;
   /** The memory of the lease in MB. */
   readonly leaseMb: number | null;
   /** The highest memory of the job in MB. */
@@ -79,6 +83,8 @@ export function parseRunReport(text: string): RunReport | null {
     rung: textOf(value, "rung") ?? null,
     runs: numberOf(value, "runs") ?? null,
     predictedMb: numberOf(value, "predictedMb") ?? null,
+    predictedLowMb: numberOf(value, "predictedLowMb") ?? null,
+    predictedHighMb: numberOf(value, "predictedHighMb") ?? null,
     leaseMb: numberOf(value, "leaseMb") ?? null,
     peakMb: numberOf(value, "peakMb") ?? null,
     waitMs: numberOf(value, "waitMs") ?? null,

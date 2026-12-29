@@ -12,6 +12,7 @@ import { readDiscovery, type Discovery } from "./paths.ts";
 import { printer } from "./print.ts";
 import { READINGS_PATH } from "./readings.ts";
 import { SHELL_WATCH_MS } from "./shell-gone.ts";
+import type { SizeGap } from "./size-gap.ts";
 
 /** A connection to the running daemon. */
 export interface Connection {
@@ -30,6 +31,8 @@ export interface AdmittedLease extends Lease {
   readonly lately?: string | undefined;
   /** The memory from the nearest key, for a request with no memory amount or no key (H217). */
   readonly near?: NearAmount | undefined;
+  /** The difference between the typed size and the prediction, when it is more than a factor of two. A daemon of an older version gives none. */
+  readonly sizeGap?: SizeGap | undefined;
 }
 
 /** The time between two lines about the size of a waiting job. The first line comes at once. */
