@@ -937,7 +937,7 @@ export {
 export type { JobOverBudget, MachineStartRate, PaceStep, StartBudget, StartLimit, StartReads, StartPaceRule, StartRung, StartSlow, StartState } from "./start-budget.ts";
 export { isOver, LEASE_USE_ROW_BYTES, leaseUse, leaseUseBytes, overNoticeText, overNowText, OVER_NOTICE_EVERY_MS, overText } from "./lease-use.ts";
 export type { LeaseUse, LeaseUseRow, LeaseUseRows, LeaseUseTable, OverRules } from "./lease-use.ts";
-export { isSmallUse, OVERSIZED_AFTER_MS, OVERSIZED_GAP_MS, OVERSIZED_MIN_MB, OVERSIZED_PART, OversizedLeases } from "./oversized.ts";
+export { isSmallUse, OVERSIZED_AFTER_MS, OVERSIZED_MIN_MB, OVERSIZED_PART, OversizedLeases } from "./oversized.ts";
 export type { Oversized, OversizedChange, OversizedEvent, SizeRead } from "./oversized.ts";
 export { leaseContainers, leaseMemoryMb } from "./lease-containers.ts";
 export type { LeaseContainerFrom, LeaseContainers, LeaseContainerUse, LeasedContainer } from "./lease-containers.ts";

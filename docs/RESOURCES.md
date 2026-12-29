@@ -1767,7 +1767,7 @@ Thus "GPU memory counts against memory" was already true. The free part of `memo
 - The holder with the most open files was a worker session that ran the test gates of a library. It had 939 files in 8 processes in one sample. The next two holders had 529 and 461 files.
 - The read has no Windows computer. The same command gives it there after an update of the daemon.
 
-**The decision on the ETW trace of the distinct paths: headroom does not build it.** The trace must name the holder of the bytes and of the open files. The lease, the service and the process tree already name it: 5 MB of 181,643 MB had no owner. The samples of the open files name the holder of each large count. A trace of each file open also needs administrator rights, and it adds work to each open of each program. One result changes this decision: a read of 24 hours on Windows with 10 % or more of the bytes with no owner.
+**The decision on the ETW trace of the distinct paths: headroom does not build it on the present data.** The trace must name the holder of the bytes and of the open files. The lease, the service and the process tree already name it: 5 MB of 181,643 MB had no owner. The samples of the open files name the holder of each large count. A trace of each file open also needs administrator rights, and it adds work to each open of each program. ETW is a part of Windows, and this read is from Linux. So a read of 24 hours on Windows confirms the decision or changes it. With 10 % or more of the bytes with no owner, headroom needs the trace. This read also does not tell if the kernel pools give back the memory of closed files. That question stays open.
 
 ### H48: handles and orphans
 

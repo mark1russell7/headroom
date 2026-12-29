@@ -18,12 +18,14 @@ export interface UseOutput {
 }
 
 /** This function gives the lines of `headroom use`. */
-export function leaseUseLines(answer: LeaseUseAnswer, minutes: number): string[] {
+export function leaseUseLines(answer: LeaseUseAnswer, minutes: number, limit: number): string[] {
   const { rows, bytes } = answer.table;
   return [
     `The use of the ${answer.now.length} granted ${answer.now.length === 1 ? "lease" : "leases"} with memory:`,
     ...answer.now.map((use) => `  ${use.id.slice(0, 8)}  ${use.job} of ${use.holder}: states ${diskSize(use.statedMb)}, ${leaseUseText(use) ?? "no measure"}`),
-    `The rows of the last ${minutes} minutes, the newest first.`,
+    answer.rows.length < limit
+      ? `The rows of the last ${minutes} minutes, the newest first.`
+      : `The newest ${limit} rows of the last ${minutes} minutes. There can be more: --limit <n> gives them.`,
     `  TIME       ${"USED".padStart(8)}  ${"GRANTED".padStart(8)}  LEASE     JOB`,
     ...answer.rows.map((row) => `  ${utcClock(row.at)}  ${diskSize(row.usedMb).padStart(8)}  ${diskSize(row.grantedMb).padStart(8)}  ${row.lease.slice(0, 8)}  ${row.job}`),
     `The table has ${rows} rows${bytes === null ? "" : ` in ${diskSize(bytes / 1_048_576)}`}. The store keeps each row for 7 days.`,
@@ -89,6 +91,6 @@ export async function useCommand(args: readonly string[], connection: Connection
   }
   const answer = await connection.call<LeaseUseAnswer>(["resources", "leaseUse"], { minutes, limit, lease: values.lease, holder: values.holder });
   if (values.json) output.out(JSON.stringify(answer, null, 2));
-  else for (const line of leaseUseLines(answer, minutes)) output.out(line);
+  else for (const line of leaseUseLines(answer, minutes, limit)) output.out(line);
   return 0;
 }

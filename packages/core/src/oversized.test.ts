@@ -6,7 +6,7 @@ import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { Engine } from "./engine.ts";
 import { LEASE_USE_ROW_BYTES, leaseUseBytes } from "./lease-use.ts";
-import { isSmallUse, OVERSIZED_AFTER_MS, OVERSIZED_GAP_MS, OversizedLeases, type OversizedEvent } from "./oversized.ts";
+import { isSmallUse, OVERSIZED_AFTER_MS, OversizedLeases, type OversizedEvent } from "./oversized.ts";
 import { Store } from "./store.ts";
 import type { ProcessInfo } from "./types.ts";
 
@@ -121,15 +121,34 @@ describe("the state oversized of a lease", () => {
     }
   });
 
-  it("starts the time again after a gap with no measure", () => {
+  it.each([10, 45])("keeps the state and its age when the daemon does not run for %i minutes", (downMinutes) => {
+    const computer = new Computer(480);
+    const path = storePath();
+    const first = computer.engine(path);
+    const lease = first.request({ holder: "worker", job: "report", amounts: { memory: 2700 }, ttlMs: 7_200_000, pid: process.pid });
+    computer.run(first, 60, lease.id);
+    first.close();
+    computer.now += downMinutes * MIN;
+    const second = computer.engine(path);
+    try {
+      computer.run(second, 1, lease.id);
+      expect(second.leaseUseNow()[0]?.oversized?.ageMs).toBeGreaterThanOrEqual((59 + downMinutes) * MIN);
+      expect(computer.events.map((event) => event.change)).toEqual(["started"]);
+    } finally {
+      second.close();
+    }
+  });
+
+  it("keeps the state over a time with no measure, and its age stops at the last read", () => {
     const sizes = new OversizedLeases();
     const small = new Map([["l", { statedMb: 2700, usedMb: 480 }]]);
     const granted = (): boolean => true;
     sizes.read(0, small, granted);
-    for (let at = MIN; at <= 29 * MIN; at += MIN) sizes.read(at, small, granted);
-    sizes.read(29 * MIN + OVERSIZED_GAP_MS, new Map(), granted);
-    expect(sizes.read(30 * MIN + OVERSIZED_GAP_MS, small, granted)).toEqual([]);
-    expect(sizes.of("l")).toBeNull();
+    sizes.read(40 * MIN, small, granted);
+    expect(sizes.read(90 * MIN, new Map(), granted)).toEqual([]);
+    expect(sizes.of("l")).toMatchObject({ since: 0, ageMs: 40 * MIN });
+    // The first read after that time is large, so the state ends.
+    expect(sizes.read(91 * MIN, new Map([["l", { statedMb: 2700, usedMb: 2000 }]]), granted)).toMatchObject([{ change: "ended", ageMs: 40 * MIN }]);
   });
 
   it("gives the state exactly when each read of the last 30 minutes is small", () => {
@@ -181,6 +200,25 @@ describe("the rows of the use of the leases", () => {
       const after = engine.leaseUseRows({ since: 0 }).rows.map((row) => row.at);
       expect(before).toHaveLength(3);
       expect(after).toEqual(before);
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("writes no last row for a measure that is older than the minute sample", () => {
+    const computer = new Computer(300);
+    const engine = computer.engine();
+    try {
+      engine.tick();
+      const lease = engine.request({ holder: "shop", job: "test", amounts: { memory: 500 }, ttlMs: 600_000, pid: process.pid });
+      // A tick each 7 seconds reads the processes at each second tick. So the minute sample comes 7 seconds after the last read.
+      for (let step = 0; step < 9; step += 1) {
+        computer.now += 7000;
+        engine.tick();
+      }
+      expect(engine.leaseUseRows({ since: 0 }).rows.map((row) => row.at)).toEqual([computer.now]);
+      engine.release(lease.id, "the job ended");
+      expect(engine.leaseUseRows({ since: 0 }).rows.map((row) => row.at)).toEqual([computer.now]);
     } finally {
       engine.close();
     }

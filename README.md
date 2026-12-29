@@ -514,7 +514,7 @@ A job states its memory with `--mem`. headroom compares the use of each granted 
 **A lease that is far larger than its use.** A job can hold its lease for hours after its work ends. On 2026-12-29, two jobs held leases of 2.7 GB for more than four hours after their results, and each used approximately 480 MB. The peak of such a job stays high, so headroom reads the use at each time.
 
 - A lease is `oversized` when its job uses at most half of the stated memory for 30 minutes, and leaves 1 GB or more without use. One read above that limit ends the state.
-- `headroom status` and `headroom use` show the state with its age and the memory with no use. The age continues after a restart of the daemon.
+- `headroom status` and `headroom use` show the state with its age and the memory with no use. The age continues after a stop and a start of the daemon, when the first read after the start is small too.
 - The gauges `headroom.lease.oversized`, `headroom.lease.oversized.unused` and `headroom.lease.oversized.age` give the count, the memory and the age of the oldest one. Each start and each end of the state is a log record and a line of the log.
 - headroom does not stop the job. The holder or the owner of the computer does that.
 

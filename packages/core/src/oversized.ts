@@ -6,8 +6,8 @@
  *
  * - A read is small when the use is at most `OVERSIZED_PART` of the stated memory, and at least `OVERSIZED_MIN_MB` below it.
  * - A lease is oversized after `OVERSIZED_AFTER_MS` of small reads in a line. Its age starts at the first of them.
- * - One read above the limit ends the state at once. A gap of more than `OVERSIZED_GAP_MS` between two reads starts the
- *   time again, because nobody knows the use in the gap.
+ * - One read above the limit ends the state at once. A time with no read does not end it, for example a stop of the daemon.
+ *   So the state says that each read since `since` was small. It says nothing about a time with no read.
  *
  * The state is a reading. It stops no job, and it changes no lease: the holder or the owner does that.
  */
@@ -18,8 +18,6 @@ export const OVERSIZED_PART = 0.5;
 export const OVERSIZED_MIN_MB = 1024;
 /** The time of small reads in a line that makes a lease oversized. */
 export const OVERSIZED_AFTER_MS: number = 30 * 60_000;
-/** The longest time between two reads of one line. The use has a row each minute, so a restart of the daemon fits in it. */
-export const OVERSIZED_GAP_MS: number = 5 * 60_000;
 
 /** The state of an oversized lease. */
 export interface Oversized {
@@ -74,7 +72,7 @@ export class OversizedLeases {
     const changes: OversizedChange[] = [];
     for (const [lease, line] of this.#lines) {
       const next = reads.get(lease);
-      if (granted(lease) && at - line.at <= OVERSIZED_GAP_MS && (next === undefined || isSmallUse(next))) continue;
+      if (granted(lease) && (next === undefined || isSmallUse(next))) continue;
       this.#lines.delete(lease);
       const state = stateOf(line);
       if (state !== null) changes.push({ change: "ended", lease, statedMb: line.statedMb, usedMb: next?.usedMb ?? line.usedMb, ...state });

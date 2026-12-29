@@ -114,6 +114,11 @@ describe("the readings of the real use", () => {
       expect(calls).toEqual([[["resources", "leaseUse"], { minutes: 5, limit: 100, lease: undefined, holder: "worker" }]]);
       expect(out[1]).toBe(`  ${lease.id.slice(0, 8)}  report of worker: states 2.6 GB, uses 480 MB, peak 480 MB, holds 600 MB of 2.6 GB, oversized for 39 min: 2.2 GB with no use`);
       expect(out[4]).toMatch(/^ {2}\d\d:\d\d UTC {4}480 MB {4}2\.6 GB {2}[0-9a-f]{8} {2}report$/);
+      expect(out[2]).toBe("The rows of the last 5 minutes, the newest first.");
+      // A limit that can cut the rows shows in the title of the rows.
+      out.length = 0;
+      expect(await useCommand(["--minutes", "5", "--limit", String(answer.rows.length)], connection, output)).toBe(0);
+      expect(out[2]).toBe(`The newest ${answer.rows.length} rows of the last 5 minutes. There can be more: --limit <n> gives them.`);
       expect(await useCommand(["--minutes", "x"], connection, output)).toBe(2);
       expect(await useCommand([], null, output)).toBe(1);
     } finally {
