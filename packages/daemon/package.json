@@ -12,7 +12,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"
   },
   "devDependencies": {
-    "@mark1russell7/cue": "^7.0.0",
+    "@mark1russell7/cue": "^8.0.0",
     "@mark1russell7/rigor-bench": "^0.5.6",
     "@mark1russell7/rigor-chaos": "^0.5.1",
     "@mark1russell7/rigor-proxy": "^0.5.3",
@@ -26,12 +26,12 @@
   "dependencies": {
     "@headroom/core": "workspace:*",
     "@mark1russell7/algebra": "^0.9.18",
-    "@mark1russell7/files": "^0.0.15",
+    "@mark1russell7/files": "^0.0.16",
     "@mark1russell7/otel-ts": "^0.21.5",
     "@mark1russell7/rigor-generators": "^0.2.0",
     "@mark1russell7/rigor-statistics": "^0.2.9",
     "@mark1russell7/service": "^0.15.1",
-    "@mark1russell7/text": "^0.0.51",
+    "@mark1russell7/text": "^0.0.52",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/context-async-hooks": "^3.1.1",
