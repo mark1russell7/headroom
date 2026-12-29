@@ -244,7 +244,8 @@ describe("the law of the size of the table", () => {
   it("gives the bytes of a real store for each count of leases, within 15 percent", () => {
     const minutes = 600;
     const sizes = [10, 20, 40].map((held) => {
-      const store = new Store(storePath());
+      // The pages of a table are the same in memory. On a disk, the 1,800 commits took 16 to 30 seconds on Windows.
+      const store = new Store(":memory:");
       const ids = leaseIds(held);
       try {
         const start = Date.UTC(2026, 11, 29);
