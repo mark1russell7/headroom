@@ -48,7 +48,7 @@ import type { RoomSharesState } from "./room-shares.ts";
 import type { FloorRefusal } from "./floor-week.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, windowStartRate, type RunStarts, type SpawnClass } from "./spawn.ts";
-import { FIRST_RUNS, startCapOf, type StartCap, type StartCapHold, type StartCapHoldOutcome } from "./start-cap.ts";
+import { FIRST_RUNS, startCapOf, startRateRuleOf, type StartCap, type StartCapHold, type StartCapHoldOutcome, type StartRateRule } from "./start-cap.ts";
 import { isWaitCause, type LeaseWait, type WaitCause } from "./wait-causes.ts";
 import type { RatePoint } from "./starts.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
@@ -1045,6 +1045,8 @@ export interface Config {
   readonly queueEngine: QueueEngine;
   /** The rule of a later request with a known run, when the start of the first request is a guess: `hold` (the default) or `pass`. */
   readonly guessedStart: GuessedStartRule;
+  /** The rule that gives the expected start rate of a lease for the start cap: `peak` (the default) or `window`. */
+  readonly startRateRule: StartRateRule;
   /**
    * The alert limits that differ from the defaults (H179), by the names of `AlertRules`. A computer with its own lines (for
    * example a hold of the jobs below 2 GB of available memory) sets them here. The default is no differences.
@@ -1534,13 +1536,14 @@ export class Store {
       grantPolicy: grantPolicyOf(values.get("grantPolicy")),
       queueEngine: queueEngineOf(values.get("queueEngine")),
       guessedStart: guessedStartOf(values.get("guessedStart")),
+      startRateRule: startRateRuleOf(values.get("startRateRule")),
       alerts: alertRulesOf(values.get("alerts")),
     };
   }
 
   /**
    * This function sets one setting. `null` removes it. The value of `health`, `expiry`, `alerts`, `startCap`,
-   * `safeStopImages`, `personHolders`, `outsideBudgets` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `queueEngine` and `guessedStart` is its name. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * `safeStopImages`, `personHolders`, `outsideBudgets` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `queueEngine`, `guessedStart` and `startRateRule` is its name. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {
@@ -2778,7 +2781,7 @@ export function readCapHistory(path: string, until: number): CapHistory {
       .map((row): RatePoint => [Number(row["at"]), number(row["used"])]);
     const hasHolds = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'start_cap_holds'").get() !== undefined;
     const holds = hasHolds ? db.prepare(`SELECT * FROM start_cap_holds WHERE since < ? ORDER BY ${CAP_HOLD_ORDER}`).all(until).map(capHold) : [];
-    return { leases, pools, rates, holds, cap: startCapOf(settings.get("startCap")), levelMb: autoDrainOf(settings.get("autoDrainMb")), heavyLimit: spawnLimitOf(settings.get("spawnHeavy")) };
+    return { leases, pools, rates, holds, cap: startCapOf(settings.get("startCap")), rateRule: startRateRuleOf(settings.get("startRateRule")), levelMb: autoDrainOf(settings.get("autoDrainMb")), heavyLimit: spawnLimitOf(settings.get("spawnHeavy")) };
   } finally {
     db.close();
   }

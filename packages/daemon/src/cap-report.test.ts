@@ -41,9 +41,70 @@ function storeFile(counts = true): string {
   return path;
 }
 
+/**
+ * This function writes a store of two hours, and gives its path. The computer starts 900 a minute with a cap of 1,000. In
+ * the first hour, no job has a count of its starts, and one job waited with no record of a hold. In the second hour, each
+ * job has a count, and one job waited 5 minutes for the cap.
+ */
+function lateCounts(): string {
+  const folder = mkdtempSync(join(tmpdir(), "headroom-cap-counts-"));
+  stops.push(() => rmSync(folder, { recursive: true, force: true }));
+  const path = join(folder, "headroom.db");
+  const store = new Store(path);
+  store.setConfig("startCap", JSON.stringify([{ afterMs: 0, perMinute: 1000 }]));
+  for (let minute = -10; minute < 130; minute += 1) {
+    const memory = { totalMb: 32_000, availableMb: 24_000, commitMb: 20_000, commitLimitMb: 64_000, kernelPagedMb: 2000, kernelNonpagedMb: 1000 };
+    store.saveSample(START + minute * MINUTE, memory, [], undefined, [{ id: "procs", capacity: null, used: 900, free: null }] as unknown as Parameters<Store["saveSample"]>[4]);
+  }
+  const save = (id: string, at: number, waitMs: number, counts: boolean): void =>
+    store.saveLease({ id, holder: "shop", job: "git push", amounts: { memory: 1000 }, priority: 0, state: "released", requestedAt: START + at * MINUTE, grantedAt: START + at * MINUTE + waitMs, endedAt: START + (at + 9) * MINUTE, heartbeatAt: START, pid: null, ttlMs: 1000, reason: "done", peakMb: 500, ...(counts ? { processes: 200, peakStartsPerMin: 300 } : {}), spawn: { heavy: false, source: "history", perMinute: counts ? 300 : null, runs: counts ? 5 : 0 } } as unknown as Lease);
+  // An earlier run of the job, before the window: 200 starts are 100 a minute over the 2 minutes of the cap.
+  save("past", -9, 0, true);
+  save("old", 10, 8 * MINUTE, false);
+  save("new", 80, 5 * MINUTE, true);
+  // Probes with no memory are not in the replay, so they do not change the time of the first count.
+  for (let probe = 0; probe < 5; probe += 1) store.saveLease({ id: `probe${probe}`, holder: "shop", job: "probe", amounts: {}, priority: 0, state: "released", requestedAt: START + (90 + probe) * MINUTE, grantedAt: START + (90 + probe) * MINUTE, endedAt: START + (90 + probe) * MINUTE + 1000, heartbeatAt: START, pid: null, ttlMs: 1000, reason: "done", peakMb: null } as unknown as Lease);
+  store.openCapHold({ leaseId: "new", job: "git push", holder: "shop", since: START + 80 * MINUTE, reason: START_CAP_WAIT_START });
+  store.closeCapHold("new", START + 85 * MINUTE, "passed");
+  store.close();
+  return path;
+}
+
 describe("headroom report cap", () => {
+  it("fails the gate of the cap share over hours with no counts, and passes it with --counted", async () => {
+    const path = lateCounts();
+    const window = { from: START, to: START + 2 * HOUR };
+    const all = readCapReport(path, window);
+    expect(all).toMatchObject({ from: START, counted: 1, countsFrom: START + HOUR, real: { leases: 2, total: 13 }, share: { passed: false, replayShare: 1 } });
+    expect(all.share.realShare).toBeCloseTo(5 / 13);
+    expect(capReportLines(all).join("\n")).toContain("The counts of the process starts begin at 2026-01-05T09:00:00.000Z. Give --counted to start the window there.");
+    const counted = readCapReport(path, { ...window, counted: true });
+    expect(counted).toMatchObject({ from: START + HOUR, counted: 1, countsFrom: START + HOUR, real: { leases: 1, total: 5 }, share: { passed: true, realShare: 1, replayShare: 1, tolerance: 0.1 } });
+    expect(capReportLines(counted).join("\n")).not.toContain("Give --counted");
+    // With no counted hour, the switch does not move the window, and the gate has no read.
+    expect(readCapReport(storeFile(false), { from: START, to: START + HOUR, counted: true })).toMatchObject({ from: START, countsFrom: null, share: { passed: null } });
+    const out: string[] = [];
+    const printer = createPrinter({ out: { write: (text) => out.push(text) }, err: { write: () => true } });
+    expect(await capReportCommand(["--from", "2026-01-05T08:00Z", "--to", "2026-01-05T10:00Z", "--counted"], printer, path)).toBe(0);
+    expect(out.join("")).toContain("Gate of the cap share, rule peak: pass.");
+  });
+
+  it("compares the real share with the replay of the rule of the setting", () => {
+    const path = lateCounts();
+    const window = { from: START, to: START + 2 * HOUR, counted: true };
+    const before = readCapReport(path, window);
+    // With the rule window, the job adds 100 a minute: the sum is the cap, so the replay has no wait for it.
+    expect(before.waits.map((each) => [each.rule, each.capHold > 0])).toEqual([["peak", true], ["window", false]]);
+    const store = new Store(path);
+    store.setConfig("startRateRule", "window");
+    store.close();
+    const after = readCapReport(path, window);
+    expect([before.rateRule, before.share.passed]).toEqual(["peak", true]);
+    expect([after.rateRule, after.share.passed]).toEqual(["window", false]);
+  });
+
   it("reads the real waits, their part under a hold, the two rules and the gates from a store", () => {
-    const report = readCapReport(storeFile(), START, START + HOUR);
+    const report = readCapReport(storeFile(), { from: START, to: START + HOUR });
     expect(report.real).toEqual({ leases: 6, total: 2, capHold: 1.5, held: 1 });
     expect(report.waits.map((each) => each.rule)).toEqual(["peak", "window"]);
     // The computer of this store is quiet, so the replay has no wait for the cap. The gate sees the difference.
@@ -52,15 +113,15 @@ describe("headroom report cap", () => {
     const [peak, window] = report.rates.all;
     expect(peak?.mean).toBeGreaterThan(window?.mean ?? Number.POSITIVE_INFINITY);
     // With a kind, the report counts only the jobs of that kind.
-    expect(readCapReport(storeFile(), START, START + HOUR, "test").real).toEqual({ leases: 2, total: 0, capHold: 0, held: 0 });
+    expect(readCapReport(storeFile(), { from: START, to: START + HOUR, kind: "test" }).real).toEqual({ leases: 2, total: 0, capHold: 0, held: 0 });
   });
 
   it("derives the cap of the window with --derive, and tells that one hour is not enough (H200)", async () => {
     const path = storeFile();
     // The computer starts 400 a minute, and a job adds up to 300. Thus each job waits at 500, and 1,000 passes.
-    const report = readCapReport(path, START, START + HOUR, undefined, true);
+    const report = readCapReport(path, { from: START, to: START + HOUR, derive: true });
     expect(report.derived).toMatchObject({ enough: false, medianPerMinute: 400, cap: [{ afterMs: 0, perMinute: 500 }, { afterMs: HOUR, perMinute: 1000 }], tries: [{ perMinute: 500, stopped: true }, { perMinute: 1000, leases: 6 }, { perMinute: 2500 }, { perMinute: 5000 }] });
-    expect(readCapReport(path, START, START + HOUR).derived).toBeNull();
+    expect(readCapReport(path, { from: START, to: START + HOUR }).derived).toBeNull();
     const out: string[] = [];
     const printer = createPrinter({ out: { write: (text) => out.push(text) }, err: { write: () => true } });
     expect(await capReportCommand(["--from", "2026-01-05T08:00Z", "--to", "2026-01-05T09:00Z", "--derive"], printer, path)).toBe(0);
@@ -75,20 +136,20 @@ describe("headroom report cap", () => {
   });
 
   it("gives no read for a window with no lease", () => {
-    const report = readCapReport(storeFile(), START + 50 * MINUTE, START + HOUR);
+    const report = readCapReport(storeFile(), { from: START + 50 * MINUTE, to: START + HOUR });
     expect(report).toMatchObject({ real: { leases: 0 }, share: { passed: null }, rates: { all: [], firsts: [] }, forecast: null });
   });
 
   it("gives no read of the cap share for a store with no count of the process starts", () => {
     // The real share is 75% and the replay has none, as in the store with the counts. But here the replay has no starts of the jobs.
-    const report = readCapReport(storeFile(false), START, START + HOUR);
+    const report = readCapReport(storeFile(false), { from: START, to: START + HOUR });
     expect(report).toMatchObject({ counted: 0, real: { leases: 6 }, share: { realShare: 0.75, passed: null }, rates: { all: [], firsts: [] } });
     const lines = capReportLines(report).join("\n");
-    expect(lines).toContain("Gate of the cap share: no read.");
+    expect(lines).toContain("Gate of the cap share, rule peak: no read.");
     expect(lines).toContain("Leases with a count of their process starts: 0 of 6. The replay has no starts of the jobs");
     expect(lines).toContain("The expected start rate of a lease: no read.");
     // With the counts, the same difference is a fail.
-    const full = readCapReport(storeFile(), START, START + HOUR);
+    const full = readCapReport(storeFile(), { from: START, to: START + HOUR });
     expect(full).toMatchObject({ counted: 6, share: { passed: false } });
     expect(capReportLines(full).join("\n")).toContain("Leases with a count of their process starts: 6 of 6.\n");
   });
@@ -97,6 +158,7 @@ describe("headroom report cap", () => {
     const now = START + 10 * 24 * HOUR;
     expect(capReportInput({}, now)).toEqual({ from: now - 7 * 24 * HOUR, to: now });
     expect(capReportInput({ days: "0.5", kind: "push" }, now)).toEqual({ from: now - 12 * HOUR, to: now, kind: "push" });
+    expect(capReportInput({ counted: true, derive: true }, now)).toEqual({ from: now - 7 * 24 * HOUR, to: now, counted: true, derive: true });
     expect(capReportInput({ from: "2026-01-05T08:00Z", to: "2026-01-05T09:00Z" }, now)).toEqual({ from: START, to: START + HOUR });
     for (const wrong of [{ days: "0" }, { days: "x" }, { to: "2026-01-05T09:00Z" }, { from: "soon" }, { days: "2", from: "2026-01-05T08:00Z" }, { from: "2026-01-05T09:00Z", to: "2026-01-05T08:00Z" }]) expect(capReportInput(wrong, now), JSON.stringify(wrong)).toBeTypeOf("string");
   });
@@ -110,7 +172,7 @@ describe("headroom report cap", () => {
     expect(await capReportCommand(window, printer, path)).toBe(0);
     expect(out.join("")).toContain("Real waits: 2.0 min, 1.5 min under a hold of the cap (16.7% of the leases).");
     expect(out.join("")).not.toContain("The cap from this window");
-    expect(out.join("")).toContain("Gate of the cap share: fail.");
+    expect(out.join("")).toContain("Gate of the cap share, rule peak: fail.");
     out.length = 0;
     expect(await capReportCommand([...window, "--json"], printer, path)).toBe(0);
     expect(JSON.parse(out.join(""))).toMatchObject({ real: { leases: 6 }, kind: null });
@@ -123,14 +185,14 @@ describe("headroom report cap", () => {
     const capture: TelemetryCapture = captureTelemetry({ sdk: "external" });
     const context = startTelemetry({ version: "0.0.0-test", spanProcessors: [new SimpleSpanProcessor({ exporter: capture.spanExporter })], env: {} });
     stops.push(() => context.shutdown());
-    const call = callerOf(defineModule("test", capReportProcedures((input) => readCapReport(path, input.from, input.to, input.kind))));
+    const call = callerOf(defineModule("test", capReportProcedures((input) => readCapReport(path, input))));
     const interceptors = [tracingInterceptor({ onSpan: () => undefined })];
     const report = await call<CapReport>(["report", "cap"], { from: START, to: START + HOUR }, { interceptors });
     expect(report.real.leases).toBe(6);
     const spans = await capture.spans();
     const replay = spans.filter((span) => span.name === CAP_REPLAY_SPAN);
     expect(replay.length).toBe(1);
-    expect(replay[0]?.attributes).toEqual({ "headroom.report.window": 3600, "headroom.report.leases": 6, "headroom.report.leases.counted": 6, "headroom.report.cap_share.gate": "fail", "headroom.report.kernel_pools.gate": "pass" });
+    expect(replay[0]?.attributes).toEqual({ "headroom.report.window": 3600, "headroom.report.leases": 6, "headroom.report.leases.counted": 6, "headroom.report.counted_window": false, "headroom.start_cap.rate.rule": "peak", "headroom.report.cap_share.gate": "fail", "headroom.report.kernel_pools.gate": "pass" });
     // The parent is the span of the call of the procedure.
     const parent = spans.find((span) => span.spanContext().spanId === replay[0]?.parentSpanContext?.spanId);
     expect(parent?.name).toContain("report.cap");

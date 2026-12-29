@@ -46,6 +46,9 @@ describe("the procedures of the hold of the first request", () => {
     expect(await call<HeadView>("resources.head", {})).toEqual({ ...view, guessedStart: "pass" });
     await expect(call<Config>("config.set", { guessedStart: "other" })).rejects.toThrow();
     expect((await call<Config>("config.set", { guessedStart: null })).guessedStart).toBe("hold");
+    expect((await call<Config>("config.set", { startRateRule: "window" })).startRateRule).toBe("window");
+    await expect(call<Config>("config.set", { startRateRule: "other" })).rejects.toThrow();
+    expect((await call<Config>("config.set", { startRateRule: null })).startRateRule).toBe("peak");
     engine.close();
   });
 });

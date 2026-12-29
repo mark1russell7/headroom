@@ -44,7 +44,7 @@
  * - `headroom report pool [--days 7] [--level 0.99] [--zone Europe/Zurich] [--json]`: the walk-forward replay of the grant policy of the memory (h296).
  * - `headroom report picks [--days 7] [--json]`: the real picks of the queue beside the picks of a replay of the same leases.
  * - `headroom report head [--days 7] [--json]`: the replay of each hour with head waits of 0, 1, 2, 5 and 10 minutes, and the gate of the wait in force.
- * - `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--derive] [--json]`: the replay of the start cap, the parts of each wait and the errors of the forecast. With `--derive`, also the cap that the window gives (H200).
+ * - `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--json]`: the replay of the start cap, the parts of each wait and the errors of the forecast. With `--derive`, also the cap that the window gives (H200).
  * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
  * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <name|id>`, `headroom resume-plan`.
@@ -131,6 +131,9 @@ import {
   GUESSED_START_DEFAULT,
   GUESSED_START_RULES,
   isGuessedStartRule,
+  isStartRateRule,
+  START_CAP_RATE_RULE,
+  START_RATE_RULES,
   isQueueEngine,
   parseGrantPolicy,
   QUEUE_ENGINES,
@@ -2099,6 +2102,14 @@ function printConfig(config: Config): void {
         : "guessed-start: pass. A job with a known run of 10 minutes or less goes before a first request whose start is a guess, for 10 minutes. The way back is headroom config guessed-start --clear.",
     );
   }
+  // A daemon of an older version has no setting startRateRule.
+  if (config.startRateRule !== undefined) {
+    printer.line(
+      config.startRateRule === "peak"
+        ? "start-rate-rule: peak (the default). The start cap expects the peak rate of the past runs of a job."
+        : "start-rate-rule: window. The start cap expects at most all the starts of a run over the 2 minutes of the cap. The way back is headroom config start-rate-rule --clear.",
+    );
+  }
   // H179: a daemon of an older version has no setting alerts.
   if (config.alerts !== undefined) for (const line of alertsLines(config.alerts)) printer.line(line);
 }
@@ -2159,6 +2170,16 @@ async function guessedStartConfig(connection: Connection, value: string | undefi
     return 0;
   }
   printConfig(await connection.call<Config>(["config", "set"], { guessedStart: value ?? null }));
+  return 0;
+}
+
+/** The usage of `headroom config start-rate-rule`. */
+const START_RATE_RULE_USAGE = `Usage: headroom config start-rate-rule ${START_RATE_RULES.join("|")}, or headroom config start-rate-rule --clear (the default: ${START_CAP_RATE_RULE}). headroom report cap compares the two rules.`;
+
+/** `headroom config start-rate-rule peak|window` sets the rule of the expected start rate. `--clear` gives the default. */
+async function startRateRuleConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
+  if (extra || (value === undefined) === !clear || (value !== undefined && !isStartRateRule(value))) return (printer.error(START_RATE_RULE_USAGE), 2);
+  printConfig(await connection.call<Config>(["config", "set"], { startRateRule: value ?? null }));
   return 0;
 }
 
@@ -2521,10 +2542,11 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "start-cap" || name === "startCap") return startCapConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "grant-policy" || name === "grantPolicy") return grantPolicyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "queue-engine" || name === "queueEngine") return queueEngineConfig(connection, value, values.clear === true, positionals.length > 2);
+  if (name === "start-rate-rule" || name === "startRateRule") return startRateRuleConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "guessed-start" || name === "guessedStart") return guessedStartConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     printer.error(
-      `Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, ${OUTSIDE_CONFIG_USAGE}, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config queue-engine broker|scheduler, headroom config guessed-start hold|pass, headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>`,
+      `Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, ${OUTSIDE_CONFIG_USAGE}, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config queue-engine broker|scheduler, headroom config guessed-start hold|pass, headroom config start-rate-rule peak|window, headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>`,
     );
     return 2;
   }

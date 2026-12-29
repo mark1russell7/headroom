@@ -3,7 +3,7 @@
  */
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
-import { NOT_SUPPORTED, BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, GUESSED_START_RULES, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type HeadView, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
+import { NOT_SUPPORTED, BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, GUESSED_START_RULES, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, START_RATE_RULES, WAITED_MAX_MS, writeLife, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type HeadView, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
 import type { CodeStatus } from "./code-watch.ts";
 import type { AdmittedLease } from "./client.ts";
 import { markingRefusals } from "./expected-refusal.ts";
@@ -492,6 +492,13 @@ const ConfigSetInput = z.object({
     .optional()
     .describe(
       "The engine that picks the next lease of the queue: broker is the rules of the broker, and scheduler is the lease queue of @mark1russell7/scheduler. The change acts at the next tick, and the leases stay. null gives the default: broker.",
+    ),
+  startRateRule: z
+    .enum(START_RATE_RULES)
+    .nullable()
+    .optional()
+    .describe(
+      "The rule that gives the expected start rate of a lease for the start cap. peak: the peak of the 30-second windows of the past runs. window: that peak, but at most all the starts of a run over the 2 minutes of the cap. The value of the cap does not change. null gives the default: peak.",
     ),
   guessedStart: z
     .enum(GUESSED_START_RULES)
@@ -1292,6 +1299,7 @@ export function resourceProcedures(
           grantPolicy: input.grantPolicy,
           queueEngine: input.queueEngine,
           guessedStart: input.guessedStart,
+          startRateRule: input.startRateRule,
           alerts: input.alerts,
         };
         return engine.setConfig(change, { by: input.by, ask: input.ask });

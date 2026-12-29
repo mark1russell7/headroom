@@ -226,6 +226,8 @@ export {
   CAP_SHARE_TOLERANCE,
   capShare,
   capShareGate,
+  COUNTED_SHARE,
+  countedFrom,
   otherStarts,
   poolForecastErrors,
   poolLevelGate,
@@ -306,6 +308,7 @@ export {
   START_CAP_STEPS_MAX,
   START_CAP_WAIT_START,
   START_RATE_RULES,
+  isStartRateRule,
   startCapAlertText,
   startCapConflict,
   startCapForecast,
@@ -317,6 +320,7 @@ export {
   StartCapPasses,
   startCapSources,
   startCapSum,
+  startRateRuleOf,
   unseenRate,
 } from "./start-cap.ts";
 export type {

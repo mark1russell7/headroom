@@ -12,7 +12,7 @@
  * the telemetry. With no meter provider, the API gives a meter that records nothing.
  */
 import { metrics, type BatchObservableResult, type Meter } from "@opentelemetry/api";
-import { averageRate, START_CAP_RATE_RULE, windowStartRate, type Lease, type PoolForecastError, type StartCapHold, type StartCapStatus } from "@headroom/core";
+import { averageRate, START_CAP_RATE_RULE, windowStartRate, type Lease, type PoolForecastError, type StartCapHold, type StartCapStatus, type StartRateRule } from "@headroom/core";
 import { SERVICE_NAME } from "./spans.ts";
 
 /** The leases that wait for the start cap at this time. */
@@ -53,9 +53,10 @@ export interface StartCapMetrics {
 
 /**
  * This function starts the metrics of the start cap. `read` gives the start cap of the engine, or `null`. A read that
- * throws gives no observation in that collection. `expected` gives the start rate that the cap expects of a lease.
+ * throws gives no observation in that collection. `expected` gives the start rate that the cap expects of a lease,
+ * and `rule` gives the rule of that rate.
  */
-export function startCapMetrics(read: () => StartCapStatus | null, expected: (lease: Lease) => number, meter: Meter = metrics.getMeter(SERVICE_NAME)): StartCapMetrics {
+export function startCapMetrics(read: () => StartCapStatus | null, expected: (lease: Lease) => number, meter: Meter = metrics.getMeter(SERVICE_NAME), rule: () => StartRateRule = () => START_CAP_RATE_RULE): StartCapMetrics {
   const waiting = meter.createObservableGauge(START_CAP_WAITING_METRIC, { description: "The leases that wait for the start cap", unit: "{lease}" });
   const oldest = meter.createObservableGauge(START_CAP_OLDEST_WAIT_METRIC, { description: "The longest wait for the start cap of a waiting lease", unit: "s" });
   const passes = meter.createObservableCounter(START_CAP_PASSES_METRIC, { description: "The grants with a pass of the start cap", unit: "{pass}" });
@@ -67,7 +68,7 @@ export function startCapMetrics(read: () => StartCapStatus | null, expected: (le
   const poolErrors = meter.createHistogram(START_CAP_POOL_ERROR_METRIC, { description: "The forecast growth of the kernel pools in one hour against the real growth", unit: "MB" });
   const observables = [waiting, oldest, passes, notices, prior, learned];
   // The expected rate of each granted lease. A lease leaves the map at its end, so the map holds only the granted leases.
-  const rates = new Map<string, { readonly rate: number; readonly known: boolean }>();
+  const rates = new Map<string, { readonly rate: number; readonly rule: StartRateRule; readonly known: boolean }>();
   const side = (error: number): string => (error < 0 ? "under" : "over");
   const observe = (result: BatchObservableResult): void => {
     let status: StartCapStatus | null;
@@ -99,7 +100,7 @@ export function startCapMetrics(read: () => StartCapStatus | null, expected: (le
       for (const lease of leases) {
         if (lease.state === "waiting") continue;
         if (lease.state === "granted") {
-          if (!rates.has(lease.id)) rates.set(lease.id, { rate: expected(lease), known: typeof lease.spawn?.perMinute === "number" });
+          if (!rates.has(lease.id)) rates.set(lease.id, { rate: expected(lease), rule: rule(), known: typeof lease.spawn?.perMinute === "number" });
           continue;
         }
         const before = rates.get(lease.id);
@@ -108,7 +109,7 @@ export function startCapMetrics(read: () => StartCapStatus | null, expected: (le
         if (before === undefined || lease.processes === undefined || lease.grantedAt === null || lease.endedAt === null) continue;
         const real = windowStartRate(lease.peakStartsPerMin ?? averageRate(lease.processes, lease.endedAt - lease.grantedAt), lease.processes);
         const error = before.rate - real;
-        rateErrors.record(Math.abs(error), { [START_CAP_SIDE_ATTRIBUTE]: side(error), "headroom.start_cap.rate.rule": START_CAP_RATE_RULE, "headroom.start_cap.rate.known": before.known });
+        rateErrors.record(Math.abs(error), { [START_CAP_SIDE_ATTRIBUTE]: side(error), "headroom.start_cap.rate.rule": before.rule, "headroom.start_cap.rate.known": before.known });
       }
     },
     poolForecast: ({ errorMb }) => poolErrors.record(Math.abs(errorMb), { [START_CAP_SIDE_ATTRIBUTE]: side(errorMb) }),

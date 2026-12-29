@@ -1684,18 +1684,28 @@ A push can wait for many causes. The table `start_cap_holds` tells that a lease 
 
 **The two rates of a run.** The learned peak of a job is its rate over 30 seconds, but the cap measures the computer over 2 minutes. A job of 10 seconds with 100 starts has a peak of 200 a minute. It adds only 50 a minute to the window of the cap. Thus the peak is at most 4 times too high for a short job. The store has the processes and the peak of each run. They give a safe upper limit of the rate over the window: the smaller of the peak and half of the processes.
 
-**The rule of the rate.** `START_CAP_RATE_RULE` in `start-cap.ts` sets the rate that the cap expects of a lease:
+**The rule of the rate.** The setting `startRateRule` gives the rate that the cap expects of a lease. `headroom config start-rate-rule peak|window` sets it, and `--clear` gives the default:
 
 - `peak` is the default. It is the rule of H197.
 - `window` uses the rate over the window of the cap, for the learned jobs and for the first runs.
 
-The cap is a safety guard, so the default stays `peak`. Change it only after the two gates of the report pass on the store of the computer. The value of the cap does not change with the rule.
+The cap is a safety guard, so the default stays `peak`. Change it only after the two gates of the report pass on 7 days of the store of the computer. The value of the cap does not change with the rule. A change acts at once, and a waiting lease can then start.
 
-**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--derive] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
+On 2026-12-29, the report read the store of a Linux computer with 24 GB. The store had the counts of the starts for 4 of its 7 days:
+
+| Window | Leases | Real waits | Replay, `peak` | Replay, `window` | Cap share, real and replay | Pools |
+| --- | --- | --- | --- | --- | --- | --- |
+| 7 days | 9,325 | 313.9 min | 2,185.1 min | 1,919.3 min | 76.7 % and 68.7 %, fail | 0 of 162 hours, pass |
+| from the first counts (`--counted`) | 6,158 | 114.6 min | 203.6 min | 81.6 min | 96.4 % and 99.0 %, pass | 0 of 98 hours, pass |
+
+With `peak`, the cap expects 34.5 starts a minute too many of a lease on average, and with `window` 4.9. With `peak`, 2.2 % of the runs start more than expected, and with `window` 9.3 %. The computer does not have 7 days with the counts yet, so the default does not change.
+
+**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
 
 - **The split.** Each wait has four parts: the memory, the first request, the cap and other reasons. `--kind` counts only the jobs of one kind. The replay always has all the jobs.
-- **The gate of the cap share.** The share is the part of the waits under a hold of the cap. The share of the replay must be within 10 % of the real share. When each wait is a wait for the cap, the share is 1 for each cap. Thus compare the minutes of the report too.
+- **The gate of the cap share.** The share is the part of the waits under a hold of the cap. The share of the replay must be within 10 % of the real share. When each wait is a wait for the cap, the share is 1 for each cap. Thus compare the minutes of the report too. The gate uses the replay with the rule of the setting `startRateRule`.
 - **The counts of the starts.** The report gives the count of the leases that have a count of their process starts. A computer with no job object gives no count, for example a Linux computer whose user manager has no message bus. Then the replay has no starts of the jobs, and the gate of the cap share gives `no read`.
+- **The start of the counts.** An hour has the counts when 90 % of its leases or more have one. When the first such hour comes after the start of the window, the report gives its time. With `--counted`, the window starts at that hour. The limit of 10 % does not change.
 - **The gate of the kernel pools.** The report replays the same days with the rule `window`. The gate fails when the pools pass the level of the automatic drain in an hour that stayed under it.
 - **The errors of the rates.** For each rule, the report compares the expected rate with the rate of the run. It gives all the jobs and the jobs with no past run.
 - **The error of the pool forecast.** For each hour, the report compares the cost of the starts with the real growth of the kernel pools.

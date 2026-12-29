@@ -7,7 +7,7 @@
  *
  * - The rate: the measured starts of the computer in the last 2 minutes (the window of `starts<N`), plus the expected rate
  *   of the new lease. Each lease of that window also adds the part of its expected rate that the window does not hold yet.
- * - The expected rate of a lease: the learned peak of the past runs of its job (H47), by the rule `START_CAP_RATE_RULE`.
+ * - The expected rate of a lease: the learned peak of the past runs of its job (H47), by the rule of the setting `startRateRule`.
  *   A job with no runs counts as the 90th percentile of the real peaks of the first runs of other jobs. A job with
  *   `--no-spawn-heavy` counts its learned peak, or 0. A job with `--spawn-heavy` and no runs counts as the spawn-heavy limit.
  *   A stated `--starts N` bounds the rate of a job with no runs (H328): a run of N starts has at most N in one minute.
@@ -130,11 +130,20 @@ export const START_RATE_RULES = ["peak", "window"] as const;
 export type StartRateRule = (typeof START_RATE_RULES)[number];
 
 /**
- * The rule that the cap uses. The cap is a safety guard, so it keeps the old rule. Change it only after
- * `headroom report cap` passes the gate of the kernel pools on the store of the computer. The report gives the error of
- * the two rules.
+ * The default rule of the cap. The cap is a safety guard, so it keeps the old rule. The setting `startRateRule` changes
+ * the rule of one computer. Change it only after `headroom report cap` passes its two gates on the store of the computer.
  */
 export const START_CAP_RATE_RULE: StartRateRule = "peak";
+
+/** This function tells if a value is a rule of the expected start rate. */
+export function isStartRateRule(value: unknown): value is StartRateRule {
+  return START_RATE_RULES.some((rule) => rule === value);
+}
+
+/** This function gives the rule of a stored setting. No setting and an unknown name give the default. */
+export function startRateRuleOf(value: string | undefined): StartRateRule {
+  return isStartRateRule(value) ? value : START_CAP_RATE_RULE;
+}
 
 /**
  * This function gives the expected start rate of a lease in one minute: the learned rate of its job (H47) by the rule.

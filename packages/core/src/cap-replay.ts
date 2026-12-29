@@ -313,6 +313,8 @@ export interface CapHistory {
   readonly rates: readonly RatePoint[];
   readonly holds: readonly StartCapHold[];
   readonly cap: StartCap;
+  /** The rule of the expected start rate of the computer (the setting `startRateRule`). */
+  readonly rateRule: StartRateRule;
   readonly levelMb: number;
   readonly heavyLimit: number;
 }
@@ -321,6 +323,26 @@ export interface CapHistory {
 function rowStarts(row: CapLeaseRow): RunStarts {
   const peak = row.peakStartsPerMin ?? averageRate(row.processes ?? 0, row.endedAt - row.grantedAt);
   return { peak, window: windowStartRate(peak, row.processes) };
+}
+
+/** The smallest part of the runs of an hour with a count of the process starts, for a replay of that hour. */
+export const COUNTED_SHARE = 0.9;
+
+/**
+ * This function gives the time from which the store has the counts of the process starts. It is the start of the first
+ * hour in which `COUNTED_SHARE` of the runs or more have a count, and not before `from`. It gives `null` with no such
+ * hour. `counted` tells if a run has a count. Before that time, the replay has no starts of the jobs, so its cap holds fewer leases than the real cap.
+ */
+export function countedFrom(leases: readonly { readonly requestedAt: number; readonly counted: boolean }[], from: number, to: number): number | null {
+  const hours = new Map<number, { runs: number; counted: number }>();
+  for (const lease of leases) {
+    if (lease.requestedAt < from || lease.requestedAt >= to) continue;
+    const hour = Math.floor(lease.requestedAt / HOUR_MS);
+    const sum = hours.get(hour) ?? { runs: 0, counted: 0 };
+    hours.set(hour, { runs: sum.runs + 1, counted: sum.counted + (lease.counted ? 1 : 0) });
+  }
+  const full = [...hours].filter(([, sum]) => sum.counted >= COUNTED_SHARE * sum.runs).map(([hour]) => hour * HOUR_MS);
+  return full.length === 0 ? null : Math.max(from, Math.min(...full));
 }
 
 /** This function tells if a run is a first run (H197): a job with no runs before it, and no option of the run. */

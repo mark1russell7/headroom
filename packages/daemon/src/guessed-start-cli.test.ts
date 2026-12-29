@@ -11,8 +11,8 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("headroom config guessed-start", () => {
-  it("sets the rule of a live daemon, shows it with its starts, and gives the default back with --clear", async () => {
+describe("headroom config guessed-start and start-rate-rule", () => {
+  it("sets each rule of a live daemon, shows it, and gives the default back with --clear", async () => {
     const home = mkdtempSync(join(tmpdir(), "headroom-guessed-start-cli-"));
     dirs.push(home);
     const cli = join(import.meta.dirname, "cli.ts");
@@ -31,6 +31,16 @@ describe("headroom config guessed-start", () => {
         const refused = headroom("config", "guessed-start", ...wrong);
         expect(refused.status, wrong.join(" ")).toBe(2);
         expect(refused.stderr).toContain("Usage: headroom config guessed-start");
+      }
+      expect(headroom("config").stdout).toContain("start-rate-rule: peak (the default).");
+      const rate = headroom("config", "start-rate-rule", "window");
+      expect(rate.status, rate.stderr).toBe(0);
+      expect(rate.stdout).toContain("start-rate-rule: window. The start cap expects at most all the starts of a run over the 2 minutes of the cap.");
+      expect(headroom("config", "start-rate-rule", "--clear").stdout).toContain("start-rate-rule: peak (the default).");
+      for (const wrong of [[], ["other"], ["window", "--clear"], ["window", "more"]]) {
+        const refused = headroom("config", "start-rate-rule", ...wrong);
+        expect(refused.status, wrong.join(" ")).toBe(2);
+        expect(refused.stderr).toContain("Usage: headroom config start-rate-rule");
       }
     } finally {
       await daemon?.stop();
