@@ -74,7 +74,7 @@ jobs:
           URL: https://github.com/git-for-windows/git/releases/download/v2.52.0.windows.1/PortableGit-2.52.0-64-bit.7z.exe
           SHA256: 1dc4046dcfb138f62aa04a46b5529adc8abed5033b2af29bb60b66872a836cf8
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/portable-git.exe" "$URL"
+          curl --max-time 120 -fsSL --retry 3 -o "$RUNNER_TEMP/portable-git.exe" "$URL"
           echo "$SHA256  $RUNNER_TEMP/portable-git.exe" | sha256sum -c -
           "$RUNNER_TEMP/portable-git.exe" -o"$RUNNER_TEMP/git-252" -y
           echo "$RUNNER_TEMP/git-252/cmd" >> "$GITHUB_PATH"
