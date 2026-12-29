@@ -983,6 +983,7 @@ export {
   dailyByHolder,
   dailyByProgram,
   dailyStarts,
+  firstDailyDay,
   filetimeMs,
   lastStartBefore,
   matchStarts,

@@ -12,7 +12,7 @@
  *   the minute of each step. `--gate` examines the p99 lag of the span against its limit of 250 ms. The exit code is 0 only
  *   when the limit holds and the histograms cover 90 % of the span.
  * - `headroom starts --daily [--days <n>] [--by program|holder] [--json]`: the starts of each UTC day of the last 7 days
- *   or the last `n` days (`dailyStarts`). `--by program` is the default: it groups them by the program of the parent and
+ *   or the last `n` days (`starts-daily.ts`). `--by program` is the default: it groups them by the program of the parent and
  *   the program. `--by holder` groups them by the owner of `headroom status` and its kind, for example `session:<name>`.
  *   The counts of a day stay after the 24 hours of the log, for 400 days. The text gives the top 15 rows of each day.
  *   `--json` gives all of them.
@@ -32,9 +32,6 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  dailyByHolder,
-  dailyByProgram,
-  dailyStarts,
   DRIVE_SAMPLE_PREFIX,
   lastStartBefore,
   type MissReason,
@@ -52,8 +49,6 @@ import {
   startLogSpreads,
   startsBetween,
   startsOfPid,
-  type DailyHolderStarts,
-  type DailyProgramStarts,
   type LoggedStart,
   type OwnerStarter,
   type OwnerStartReport,
@@ -68,6 +63,7 @@ import {
   type StartLogSpreads,
   type WasteFinding,
 } from "@headroom/core";
+import { DAILY_DAYS_DEFAULT, readStartsDaily, tracedStartsDaily } from "./starts-daily.ts";
 import { MATCH_HOURS_DEFAULT, MATCH_HOURS_MAX, MATCH_TEXT_MAX, readStartsMatch, tracedStartsMatch } from "./starts-match.ts";
 
 export const STARTS_USAGE =
@@ -191,8 +187,8 @@ export function wasteLines(waste: readonly WasteFinding[]): string[] {
 }
 
 /**
- * This function runs `headroom starts`. `path` is the file of the start log. It gives a promise only for `--match`, whose
- * read has a span.
+ * This function runs `headroom starts`. `path` is the file of the start log. It gives a promise only for `--match`
+ * and `--daily`, whose reads have a span.
  */
 export function startsCommand(args: readonly string[], path: string, output: StartsOutput = CONSOLE, sources: StartsSources = {}): number | Promise<number> {
   let parsed;
@@ -408,8 +404,6 @@ async function matchCommand(values: StartsValues, positionals: readonly string[]
   return 0;
 }
 
-/** The days of `--daily` with no `--days`. */
-export const DAILY_DAYS_DEFAULT = 7;
 /** The most rows of each day in the text of `--daily`. `--json` gives all of them. */
 const DAILY_SHOWN = 15;
 
@@ -418,13 +412,13 @@ const DAILY_SHOWN = 15;
  * of the parent and the program, or by the owner of `headroom status`. Each day of the span gets a line, also a day with
  * no start in the log.
  */
-function dailyCommand(
+async function dailyCommand(
   values: StartsValues,
   positionals: readonly string[],
   path: string,
   output: StartsOutput,
   sources: StartsSources,
-): number {
+): Promise<number> {
   const days = values.days === undefined ? DAILY_DAYS_DEFAULT : Number(values.days);
   const by = values.by ?? "program";
   const usable =
@@ -433,36 +427,24 @@ function dailyCommand(
     output.err(`Usage: ${STARTS_USAGE}\n--days is a whole number from 1 to ${START_LOG_DAILY_KEEP_DAYS}. --by is program or holder.`);
     return 2;
   }
-  if (!existsSync(path)) {
+  const answer = await tracedStartsDaily({ path, days, by, now: (sources.now ?? Date.now)() }, readStartsDaily);
+  if (answer === null) {
     output.err(`The start log is not there: ${path}. The daemon writes it while the start trace runs (headroom config start-trace).`);
     return 1;
   }
-  const now = (sources.now ?? Date.now)();
-  const db = openStartLog(path);
-  let rows: readonly (DailyProgramStarts | DailyHolderStarts)[];
-  try {
-    const all = dailyStarts(db, days, now);
-    rows = by === "holder" ? dailyByHolder(all) : dailyByProgram(all);
-  } finally {
-    db.close();
-  }
   if (values.json === true) {
-    output.out(JSON.stringify(rows, null, 2));
+    output.out(JSON.stringify(answer.days.flatMap((day) => day.rows), null, 2));
     return 0;
   }
-  const byDay = new Map<string, (DailyProgramStarts | DailyHolderStarts)[]>();
-  for (const row of rows) byDay.set(row.day, [...(byDay.get(row.day) ?? []), row]);
   const what = by === "holder" ? "the owner of headroom status" : "the program of the parent and the program";
   const lines = [`The process starts of each UTC day of the last ${days === 1 ? "day" : `${days} days`}, by ${what}:`];
-  for (let index = days - 1; index >= 0; index--) {
-    const day = new Date(now - index * 86_400_000).toISOString().slice(0, 10);
-    const list = byDay.get(day) ?? [];
+  for (const { day, starts, rows: list } of answer.days) {
     if (list.length === 0) {
-      lines.push(`${day}: no start in the log.`);
+      if (answer.firstDay === null) lines.push(`${day}: not measured. The log is empty.`);
+      else lines.push(day < answer.firstDay ? `${day}: not measured. The log starts on ${answer.firstDay}.` : `${day}: no start in the log.`);
       continue;
     }
-    const total = list.reduce((sum, row) => sum + row.starts, 0);
-    lines.push(`${day}: ${total.toLocaleString("en-US")} starts.`);
+    lines.push(`${day}: ${starts.toLocaleString("en-US")} starts.`);
     for (const row of list.slice(0, DAILY_SHOWN)) {
       const count = row.starts.toLocaleString("en-US").padStart(9);
       if ("holder" in row) lines.push(`  ${count}  ${(row.holder ?? "(not known)").padEnd(32)}  ${row.holderKind ?? ""}`.trimEnd());

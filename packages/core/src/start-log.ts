@@ -1587,6 +1587,18 @@ export function dailyStarts(db: DatabaseSync, days: number, now: number = Date.n
   );
 }
 
+/**
+ * This function gives the first UTC day with a count of the log, or `null` when the log has no count. The day comes from
+ * the start rows and from the table `daily_starts`. The log did not measure a day before it.
+ */
+export function firstDailyDay(db: DatabaseSync): string | null {
+  const at = (db.prepare("SELECT min(at) AS at FROM starts").get() as { at: number | null }).at;
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'daily_starts'").get() !== undefined;
+  const rolled = table ? (db.prepare("SELECT min(day) AS day FROM daily_starts").get() as { day: string | null }).day : null;
+  const days = [at === null ? null : dayOf(at), rolled].filter((day) => day !== null).sort();
+  return days[0] ?? null;
+}
+
 /** The starts of one program by one owner of `headroom status` in a window (`programStarts`). */
 export type ProgramOwnerStarts = Pick<DailyStarts, "holder" | "holderKind" | "starts">;
 
