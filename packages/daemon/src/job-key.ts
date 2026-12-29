@@ -5,7 +5,7 @@
  * job with a new name.
  *
  * A client that knows its job sends a typed call (`headroom run --key`), and headroom then reads no command line. A typed
- * command of a person maps to the same call (`job-call.ts`). Only the other commands take the rules of this file.
+ * command of a person maps to the same call (`command-call.ts`). Only the other commands take the rules of this file.
  *
  * `jobKey` is pure. `readFacts` reads the facts of a folder with `node:fs` only: it starts no process, not git either.
  * The kinds of the browser tests come from `autoSlots` of `slots.ts`, so one classifier decides the browser slot and the
@@ -17,7 +17,8 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { LIGHT_KINDS, redactCommand, type JobKey, type JobKind, type Suggestion } from "@headroom/core";
 import { findUp, isInside, toPosix } from "@mark1russell7/files";
 import { canonicalJson, sha256Hex } from "@mark1russell7/rigor-generators";
-import { callOfCommand, callText, callWords, type JobCall } from "./job-call.ts";
+import { callOfCommand } from "./command-call.ts";
+import { callText, callWords, type JobCall } from "./job-call.ts";
 import { ASSIGNMENT, autoSlots, BROWSER_SLOT, PART_END, programName, VALUE_OPTIONS } from "./slots.ts";
 
 /** The facts of the folder of a command, from its files. A fact that the folder does not have is `null`. */
@@ -442,7 +443,8 @@ function nearestLock(folder: string, top: string | null): string | null {
  *
  * Shortcut (tenet 3): for pnpm, it counts the lines of the keys under `packages:` with two spaces, and does not parse
  * the YAML. Reason: the YAML parser of the home (`@procedures/json`) is a procedure package with a large install, and the
- * CLI needs only a count. End: H79 moves the mapper to the procedure layer, where `@procedures/json` parses the file.
+ * CLI needs only a count. The client of `headroom run` makes the key before each job, so it loads no procedure package.
+ * End: a package with a small install gives the count.
  */
 export function countPackages(path: string, text: string): number | null {
   if (path.endsWith(".json")) {

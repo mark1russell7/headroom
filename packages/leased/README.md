@@ -29,10 +29,31 @@ const output = await invokePath(["vitest", "run"], { cwd: "packages/core" }, {
 
 ## The procedures
 
-The registry of `leasedRegistry()` has the procedures of `@procedures/vitest`, `@procedures/pnpm`, `@procedures/docker` and `@procedures/shell`. This package adds two more:
+The registry of `leasedRegistry()` has the procedures of `@procedures/vitest`, `@procedures/pnpm`, `@procedures/docker` and `@procedures/shell`. This package adds three more:
 
 - `tsc.check` checks the types of a project with its own TypeScript.
 - `playwright.test` runs the browser tests of a project with its own Playwright. Its lease also takes the slot `browser`.
+- `command.map` gives the procedure and the typed input of a command line, or the reason why it has none. It starts no program.
+
+## From a command to its procedure
+
+```ts
+import { leasedRegistry, procedureOfCommand } from "@headroom/leased";
+
+const found = await procedureOfCommand(["pnpm", "exec", "vitest", "run", "a.test.ts"], leasedRegistry());
+// { procedure: "vitest.run", input: { include: ["a.test.ts"] }, call: { ... } }
+```
+
+The map is strict. A command with one word that the map does not know gives a reason. A call has each input of its command.
+
+| Reason | Meaning |
+| --- | --- |
+| `program` | The map does not know the program or its command |
+| `option` | It does not know an option, or the value of the option is wrong |
+| `word` | It cannot read a word with no option |
+| `script` | A script of the project can have the name of the tool, as in `pnpm vitest run`. Write `pnpm exec vitest run` |
+| `procedure` | The registry does not have the procedure, or the procedure has no resource model |
+| `input` | The procedure refuses an input of the command, or it does not have that input |
 
 ## The errors
 
@@ -54,6 +75,7 @@ Each call has the span `lease <procedure>`. The span has the lease, the rung, th
 
 | Instrument | Kind | Unit | Attributes | Meaning |
 | --- | --- | --- | --- | --- |
+| `headroom.leased.commands` | counter | `{command}` | `headroom.command.outcome`, `rpc.method` | The commands that a caller asked to map. The outcome is `mapped` or a reason |
 | `headroom.leased.duration` | histogram | `s` | `rpc.method`, `headroom.job.kind`, `headroom.lease.outcome`, `error.type` | The time of each call with a resource model, with the wait for its lease |
 
 ## The limits

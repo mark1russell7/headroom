@@ -405,6 +405,12 @@ importers:
       '@headroom/core':
         specifier: workspace:*
         version: link:../core
+      '@headroom/daemon':
+        specifier: workspace:*
+        version: link:../daemon
+      '@mark1russell7/optional':
+        specifier: ^1.6.0
+        version: 1.10.1
       '@mark1russell7/otel-ts':
         specifier: ^0.21.5
         version: 0.21.5(@opentelemetry/context-async-hooks@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/core@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-logs-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-metrics-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/exporter-trace-otlp-http@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation-runtime-node@0.38.0(@opentelemetry/api@1.10.0))(@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0))(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)
@@ -430,9 +436,6 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
-      '@headroom/daemon':
-        specifier: workspace:*
-        version: link:../daemon
       '@mark1russell7/cue':
         specifier: ^8.0.0
         version: 8.0.0

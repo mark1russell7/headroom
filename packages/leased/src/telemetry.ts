@@ -7,7 +7,7 @@
 import type { RunOutcome, RunReport } from "@headroom/core";
 import { errorType, failSpan } from "@mark1russell7/otel-ts/error-kind";
 import { diagnostics } from "@mark1russell7/otel-ts/log";
-import { context, metrics, SpanKind, trace, type Attributes, type Context, type Histogram, type MeterProvider } from "@opentelemetry/api";
+import { context, metrics, SpanKind, trace, type Attributes, type Context, type Counter, type Histogram, type MeterProvider } from "@opentelemetry/api";
 import type { JobCall } from "@procedures/client";
 
 /** The name of the tracer, the meter and the logger of this package. */
@@ -27,6 +27,8 @@ export const LEASE_ATTRIBUTES = {
   peakMb: "headroom.lease.peak_mb",
   waitMs: "headroom.lease.wait_ms",
   errorType: "error.type",
+  /** The answer of `command.map`: `mapped`, or the reason why a command has no procedure. */
+  command: "headroom.command.outcome",
 } as const;
 
 /**
@@ -60,6 +62,25 @@ function durations(): Histogram {
     histograms.set(provider, histogram);
   }
   return histogram;
+}
+
+/** The counter of each meter provider. */
+const counters = new WeakMap<MeterProvider, Counter>();
+
+/**
+ * This function counts a command that a caller asked to map. The point has no word of the command, because a command can
+ * hold a secret.
+ */
+export function countCommand(procedure: string | null, outcome: string): void {
+  const provider = metrics.getMeterProvider();
+  let counter = counters.get(provider);
+  if (counter === undefined) {
+    counter = provider.getMeter(LEASED_SCOPE).createCounter("headroom.leased.commands", { unit: "{command}", description: "The typed commands that a caller asked to map to a procedure" });
+    counters.set(provider, counter);
+  }
+  const attributes: Attributes = { [LEASE_ATTRIBUTES.command]: outcome, ...(procedure === null ? {} : { [LEASE_ATTRIBUTES.procedure]: procedure }) };
+  counter.add(1, attributes);
+  trace.getActiveSpan()?.setAttributes(attributes);
 }
 
 /** The end of a call. */
