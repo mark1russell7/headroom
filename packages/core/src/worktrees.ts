@@ -27,8 +27,9 @@
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { execFile } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, statfsSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { writeFileAtomicSync } from "@mark1russell7/files/atomic";
 import { fileURLToPath } from "node:url";
 import type { Alert } from "./alerts.ts";
 import { cleanFromFiles, GitRepoFiles, nodeGitFileAccess, worktreesFromFiles, type GitFileAccess, type GitFileStat } from "@procedures/git/repo-files";
@@ -2814,9 +2815,7 @@ export function nodeRunner(options: NodeRunnerOptions = {}): WorktreeRunner {
     unlink: (path) => unlinkLink(path, process.platform),
     writeText: (path, text) => {
       mkdirSync(dirname(path), { recursive: true });
-      const temporary = `${path}.${process.pid}.tmp`;
-      writeFileSync(temporary, text);
-      renameSync(temporary, path);
+      writeFileAtomicSync(path, text);
     },
     freeMb: (path) => {
       try {

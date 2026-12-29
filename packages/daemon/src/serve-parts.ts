@@ -78,6 +78,7 @@ export function fileLog(path: string, limit: number = LOG_LIMIT): (line: string)
     try {
       if (size + text.length > limit) {
         try {
+          // A plain rename: this moves an old log, and a second try is not worth a wait of the daemon.
           renameSync(path, `${path}.1`);
           size = 0;
         } catch {

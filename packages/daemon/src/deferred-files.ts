@@ -10,8 +10,9 @@
  */
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { writeFileAtomicSync } from "@mark1russell7/files/atomic";
 import type { Seal } from "@headroom/core";
 import { z } from "zod";
 import type { DeferredStart } from "./deferred.ts";
@@ -63,7 +64,7 @@ export class DeferredFiles implements StartKeeper {
     this.#seal = seal;
   }
 
-  /** This function writes a temporary file first and then renames it. Thus a crash does not leave half a file under the ID. */
+  /** This function writes the file in one step. Thus a crash does not leave half a file under the ID. */
   save(kept: KeptStart): void {
     if (!ID.test(kept.id)) throw withErrorKind(new Error("the ID of the lease cannot name a file"), "invalid");
     const plain = Buffer.from(JSON.stringify(kept));
@@ -71,17 +72,7 @@ export class DeferredFiles implements StartKeeper {
     mkdirSync(this.#dir, { recursive: true, mode: FOLDER_MODE });
     // `mkdirSync` does not change the mode of a folder that exists.
     chmodSync(this.#dir, FOLDER_MODE);
-    const path = this.#path(kept.id);
-    const temporary = `${path}.${process.pid}.tmp`;
-    try {
-      // The mode counts only for a new file, so an old temporary file goes first.
-      rmSync(temporary, { force: true });
-      writeFileSync(temporary, bytes, { mode: FILE_MODE, flag: "wx" });
-      renameSync(temporary, path);
-    } catch (error) {
-      rmSync(temporary, { force: true });
-      throw error;
-    }
+    writeFileAtomicSync(this.#path(kept.id), bytes, { mode: FILE_MODE });
   }
 
   drop(id: string): void {

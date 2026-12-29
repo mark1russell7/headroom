@@ -21,9 +21,10 @@
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join, resolve, sep } from "node:path";
+import { writeFileAtomicSync } from "@mark1russell7/files/atomic";
 import { pathToFileURL } from "node:url";
 import { retargetJunction } from "@headroom/core";
 
@@ -164,10 +165,7 @@ export function deployStatusLines(state: DeployState, link: string, running: str
 /** This function writes the state of the deploys in one step, so a reader does not read half of it. */
 export function writeDeployState(releases: string, state: DeployState): void {
   mkdirSync(releases, { recursive: true });
-  const file = join(releases, DEPLOYS_FILE);
-  const part = `${file}.${process.pid}.part`;
-  writeFileSync(part, `${JSON.stringify(state, null, 2)}\n`);
-  renameSync(part, file);
+  writeFileAtomicSync(join(releases, DEPLOYS_FILE), `${JSON.stringify(state, null, 2)}\n`);
 }
 
 /** This function removes a link and not its target. On Windows, a junction is a folder for `unlink`. */
@@ -199,6 +197,7 @@ export function pointLink(link: string, target: string): void {
   const next = `${link}.${process.pid}.next`;
   if (isLink(next)) removeLink(next);
   symlinkSync(resolve(target), next, "junction");
+  // A plain rename: this moves a link and not a file. On Windows, no link exists at this point.
   renameSync(next, link);
 }
 
