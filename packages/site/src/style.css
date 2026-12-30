@@ -1033,7 +1033,7 @@ select {
 
 @media (min-width: 760px) {
   .lane {
-    grid-template-columns: 15rem minmax(0, 1fr);
+    grid-template-columns: 17rem minmax(0, 1fr);
     gap: 10px;
     align-items: center;
   }

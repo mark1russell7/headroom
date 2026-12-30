@@ -8,6 +8,7 @@ import "./style.css";
 import { BURST, KINDS, MACHINES, machineOf, START } from "./catalog.ts";
 import { Simulation, type Row, type View } from "./sim.ts";
 import { timelineOf } from "./timeline.ts";
+import { setupTheme } from "@mark1russell7/site-pages/chrome";
 import { escapeAttribute as escape } from "@mark1russell7/text";
 
 const $ = <T extends HTMLElement>(id: string): T => {
@@ -99,26 +100,7 @@ for (const id of ["queue", "running"]) {
 
 // The theme
 
-const THEMES = ["auto", "light", "dark"] as const;
-type Theme = (typeof THEMES)[number];
-const themeButton = $("theme");
-function applyTheme(theme: Theme): void {
-  if (theme === "auto") delete document.documentElement.dataset["theme"];
-  else document.documentElement.dataset["theme"] = theme;
-  themeButton.textContent = `Theme: ${theme}`;
-  try {
-    if (theme === "auto") localStorage.removeItem("headroom-theme");
-    else localStorage.setItem("headroom-theme", theme);
-  } catch {
-    // A browser with no storage keeps the theme for this visit.
-  }
-}
-const saved = document.documentElement.dataset["theme"];
-applyTheme(saved === "light" || saved === "dark" ? saved : "auto");
-themeButton.addEventListener("click", () => {
-  const now = (document.documentElement.dataset["theme"] ?? "auto") as Theme;
-  applyTheme(THEMES[(THEMES.indexOf(now) + 1) % THEMES.length] ?? "auto");
-});
+setupTheme($<HTMLButtonElement>("theme"), "headroom-theme");
 
 $("build").textContent = `Build ${__BUILD__.sha}, ${__BUILD__.date}`;
 
