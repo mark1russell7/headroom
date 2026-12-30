@@ -23,6 +23,8 @@ export const LEASE_ATTRIBUTES = {
   rung: "headroom.memory.rung",
   runs: "headroom.memory.runs",
   predictedMb: "headroom.memory.suggested_mb",
+  predictedLowMb: "headroom.memory.interval_low_mb",
+  predictedHighMb: "headroom.memory.interval_high_mb",
   leaseMb: "headroom.lease.memory_mb",
   peakMb: "headroom.lease.peak_mb",
   waitMs: "headroom.lease.wait_ms",
@@ -109,7 +111,7 @@ export function startLeasedCall(call: JobCall): LeasedCall {
     context: active,
     end({ outcome, report, error }) {
       const point: Attributes = { ...common, [LEASE_ATTRIBUTES.outcome]: outcome, ...(error === undefined ? {} : { [LEASE_ATTRIBUTES.errorType]: errorType(error) }) };
-      const facts = report === null ? [] : (["lease", "rung", "runs", "predictedMb", "leaseMb", "peakMb", "waitMs"] as const).flatMap((name) => (report[name] === null ? [] : [[LEASE_ATTRIBUTES[name], report[name]] as const]));
+      const facts = report === null ? [] : (["lease", "rung", "runs", "predictedMb", "predictedLowMb", "predictedHighMb", "leaseMb", "peakMb", "waitMs"] as const).flatMap((name) => (report[name] === null ? [] : [[LEASE_ATTRIBUTES[name], report[name]] as const]));
       span.setAttributes({ ...point, ...Object.fromEntries(facts) });
       if (error !== undefined) failSpan(span, error);
       // The point and the record are in the context of the span, so an exemplar and the record have its trace.

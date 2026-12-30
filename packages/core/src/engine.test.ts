@@ -90,7 +90,7 @@ describe("Engine suggest", () => {
     for (const peak of [400, 420, 900, 410]) run("shop", peak);
     run("client", 3000);
     // The runs of shop: the 90th percentile is 900 MB. 10% and 128 MB more is 1118 MB, rounded up to 1152 MB (H78).
-    expect(engine.suggest("pnpm test", "shop")).toEqual({ memoryMb: 1152, runs: 4, peakMb: 900, rung: "job", cores: null, coreRuns: 0, peakCores: null });
+    expect(engine.suggest("pnpm test", "shop")).toEqual({ memoryMb: 1152, runs: 4, peakMb: 900, rung: "job", interval: { lowMb: 400, highMb: 900, coverage: 3 / 5 }, cores: null, coreRuns: 0, peakCores: null });
     // A holder with no run of its own uses the runs of all holders.
     expect(engine.suggest("pnpm test", "vex")).toMatchObject({ runs: 5, peakMb: 3000 });
     engine.close();

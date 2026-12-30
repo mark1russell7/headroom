@@ -51,6 +51,8 @@ export class RunNote {
       rung: null,
       runs: null,
       predictedMb: null,
+      predictedLowMb: null,
+      predictedHighMb: null,
       leaseMb: null,
       peakMb: null,
       waitMs: null,

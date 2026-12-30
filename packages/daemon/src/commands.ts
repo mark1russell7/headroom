@@ -182,6 +182,8 @@ import { CANCEL_USAGE, cancelCommand, NOT_STARTED, notStartedLine } from "./canc
 import { FITS_USAGE, fitsCommand } from "./fits-cli.ts";
 import { answers, callWithKey, connect, connectTo, isNetworkError, isRequestRefusal, isRestartError, jobTraceEnv, waitForGrant, type AdmittedLease, type Connection } from "./client.ts";
 import { nearLine } from "./near-request.ts";
+import { doorLine, doorOf } from "./lease-door.ts";
+import { sizeGapLine } from "./size-gap.ts";
 import { DEFAULT_PORT, fileLog } from "./serve-parts.ts";
 import { stableCli } from "./deploy.ts";
 import { DEPLOY_USAGE, deployCommand } from "./deploy-cli.ts";
@@ -286,6 +288,9 @@ const HELP = `headroom: the memory and job broker of this computer
                --mem auto: the peaks of the last runs. The first rung with runs gives them: this job, its key
                (kind, repository, lockfile and package), its repository, a fit on the count of packages, its kind.
                A git push takes the larger amount of its key and its repository, and at least their p95 times 1.3.
+               With no --mem, these commands take the same amount with no size to type: pnpm install, vitest run, tsc,
+               playwright test, docker build and git push. Then --limit needs a stated --mem.
+               A stated --mem stays. A line tells when it is more than two times over or under the prediction.
                With no run: ${AUTO_DEFAULT_MB} MB (${LIGHT_DEFAULT_MB} MB for git, gh and the text readers), and the line says "no read". headroom report leases gives the measures.
                The floor of a command is the peak of its last run times 1.1. A lower --mem gets a refusal (exit 75),
                and --mem auto gives at least the floor. --below-peak "<reason>": start below the floor, and keep the reason.
@@ -1326,7 +1331,10 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
   }
   const keep = values.keep === true;
   // H219: the time limit of a loan. A wrong value stops the run here.
-  const loan = loanOption(values.loan, { mem: values.mem, keep });
+  // The door: a run that states no memory takes the predicted amount of its command. Then the run is as one with --mem auto.
+  const door = doorOf(positionals, process.cwd(), call, { mem: values.mem, limit: values.limit, loan: values.loan });
+  const mem = door === null ? values.mem : "auto";
+  const loan = loanOption(values.loan, { mem, keep });
   if (loan !== null && typeof loan === "object") {
     printer.error(`headroom: ${loan.error}`);
     return 2;
@@ -1471,14 +1479,15 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
   note.set({ kind: key?.kind ?? null });
   // --mem auto and --cpu auto: the peaks of the last runs of this job, or of its key, give the amounts.
   const suggestion =
-    values.mem === "auto" || values.cpu === "auto"
+    mem === "auto" || values.cpu === "auto"
       ? await callWithKey<Suggestion>(connection, ["resources", "suggest"], { job, holder, ...(key === null ? {} : { key }) }).catch(() => null)
       : null;
-  if (values.mem === "auto") {
+  if (mem === "auto") {
     // H222: a git command or a text reader with no run gets a small default.
     const defaultMb = autoDefaultMb(key?.kind, AUTO_DEFAULT_MB);
     amounts["memory"] = suggestion?.memoryMb ?? defaultMb;
-    note.set({ rung: suggestion?.rung ?? null, runs: suggestion?.runs ?? null, predictedMb: suggestion?.memoryMb ?? null });
+    note.set({ rung: suggestion?.rung ?? null, runs: suggestion?.runs ?? null, predictedMb: suggestion?.memoryMb ?? null, predictedLowMb: suggestion?.interval?.lowMb ?? null, predictedHighMb: suggestion?.interval?.highMb ?? null });
+    if (door !== null) printer.error(doorLine(door));
     printer.error(memoryAutoLine(suggestion, key, defaultMb, mb));
   }
   // H23: a daemon of an older version gives no cores.
@@ -1517,7 +1526,8 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
   const limit = values.limit === true;
   const leaseCores = amounts["cpu"] ?? null;
   // H177: with the setting learnedLimit, --mem auto with a measured peak of the job gives the memory limit too. --limit and
-  // --loan come first. The setting is off by default, and a daemon of an older version has none.
+  // --loan come first. The setting is off by default, and a daemon of an older version has none. The door gives no limit,
+  // because nobody typed --mem auto.
   const learned = values.mem === "auto" && measuredPeak(suggestion) && (await connection.call<Config>(["config", "get"], {}).catch(() => null))?.learnedLimit === true;
   const limitSource = memoryLimitSource({ learned, limit, noLimit: values["no-limit"] === true, loan: loanMs !== null, keep, suggestion: values.mem === "auto" ? suggestion : null });
   const enforcement: Enforcement = {
@@ -1539,6 +1549,8 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
     holder,
     job,
     amounts,
+    // An amount that the client took from a prediction or from the default is not a typed size.
+    ...(mem === "auto" ? { memoryAuto: true } : {}),
     pid: process.pid,
     ...(values.priority ? { priority: Number(values.priority) } : {}),
     ...(log === null ? {} : { log }),
@@ -1577,7 +1589,7 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
     const waitMs = detachedWaitMs(values.wait);
     const requeue = requeueCommand(argv, holder, values.holder !== undefined);
     const start = { args, cwd: process.cwd(), env: outsideEnv(env), ...(waitMs === undefined ? {} : { waitMs }) };
-    const deferred = await callWithKey<Lease>(connection, ["resources", "defer"], { ...withoutProcess, log, ...(requeue === undefined ? {} : { requeue }), start })
+    const deferred = await callWithKey<AdmittedLease>(connection, ["resources", "defer"], { ...withoutProcess, log, ...(requeue === undefined ? {} : { requeue }), start })
       .catch((error: unknown) => {
         // H215: a refusal of the floor ends the run here. A detached client gets the same refusal, so it does not start.
         if (isRequestRefusal(error)) return error;
@@ -1588,6 +1600,7 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
     if (deferred === null) return startDetached(log);
     const { line, code } = detachedLine(job, log, { kind: "lease", lease: deferred.id });
     printer.line(line);
+    if (deferred.sizeGap !== undefined) printer.error(sizeGapLine(deferred.sizeGap, mb));
     if (deferred.placeAt !== undefined) printer.line(`headroom: job ${job} ended in the queue before. It has the place of its earlier request of ${clockOf(new Date(deferred.placeAt).toISOString(), Date.now())}.`);
     return code;
   }
@@ -1619,6 +1632,9 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
   // H217: a run with no --mem takes the memory of its nearest key. A daemon of an older version gives no such field.
   const near = (first as AdmittedLease).near;
   if (near !== undefined) printer.error(nearLine(near, Date.now(), mb));
+  // A typed size stays. The line tells when it is far from the prediction.
+  const { sizeGap } = first as AdmittedLease;
+  if (sizeGap !== undefined) printer.error(sizeGapLine(sizeGap, mb));
   printer.error(leaseLine(first));
   started(first.id);
   note.set({ lease: first.id, leaseMb: first.amounts["memory"] ?? null });

@@ -14,7 +14,7 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { LIGHT_KINDS, redactCommand, type JobKey, type JobKind, type Suggestion } from "@headroom/core";
+import { LIGHT_KINDS, redactCommand, type JobKey, type JobKind, type PeakInterval, type Suggestion } from "@headroom/core";
 import { findUp, isInside, toPosix } from "@mark1russell7/files";
 import { canonicalJson, sha256Hex } from "@mark1russell7/rigor-generators";
 import { callOfCommand } from "./command-call.ts";
@@ -537,6 +537,12 @@ export function keyOfRun(argv: readonly string[], cwd: string, call: JobCall | n
   }
 }
 
+/** This function gives the text of the interval of a prediction, or an empty text when the interval tells nothing. */
+export function intervalText(interval: PeakInterval | undefined, mb: (value: number) => string): string {
+  if (interval === undefined || interval.coverage === 0) return "";
+  return ` The next peak is from ${mb(interval.lowMb)} to ${mb(interval.highMb)}, with a chance of ${Math.floor(interval.coverage * 100)}%.`;
+}
+
 /** The words of each rung in the line of `--mem auto`. */
 const RUNG_WORDS = {
   job: "of this job",
@@ -550,7 +556,7 @@ const RUNG_WORDS = {
  * This function gives the line of `--mem auto` (H78). It names the rung and the count of runs. At the rung `none`, the
  * line says "no read", because the amount is the default and no run measured it. A daemon before H78 gives no rung.
  */
-export function memoryAutoLine(suggestion: Pick<Suggestion, "memoryMb" | "runs" | "peakMb" | "rung" | "floor" | "limitStopMb"> | null, key: JobKey | null, defaultMb: number, mb: (value: number) => string): string {
+export function memoryAutoLine(suggestion: Pick<Suggestion, "memoryMb" | "runs" | "peakMb" | "rung" | "floor" | "limitStopMb" | "interval"> | null, key: JobKey | null, defaultMb: number, mb: (value: number) => string): string {
   const runs = (count: number): string => `${count} ${count === 1 ? "run" : "runs"}`;
   if (suggestion === null || suggestion.memoryMb === null || suggestion.memoryMb === undefined) {
     const what = key === null ? "this job" : `this job, its key or its kind (${key.kind})`;
@@ -559,11 +565,11 @@ export function memoryAutoLine(suggestion: Pick<Suggestion, "memoryMb" | "runs" 
   // H215: the floor of the command gives the amount when the ladder gives less.
   const floor = suggestion.floor;
   if (floor !== undefined && suggestion.memoryMb === floor.floorMb) {
-    return `headroom: --mem auto gives ${mb(floor.floorMb)}: the floor of this command, the peak of its last run (${mb(floor.run.peakMb)}, job ${floor.run.job}) times 1.1.`;
+    return `headroom: --mem auto gives ${mb(floor.floorMb)}: the floor of this command, the peak of its last run (${mb(floor.run.peakMb)}, job ${floor.run.job}) times 1.1.${intervalText(suggestion.interval, mb)}`;
   }
   // H266: a run that its limit stopped wanted more than the limit.
   const stopped = suggestion.limitStopMb === undefined ? "" : ` The lease limit of ${mb(suggestion.limitStopMb)} stopped one of them, so the amount is larger than that limit.`;
   const rung = suggestion.rung ?? "job";
   const words = rung === "none" ? RUNG_WORDS.job : rung === "kind" && key !== null ? `of the kind ${key.kind}` : RUNG_WORDS[rung];
-  return `headroom: --mem auto gives ${mb(suggestion.memoryMb)}, at the rung ${rung}: the peaks of ${runs(suggestion.runs)} ${words} (the highest ${mb(suggestion.peakMb ?? 0)}).${stopped}`;
+  return `headroom: --mem auto gives ${mb(suggestion.memoryMb)}, at the rung ${rung}: the peaks of ${runs(suggestion.runs)} ${words} (the highest ${mb(suggestion.peakMb ?? 0)}).${intervalText(suggestion.interval, mb)}${stopped}`;
 }

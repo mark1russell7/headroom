@@ -83,6 +83,15 @@ export interface WaitMinutes {
   readonly capHold: number;
   /** The leases that did not start before the end of the replay. */
   readonly notStarted: number;
+  /** The least memory that the replay left available in the window, in MB, over the jobs of all the kinds. `null` with no tick in the window. */
+  readonly leastAvailableMb: number | null;
+}
+
+/** The memory of the computer in the window, from its samples. */
+export interface WindowMemory {
+  readonly totalMb: number;
+  /** The least available memory of the samples in MB. */
+  readonly leastAvailableMb: number;
 }
 
 /** The errors of the forecast of the kernel pools, in MB for each hour. */
@@ -102,6 +111,8 @@ export interface CapReport {
   readonly kind: string | null;
   /** The minutes of the real waits, and their part under a record of a hold of the cap. */
   readonly real: { readonly leases: number; readonly total: number; readonly capHold: number; readonly held: number };
+  /** The memory that the computer had, or `null` with no sample in the window. */
+  readonly memory: WindowMemory | null;
   /** The waits of the replay with each rule, the rule `peak` first. */
   readonly waits: readonly WaitMinutes[];
   /** The gate of the cap share. It is no read when no lease of the window has a count of its process starts. */
@@ -138,8 +149,16 @@ export interface CapReportOptions {
 
 const MINUTE_MS = 60_000;
 
-/** This function gives the minutes of the waits of one replay. */
-function waitMinutes(rule: StartRateRule, waits: readonly ReplayWait[]): WaitMinutes {
+/** This function gives the memory of the samples of a window. */
+function windowMemory(samples: PoolHistory["memory"], from: number, to: number): WindowMemory | null {
+  const inside = samples.filter((sample) => sample.at >= from && sample.at < to);
+  const [first] = inside;
+  if (first === undefined) return null;
+  return inside.reduce<WindowMemory>((most, { totalMb, availableMb }) => ({ totalMb, leastAvailableMb: Math.min(most.leastAvailableMb, availableMb) }), { totalMb: first.totalMb, leastAvailableMb: first.availableMb });
+}
+
+/** This function gives the minutes of the waits of one replay, and its least available memory. */
+function waitMinutes(rule: StartRateRule, waits: readonly ReplayWait[], leastAvailableMb: number): WaitMinutes {
   const minutes = (of: (wait: ReplayWait) => number): number => waits.reduce((sum, wait) => sum + of(wait), 0) / MINUTE_MS;
   return {
     rule,
@@ -152,6 +171,7 @@ function waitMinutes(rule: StartRateRule, waits: readonly ReplayWait[]): WaitMin
     held: waits.filter((wait) => wait.capHoldMs > 0).length,
     capHold: minutes((wait) => wait.capHoldMs),
     notStarted: waits.filter((wait) => !wait.granted).length,
+    leastAvailableMb: Number.isFinite(leastAvailableMb) ? leastAvailableMb : null,
   };
 }
 
@@ -190,7 +210,8 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
     to,
     kind,
     real: { leases: real.length, total: real.reduce((sum, wait) => sum + wait.waitMs, 0) / MINUTE_MS, capHold: real.reduce((sum, wait) => sum + wait.capHoldMs, 0) / MINUTE_MS, held: real.filter((wait) => wait.capHoldMs > 0).length },
-    waits: [waitMinutes("peak", of(peak)), waitMinutes("window", of(window))],
+    memory: windowMemory(pool.memory, from, to),
+    waits: [waitMinutes("peak", of(peak), peak.leastAvailableMb), waitMinutes("window", of(window), window.leastAvailableMb)],
     share: withCount === 0 || rateRuleSince !== null ? { ...share, passed: null } : share,
     counted: withCount,
     countsFrom,
@@ -260,12 +281,15 @@ export function capReportLines(report: CapReport): string[] {
   const { real, share, pools, forecast } = report;
   const jobs = report.kind === null ? "leases" : `leases of the kind ${report.kind}`;
   const gb = (mb: number): string => `${(mb / 1024).toFixed(1)} GB`;
+  const { memory } = report;
+  /** The largest use of memory is the memory of the computer less the least available memory. */
+  const used = (leastMb: number | null): string => (memory === null || leastMb === null ? "" : ` Largest use of memory: ${gb(memory.totalMb - leastMb)} of ${gb(memory.totalMb)}.`);
   return [
     `The replay of the start cap, ${new Date(report.from).toISOString()} to ${new Date(report.to).toISOString()}: ${countText(real.leases)} ${jobs}.`,
-    `Real waits: ${real.total.toFixed(1)} min, ${real.capHold.toFixed(1)} min under a hold of the cap (${shareText(real.leases === 0 ? null : real.held / real.leases)} of the leases).`,
+    `Real waits: ${real.total.toFixed(1)} min, ${real.capHold.toFixed(1)} min under a hold of the cap (${shareText(real.leases === 0 ? null : real.held / real.leases)} of the leases).${used(memory?.leastAvailableMb ?? null)}`,
     ...report.waits.map(
       (each) =>
-        `Replay, rule ${each.rule}: ${each.total.toFixed(1)} min. Memory ${each.memory.toFixed(1)}, first request ${each.first.toFixed(1)}, cap ${each.cap.toFixed(1)}, other ${each.other.toFixed(1)}. Under a hold of the cap: ${each.capHold.toFixed(1)} (${shareText(each.leases === 0 ? null : each.held / each.leases)} of the leases).${each.notStarted === 0 ? "" : ` Not started: ${each.notStarted}.`}`,
+        `Replay, rule ${each.rule}: ${each.total.toFixed(1)} min. Memory ${each.memory.toFixed(1)}, first request ${each.first.toFixed(1)}, cap ${each.cap.toFixed(1)}, other ${each.other.toFixed(1)}. Under a hold of the cap: ${each.capHold.toFixed(1)} (${shareText(each.leases === 0 ? null : each.held / each.leases)} of the leases).${each.notStarted === 0 ? "" : ` Not started: ${each.notStarted}.`}${used(each.leastAvailableMb)}`,
     ),
     `Gate of the cap share, rule ${report.rateRule}: ${verdict(share.passed)}. Real ${shareText(share.realShare)}, replay ${shareText(share.replayShare)}, at most ${shareText(share.tolerance)} of the real share apart.`,
     ...(report.rateRuleSince === null ? [] : [`The rule of the start rate changed at ${new Date(report.rateRuleSince).toISOString()}. The real waits before that time come from the other rule, so the gate of the cap share gives no read. Give --from with that time.`]),

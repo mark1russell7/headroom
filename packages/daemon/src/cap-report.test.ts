@@ -120,6 +120,12 @@ describe("headroom report cap", () => {
     expect(report.pools).toMatchObject({ passed: true, passedLevel: [] });
     const [peak, window] = report.rates.all;
     expect(peak?.mean).toBeGreaterThan(window?.mean ?? Number.POSITIVE_INFINITY);
+    // The largest use of memory of the computer, and of each replay. The memory of the computer is 32,000 MB, and 24,000 MB is free.
+    expect(report.memory).toEqual({ totalMb: 32_000, leastAvailableMb: 24_000 });
+    expect(report.waits.map((each) => each.leastAvailableMb)).toEqual([expect.any(Number), expect.any(Number)]);
+    const lines = capReportLines({ ...report, waits: report.waits.map((each) => ({ ...each, leastAvailableMb: 12_000 })) });
+    expect(lines.filter((line) => line.includes("Largest use of memory:")).map((line) => line.replace(/^.*Largest/, "Largest"))).toEqual(["Largest use of memory: 7.8 GB of 31.3 GB.", "Largest use of memory: 19.5 GB of 31.3 GB.", "Largest use of memory: 19.5 GB of 31.3 GB."]);
+    expect(capReportLines({ ...report, memory: null }).join("\n")).not.toContain("Largest use of memory");
     // With a kind, the report counts only the jobs of that kind.
     expect(readCapReport(storeFile(), { from: START, to: START + HOUR, kind: "test" }).real).toEqual({ leases: 2, total: 0, capHold: 0, held: 0 });
   });

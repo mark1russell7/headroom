@@ -1702,9 +1702,27 @@ On 2026-12-29, the report read the store of a Linux computer with 24 GB. The sto
 
 With `peak`, the cap expects 34.5 starts a minute too many of a lease on average, and with `window` 4.9. With `peak`, 2.2 % of the runs start more than expected, and with `window` 9.3 %. The computer does not have 7 days with the counts yet, so the default does not change.
 
+A later report of the same day read a store with 7 days of counts. It gives the largest use of memory too. Its window is from 2026-12-22 23:00 to 2026-12-29 22:55 UTC, on a computer with 23.4 GB:
+
+| Leases | Measure | Real | Replay, `peak` | Replay, `window` |
+| --- | --- | --- | --- | --- |
+| all kinds, 17,763 | waits | 8,350.3 min | 15,586.4 min | 12,229.4 min |
+| all kinds | under a hold of the cap | 3,425.8 min | 10,906.2 min | 7,804.7 min |
+| pushes, 65 | waits | 110.4 min | 308.8 min | 308.1 min |
+| pushes | under a hold of the cap | 40.9 min | 116.4 min | 101.8 min |
+| all kinds | largest use of memory | 22.7 GB | 26.2 GB | 24.9 GB |
+
+- The gate of the cap share fails for all the leases: 41.0 % real, and 70.0 % in the replay. For the pushes, it passes: 37.0 % and 37.7 %.
+- The gate of the kernel pools passes: 0 of 160 hours pass the level of 6 GB. The largest rise is 28 MB.
+- The rule `window` saves the pushes 0.7 minutes of 308.8. A push waits for memory there, and not for the cap.
+- The replay uses more memory than the computer has. It gives each job its peak from its grant, and it does not know the real curve of most jobs. Thus the replay is not proven for this load.
+
+The two gates must pass before a change, and one fails. Thus the default stays `peak`.
+
 **The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
 
 - **The split.** Each wait has four parts: the memory, the first request, the cap and other reasons. `--kind` counts only the jobs of one kind. The replay always has all the jobs.
+- **The memory.** The report gives the largest use of memory of the computer and of each replay in the window. This value counts the jobs of all the kinds, also with `--kind`.
 - **The gate of the cap share.** The share is the part of the waits under a hold of the cap. The share of the replay must be within 10 % of the real share. When each wait is a wait for the cap, the share is 1 for each cap. Thus compare the minutes of the report too. The gate uses the replay with the rule of the setting `startRateRule`. The store keeps the time of the last change of that rule. When the change is in the window, the gate gives `no read`.
 - **The counts of the starts.** The report gives the count of the leases that have a count of their process starts. A computer with no job object gives no count, for example a Linux computer whose user manager has no message bus. Then the replay has no starts of the jobs, and the gate of the cap share gives `no read`.
 - **The start of the counts.** An hour has the counts when 90 % of its leases or more have one. When the first such hour comes after the start of the window, the report gives its time. With `--counted`, the window starts at that hour. The limit of 10 % does not change.
