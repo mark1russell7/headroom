@@ -24,7 +24,7 @@
     "@headroom/core": "workspace:*",
     "@headroom/daemon": "workspace:*",
     "@mark1russell7/optional": "^1.6.0",
-    "@mark1russell7/otel-ts": "^0.21.5",
+    "@mark1russell7/otel-ts": "^0.21.13",
     "@opentelemetry/api": "^1.10.0",
     "@procedures/client": "^0.75.1",
     "@procedures/docker": "^0.75.1",

@@ -102,7 +102,8 @@ export async function exportProcessors(file: string, env: NodeJS.ProcessEnv = pr
   try {
     loadOtelEnv(file, env);
     // The meter provider first: it is a factory that starts nothing, so a failed load of the spans leaves nothing running.
-    const meterProvider = await meterProviderFromEnv(env);
+    // Without `dropGoneGauges`, the SDK sends the last value of a drive again and again, also when the drive is gone.
+    const meterProvider = await meterProviderFromEnv(env, { dropGoneGauges: true });
     const loggerProvider = await loggerProviderFromEnv(env);
     const spanProcessors = await spanProcessorsFromEnv(env);
     const exporting = spanProcessors.length > 0 || meterProvider !== undefined || loggerProvider !== undefined;
