@@ -1,5 +1,6 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { writeFileAtomicSync } from "@mark1russell7/files/atomic";
 
 /**
  * The watch of the shell of a waiting client (H64).
@@ -48,9 +49,7 @@ export function commandFile(cli: string): string {
 /** This function writes the command file in one step, so a shell does not read half of it. */
 export function writeCommandFile(file: string, cli: string): void {
   mkdirSync(dirname(file), { recursive: true });
-  const part = `${file}.${process.pid}.part`;
-  writeFileSync(part, commandFile(cli), { mode: 0o755 });
-  renameSync(part, file);
+  writeFileAtomicSync(file, commandFile(cli), { mode: 0o755 });
 }
 
 /**
@@ -69,8 +68,6 @@ export function writeCommandFiles(file: string, cli: string, platform: NodeJS.Pl
   writeCommandFile(file, cli);
   if (platform !== "win32") return [file];
   const cmd = `${file}.cmd`;
-  const part = `${cmd}.${process.pid}.part`;
-  writeFileSync(part, commandCmdFile(cli));
-  renameSync(part, cmd);
+  writeFileAtomicSync(cmd, commandCmdFile(cli));
   return [file, cmd];
 }
