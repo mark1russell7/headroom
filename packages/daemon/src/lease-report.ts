@@ -29,6 +29,7 @@ import {
   floorWeek,
   holdsGates,
   holdsOver,
+  intervalCover,
   JOB_KINDS,
   RATIO_GATE,
   keyedLeases,
@@ -49,6 +50,7 @@ import {
   type FloorReplay,
   type FloorRow,
   type FloorWeek,
+  type IntervalCover,
   type JobKey,
   type JobKind,
   type KeyedLease,
@@ -198,6 +200,8 @@ export interface LeaseReport {
   /** The measures of the current rule by rung and by kind. */
   readonly byRung: Readonly<Record<string, AmountMeasures>>;
   readonly byKind: Readonly<Record<string, AmountMeasures>>;
+  /** The peaks that the intervals of the current rule held. `null` with no interval of the full level. A report of an older version has none. */
+  readonly intervals?: IntervalCover | null | undefined;
   /** Each rule of the grid on the ladder. */
   readonly grid: readonly ReplaySide[];
   /**
@@ -320,6 +324,7 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
     chosen: picked === null ? null : (grid.find((side) => side.name === picked.name) ?? null),
     byRung: measuresBy(current.rows, (row) => row.rung, RUNGS),
     byKind: measuresBy(current.rows, (row) => row.kind ?? "other", JOB_KINDS),
+    intervals: intervalCover(current.rows),
     grid,
     floor: replayFloor(history, since),
     floorWeek: floorWeek(history, refusals, since, until),
@@ -382,6 +387,13 @@ const MEASURE_HEADER = ["leases", "default", "measured", "kind", "request/peak",
 /** The text of the gates that a rule holds. */
 const GATE_WORDS = { both: "both", over: "over only", ratio: "ratio only", none: "none" } as const;
 
+/** This function gives the line of the intervals of the predictions. A share below the stated chance tells that the peaks drift. */
+function coverLines(cover: IntervalCover | null | undefined): string[] {
+  if (cover === undefined) return [];
+  if (cover === null) return ["  The intervals of the predictions: no read, because no rung has enough runs."];
+  return [`  The intervals of the predictions held the peak of ${percent(cover.share)} of ${cover.leases} leases, and they state ${percent(cover.stated)}. ${percent(cover.aboveShare)} of the peaks were above them.`];
+}
+
 /** This function gives the text of the report. */
 export function leaseReportLines(report: LeaseReport): string[] {
   const day = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
@@ -431,6 +443,7 @@ export function leaseReportLines(report: LeaseReport): string[] {
       ["kind", ...MEASURE_HEADER],
       Object.entries(report.byKind).map(([kind, measures]) => [kind, ...measureCells(measures)]),
     ),
+    ...coverLines(report.intervals),
     "",
     "The grid of amount rules on the ladder:",
     ...table(

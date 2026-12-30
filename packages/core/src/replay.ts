@@ -9,8 +9,8 @@
  * parse the job text.
  */
 
-import { quantile, wilson } from "@mark1russell7/rigor-statistics";
-import { autoDefaultMb, FIT_RUNS, KIND_RUNS, PEAK_RULE, PEAK_RUNS, predictMemory, type AmountRule, type JobKey, type JobKind, type Rung, type SizedPeak } from "./predict.ts";
+import { mean, quantile, wilson } from "@mark1russell7/rigor-statistics";
+import { autoDefaultMb, FIT_RUNS, KIND_RUNS, PEAK_INTERVAL_LEVEL, PEAK_RULE, PEAK_RUNS, predictMemory, type AmountRule, type JobKey, type JobKind, type PeakInterval, type Rung, type SizedPeak } from "./predict.ts";
 import { PEAK_FLOOR_FACTOR, peakFloor, signatureText, type MeasuredRun } from "./peak-floor.ts";
 import { hasHead, nearAmount, type NearAmount, type NearSource } from "./near-amount.ts";
 import type { KeyedLease } from "./store.ts";
@@ -43,6 +43,37 @@ export interface ReplayRow {
   readonly runs: number;
   readonly requestMb: number;
   readonly peakMb: number;
+  /** The interval of the prediction, or no field at the rung `none`. */
+  readonly interval?: PeakInterval | undefined;
+}
+
+/** The peaks of a replay that the intervals of their predictions held. */
+export interface IntervalCover {
+  /** The leases whose prediction has an interval of the level `PEAK_INTERVAL_LEVEL`. */
+  readonly leases: number;
+  /** The share of these leases with a peak in the interval. */
+  readonly share: number;
+  /** The share of these leases with a peak above the interval. */
+  readonly aboveShare: number;
+  /** The mean coverage that the intervals state. */
+  readonly stated: number;
+}
+
+/**
+ * This function compares the intervals of a replay with the peaks that came. It counts only the intervals that state the
+ * level or more: an interval of a few runs states less. It gives `null` with no such interval. A share below the stated
+ * coverage tells that the next run is not like the past runs of its rung.
+ */
+export function intervalCover(rows: readonly ReplayRow[]): IntervalCover | null {
+  const full = rows.flatMap((row) => (row.interval !== undefined && row.interval.coverage >= PEAK_INTERVAL_LEVEL ? [{ peakMb: Math.round(row.peakMb), ...row.interval }] : []));
+  if (full.length === 0) return null;
+  const share = (test: (row: (typeof full)[number]) => boolean): number => full.filter(test).length / full.length;
+  return {
+    leases: full.length,
+    share: share((row) => row.peakMb >= row.lowMb && row.peakMb <= row.highMb),
+    aboveShare: share((row) => row.peakMb > row.highMb),
+    stated: mean(full.map((row) => row.coverage)),
+  };
 }
 
 /** A past run in an index of the replay: its peak and the repo of its key. `stopMb` is the lease limit that stopped it (H266), or 0. */
@@ -137,6 +168,7 @@ export function replayLeases(leases: readonly KeyedLease[], options: ReplayOptio
       runs: prediction.runs,
       requestMb: prediction.mb ?? autoDefaultMb(keyOf(lease)?.kind, options.defaultMb),
       peakMb: lease.peakMb,
+      ...(prediction.interval === undefined ? {} : { interval: prediction.interval }),
     });
   }
   return rows;

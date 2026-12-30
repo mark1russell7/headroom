@@ -25,7 +25,7 @@
  */
 
 import { afterLimitStop } from "./limit-stop.ts";
-import { leastSquares, quantile, sd } from "@mark1russell7/rigor-statistics";
+import { leastSquares, predictionInterval, quantile, sd } from "@mark1russell7/rigor-statistics";
 
 /** The kinds of a job. The client finds the kind from the command. The core only compares it. */
 export const JOB_KINDS = ["install", "test", "typecheck", "build", "lint", "browser", "push", "git", "read", "other"] as const;
@@ -160,6 +160,35 @@ export const PEAK_RULE: AmountRule = { quantile: 0.9, factor: 1.1, spread: 0, ad
  */
 export const PUSH_RULE: AmountRule = { quantile: 0.95, factor: 1.3, spread: 0, addMb: 0, floorMb: 256, stepMb: 64 };
 
+/** The level of the interval of a prediction. A rung with 19 runs or more can reach it. */
+export const PEAK_INTERVAL_LEVEL = 0.9;
+
+/**
+ * The interval of the peak of the next run. The amount of a prediction is one number: the memory that the lease takes. The
+ * interval tells how far the peak can be from the runs that gave the amount.
+ */
+export interface PeakInterval {
+  /** The low end in MB. */
+  readonly lowMb: number;
+  /** The high end in MB. */
+  readonly highMb: number;
+  /**
+   * The chance that the interval holds the next peak, when the next run is like the past runs. With few runs, it is less than
+   * `PEAK_INTERVAL_LEVEL`. With one run, it is 0: one peak tells nothing about the spread.
+   */
+  readonly coverage: number;
+}
+
+/**
+ * This function gives the interval of the next peak from the peaks of a rung, or `null` for no peak. It is distribution-free:
+ * its two ends are peaks of the list (`predictionInterval` of rigor-statistics).
+ */
+export function peakInterval(peaks: readonly number[]): PeakInterval | null {
+  if (peaks.length === 0) return null;
+  const { low, high, coverage } = predictionInterval(peaks, PEAK_INTERVAL_LEVEL);
+  return { lowMb: Math.round(low), highMb: Math.round(high), coverage };
+}
+
 /** The prediction of the memory of a job. */
 export interface MemoryPrediction {
   /** The amount in MB, or `null` at the rung `none`. */
@@ -172,6 +201,8 @@ export interface MemoryPrediction {
   readonly peakMb: number | null;
   /** The highest lease limit that stopped one of those runs in MB (H266), only when it raised the amount. */
   readonly limitStopMb?: number | undefined;
+  /** The interval of the next peak. A prediction at the rung `none` has none. */
+  readonly interval?: PeakInterval | undefined;
 }
 
 /** This function rounds an amount up to the step of a rule, and gives at least its floor. */
@@ -196,6 +227,8 @@ export interface PackagesFit {
   readonly slope: number;
   /** The count of the runs of the fit. */
   readonly runs: number;
+  /** The interval of the next peak: the line of the fit times the interval of the residuals. */
+  readonly interval: PeakInterval;
 }
 
 /**
@@ -215,8 +248,11 @@ export function fitPackages(runs: readonly SizedPeak[], packages: number, rule: 
   const residuals = rows.map((run, at) => (y[at] ?? 0) - (intercept + slope * Math.log(run.packages)));
   const counts = rows.map((run) => run.packages);
   const held = Math.min(Math.max(packages, Math.min(...counts)), Math.max(...counts));
-  const mb = Math.exp(intercept + slope * Math.log(held) + quantile(residuals, 0.9, "higher"));
-  return { mb: rounded(mb, rule), intercept, slope, runs: rows.length };
+  const line = intercept + slope * Math.log(held);
+  const mb = Math.exp(line + quantile(residuals, 0.9, "higher"));
+  const { low, high, coverage } = predictionInterval(residuals, PEAK_INTERVAL_LEVEL);
+  const interval = { lowMb: Math.round(Math.exp(line + low)), highMb: Math.round(Math.exp(line + high)), coverage };
+  return { mb: rounded(mb, rule), intercept, slope, runs: rows.length, interval };
 }
 
 /**
@@ -235,7 +271,7 @@ export function predictMemory(reads: PeakReads, key: JobKey | null | undefined, 
     const base = amountOf(peaks, rule);
     if (base === null) return null;
     const mb = push ? Math.max(base, amountOf(peaks, PUSH_RULE) ?? 0) : base;
-    const found = { mb, rung, runs: peaks.length, peakMb: Math.round(Math.max(...peaks)) };
+    const found = { mb, rung, runs: peaks.length, peakMb: Math.round(Math.max(...peaks)), interval: peakInterval(peaks) ?? undefined };
     const limitStopMb = Math.max(0, ...(from === undefined ? [] : (reads.stops?.(from) ?? [])));
     const raised = limitStopMb === 0 ? 0 : Math.min(afterLimitStop(limitStopMb), capMb);
     return raised > mb ? { ...found, mb: raised, limitStopMb } : found;
@@ -256,7 +292,7 @@ export function predictMemory(reads: PeakReads, key: JobKey | null | undefined, 
     if (key.packages !== null && key.packages > 0 && !LIGHT_KINDS.has(key.kind)) {
       const sized = reads.sized();
       const fit = fitPackages(sized, key.packages, rule);
-      if (fit !== null) return { mb: fit.mb, rung: "fit", runs: fit.runs, peakMb: Math.round(Math.max(...sized.map((run) => run.peakMb))) };
+      if (fit !== null) return { mb: fit.mb, rung: "fit", runs: fit.runs, peakMb: Math.round(Math.max(...sized.map((run) => run.peakMb))), interval: fit.interval };
     }
     const kind = of("kind", reads.kind());
     if (kind !== null) return kind;

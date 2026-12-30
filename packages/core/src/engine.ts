@@ -232,8 +232,8 @@ import type { OwnStarts } from "./own-starts.ts";
 import { checkExpiry, expiries, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
 import { checkHealth, type ServiceHealth } from "./services.ts";
 import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, startsSumConflict, windowRate, type SpawnClass } from "./spawn.ts";
-import { PEAK_RULE, PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
-import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreIdentity, type StoreSyncs, type LeaseFloor, type LeaseUseQuery } from "./store.ts";
+import { PEAK_RULE, PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakInterval, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
+import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreIdentity, type StoreSyncs, type LeaseFloor, type LeaseKeyRow, type LeaseUseQuery } from "./store.ts";
 import { checkJobTemp, sweepJobTemp } from "./temp.ts";
 import { leaseTreeOrder, liveTempIds } from "@mark1russell7/scheduler/lease-tree";
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
@@ -713,6 +713,8 @@ export interface Suggestion {
   readonly floor?: PeakFloor | undefined;
   /** The lease limit in MB that stopped one of those runs (H266), when it raised the amount. */
   readonly limitStopMb?: number | undefined;
+  /** The interval of the next peak. A job with no run has none, and a daemon of an older version gives none. */
+  readonly interval?: PeakInterval | undefined;
   /** The cores of `--cpu auto` (H23), or `null` when no run of the job has peak cores. */
   readonly cores: number | null;
   /** The number of runs that the cores use. */
@@ -1903,7 +1905,7 @@ export class Engine {
     // H215: the amount of --mem auto is at least the floor of the signature, so the lease of --mem auto passes the floor.
     const floor = key === null ? null : this.floorOf(key);
     const memoryMb = floor === null || (memory.mb !== null && memory.mb >= floor.floorMb) ? memory.mb : floor.floorMb;
-    return { memoryMb, runs: memory.runs, peakMb: memory.peakMb, rung: memory.rung, ...cpu, ...(memory.limitStopMb === undefined || memoryMb !== memory.mb ? {} : { limitStopMb: memory.limitStopMb }), ...(floor === null ? {} : { floor }) };
+    return { memoryMb, runs: memory.runs, peakMb: memory.peakMb, rung: memory.rung, ...cpu, ...(memory.limitStopMb === undefined || memoryMb !== memory.mb ? {} : { limitStopMb: memory.limitStopMb }), ...(memory.interval === undefined ? {} : { interval: memory.interval }), ...(floor === null ? {} : { floor }) };
   }
 
   /**
@@ -2293,6 +2295,11 @@ export class Engine {
     const floor = this.#store.leaseKeyRow(id)?.floorMb ?? null;
     this.#floors.set(id, floor);
     return floor;
+  }
+
+  /** This function gives the key of a lease and the predictions at its request, or `null` for a lease with no key. */
+  leaseKeyRow(id: string): LeaseKeyRow | null {
+    return this.#store.leaseKeyRow(id);
   }
 
   /**

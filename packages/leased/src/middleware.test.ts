@@ -12,7 +12,7 @@ import { programFiles } from "./program.ts";
 import { projectCli } from "./project-cli.ts";
 import { tscArgs } from "./tsc.ts";
 
-const RAN: RunReport = { version: RUN_REPORT_VERSION, outcome: "ran", exitCode: 0, lease: "l1", reason: null, kind: "test", rung: "job", runs: 3, predictedMb: 100, leaseMb: 100, peakMb: 80, waitMs: 5, stop: null };
+const RAN: RunReport = { version: RUN_REPORT_VERSION, outcome: "ran", exitCode: 0, lease: "l1", reason: null, kind: "test", rung: "job", runs: 3, predictedMb: 100, predictedLowMb: 70, predictedHighMb: 90, leaseMb: 100, peakMb: 80, waitMs: 5, stop: null };
 
 /** The report file of the lease in the metadata. */
 const reportOf = (metadata: Readonly<Record<string, unknown>>): string => {

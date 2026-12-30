@@ -19,6 +19,8 @@ const reports: fc.Arbitrary<RunReport> = fc.record({
   rung: text,
   runs: amount,
   predictedMb: amount,
+  predictedLowMb: amount,
+  predictedHighMb: amount,
   leaseMb: amount,
   peakMb: amount,
   waitMs: amount,

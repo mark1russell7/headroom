@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LEGACY_RULE, type JobKey } from "./predict.ts";
-import { chooseRule, holdsGates, holdsOver, measureRows, replayLeases, type AmountMeasures, type ReplayRow } from "./replay.ts";
+import { chooseRule, holdsGates, holdsOver, intervalCover, measureRows, replayLeases, type AmountMeasures, type ReplayRow } from "./replay.ts";
 import type { KeyedLease } from "./store.ts";
 
 /** A lease of a replay: its request at `at`, its end one second later. */
@@ -77,5 +77,25 @@ describe("measureRows and chooseRule (H78)", () => {
     expect(chooseRule([tight, loose, both])).toMatchObject({ name: "both", holds: "both" });
     expect(chooseRule([tight, looser, loose])).toMatchObject({ name: "loose", holds: "over" });
     expect(chooseRule([tight])).toBeNull();
+  });
+});
+
+describe("intervalCover", () => {
+  const row = (peakMb: number, coverage: number, lowMb = 100, highMb = 200): ReplayRow => ({ id: `r${peakMb}`, kind: "test", rung: "job", runs: 40, requestMb: 256, peakMb, interval: { lowMb, highMb, coverage } });
+
+  it("gives the share of the peaks in their intervals, and the coverage that the intervals state", () => {
+    const { interval: _none, ...bare } = row(150, 0.9);
+    // An interval of a few runs states less than the level, so it does not count. A row with no interval does not count.
+    const cover = intervalCover([row(100, 0.9), row(200, 0.95), row(50, 0.9), row(201, 0.95), row(150, 0.6), bare]);
+    expect(cover).toMatchObject({ leases: 4, share: 0.5, aboveShare: 0.25 });
+    expect(cover?.stated).toBeCloseTo(0.925, 10);
+    expect(intervalCover([row(150, 0.6), bare])).toBeNull();
+  });
+
+  it("reads the intervals of a replay from the runs before each lease", () => {
+    const leases = Array.from({ length: 25 }, (_, at) => lease(`l${at}`, "pnpm test", at * 5000, 400 + (at % 5) * 10));
+    const rows = replayLeases(leases, { rule: LEGACY_RULE, ladder: false, defaultMb: 1024, since: 0, keyOf });
+    expect(rows[0]?.interval).toBeUndefined();
+    expect(rows[4]?.interval).toEqual({ lowMb: 400, highMb: 430, coverage: 3 / 5 });
   });
 });

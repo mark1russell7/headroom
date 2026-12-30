@@ -81,7 +81,9 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.lease.oversized` | gauge | `{lease}` | none | The leases whose jobs use far less than they state for a long time |
 | `headroom.lease.oversized.age` | gauge | `s` | none | The age of the oldest oversized lease |
 | `headroom.lease.oversized.unused` | gauge | `MiBy` | none | The stated memory of the oversized leases with no use |
+| `headroom.lease.peak.ratio` | histogram | `1` | `headroom.job.kind`, `headroom.memory.rung` | The peak memory of each job over the prediction at its request, when its client releases the lease |
 | `headroom.lease.queue.wait.duration` | histogram | `s` | `headroom.lease.state`, `headroom.lease.detached` | The wait of each lease from its request to its grant or its end |
+| `headroom.lease.size.gaps` | counter | `{request}` | `headroom.lease.size.gap`, `headroom.job.kind` | The requests whose typed size is more than two times over or under the prediction |
 | `headroom.lease.wait.time` | counter | `s` | `headroom.wait.cause`, `headroom.wait.granted` | The time that the leases waited, by cause |
 | `headroom.leases` | gauge | `{lease}` | `headroom.lease.state` | The active leases |
 | `headroom.limit.jobs` | counter | `{job}` | `headroom.limit.source`, `headroom.limit.reached` | The ends of the jobs with a memory limit, by source and by result |

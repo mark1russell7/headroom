@@ -1,6 +1,7 @@
 import { random } from "@mark1russell7/rigor-generators";
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { amountOf, FIT_MIN_RUNS, fitPackages, LEGACY_RULE, PEAK_RULE, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type PeakReads, type RunReads, type RunSource, type SizedPeak } from "./predict.ts";
+import { amountOf, FIT_MIN_RUNS, fitPackages, LEGACY_RULE, PEAK_INTERVAL_LEVEL, PEAK_RULE, peakInterval, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type PeakReads, type RunReads, type RunSource, type SizedPeak } from "./predict.ts";
 
 const KEY: JobKey = { kind: "install", repo: "shop", lock: "0123456789abcdef", filter: ".", warm: false, packages: 900, command: "pnpm install" };
 
@@ -112,6 +113,52 @@ describe("fitPackages (H78)", () => {
     const runs = lawRuns("range", 100, 1.5, 0.7, 0.05);
     const top = Math.max(...runs.map((run) => run.packages));
     expect(fitPackages(runs, 1_000_000)?.mb).toBe(fitPackages(runs, top)?.mb);
+  });
+});
+
+describe("peakInterval", () => {
+  it("gives two peaks of the list, and the chance that they hold the next peak", () => {
+    expect(peakInterval([])).toBeNull();
+    // One peak tells nothing about the spread. Of 4 peaks, the lowest and the highest hold 3 of 5 next peaks.
+    expect(peakInterval([900])).toEqual({ lowMb: 900, highMb: 900, coverage: 0 });
+    expect(peakInterval([400, 420, 900, 410])).toEqual({ lowMb: 400, highMb: 900, coverage: 3 / 5 });
+    // 19 peaks are the first count that reaches the level.
+    expect(peakInterval(Array.from({ length: 18 }, (_, at) => at + 1))?.coverage).toBeLessThan(PEAK_INTERVAL_LEVEL);
+    expect(peakInterval(Array.from({ length: 19 }, (_, at) => at + 1))).toEqual({ lowMb: 1, highMb: 19, coverage: PEAK_INTERVAL_LEVEL });
+  });
+
+  it("holds the next peak as often as it states, for peaks of a skewed law", () => {
+    const draw = random("next-peak");
+    const peak = (): number => Math.exp(draw.normal(Math.log(800), 0.6));
+    const tries = Array.from({ length: 2000 }, () => ({ found: peakInterval(Array.from({ length: 40 }, peak)), next: Math.round(peak()) }));
+    const held = tries.filter(({ found, next }) => found !== null && next >= found.lowMb && next <= found.highMb).length / tries.length;
+    const stated = tries[0]?.found?.coverage ?? 0;
+    expect(stated).toBeGreaterThanOrEqual(PEAK_INTERVAL_LEVEL);
+    expect(Math.abs(held - stated)).toBeLessThan(0.03);
+  });
+
+  it("gives each prediction of a rung with runs an interval with its low end at or below its high end", () => {
+    const peaks = fc.array(fc.integer({ min: 1, max: 60_000 }), { minLength: 1, maxLength: 40 });
+    fc.assert(
+      fc.property(peaks, fc.constantFrom("own", "job", "key", "repo", "kind"), (list, rung) => {
+        const { interval, peakMb } = predictMemory(reads({ [rung]: list }), KEY);
+        if (interval === undefined || peakMb === null) return false;
+        return interval.lowMb <= interval.highMb && interval.highMb <= peakMb && interval.lowMb >= Math.min(...list) && interval.coverage >= 0 && interval.coverage < 1;
+      }),
+      { seed: 1229, numRuns: 300 },
+    );
+    expect(predictMemory(reads({}), KEY).interval).toBeUndefined();
+  });
+
+  it("gives the interval of the fit on the count of packages, and it holds about 90% of new runs", () => {
+    const runs = lawRuns("fit-interval", 400, 1.5, 0.7, 0.15);
+    const fresh = lawRuns("fit-interval-new", 400, 1.5, 0.7, 0.15);
+    const held = fresh.filter((run) => {
+      const fit = fitPackages(runs, run.packages);
+      return fit !== null && run.peakMb >= fit.interval.lowMb && run.peakMb <= fit.interval.highMb;
+    });
+    expect(held.length / fresh.length).toBeGreaterThan(0.85);
+    expect(held.length / fresh.length).toBeLessThan(0.95);
   });
 });
 
