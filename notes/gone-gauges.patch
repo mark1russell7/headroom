@@ -1,0 +1,156 @@
+diff --git a/packages/core/package.json b/packages/core/package.json
+index 933f6b9..d42d083 100644
+--- a/packages/core/package.json
++++ b/packages/core/package.json
+@@ -25,7 +25,7 @@
+     "@mark1russell7/collections": "^0.11.3",
+     "@mark1russell7/files": "^0.0.18",
+     "@mark1russell7/optional": "^1.6.0",
+-    "@mark1russell7/otel-ts": "^0.21.5",
++    "@mark1russell7/otel-ts": "^0.21.13",
+     "@mark1russell7/rigor-statistics": "^0.2.9",
+     "@mark1russell7/scheduler": "^0.2.0",
+     "@mark1russell7/service": "^0.15.1",
+diff --git a/packages/daemon/package.json b/packages/daemon/package.json
+index 268717a..ee72a8a 100644
+--- a/packages/daemon/package.json
++++ b/packages/daemon/package.json
+@@ -28,7 +28,7 @@
+     "@headroom/core": "workspace:*",
+     "@mark1russell7/algebra": "^0.9.18",
+     "@mark1russell7/files": "^0.0.18",
+-    "@mark1russell7/otel-ts": "^0.21.5",
++    "@mark1russell7/otel-ts": "^0.21.13",
+     "@mark1russell7/rigor-generators": "^0.2.0",
+     "@mark1russell7/rigor-statistics": "^0.2.9",
+     "@mark1russell7/service": "^0.15.1",
+diff --git a/packages/daemon/src/gone-drive.test.ts b/packages/daemon/src/gone-drive.test.ts
+new file mode 100644
+index 0000000..cde7966
+--- /dev/null
++++ b/packages/daemon/src/gone-drive.test.ts
+@@ -0,0 +1,70 @@
++import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { resourceFromAttributes } from "@opentelemetry/resources";
++import { afterEach, describe, expect, it } from "vitest";
++import { startRealSink } from "./fixtures/real-sink.ts";
++import { readingMetrics, readingsOf, type Readings } from "./readings.ts";
++import { sinkReadings } from "./sink-readings.ts";
++import { SERVICE_NAME } from "./spans.ts";
++import { exportProcessors, HOST_NAME_ATTRIBUTE } from "./telemetry.ts";
++
++const HOST = "gone-drive-host";
++const KEPT = { mount: "/", freeMb: 50_000, totalMb: 100_000, dropMbPerHour: 12 };
++const REMOVED = { mount: "/removed", freeMb: 1_000, totalMb: 2_000, dropMbPerHour: 300 };
++
++/** The readings before the removal of the drive. */
++const BEFORE: Readings = {
++  ...readingsOf(
++    {
++      at: 0,
++      memory: { totalMb: 32_000, availableMb: 12_000, commitMb: 20_000, commitLimitMb: 40_000, kernelPagedMb: 0, kernelNonpagedMb: 0 },
++      starts: { perMinute: 5, exact: false, spanMs: 0, owners: [], jobs: [] },
++      disks: [],
++      leases: [],
++    },
++    HOST,
++  ),
++  disks: [KEPT, REMOVED],
++};
++
++const stops: (() => Promise<void> | void)[] = [];
++
++afterEach(async () => {
++  for (const stop of stops.splice(0).reverse()) await stop();
++});
++
++describe("the readings of a thing that is gone", () => {
++  it("leave the export of the daemon after one collection, and the sink shows no old value as current", async () => {
++    const folder = mkdtempSync(join(tmpdir(), "headroom-gone-drive-"));
++    stops.push(() => rmSync(folder, { recursive: true, force: true }));
++    const sink = await startRealSink(join(folder, "sink.db"));
++    stops.push(sink.stop);
++    const settings = join(folder, "otel.env");
++    writeFileSync(settings, `OTEL_EXPORTER_OTLP_ENDPOINT=${sink.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/json\n`);
++
++    // The exporter reads its endpoint from `process.env`, so the test puts the variables back at its end.
++    const variables = { ...process.env };
++    stops.push(() => {
++      for (const name of Object.keys(process.env)) if (!(name in variables)) delete process.env[name];
++    });
++    const { meterProvider, problem } = await exportProcessors(settings);
++    if (meterProvider === undefined) throw new Error(`The settings file gives no export of the metrics: ${problem}`);
++    const provider = meterProvider(resourceFromAttributes({ "service.name": SERVICE_NAME, [HOST_NAME_ATTRIBUTE]: HOST }));
++    stops.push(() => provider.shutdown());
++
++    let now = BEFORE;
++    const readings = readingMetrics(() => now, provider.getMeter(SERVICE_NAME));
++    stops.push(readings.stop);
++    const answer = async () => {
++      await provider.forceFlush();
++      const { hosts } = await sinkReadings({ baseUrl: sink.endpoint });
++      return hosts.map(({ host, starts, disks }) => ({ host, starts, disks }));
++    };
++
++    expect(await answer()).toEqual([{ host: HOST, starts: { perMinute: 5, exact: false }, disks: [KEPT, REMOVED] }]);
++    // The drive goes, and the count of the starts gets exact. The series with `exact: false` goes too.
++    now = { ...BEFORE, disks: [KEPT], starts: { perMinute: 9, exact: true } };
++    expect(await answer()).toEqual([{ host: HOST, starts: { perMinute: 9, exact: true }, disks: [KEPT] }]);
++  });
++});
+diff --git a/packages/daemon/src/sink-readings.ts b/packages/daemon/src/sink-readings.ts
+index cabceb4..0c8b3dd 100644
+--- a/packages/daemon/src/sink-readings.ts
++++ b/packages/daemon/src/sink-readings.ts
+@@ -9,8 +9,9 @@
+  *   give one series. The points always have their resource, so this query needs no setting of the sink.
+  * - `PointView` of `@procedures/sink` 0.75 does not have the resource, so this module reads it from the text of the answer.
+  *   End: a release of `@procedures/sink` with the field `resource`.
+- * - With the cumulative export, the SDK of a daemon sends the last value of a series again and again, also when its drive is
+- *   gone. Thus a drive stays in the answer until the daemon starts again.
++ * - A daemon exports with `dropGoneGauges`, so a drive that is gone has no point in the next collection. Only the newest
++ *   collection of a metric counts, so the drive then leaves the answer. A daemon of an older version sends the last value of
++ *   a gone drive until it starts again.
+  * - One request that fails does not stop the query: its metric is in `failed` and in `missing` of each computer. When each
+  *   request fails, the query fails.
+  * - A metric with no point in the window is in `missing` of its computer. A computer with no point in the window is not in the answer.
+@@ -135,8 +136,8 @@ function hostOf(host: string, points: readonly HostPoint[]): HostReadings {
+   const megabytes = (bytes: number | null): number | null => (bytes === null ? null : bytes / MB);
+   const stall = (kind: string, window: string): number | null => value(MEMORY_PRESSURE_METRIC, { [PRESSURE_KIND_ATTRIBUTE]: kind, [PRESSURE_WINDOW_ATTRIBUTE]: window });
+   const leases = (state: string): number | null => value(LEASES_METRIC, { [LEASE_STATE_ATTRIBUTE]: state });
+-  // After a change of `exact`, the SDK sends the last value of the old series too, with the same time. The rate is then one of the
+-  // two values, so the smaller one is a lower bound.
++  // After a change of `exact`, a daemon of an older version sends the last value of the old series too, with the same time. The rate
++  // is then one of the two values, so the smaller one is a lower bound.
+   const starts = of(STARTS_METRIC).filter((point) => point.value !== null);
+   const oldest = value(OLDEST_WAIT_METRIC);
+   return {
+diff --git a/packages/daemon/src/telemetry.ts b/packages/daemon/src/telemetry.ts
+index b6b09c1..3e1e026 100644
+--- a/packages/daemon/src/telemetry.ts
++++ b/packages/daemon/src/telemetry.ts
+@@ -102,7 +102,8 @@ export async function exportProcessors(file: string, env: NodeJS.ProcessEnv = pr
+   try {
+     loadOtelEnv(file, env);
+     // The meter provider first: it is a factory that starts nothing, so a failed load of the spans leaves nothing running.
+-    const meterProvider = await meterProviderFromEnv(env);
++    // Without `dropGoneGauges`, the SDK sends the last value of a drive again and again, also when the drive is gone.
++    const meterProvider = await meterProviderFromEnv(env, { dropGoneGauges: true });
+     const loggerProvider = await loggerProviderFromEnv(env);
+     const spanProcessors = await spanProcessorsFromEnv(env);
+     const exporting = spanProcessors.length > 0 || meterProvider !== undefined || loggerProvider !== undefined;
+diff --git a/packages/leased/package.json b/packages/leased/package.json
+index 3e98528..9c0da45 100644
+--- a/packages/leased/package.json
++++ b/packages/leased/package.json
+@@ -24,7 +24,7 @@
+     "@headroom/core": "workspace:*",
+     "@headroom/daemon": "workspace:*",
+     "@mark1russell7/optional": "^1.6.0",
+-    "@mark1russell7/otel-ts": "^0.21.5",
++    "@mark1russell7/otel-ts": "^0.21.13",
+     "@opentelemetry/api": "^1.10.0",
+     "@procedures/client": "^0.75.1",
+     "@procedures/docker": "^0.75.1",
