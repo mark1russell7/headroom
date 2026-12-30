@@ -207,7 +207,8 @@ describe("the laws of the mapper", () => {
     );
     // A mapper that reads nothing passes the comparison, so the count of the commands that it read has a floor.
     expect(read).toBeGreaterThan(500);
-  });
+    // The parser of vitest runs 5000 times here. On a busy CI machine that took more than the default limit of 5 s.
+  }, 30_000);
 });
 
 describe("the share of the commands that the mapper reads", () => {

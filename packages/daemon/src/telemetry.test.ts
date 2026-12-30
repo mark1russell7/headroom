@@ -219,17 +219,17 @@ describe("the export of the spans", () => {
     expect((await exportProcessors(missing, env)).metricsSink).toBe("http://127.0.0.1:19");
   });
 
-  it("gives no processor and the name of the package when the settings name an exporter that the daemon does not install", async () => {
-    // The daemon installs only the exporters as OTLP JSON. A settings file with protobuf must not stop the daemon.
+  it("gives no processor and the reason when the settings name a protocol that the daemon cannot send", async () => {
+    // A settings file with grpc must not stop the daemon. No package of the install can change this result.
     const folder = mkdtempSync(join(tmpdir(), "headroom-otel-"));
     stops.push(async () => rmSync(folder, { recursive: true, force: true }));
     const settings = join(folder, "otel.env");
-    writeFileSync(settings, "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\n");
+    writeFileSync(settings, "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9\nOTEL_EXPORTER_OTLP_PROTOCOL=grpc\n");
     const exporting = await exportProcessors(settings, {});
     expect(exporting.spanProcessors).toEqual([]);
     expect(exporting.endpoint).toBeUndefined();
     expect(exporting.meterProvider).toBeUndefined();
-    expect(exporting.problem).toMatch(/needs the package @opentelemetry\/exporter-(metrics|trace)-otlp-proto/);
+    expect(exporting.problem).toMatch(/the OTLP protocol of \w+ is "grpc"/);
   });
 
   it("sends the spans, the runtime metrics and the readings to the endpoint of the settings file, as OTLP JSON with the resource of the daemon", async () => {

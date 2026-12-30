@@ -9,8 +9,9 @@
  *   give one series. The points always have their resource, so this query needs no setting of the sink.
  * - `PointView` of `@procedures/sink` 0.75 does not have the resource, so this module reads it from the text of the answer.
  *   End: a release of `@procedures/sink` with the field `resource`.
- * - With the cumulative export, the SDK of a daemon sends the last value of a series again and again, also when its drive is
- *   gone. Thus a drive stays in the answer until the daemon starts again.
+ * - A daemon exports with `dropGoneGauges`, so a drive that is gone has no point in the next collection. Only the newest
+ *   collection of a metric counts, so the drive then leaves the answer. A daemon of an older version sends the last value of
+ *   a gone drive until it starts again.
  * - One request that fails does not stop the query: its metric is in `failed` and in `missing` of each computer. When each
  *   request fails, the query fails.
  * - A metric with no point in the window is in `missing` of its computer. A computer with no point in the window is not in the answer.
@@ -135,8 +136,8 @@ function hostOf(host: string, points: readonly HostPoint[]): HostReadings {
   const megabytes = (bytes: number | null): number | null => (bytes === null ? null : bytes / MB);
   const stall = (kind: string, window: string): number | null => value(MEMORY_PRESSURE_METRIC, { [PRESSURE_KIND_ATTRIBUTE]: kind, [PRESSURE_WINDOW_ATTRIBUTE]: window });
   const leases = (state: string): number | null => value(LEASES_METRIC, { [LEASE_STATE_ATTRIBUTE]: state });
-  // After a change of `exact`, the SDK sends the last value of the old series too, with the same time. The rate is then one of the
-  // two values, so the smaller one is a lower bound.
+  // After a change of `exact`, a daemon of an older version sends the last value of the old series too, with the same time. The rate
+  // is then one of the two values, so the smaller one is a lower bound.
   const starts = of(STARTS_METRIC).filter((point) => point.value !== null);
   const oldest = value(OLDEST_WAIT_METRIC);
   return {
