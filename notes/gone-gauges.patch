@@ -26,10 +26,10 @@ index 268717a..ee72a8a 100644
      "@mark1russell7/service": "^0.15.1",
 diff --git a/packages/daemon/src/gone-drive.test.ts b/packages/daemon/src/gone-drive.test.ts
 new file mode 100644
-index 0000000..cde7966
+index 0000000..28d2a2e
 --- /dev/null
 +++ b/packages/daemon/src/gone-drive.test.ts
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,76 @@
 +import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 +import { tmpdir } from "node:os";
 +import { join } from "node:path";
@@ -75,11 +75,17 @@ index 0000000..cde7966
 +    const settings = join(folder, "otel.env");
 +    writeFileSync(settings, `OTEL_EXPORTER_OTLP_ENDPOINT=${sink.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/json\n`);
 +
-+    // The exporter reads its endpoint from `process.env`, so the test puts the variables back at its end.
++    // The exporter reads its endpoint from `process.env`. The test removes each `OTEL_*` variable of the computer, so no reading
++    // goes to another sink. It puts the variables back at its end.
 +    const variables = { ...process.env };
++    const clear = () => {
++      for (const name of Object.keys(process.env)) if (name.startsWith("OTEL_")) delete process.env[name];
++    };
 +    stops.push(() => {
-+      for (const name of Object.keys(process.env)) if (!(name in variables)) delete process.env[name];
++      clear();
++      Object.assign(process.env, variables);
 +    });
++    clear();
 +    const { meterProvider, problem } = await exportProcessors(settings);
 +    if (meterProvider === undefined) throw new Error(`The settings file gives no export of the metrics: ${problem}`);
 +    const provider = meterProvider(resourceFromAttributes({ "service.name": SERVICE_NAME, [HOST_NAME_ATTRIBUTE]: HOST }));
