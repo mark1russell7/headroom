@@ -14,7 +14,7 @@ import { parseNight } from "./night.ts";
 import { addMissingColumns, migrate, openDatabase, syncedTransaction, transaction, type Migration } from "@mark1russell7/sqlite";
 import { sqliteTrace } from "@mark1russell7/sqlite/otel";
 import { alertRulesOf, type AlertRules } from "./alerts.ts";
-import { isActive, type GivenBack, type Lease, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord, type ProgramStarts } from "./broker.ts";
+import { isActive, type GivenBack, type Lease, type LeaseDiskCap, type LeaseState, type Loan, type LeasePeak, type PeakChanges, type PeakRecord, type ProgramStarts } from "./broker.ts";
 import { CANARY_HOLDER } from "./canary.ts";
 import type { CounterRow, ProcessReads } from "./counters.ts";
 import type { JobUsage, Measurement } from "./resources.ts";
@@ -25,6 +25,7 @@ import { BATTERY_FLOOR_DEFAULT, type LeaseConditions, type UnmetCondition } from
 import { CPU_RESERVE_DEFAULT } from "./cpu.ts";
 import { AWAY_AFTER_DEFAULT_MS, BUSY_WAIT_DEFAULT_MS, PRESENT_RESERVE_DEFAULT } from "./presence.ts";
 import { RECORDS_MAX, type ProcessRecord, type RecordChanges } from "./orphans.ts";
+import { driveRatingsOf, type DriveRatings } from "./disk-speed.ts";
 import { outsideBudgetsOf, type OutsideBudgetSettings } from "./outside-budget.ts";
 import { personHoldersOf } from "./person.ts";
 import { safeStopImagesOf, type SafeStopOutcome, type SafeStopRecord } from "./safe-stop.ts";
@@ -302,6 +303,10 @@ const MIGRATIONS: readonly Migration[] = [
     // H333: the part of the memory of an inner lease that its outer leases gave, so a restart does not count it two times.
     addMissingColumns(db, "leases", { chain_mb: "TEXT" });
     addMissingColumns(db, "grant_gate", { store: "TEXT", past_stores: "TEXT" });
+  },
+  // H37: the cap of the disk rate that the client of a job asked for, and why it is not active.
+  (db) => {
+    addMissingColumns(db, "leases", { disk_cap: "TEXT" });
   },
 ];
 
@@ -1003,6 +1008,8 @@ export interface Config {
   readonly gridFile: string | null;
   /** The budgets outside the computer (H10), with the account and the limit of each. It has no default: a budget that is not here is not read, and its condition waits. */
   readonly outsideBudgets: OutsideBudgetSettings;
+  /** The rating of each drive from its maker (H37), by mount point. `disk.speed` gives the write life of a drive with a rating. */
+  readonly driveRatings: DriveRatings;
   /**
    * The images that the safe stop can stop (`safe-stop.ts`). The default has only `SystemSettings.exe`, and an empty list
    * turns the safe stop off. A new image is a decision of the owner of the computer.
@@ -1241,15 +1248,15 @@ export class Store {
       .prepare(
         `INSERT INTO leases (id, holder, job, amounts, priority, pid, ttl_ms, state, requested_at, granted_at, ended_at, heartbeat_at, reason, peak_mb, usage,
            exit_code, signal, log, processes, peak_starts_per_min, spawn, conditions, conditions_met_at, unmet, cpu_cap, peak_cores, peak_gpu_mb, cancelled_by, folder,
-           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq, item, waited_ms, gave_back, kind, place_at, requeue, programs, chain_mb)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           loan_ms, loan, start_budget, parent, claim, detached, number_epoch, number_seq, item, waited_ms, gave_back, kind, place_at, requeue, programs, chain_mb, disk_cap)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET priority = excluded.priority, pid = excluded.pid, state = excluded.state, granted_at = excluded.granted_at,
            ended_at = excluded.ended_at, heartbeat_at = excluded.heartbeat_at, reason = excluded.reason, peak_mb = excluded.peak_mb,
            usage = excluded.usage, exit_code = excluded.exit_code, signal = excluded.signal, log = excluded.log, processes = excluded.processes,
            peak_starts_per_min = excluded.peak_starts_per_min, spawn = excluded.spawn, conditions_met_at = excluded.conditions_met_at,
            unmet = excluded.unmet, peak_cores = excluded.peak_cores, peak_gpu_mb = excluded.peak_gpu_mb, cancelled_by = excluded.cancelled_by,
            loan = excluded.loan, number_epoch = excluded.number_epoch, number_seq = excluded.number_seq, gave_back = excluded.gave_back,
-           programs = excluded.programs, chain_mb = excluded.chain_mb`,
+           programs = excluded.programs, chain_mb = excluded.chain_mb, disk_cap = excluded.disk_cap`,
       )
       .run(
         lease.id, lease.holder, lease.job, JSON.stringify(lease.amounts), lease.priority, lease.pid, lease.ttlMs,
@@ -1267,6 +1274,7 @@ export class Store {
         lease.placeAt ?? null, lease.requeue ?? null,
         lease.programs === undefined ? null : JSON.stringify(lease.programs),
         lease.chainMb === undefined ? null : JSON.stringify(lease.chainMb),
+        lease.diskCap === undefined ? null : JSON.stringify(lease.diskCap),
       );
   }
 
@@ -1526,6 +1534,7 @@ export class Store {
       nightCores: nightCoresOf(values.get("nightCores")),
       gridFile: values.get("gridFile") ?? null,
       outsideBudgets: outsideBudgetsOf(values.get("outsideBudgets")),
+      driveRatings: driveRatingsOf(values.get("driveRatings")),
       safeStopImages: safeStopImagesOf(values.get("safeStopImages")),
       safeStopDryRun: values.get("safeStopDryRun") === "on",
       asksFolder: values.get("asksFolder") ?? null,
@@ -1543,7 +1552,7 @@ export class Store {
 
   /**
    * This function sets one setting. `null` removes it. The value of `health`, `expiry`, `alerts`, `startCap`,
-   * `safeStopImages`, `personHolders`, `outsideBudgets` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `queueEngine`, `guessedStart` and `startRateRule` is its name. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
+   * `safeStopImages`, `personHolders`, `outsideBudgets`, `driveRatings` and `grantPolicy` is its JSON text. The value of `presence`, `worktreeAutoClean`, `reapAuto`, `learnedLimit` and `safeStopDryRun` is `on` or `off`. The value of `queueEngine`, `guessedStart` and `startRateRule` is its name. The value of `startTrace` and `startTraceHold` is `off` or owner kinds with
    * commas. The values of the other settings are numbers as text.
    */
   setConfig(name: keyof Config, value: string | null): void {
@@ -2686,6 +2695,7 @@ function toLease(row: Record<string, unknown>): Lease {
     ...(row["conditions_met_at"] === null || row["conditions_met_at"] === undefined ? {} : { conditionsMetAt: Number(row["conditions_met_at"]) }),
     ...(row["unmet"] === null || row["unmet"] === undefined ? {} : { unmet: JSON.parse(String(row["unmet"])) as UnmetCondition }),
     ...(row["cpu_cap"] === null || row["cpu_cap"] === undefined ? {} : { cpuCap: Number(row["cpu_cap"]) }),
+    ...(row["disk_cap"] === null || row["disk_cap"] === undefined ? {} : { diskCap: JSON.parse(String(row["disk_cap"])) as LeaseDiskCap }),
     ...(row["peak_cores"] === null || row["peak_cores"] === undefined ? {} : { peakCores: Number(row["peak_cores"]) }),
     ...(row["peak_gpu_mb"] === null || row["peak_gpu_mb"] === undefined ? {} : { peakGpuMb: Number(row["peak_gpu_mb"]) }),
     ...(row["programs"] === null || row["programs"] === undefined ? {} : { programs: JSON.parse(String(row["programs"])) as ProgramStarts[] }),

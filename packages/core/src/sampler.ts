@@ -4,7 +4,7 @@
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { NOT_SUPPORTED } from "./error-kinds.ts";
-import type { DriveCounters } from "./disk-speed.ts";
+import type { DriveReading } from "./disk-speed.ts";
 import { platformOf } from "./platform.ts";
 import type { NetworkCost } from "./network-cost.ts";
 import type { GpuSample } from "./gpu.ts";
@@ -85,8 +85,8 @@ export interface Sampler {
   peakMb?(pid: number): number | undefined;
   /** This function reads the free space of the fixed drives. It does not read a network drive or a removable drive, because they can stop the read. */
   disks?(): DiskSpace[];
-  /** This function reads the counters of the same drives: the bytes read, the bytes written and the busy time (H37). */
-  driveCounters?(): DriveCounters[];
+  /** This function reads the counters of the same drives: the bytes read, the bytes written and the busy time (H37). A drive with no counters is an `UnreadDrive`. */
+  driveCounters?(): DriveReading[];
   /** This function reads the byte counters of the physical adapters and the Wi-Fi adapters (H24). */
   network?(): NetAdapter[];
   /**

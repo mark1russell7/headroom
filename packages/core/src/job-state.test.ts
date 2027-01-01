@@ -75,6 +75,7 @@ describe("jobState", () => {
       peakCores: null,
       peakGpuMb: null,
       cpuCap: null,
+      diskCap: null,
     });
   });
 

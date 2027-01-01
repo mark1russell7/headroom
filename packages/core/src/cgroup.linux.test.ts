@@ -10,7 +10,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { linuxCgroupHost, stopEndedClient } from "./cgroup.ts";
@@ -95,6 +95,25 @@ if (inner) {
 }
 `;
 
+/**
+ * The fixture of the cap of the disk rate (H37). It writes one file with no cap. Then it makes a job with the cap, and a
+ * child of the job writes the file again. Each write goes past the file cache, so its time is the time of the drive.
+ */
+const RATE = `
+import { spawnSync } from "node:child_process";
+import { createLinuxJob, linuxCgroupHost } from ${JSON.stringify(cgroupModule)};
+const [mbPerSecond, folder] = [Number(process.argv[2]), process.argv[3]];
+const write = () => {
+  const from = process.hrtime.bigint();
+  const end = spawnSync("dd", ["if=/dev/zero", "of=" + folder + "/written", "bs=1M", "count=" + mbPerSecond * 5, "oflag=direct"], { encoding: "utf8" });
+  return end.status === 0 ? (mbPerSecond * 5) / (Number(process.hrtime.bigint() - from) / 1e9) : end.stderr;
+};
+const free = write();
+const job = await createLinuxJob({ disk: { path: folder, mbPerSecond } }, linuxCgroupHost());
+const capped = job.diskError === null ? write() : null;
+console.log(JSON.stringify({ free, capped, disk: job.disk, diskError: job.diskError }));
+`;
+
 /** The fixture of a client that another process stops: it makes a job, and starts a process that ignores SIGTERM. */
 const ENDED = `
 import { spawn } from "node:child_process";
@@ -109,7 +128,7 @@ describe.runIf(enabled)("a lease in a real cgroup v2 scope (H7)", { timeout: 90_
   let folder: string | null = null;
   const script = (text = FIXTURE): string => {
     folder ??= mkdtempSync(join(tmpdir(), "headroom-cgroup-"));
-    const path = join(folder, text === FIXTURE ? "fixture.mjs" : text === NESTED ? "nested.mjs" : "ended.mjs");
+    const path = join(folder, text === FIXTURE ? "fixture.mjs" : text === NESTED ? "nested.mjs" : text === RATE ? "rate.mjs" : "ended.mjs");
     writeFileSync(path, text);
     return path;
   };
@@ -155,6 +174,23 @@ describe.runIf(enabled)("a lease in a real cgroup v2 scope (H7)", { timeout: 90_
       expect(facts["capped"]).toBe(true);
       expect(facts["cpuMax"]).toMatch(/^\d+ 100000$/);
     }
+  });
+
+  // The user manager of a runner has no io controller until a drop-in of user@.service gives it. HEADROOM_IO_TEST=1 says
+  // that the drop-in is there. A cap that is not active then fails the test.
+  it("holds the writes of a job at its disk rate, or tells that the cap is not active (H37)", () => {
+    const rate = 20;
+    const path = script(RATE);
+    const { facts: read } = facts([path, String(rate), dirname(path)]);
+    if (process.env["HEADROOM_IO_TEST"] !== "1" && read["diskError"] !== null) {
+      expect(read).toMatchObject({ disk: null, capped: null, diskError: expect.stringMatching(/./) });
+      return;
+    }
+    expect(read["diskError"]).toBeNull();
+    // A drive that is slower than the cap proves nothing.
+    expect(read["free"]).toBeGreaterThan(rate * 2);
+    // The kernel can let the last slice of a write go early, so the rate of a write of 5 seconds can be 3% over the cap.
+    expect(read["capped"]).toBeLessThanOrEqual(rate * 1.03);
   });
 
   // A Docker container with a memory limit has its own cgroup tree, and its /proc/meminfo is of the host.

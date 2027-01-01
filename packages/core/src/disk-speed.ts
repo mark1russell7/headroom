@@ -6,6 +6,8 @@
  * `writeLife` compares the written bytes with the rating of the drive, which the maker gives in terabytes written.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+
 /** The counters of one drive since the start of the computer. */
 export interface DriveCounters {
   readonly mount: string;
@@ -17,6 +19,15 @@ export interface DriveCounters {
   readonly busyMs: number;
 }
 
+/** A drive whose system gives no counters, for example a drive with no block device. Its use is not known, and it is not 0. */
+export interface UnreadDrive {
+  readonly mount: string;
+  readonly device: null;
+}
+
+/** One reading of a drive: its counters, or the fact that it has none. */
+export type DriveReading = DriveCounters | UnreadDrive;
+
 /** The written bytes of the drives by day. The store keeps it, so a restart of the daemon does not lose a day. */
 export interface DriveWrites {
   /** The written bytes of each device at the last reading. */
@@ -27,18 +38,18 @@ export interface DriveWrites {
   readonly days: Readonly<Record<string, Readonly<Record<string, number>>>>;
 }
 
-/** The use of one drive. */
+/** The use of one drive. For a drive with no counters, `device` and each number are `null`. */
 export interface DriveSpeed {
   readonly mount: string;
-  readonly device: string;
+  readonly device: string | null;
   /** The part of the last minute with a request in work, from 0 to 100. `null`: there is no second reading yet. */
   readonly busyPercent: number | null;
   readonly readBytesPerSecond: number | null;
   readonly writtenBytesPerSecond: number | null;
   /** The time of the first reading that counts for the written bytes. */
-  readonly since: number;
+  readonly since: number | null;
   /** The written bytes from `since`, for at most 30 days. */
-  readonly writtenBytes: number;
+  readonly writtenBytes: number | null;
   /** The mean of the written bytes in one day. `null`: the readings cover less than one day. */
   readonly writtenBytesPerDay: number | null;
 }
@@ -50,6 +61,9 @@ export interface WriteRating {
   /** The years of the warranty, for example 5. */
   readonly years: number;
 }
+
+/** The ratings of the drives by mount point (the setting `driveRatings`), for example `{ "C:": { terabytes: 600, years: 5 } }`. */
+export type DriveRatings = Readonly<Record<string, WriteRating>>;
 
 /** The use of the rated write life. */
 export interface WriteLife {
@@ -123,6 +137,8 @@ export function parseDriveWrites(text: string | null): DriveWrites {
 interface Reading {
   readonly at: number;
   readonly drives: ReadonlyMap<string, DriveCounters>;
+  /** The mount points of the reading in their order, also of the drives with no counters. */
+  readonly mounts: readonly string[];
 }
 
 /** The speeds of the drives and their written bytes, from the readings of the engine. */
@@ -138,12 +154,13 @@ export class DriveSpeeds {
     };
   }
 
-  /** This function adds one reading of the counters. */
-  add(now: number, drives: readonly DriveCounters[]): void {
+  /** This function adds one reading of the drives. */
+  add(now: number, readings: readonly DriveReading[]): void {
+    const drives = readings.filter((each): each is DriveCounters => each.device !== null);
     const before = this.#readings.at(-1);
     const reset = before !== undefined && drives.some((drive) => (before.drives.get(drive.mount)?.writtenBytes ?? 0) > drive.writtenBytes);
     if (before === undefined || reset || now < before.at || now - before.at > GAP_MS) this.#readings = [];
-    this.#readings.push({ at: now, drives: new Map(drives.map((drive) => [drive.mount, drive])) });
+    this.#readings.push({ at: now, drives: new Map(drives.map((drive) => [drive.mount, drive])), mounts: readings.map((each) => each.mount) });
     // The oldest reading that stays is the last one at the start of the window or before it.
     while ((this.#readings[1]?.at ?? now) <= now - WINDOW_MS) this.#readings.shift();
     for (const drive of new Map(drives.map((each) => [each.device, each])).values()) this.#count(now, drive);
@@ -176,13 +193,15 @@ export class DriveSpeeds {
     return [...(this.#readings.at(-1)?.drives.values() ?? [])];
   }
 
-  /** This function gives the use of each drive. */
+  /** This function gives the use of each drive. A drive with no counters in the last reading has `null` for each number. */
   speeds(): DriveSpeed[] {
     const newest = this.#readings.at(-1);
     if (newest === undefined) return [];
     const oldest = this.#readings[0] ?? newest;
     const span = newest.at - oldest.at;
-    return [...newest.drives.values()].map((drive) => {
+    return newest.mounts.map((mount) => {
+      const drive = newest.drives.get(mount);
+      if (drive === undefined) return { mount, device: null, busyPercent: null, readBytesPerSecond: null, writtenBytesPerSecond: null, since: null, writtenBytes: null, writtenBytesPerDay: null };
       const before = oldest.drives.get(drive.mount);
       const rate = (key: "readBytes" | "writtenBytes" | "busyMs"): number | null => (before === undefined || span <= 0 ? null : Math.max(0, (drive[key] - before[key]) / span) * 1000);
       const busy = rate("busyMs");
@@ -209,4 +228,34 @@ export function writeLife(writtenBytesPerDay: number, rating: WriteRating): Writ
   const yearPartPerWeek = (writtenBytesPerDay * 7) / (rated / rating.years);
   const years = writtenBytesPerDay > 0 ? rated / (writtenBytesPerDay * 365) : null;
   return { yearPartPerWeek, pace: years === null ? 0 : rating.years / years, years };
+}
+
+/** The largest rating that the setting takes, in terabytes written. */
+export const RATED_TERABYTES_MAX = 1_000_000;
+/** The longest warranty that the setting takes, in years. */
+export const RATED_YEARS_MAX = 100;
+/** The years of the warranty of a rating with no years. */
+export const RATED_YEARS_DEFAULT = 5;
+
+/** This function gives the checked setting `driveRatings`. A rating that is not correct stops the change. */
+export function checkDriveRatings(ratings: DriveRatings): DriveRatings {
+  const checked: Record<string, WriteRating> = {};
+  for (const [mount, rating] of Object.entries(ratings)) {
+    if (mount.trim() === "") throw withErrorKind(new RangeError("A rating needs the mount point of its drive, for example C: or /"), "invalid");
+    const { terabytes, years } = rating;
+    if (!(terabytes > 0 && terabytes <= RATED_TERABYTES_MAX)) throw withErrorKind(new RangeError(`The rated terabytes of ${mount} must be a number above 0 and up to ${RATED_TERABYTES_MAX}`), "invalid");
+    if (!(years > 0 && years <= RATED_YEARS_MAX)) throw withErrorKind(new RangeError(`The years of the warranty of ${mount} must be a number above 0 and up to ${RATED_YEARS_MAX}`), "invalid");
+    checked[mount] = { terabytes, years };
+  }
+  return checked;
+}
+
+/** This function reads the setting from its JSON text. A text that is not correct gives no rating. */
+export function driveRatingsOf(text: string | undefined): DriveRatings {
+  if (text === undefined) return {};
+  try {
+    return checkDriveRatings(JSON.parse(text) as DriveRatings);
+  } catch {
+    return {};
+  }
 }

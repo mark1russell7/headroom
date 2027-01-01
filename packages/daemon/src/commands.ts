@@ -56,7 +56,7 @@ import { appendFileSync, closeSync, createWriteStream, mkdirSync, openSync, real
 import { availableParallelism, homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import {
+import { type LeaseDiskCap,
   autoDefaultMb,
   LIGHT_DEFAULT_MB,
   belowPeakReason,
@@ -249,6 +249,7 @@ import { PACE_REPORT_USAGE, paceReportLines } from "./pace-report.ts";
 import { callHeadReport, callPaceReport, callPoolReport } from "./reports.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { GITHUB_USAGE, githubCommand } from "./github-quota.ts";
+import { DRIVE_RATING_USAGE, driveRatingChange, driveRatingLines } from "./disk-cli.ts";
 import { isOutsideBudget, OUTSIDE_CONFIG_USAGE, outsideChange, outsideConfigLines } from "./outside-budgets.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
@@ -382,6 +383,7 @@ const HELP = `headroom: the memory and job broker of this computer
   headroom config grid-file [<path> | --clear]   (the carbon intensity of the electric grid for --when grid<30)
   headroom config npm-publishes [<npm user> <limit a day> | --clear]   (the npm publishes for --when npm-publishes>=5)
   headroom config actions-minutes [<login> <limit a month> [--org] | --clear]   (the GitHub Actions minutes of private repositories)
+  headroom config drive-rating [<drive> <terabytes written> [<years>] | <drive> --clear]   (the rating of a drive, for its write life)
   headroom config night-cpu [<cores> | --clear]   (the cores that the jobs share in the quiet hours)
                On battery below this charge, a heavy job waits. 0: no floor. The default: ${BATTERY_FLOOR_DEFAULT}.
   headroom config usage-file [<path> | --clear]
@@ -901,6 +903,7 @@ async function runEnforced(
   report?: (processes: number) => Promise<EcoAnswer | undefined>,
   stop?: AbortSignal,
   onScope?: (step: ScopeStep) => void,
+  onDiskCap?: (cap: LeaseDiskCap) => void,
 ): Promise<EnforcedEnd> {
   let held: Job | null = null;
   const processors = availableParallelism();
@@ -923,6 +926,8 @@ async function runEnforced(
     // H37: a refused cap of the disk rate does not stop the job.
     if (held !== null && limits.disk !== undefined) printer.error(diskCapLine(limits.disk, held, systemName()));
   }
+  // H37: the record of the job tells the cap, also when it is not active.
+  if (enforcement.disk) onDiskCap?.({ mbPerSecond: enforcement.disk.mbPerSecond, error: held === null ? "the job has no job object" : (held.diskError?.slice(0, 300) ?? null) });
   // With no job object, the tree of the command takes its place. A run with no count and no peak teaches the queue nothing.
   const treeIo = held === null ? treeJobIo() : null;
   const tree = treeIo === null ? null : treeJob({ lease: env["HEADROOM_LEASE"] ?? null, keep: () => new Set([process.pid, readDiscovery()?.pid ?? 0]) }, treeIo);
@@ -1699,8 +1704,10 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
   // H33: the answer also tells why, for example "Mark works at the laptop".
   // H287: this process exports no telemetry, so the daemon records the steps of the cgroup of the job.
   const scope = new ScopeSteps();
+  // H37: each heartbeat and the release give the cap of the disk rate, so the record of the job tells if the cap is active.
+  let diskCap: LeaseDiskCap | null = null;
   const report = (processes: number): Promise<EcoAnswer | undefined> =>
-    scope.send((steps) => (connect() ?? latest).call<RenewAnswer>(["resources", "renew"], { id: lease.id, processes, ...steps })).then(
+    scope.send((steps) => (connect() ?? latest).call<RenewAnswer>(["resources", "renew"], { id: lease.id, processes, ...(diskCap === null ? {} : { diskCap }), ...steps })).then(
       (answer) =>
         typeof answer.eco === "boolean"
           ? { on: answer.eco, reason: typeof answer.ecoReason === "string" ? answer.ecoReason : null, slow: answer.slow ?? null, pace: answer.pace ?? null }
@@ -1727,7 +1734,7 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
   try {
     // H62: a compose file can give its containers the label `headroom.lease` from this variable.
     // The job gets the span of its job start as TRACEPARENT, so its work joins the trace of its lease.
-    result = await runEnforced(positionals, { ...enforcement, learnedMb }, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, [JOB_MARK_ENV]: jobMark(lease.id, keep), ...(item === null ? {} : { [ITEM_ENV]: item }), ...jobTraceEnv(lease) }, sink, report, loanStop.signal, (step) => scope.add(step));
+    result = await runEnforced(positionals, { ...enforcement, learnedMb }, { ...(temp?.env ?? {}), HEADROOM_LEASE: lease.id, [JOB_MARK_ENV]: jobMark(lease.id, keep), ...(item === null ? {} : { [ITEM_ENV]: item }), ...jobTraceEnv(lease) }, sink, report, loanStop.signal, (step) => scope.add(step), (cap) => (diskCap = cap));
   } finally {
     unwatch();
     if (temp !== null) tempMb = finishTemp(temp, values["keep-temp"] === true);
@@ -1756,7 +1763,7 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
   // H202: the end record keeps the exit when no daemon answers the release, for example during a restart of the daemon.
   const recorded = writeLeaseEnd(leaseEndsDir(), { ...release, at: Date.now() });
   try {
-    await scope.send((steps) => sendRelease(connect() ?? latest, { ...release, ...(result.limit === null ? {} : { memoryLimit: result.limit }), ...(result.left === undefined ? {} : { left: result.left }), ...steps }));
+    await scope.send((steps) => sendRelease(connect() ?? latest, { ...release, ...(diskCap === null ? {} : { diskCap }), ...(result.limit === null ? {} : { memoryLimit: result.limit }), ...(result.left === undefined ? {} : { left: result.left }), ...steps }));
     if (recorded) removeLeaseEnd(leaseEndsDir(), lease.id);
   } catch {
     // The daemon ends the lease anyway when this process exits. It reads the end record first.
@@ -1995,6 +2002,7 @@ function printConfig(config: Config): void {
   }
   if (config.gridFile !== undefined) printer.line(`grid-file: ${config.gridFile === null ? "not set. A job with the condition grid<N waits." : `${config.gridFile}. The condition grid<N reads it.`}`);
   for (const line of outsideConfigLines(config)) printer.line(line);
+  for (const line of driveRatingLines(config)) printer.line(line);
   // H57: these settings have no default. A daemon of an older version has no roles file, so it gives no line.
   if (config.usageFile !== undefined) printer.line(usageFileLine(config.usageFile));
   if (config.rolesFile !== undefined) printer.line(rolesFileLine(config.rolesFile));
@@ -2521,6 +2529,17 @@ async function configCommand(argv: string[]): Promise<number> {
     printConfig(await connection.call<Config>(["config", "set"], { outsideBudgets }));
     return 0;
   }
+  if (name === "drive-rating") {
+    const config = await connection.call<Config>(["config", "get"], {});
+    if (positionals.length === 1 && values.clear !== true) {
+      for (const line of driveRatingLines(config)) printer.line(line);
+      return 0;
+    }
+    const driveRatings = driveRatingChange(config.driveRatings ?? {}, positionals.slice(1), values.clear === true);
+    if (driveRatings === undefined) return (printer.error(`Usage: ${DRIVE_RATING_USAGE}`), 2);
+    printConfig(await connection.call<Config>(["config", "set"], { driveRatings }));
+    return 0;
+  }
   if (name === "spawn-heavy") return spawnHeavyConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "battery-floor") return batteryFloorConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name === "night") return nightConfig(connection, value, values.clear === true, positionals.length > 2);
@@ -2565,7 +2584,7 @@ async function configCommand(argv: string[]): Promise<number> {
   if (name === "guessed-start" || name === "guessedStart") return guessedStartConfig(connection, value, values.clear === true, positionals.length > 2);
   if (name !== "job-temp" || (value === undefined) === (values.clear !== true) || positionals.length > 2) {
     printer.error(
-      `Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, ${OUTSIDE_CONFIG_USAGE}, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config queue-engine broker|scheduler, headroom config guessed-start hold|pass, headroom config start-rate-rule peak|window, headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>`,
+      `Usage: headroom config, headroom config job-temp <folder>, headroom config job-temp --clear, headroom config health, headroom config expiry, headroom config spawn-heavy <n>, headroom config battery-floor <pct>, headroom config night <hours>, headroom config night-cpu <cores>, headroom config grid-file <path>, ${OUTSIDE_CONFIG_USAGE}, ${DRIVE_RATING_USAGE}, headroom config usage-file <path>, headroom config roles-file <path>, headroom config items-file <path>, headroom config memory-reserve <MB>, headroom config cpu-reserve <cores>, headroom config auto-drain <size>|off, headroom config worktree-auto-clean on|off, headroom config reap-auto on|off, headroom config learned-limit on|off, headroom config safe-stop-images <images>|off, headroom config safe-stop-dry-run on|off, headroom config asks-folder <path>, headroom config person-holders <names>|off, headroom config start-trace <kinds>|off, headroom config start-trace-hold <kinds>|off, headroom config start-cap <steps>|off, headroom config grant-policy holds|pooled[:level], headroom config queue-engine broker|scheduler, headroom config guessed-start hold|pass, headroom config start-rate-rule peak|window, headroom config alerts <name> <number>, or headroom config presence on|off, away-after <time>, busy-wait <time> or present-reserve <cores>`,
     );
     return 2;
   }

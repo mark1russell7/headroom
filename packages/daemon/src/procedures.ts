@@ -3,7 +3,7 @@
  */
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
-import { NOT_SUPPORTED, BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, GUESSED_START_RULES, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, START_RATE_RULES, WAITED_MAX_MS, writeLife, START_LOG_DAILY_KEEP_DAYS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type HeadView, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
+import { RATED_TERABYTES_MAX, RATED_YEARS_DEFAULT, RATED_YEARS_MAX, type DriveRatings, type LeaseDiskCap, type WriteRating, NOT_SUPPORTED, BELOW_PEAK_REASON_MAX, DEFAULT_ALERT_RULES, FITS_DEFAULT, fitShareText, GUESSED_START_RULES, HISTORY_PARTS, ITEM_ID, ITEM_ID_MAX, JOB_KINDS, KIND_MAX_LENGTH, MIN_ID_PREFIX, OUTSIDE_LIMIT_MAX, PERSON_HOLDERS_MAX, PERSON_PRIORITY, QUEUE_ENGINES, SAFE_STOP_ASK_ID_MAX, SAFE_STOP_IMAGES_MAX, START_RATE_RULES, WAITED_MAX_MS, writeLife, START_LOG_DAILY_KEEP_DAYS, type AlertRules, type Alerts, type CancelResult, type Config, type Expiry, type GrantAdmission, type GrantNumberView, type HandReleaseResult, type ConfigChange, type DrainStatus, type DriveSpeed, type Engine, type Fits, type FolderHolder, type HeadView, type History, type JobState, type JobUsage, type Lease, type LeaseRequest, type NativeCheckCount, type NativeRefusalCount, type OpenFilesRow, type PeaksAnswer, type Peer, type PoolTags, type PoolView, type QueueEngineView, type RaiseResult, type ReapCandidate, type ReapEntry, type ReapRefusal, type ReapResult, type RemovalRecord, type SafeStopListChange, type SafeStopRecord, type ServiceHealth, type ShadowView, type StartCapForecast, type StartPaceRule, type StartSlow, type Status, type Suggestion, type TcpPorts, type VerdictResult, type WriteLife } from "@headroom/core";
 import type { CodeStatus } from "./code-watch.ts";
 import type { AdmittedLease } from "./client.ts";
 import { markingRefusals } from "./expected-refusal.ts";
@@ -239,7 +239,11 @@ const Left = z.object({
   alive: z.number().int().min(0).describe("The processes of them that were alive at the end of the client"),
 });
 
+/** The cap of the disk rate of a job, as its client gives it to the daemon (H37). `error` is `null` for an active cap. */
+const DiskCapInput: z.ZodType<LeaseDiskCap> = z.object({ mbPerSecond: z.number().positive(), error: z.string().min(1).max(300).nullable() });
+
 const ReleaseInput = IdInput.extend({
+  diskCap: DiskCapInput.optional().describe("The cap of the disk rate of the job (--disk-rate), and why it is not active (H37)"),
   reason: z.string().max(200).optional().describe("Why the lease ends"),
   peakMb: z.number().min(0).optional().describe("The peak memory of the job in MB, from its job object"),
   usage: Usage.optional().describe("The use of the job at its release, from its holder"),
@@ -253,6 +257,7 @@ const ReleaseInput = IdInput.extend({
 type ReleaseInput = z.infer<typeof ReleaseInput>;
 
 const RenewInput = IdInput.extend({
+  diskCap: DiskCapInput.optional().describe("The cap of the disk rate of the job (--disk-rate), and why it is not active (H37)"),
   processes: z.number().int().min(0).optional().describe("The processes that the job started so far, from its job object"),
   scope: ScopeStepsInput.optional().describe("The steps of the cgroup of the lease on Linux since the last call: the start and each run of busctl and systemctl (H287)"),
 });
@@ -342,6 +347,11 @@ const ConfigSetInput = z.object({
     .nullable()
     .optional()
     .describe("The budgets outside the computer (H10): the account and the limit of the npm publishes of a day and of the Actions minutes of a month. The value replaces the two. null removes them, and the conditions npm-publishes>=N and actions-minutes>=N then wait."),
+  driveRatings: z
+    .record(z.string().min(1).max(1000), z.strictObject({ terabytes: z.number().positive().max(RATED_TERABYTES_MAX), years: z.number().positive().max(RATED_YEARS_MAX) }))
+    .nullable()
+    .optional()
+    .describe("The rating of each drive from its maker (H37), by mount point: the terabytes written and the years of the warranty. The value replaces the ratings. null removes them, and disk.speed then gives no write life."),
   usageFile: z
     .string()
     .min(1)
@@ -900,6 +910,7 @@ export function resourceProcedures(
       const usage = usageOf(input.usage);
       // A second release of a lease changes nothing, so it gives no second point.
       const before = engine.get(input.id)?.state;
+      if (input.diskCap !== undefined) engine.noteDiskCap(input.id, input.diskCap);
       const lease = found(engine.release(input.id, input.reason, input.peakMb, usage, exit, input.processes), input.id);
       if (before === "granted") recordPeakRatio(engine, lease);
       countLimitStop(usage);
@@ -997,7 +1008,8 @@ export function resourceProcedures(
       effects: { reads: ["headroom"], writes: ["headroom"], destructive: false, idempotent: true },
     })
     .handler(async (input: RenewInput): Promise<RenewAnswer> => {
-      const lease = found(engine.renew(input.id, input.processes), input.id);
+      const renewed = found(engine.renew(input.id, input.processes), input.id);
+      const lease = input.diskCap === undefined ? renewed : (engine.noteDiskCap(input.id, input.diskCap) ?? renewed);
       if (input.scope !== undefined) recordScope(input.id, input.scope);
       const eco = engine.ecoOf(lease);
       trace.getActiveSpan()?.setAttributes(startBudgetAttributes(engine.leaseStartBudget(lease)));
@@ -1286,6 +1298,7 @@ export function resourceProcedures(
           nightCores: input.nightCores,
           gridFile: input.gridFile,
           outsideBudgets: input.outsideBudgets,
+          driveRatings: input.driveRatings,
           rolesFile: input.rolesFile,
           itemsFile: input.itemsFile,
           memoryReserveMb: input.memoryReserveMb,
@@ -1550,22 +1563,25 @@ export function serviceProcedures(idle: IdleRestart, stop: CleanStop = () => 0):
 }
 
 const DiskSpeedInput = z.object({
-  ratedTerabytes: z.number().positive().max(1_000_000).optional().describe("The rated terabytes written of the drive, from its maker, for example 600. Default: no write life."),
-  ratedYears: z.number().positive().max(100).default(5).describe("The years of the warranty of the drive. Default: 5."),
+  ratedTerabytes: z.number().positive().max(RATED_TERABYTES_MAX).optional().describe("The rated terabytes written of the drive, from its maker, for example 600. Default: the setting driveRatings of each drive."),
+  ratedYears: z.number().positive().max(RATED_YEARS_MAX).default(RATED_YEARS_DEFAULT).describe("The years of the warranty of the drive. Default: 5."),
 });
 type DiskSpeedInput = z.infer<typeof DiskSpeedInput>;
 
-/** The answer of `disk.speed`. `life` is `null` with no rating, or when the readings cover less than one day. */
+/**
+ * The answer of `disk.speed`. `life` is `null` with no rating, or when the readings cover less than one day. A drive with no
+ * counters has `null` for each number, not 0.
+ */
 export interface DiskSpeedAnswer {
-  readonly drives: readonly (DriveSpeed & { readonly life: WriteLife | null })[];
+  readonly drives: readonly (DriveSpeed & { readonly rating: WriteRating | null; readonly life: WriteLife | null })[];
 }
 
 /**
  * This function gives the procedures of the disks: `disk.report` (H21) and `disk.speed` (H37). The command
  * `headroom disk report` writes the report in its own process. The daemon only reads the summary of the saved file, so the
- * dashboard can show it. `disk.speed` gives the last readings of the engine.
+ * dashboard can show it. `disk.speed` gives the last readings of the engine. `ratings` gives the setting `driveRatings`.
  */
-export function diskProcedures(summary: () => ReportSummary | null, speeds: () => readonly DriveSpeed[] = () => []): AnyProcedure[] {
+export function diskProcedures(summary: () => ReportSummary | null, speeds: () => readonly DriveSpeed[] = () => [], ratings: () => DriveRatings = () => ({})): AnyProcedure[] {
   const report = createProcedure()
     .path(["disk", "report"])
     .input(zodAdapter<Empty>(Empty))
@@ -1585,17 +1601,21 @@ export function diskProcedures(summary: () => ReportSummary | null, speeds: () =
     .output(anything<DiskSpeedAnswer>())
     .meta({
       description:
-        "Give for each drive the busy time, the read rate and the write rate of the last minute, the written bytes of at most 30 days, and with a rating of the maker the use of the write life.",
+        "Give for each drive the busy time, the read rate and the write rate of the last minute, the written bytes of at most 30 days, and with a rating of the maker the use of the write life. A drive with no counters has null for each number.",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },
     })
-    .handler(async ({ ratedTerabytes, ratedYears }: DiskSpeedInput): Promise<DiskSpeedAnswer> => ({
-      drives: speeds().map((drive) => ({
-        ...drive,
-        life: ratedTerabytes === undefined || drive.writtenBytesPerDay === null ? null : writeLife(drive.writtenBytesPerDay, { terabytes: ratedTerabytes, years: ratedYears }),
-      })),
-    }))
+    .handler(async ({ ratedTerabytes, ratedYears }: DiskSpeedInput): Promise<DiskSpeedAnswer> => {
+      const set = ratings();
+      return {
+        drives: speeds().map((drive) => {
+          // The rating of the call comes first, then the setting of the drive.
+          const rating = ratedTerabytes === undefined ? (set[drive.mount] ?? null) : { terabytes: ratedTerabytes, years: ratedYears };
+          return { ...drive, rating, life: rating === null || drive.writtenBytesPerDay === null ? null : writeLife(drive.writtenBytesPerDay, rating) };
+        }),
+      };
+    })
     .build() as AnyProcedure;
 
   return [report, speed];

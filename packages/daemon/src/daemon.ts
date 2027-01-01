@@ -274,7 +274,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       setTimeout(() => stopSelf(reason), CLEAN_STOP_DELAY_MS);
       return deferred.size;
     }),
-    ...diskProcedures(() => readSummary(diskReportPath()), () => engine.driveSpeeds().speeds()),
+    ...diskProcedures(() => readSummary(diskReportPath()), () => engine.driveSpeeds().speeds(), () => engine.config().driveRatings),
     ...githubProcedures(github, (from) => ghStartsOf(startLogPath(), from)),
     ...outsideProcedures(outside, outsideSettings),
     // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.

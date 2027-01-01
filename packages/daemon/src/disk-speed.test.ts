@@ -1,12 +1,12 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { DriveSpeeds, type DriveCounters } from "@headroom/core";
+import { DriveSpeeds, type DriveCounters, type DriveRatings } from "@headroom/core";
 import { captureTelemetry } from "@mark1russell7/rigor-testkit/otel";
 import { createProcedureHost, peerHostOptions } from "@procedures/peer";
 import { afterEach, describe, expect, it } from "vitest";
 import { connectTo, type Connection } from "./client.ts";
 import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./serve-parts.ts";
-import { diskCommand } from "./disk-cli.ts";
+import { DRIVE_RATING_USAGE, diskCommand, driveRatingChange, driveRatingLines } from "./disk-cli.ts";
 import { DISK_IO_METRIC, DISK_IO_TIME_METRIC, diskSpeedMetrics } from "./disk-speed-metrics.ts";
 import { diskProcedures, type DiskSpeedAnswer } from "./procedures.ts";
 
@@ -31,12 +31,12 @@ function twoDays(): DriveSpeeds {
   return speeds;
 }
 
-async function host(speeds: DriveSpeeds): Promise<Connection> {
+async function host(speeds: DriveSpeeds, ratings: DriveRatings = {}): Promise<Connection> {
   const options = peerHostOptions(
     {
       id: "headroom-test",
       transports: [{ type: "http", port: DEFAULT_PORT, host: "127.0.0.1", basePath: "/api" }],
-      registry: daemonRegistry(diskProcedures(() => null, () => speeds.speeds())),
+      registry: daemonRegistry(diskProcedures(() => null, () => speeds.speeds(), () => ratings)),
       policy: daemonPolicy(TOKEN),
     },
     "headroom",
@@ -67,15 +67,54 @@ describe("headroom disk speed", () => {
         "  write life: one week uses 0.6% of a rated year (0.33 times the rated pace, and the rated bytes last 15.3 years)",
       ],
     });
-    expect((await run([], connection)).out).toHaveLength(2);
+    expect((await run([], connection)).out.at(-1)).toBe(`  write life: no read, because the drive has no rating. Set it with ${DRIVE_RATING_USAGE}`);
     const json = JSON.parse((await run(["--json"], connection)).out[0] ?? "") as DiskSpeedAnswer;
     expect(json.drives[0]).toMatchObject({ device: "sda", busyPercent: 50, life: null });
+  });
+
+  it("uses the rating of the setting, and the rating of the call comes before it", async () => {
+    const connection = await host(twoDays(), { "/": { terabytes: 600, years: 5 } });
+    expect((await run([], connection)).out.at(-1)).toContain("one week uses 0.6% of a rated year");
+    expect((await run(["--rated-tb", "300", "--rated-years", "5"], connection)).out.at(-1)).toContain("one week uses 1.3% of a rated year");
+  });
+
+  it("shows no read, and never 0, for a drive with no counters and for a rated drive with few readings", async () => {
+    const speeds = new DriveSpeeds();
+    speeds.add(START, [{ mount: "/net", device: null }, drive(0, 0)]);
+    const connection = await host(speeds, { "/": { terabytes: 600, years: 5 }, "/net": { terabytes: 600, years: 5 } });
+    const { out } = await run([], connection);
+    expect(out[0]).toBe("/net: no read, because the system gives no counters of this drive");
+    expect(out.at(-1)).toBe("  write life: no read yet, because the readings cover less than one day");
+    const { drives } = JSON.parse((await run(["--json"], connection)).out[0] ?? "") as DiskSpeedAnswer;
+    expect(drives[0]).toMatchObject({ mount: "/net", device: null, busyPercent: null, writtenBytes: null, writtenBytesPerDay: null, life: null });
   });
 
   it("tells a wrong rating, a daemon that does not answer and a daemon with no counters", async () => {
     expect(await run(["--rated-tb", "many"], null)).toMatchObject({ code: 2, out: [] });
     expect(await run([], null)).toMatchObject({ code: 1, err: ["headroom disk speed: the daemon does not answer."] });
     expect((await run([], await host(new DriveSpeeds()))).out).toEqual(["The daemon has no counters of a drive yet."]);
+  });
+});
+
+describe("headroom config drive-rating", () => {
+  const ssd = { terabytes: 600, years: 5 };
+
+  it("sets and clears the rating of one drive, and the other drives stay", () => {
+    expect(driveRatingChange({}, ["c", "600"], false)).toEqual({ "C:": ssd });
+    expect(driveRatingChange({ "C:": ssd }, ["/home", "1200", "3"], false)).toEqual({ "C:": ssd, "/home": { terabytes: 1200, years: 3 } });
+    expect(driveRatingChange({ "C:": ssd, "/": ssd }, ["C:\\"], true)).toEqual({ "/": ssd });
+    expect(driveRatingChange({ "/": ssd }, ["/"], true)).toBeNull();
+  });
+
+  it("refuses a wrong use", () => {
+    for (const values of [[], ["/"], ["/", "many"], ["/", "0"], ["/", "600", "-1"], ["/", "600", "5", "6"]]) expect(driveRatingChange({}, values, false)).toBeUndefined();
+    expect(driveRatingChange({}, ["/", "600"], true)).toBeUndefined();
+  });
+
+  it("gives the lines of the setting", () => {
+    expect(driveRatingLines({})).toEqual([]);
+    expect(driveRatingLines({ driveRatings: {} })).toEqual(["drive-rating: not set. headroom disk speed then gives no write life."]);
+    expect(driveRatingLines({ driveRatings: { "C:": ssd } })).toEqual(["drive-rating: C: has 600 terabytes written in 5 years."]);
   });
 });
 

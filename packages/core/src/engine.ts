@@ -11,7 +11,7 @@ import { GRID_CACHE_MS, GRID_UNSET, gridAt, readGrid, type GridFacts, type GridN
 import { checkNight, nightReserve, nightState, type NightState, type NightStatus } from "./night.ts";
 import { downloadOf, type NetworkCost } from "./network-cost.ts";
 import { changeAlertRules, DEFAULT_ALERT_RULES, detect, type Alert, type AlertRules, type AlertRulesChange, type DiskInput } from "./alerts.ts";
-import { heldAmounts, Broker, cycleText, isActive, PERSON_PRIORITY, type Capacity, type CycleBreak, type EngineDifferenceEvent, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type KindBreak, type Lease, type PickOperation, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView, type QueueEngineView } from "./broker.ts";
+import { heldAmounts, Broker, cycleText, isActive, PERSON_PRIORITY, type Capacity, type CycleBreak, type EngineDifferenceEvent, type Fits, type GrantNumberView, type HeadView, type HoldView, type InnerWaits, type JobExit, type KindBreak, type Lease, type LeaseDiskCap, type PickOperation, type LeaseDraw, type LeaseRequest, type LeaseTreeView, type PoolView, type QueueEngineView } from "./broker.ts";
 import { FIT_SHARE_WINDOW_MS, fitShare, isLowShare, type FitShare } from "./fit-share.ts";
 import { KERNEL_JUMP_ID, KernelJumps, kernelJumpMessage, startedInJump, type KernelJumpCount } from "./kernel-jump.ts";
 import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
@@ -165,7 +165,7 @@ import { stopTree, type TreeStop, type TreeStopMiss } from "./stop-tree.ts";
 import { itemClass, itemHoldWait, ItemRankBook, type ItemRanksState } from "./item-ranks.ts";
 import { PeerResolver, RoleBook, type Peer, type PeerInput } from "./peer.ts";
 import { hourLow, robustTrend, swingOf, TREND_WINDOW_MS, type HourLow, type Reading, type RobustTrend, type Swing } from "./robust-trend.ts";
-import { DriveSpeeds, driveSamples, parseDriveWrites } from "./disk-speed.ts";
+import { checkDriveRatings, DriveSpeeds, driveSamples, parseDriveWrites, type DriveRatings } from "./disk-speed.ts";
 import { DISK_TREND_WINDOW_MS, diskTrend, driveLoss, type DiskTrend, type DriveLoss, type FreeReading } from "./disk-trend.ts";
 import type { Step } from "./step.ts";
 import { driveTrend, fitTrend, forecastFrom, FORECAST_WINDOW_MS, lossRate, type Forecast, type ResourcePoint, type Trend } from "./forecast.ts";
@@ -627,6 +627,8 @@ export interface ConfigChange {
   readonly gridFile?: string | null | undefined;
   /** The budgets outside the computer (H10), all of them. `null` removes the setting. */
   readonly outsideBudgets?: OutsideBudgetSettings | null | undefined;
+  /** The rating of each drive from its maker (H37), by mount point. The value replaces the ratings, and `null` removes them. */
+  readonly driveRatings?: DriveRatings | null | undefined;
   /**
    * The images that the safe stop can stop, for example `["SystemSettings.exe"]`. An empty list turns the safe stop off, and
    * `null` gives the default. A new program needs an answered ask of the owner (`safe-stop-list.ts`).
@@ -2593,6 +2595,19 @@ export class Engine {
   }
 
   /**
+   * This function keeps the cap of the disk rate of a job on its lease (H37). The lease then has the cap that its client asked
+   * for, and why the cap is not active. It gives `undefined` for an unknown id.
+   */
+  noteDiskCap(id: string, diskCap: LeaseDiskCap): Lease | undefined {
+    this.#changes("noteDiskCap");
+    const before = this.#broker.get(id);
+    if (before?.diskCap?.mbPerSecond === diskCap.mbPerSecond && before.diskCap.error === diskCap.error) return before;
+    const lease = this.#broker.update(id, { diskCap });
+    if (lease !== undefined) this.#store.saveLease(lease);
+    return lease;
+  }
+
+  /**
    * This function gives a count of the job object of a lease to the start tracker (H29). Then it measures the starts of
    * the job over the last 30 seconds, and keeps the peak on the lease (H47). A job above the limit becomes spawn-heavy, and
    * a job that stays under the limit for 5 minutes stops being spawn-heavy (H58).
@@ -3332,6 +3347,7 @@ export class Engine {
     const gridFile = change.gridFile;
     if (typeof gridFile === "string" && !isAbsolute(gridFile)) throw withErrorKind(new RangeError(`The grid file must be an absolute path: ${gridFile}`), "invalid");
     const outsideBudgets = change.outsideBudgets === undefined || change.outsideBudgets === null ? change.outsideBudgets : checkOutsideBudgets(change.outsideBudgets);
+    const driveRatings = change.driveRatings === undefined || change.driveRatings === null ? change.driveRatings : checkDriveRatings(change.driveRatings);
     if (typeof nightCores === "number" && !(Number.isFinite(nightCores) && nightCores > 0 && nightCores <= this.#processors)) {
       throw withErrorKind(new RangeError(`The cores of the night must be a number above 0 and up to ${this.#processors}, the count of processors`), "invalid");
     }
@@ -3401,6 +3417,7 @@ export class Engine {
       this.#store.setConfig("gridFile", gridFile);
       this.#gridFile = this.#store.config().gridFile;
     }
+    if (driveRatings !== undefined) this.#store.setConfig("driveRatings", driveRatings === null ? null : JSON.stringify(driveRatings));
     if (outsideBudgets !== undefined) {
       this.#store.setConfig("outsideBudgets", outsideBudgets === null ? null : JSON.stringify(outsideBudgets));
       this.#outsideSettings = this.#store.config().outsideBudgets;
