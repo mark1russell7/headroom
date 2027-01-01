@@ -1598,7 +1598,7 @@ Each minute, the daemon sends a small lease through the broker, as a job does. T
 - **The host of a box.** A broker with a parent has a second level, `host`. The canary makes one round of the link there. The first answer is the claim, and the last order is the grant. A host that gives no answer or refuses the box makes the level `held`.
 - **The arbiter above the hosts.** With the file `arbiter.json` in the settings folder, the canary has one more level, `rack`. The canary takes a claim there with `claims.take`, the procedure of [runner-dispatch](https://github.com/mark1russell7/runner-dispatch). An arbiter grants no memory, so the claim is the only step. Its target is 1 second.
   - The file is `{ "endpoint": "http://192.0.2.7:9470/api", "holder": "canary-a" }`. Give each computer its own holder, and tell the arbiter each holder. The calls have no token.
-  - A claim has a term of 90 seconds, because the procedure has no release. No answer, a refusal or a claim of another holder makes the level `held`.
+  - A claim has a term of 90 seconds, because the procedure has no release. No answer, a refusal or a claim of another holder makes the level `held`, with 0 MB. A bad file also makes it `held`, with the cause.
   - Each round writes one term in the log of the arbiter: 1,440 rows a day for each computer. Use a longer interval when that log has no prune.
 - **The lab.** `canary-lab.test.ts` starts a real daemon and stops the holder of a lease with no release. The canary must find that lease in 7 minutes. The test runs with `HEADROOM_CANARY_LAB=1`.
 - **The settings.** `headroom serve --canary 5m` changes the interval, and `--canary off` stops the canary. The reports of the history leave out its leases.

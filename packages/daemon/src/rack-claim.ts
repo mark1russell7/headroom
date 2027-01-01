@@ -67,6 +67,14 @@ export function canaryJobId(holder: string): number {
   return 1 + seedOf(`${CANARY_REPOSITORY} ${holder}`);
 }
 
+/**
+ * This function gives the level of an arbiter whose settings are bad. Each round is held, with the cause. Without this level,
+ * a daemon with a bad `arbiter.json` looks as a daemon that has no arbiter.
+ */
+export function badRackHop(error: Error): CanaryClaimHop {
+  return { name: RACK_HOP, holder: "", take: () => Promise.reject(error) };
+}
+
 /** This function gives the level of the arbiter for the canary. */
 export function rackHop(settings: ArbiterSettings, connection: Pick<Connection, "call"> = connectOpen(settings.endpoint), limitMs: number = CANARY_CALL_MS): CanaryClaimHop {
   const { holder } = settings;

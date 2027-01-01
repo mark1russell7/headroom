@@ -40,7 +40,7 @@ import { logs, metrics, SeverityNumber, trace, type Attributes, type BatchObserv
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
 import { callWithin, isSilence } from "./call-limit.ts";
-import type { Connection } from "./client.ts";
+import { isNetworkError, type Connection } from "./client.ts";
 import type { ClaimAnswer } from "./rack-claim.ts";
 import type { LinkReading } from "./room-link.ts";
 import { failOutcome, SERVICE_NAME } from "./spans.ts";
@@ -157,10 +157,13 @@ async function passLink(hop: CanaryLinkHop, steps: Partial<Record<CanaryStep, nu
   return { outcome: "ok", problem: null, fault: null, book: null };
 }
 
+/** This function gives the memory that a held canary has at a hop, in MB. An arbiter grants no memory, so a claim holds none. */
+const heldMbOf = (hop: CanaryHop): number => ("take" in hop ? 0 : CANARY_MB);
+
 /** This function gives the held pass of a call that failed: its kind tells no answer from a refusal. */
 function heldBy(error: unknown): CanaryPass {
-  const silent = isSilence(error);
-  return { outcome: "held", problem: silent ? `no answer: ${errorMessage(error)}` : errorMessage(error), fault: faultOf(error) ?? (silent ? "unavailable" : "refused"), book: null };
+  const message = errorMessage(error);
+  return { outcome: "held", problem: isNetworkError(error) ? `no answer: ${message}` : message, fault: faultOf(error) ?? (isSilence(error) ? "unavailable" : "refused"), book: null };
 }
 
 /** This function takes the canary through the level of an arbiter: the time until the arbiter gave the claim. */
@@ -272,7 +275,7 @@ export class Canary {
           outcome,
           steps,
           slow,
-          heldMb: state.heldSince === null ? 0 : CANARY_MB,
+          heldMb: state.heldSince === null ? 0 : heldMbOf(hop),
           heldSince: state.heldSince,
           unheld: [...state.unheld.values()],
           problem: result.problem,
@@ -345,8 +348,9 @@ export class Canary {
       this.#tell(CANARY_FREED_EVENT, false, `The canary went through the hop ${hop.name} again.`, { [CANARY_HOP_ATTRIBUTE]: hop.name });
       return;
     }
-    const message = `The canary did not go through the hop ${hop.name}: ${problem}. Its ${CANARY_MB} MB count as held.`;
-    this.#options.note({ id, kind: "canary", subject: hop.name, pid: null, mb: CANARY_MB, message }, ALERT_MS);
+    const mb = heldMbOf(hop);
+    const message = `The canary did not go through the hop ${hop.name}: ${problem}. ${mb === 0 ? "Its claim counts" : `Its ${mb} MB count`} as held.`;
+    this.#options.note({ id, kind: "canary", subject: hop.name, pid: null, mb, message }, ALERT_MS);
     if (state.heldSince !== null) return;
     state.heldSince = this.#now();
     this.#tell(CANARY_HELD_EVENT, true, message, { [CANARY_HOP_ATTRIBUTE]: hop.name });

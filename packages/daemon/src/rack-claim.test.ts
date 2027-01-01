@@ -5,7 +5,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BAD_ANSWER, BAD_SETTINGS, CANARY_MB, CANARY_TTL_MS } from "@headroom/core";
+import { BAD_ANSWER, BAD_SETTINGS, CANARY_TTL_MS } from "@headroom/core";
 import { errorKind } from "@mark1russell7/otel-ts/error-kind";
 import { faultPlanOf, type FaultPlan } from "@mark1russell7/rigor-chaos";
 import { startFaultProxy } from "@mark1russell7/rigor-proxy";
@@ -125,10 +125,11 @@ describe("the claim of the canary at an arbiter over HTTP (H336)", () => {
     const arbiter = await startArbiter(["canary-a"]);
     arbiter.claims.set(canaryJobId("canary-a"), { holder: "lost", until: arbiter.clock.at + 30_000 });
     const { canary, alerts } = canaryOf([rackHop({ endpoint: arbiter.endpoint, holder: "canary-a" })]);
-    expect(await one(canary)).toMatchObject({ outcome: "held", heldMb: CANARY_MB, problem: "lost has the claim of the canary for 30 s" });
-    expect([...alerts.keys()]).toEqual(["canary:held:rack"]);
+    expect(await one(canary)).toMatchObject({ outcome: "held", heldMb: 0, heldSince: expect.any(Number), problem: "lost has the claim of the canary for 30 s" });
+    // An arbiter grants no memory, so the alert and the reading count none.
+    expect([...alerts]).toEqual([["canary:held:rack", "The canary did not go through the hop rack: lost has the claim of the canary for 30 s. Its claim counts as held."]]);
     arbiter.clock.at += 30_001;
-    expect(await one(canary)).toMatchObject({ outcome: "ok", heldMb: 0 });
+    expect(await one(canary)).toMatchObject({ outcome: "ok", heldSince: null });
     expect(alerts.size).toBe(0);
   });
 
@@ -191,8 +192,9 @@ describe("the claim of the canary under a fault plan", () => {
   ] as const)("counts as held when a %s takes the answer, and the next round goes through", async (_name, fault) => {
     const { reading, after, faults } = await roundsWith(faultPlanOf([{ connection: 0, direction: "down", at: { byte: 20 }, ...fault }]));
     expect(faults).toBe(1);
-    expect(reading).toMatchObject({ outcome: "held", heldMb: CANARY_MB });
-    expect(after).toMatchObject({ outcome: "ok", heldMb: 0 });
+    expect(reading).toMatchObject({ outcome: "held", heldSince: expect.any(Number) });
+    expect(reading?.problem?.match(/no answer/g)?.length ?? 0).toBeLessThanOrEqual(1);
+    expect(after).toMatchObject({ outcome: "ok", heldSince: null });
   }, 20_000);
 });
 
@@ -217,8 +219,8 @@ describe("the arbiter of a real daemon (H336)", () => {
     await expect.poll(async () => (await hops()).map((each) => [each.hop, each.problem]), { timeout: 30_000, interval: 250 }).toEqual([["local", null], ["rack", null]]);
   }, 90_000);
 
-  it("starts with a bad arbiter.json, and then has only its own level", async () => {
+  it("starts with a bad arbiter.json, and then its level rack is held with the cause", async () => {
     const hops = await hopsOf("{");
-    await expect.poll(async () => (await hops()).map((each) => each.hop), { timeout: 30_000, interval: 250 }).toEqual(["local"]);
+    await expect.poll(async () => (await hops()).map((each) => [each.hop, each.outcome === "held", each.problem?.includes("arbiter.json is not usable") ?? false]), { timeout: 30_000, interval: 250 }).toEqual([["local", false, false], ["rack", true, true]]);
   }, 90_000);
 });
