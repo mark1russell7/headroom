@@ -1765,6 +1765,20 @@ The two gates must pass before a change, and one fails. Thus the default stays `
     | 2026-12-31 | 1.3 min | 1.2 min | 5, then 3 |
 
 - **The Node programs that start git.** On 2027-01-01, `headroom report git` counted for 12 minutes on a Linux computer. Three kinds of Node programs started most of the git processes.
+  - A longer count has 515 minutes of the same day, from 03:36 to 13:00 UTC. 221 Node programs started 65,460 of the 112,453 git processes, 127 a minute. The largest ones are in this table:
+
+    | Node program | Git starts | A minute |
+    |---|---|---|
+    | `vitest`, the tests of all the repositories | 32,322 | 62.8 |
+    | `diff-review.ts`, a review tool | 4,854 | 9.4 |
+    | `check.ts`, a check of a repository | 3,257 | 6.3 |
+    | `changeset-check.test.ts` | 2,542 | 4.9 |
+    | `@mark1russell7/conventions` | 2,186 | 4.2 |
+
+  - The tests of this repository started 715 of the 32,322 git processes of `vitest`. The tests of one different repository started 18,607.
+  - One git process cannot do the work of such tests. A test makes its own repository, and `git init`, `git add` and `git commit` are different processes. The review tool has four questions, and it can use one `git status --porcelain=v2 --branch` for three of them.
+  - The replay of the same hours has 2,007 leases, and its gate of the cap share passes (96.4 % real, 98.2 % in the replay). The replay takes away 92 starts a minute, the same cut as for the evening with the high count. The waits for the cap fall from 3,772 to 3,187 minutes, 15 % less.
+  - The replay gives more minutes than the real waits of 955 minutes. Thus use the ratio of the two replays, not their minutes.
   - A review tool asked git for the remote, the branch, the commit and the state of the files, with one start for each question. Test runs made their repositories again for each test.
   - In this repository, the test of a run on another computer started the most: 533 git processes in one run. It builds its repository one time and copies the files for each test, and it starts 418.
   - The source of such a run asks for the top folder, the folder, the commit and its tree in one `git rev-parse`. Before, these were three starts.
