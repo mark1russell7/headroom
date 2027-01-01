@@ -9,7 +9,7 @@ import { CASES } from "./speed-cases.ts";
 
 process.exitCode = await speedGateCli(process.argv.slice(2), {
   gate: "daemon-speed",
-  title: "The speed of the readings and of the mapper",
+  title: "The speed of the readings, of the mapper and of the lease middleware",
   cases: Object.keys(CASES),
   command: [process.execPath, fileURLToPath(new URL("speed-child.ts", import.meta.url))],
 });

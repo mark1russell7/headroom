@@ -1,7 +1,11 @@
-/** The command `headroom hosts`: the newest readings of each computer in the sink, from the procedure `readings.hosts`. */
+/**
+ * The command `headroom hosts`: the newest readings of each computer in the sink, from the procedure `readings.hosts`.
+ * With `--kept`, it tells which readings are older than the default time of the sink, from the procedure `readings.kept`.
+ */
 import { parseArgs } from "node:util";
 import { diskSize, utcClock } from "@headroom/core";
 import type { Connection } from "./client.ts";
+import type { KeptReadingsAnswer } from "./sink-kept.ts";
 import type { HostReadings, HostReadingsAnswer } from "./sink-readings.ts";
 
 /** The default window of the query in minutes. Each daemon sends its readings one time in a minute. */
@@ -10,7 +14,7 @@ export const HOST_WINDOW_MINUTES = 10;
 export const HOST_WINDOW_MAX_MINUTES = 1440;
 
 /** The usage text of the command. */
-export const HOSTS_USAGE = "headroom hosts [--minutes <n>] [--json]";
+export const HOSTS_USAGE = "headroom hosts [--minutes <n> | --kept] [--json]";
 
 /** The writers of the output and of the errors. */
 export interface HostsOutput {
@@ -43,17 +47,34 @@ export function hostReadingsLines(answer: HostReadingsAnswer, minutes: number): 
   ];
 }
 
+/** This function gives the lines of `headroom hosts --kept`. */
+export function keptReadingsLines(answer: KeptReadingsAnswer): string[] {
+  const days = (at: number): number => Math.floor((answer.now - at) / 86_400_000);
+  return [
+    ...answer.metrics.map(({ metric, hosts }) => `${metric}: ${hosts.map(({ host, at }) => (at === null ? `${host} has no point older than ${days(answer.until)} days` : `${host} has a point that is ${days(at)} days old`)).join(", ")}`),
+    ...(answer.metrics.length > 0 ? [] : ["The sink has no readings."]),
+    ...(answer.unsent.length === 0 ? [] : [`No computer sends ${answer.unsent.join(", ")}.`]),
+    ...(answer.failed.length === 0 ? [] : [`The sink gave no answer for ${answer.failed.join(", ")}.`]),
+  ];
+}
+
 /** This function gives the output of `headroom hosts`, and its exit code. */
 export async function hostsCommand(args: readonly string[], connection: Connection | null, output: HostsOutput): Promise<number> {
-  const { values } = parseArgs({ args: [...args], options: { minutes: { type: "string" }, json: { type: "boolean" } } });
+  const { values } = parseArgs({ args: [...args], options: { minutes: { type: "string" }, kept: { type: "boolean" }, json: { type: "boolean" } } });
   const minutes = values.minutes === undefined ? HOST_WINDOW_MINUTES : Number(values.minutes);
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > HOST_WINDOW_MAX_MINUTES) {
-    output.err(`Usage: ${HOSTS_USAGE}\n--minutes is a whole number from 1 to ${HOST_WINDOW_MAX_MINUTES}.`);
+  if ((values.kept && values.minutes !== undefined) || !Number.isInteger(minutes) || minutes < 1 || minutes > HOST_WINDOW_MAX_MINUTES) {
+    output.err(`Usage: ${HOSTS_USAGE}\n--minutes is a whole number from 1 to ${HOST_WINDOW_MAX_MINUTES}. It has no effect on --kept, so give one of the two.`);
     return 2;
   }
   if (connection === null) {
     output.err("headroom does not run.");
     return 1;
+  }
+  if (values.kept) {
+    const kept = await connection.call<KeptReadingsAnswer>(["readings", "kept"], {});
+    if (values.json) output.out(JSON.stringify(kept, null, 2));
+    else for (const line of keptReadingsLines(kept)) output.out(line);
+    return kept.result === "kept" ? 0 : 1;
   }
   const answer = await connection.call<HostReadingsAnswer>(["readings", "hosts"], { minutes });
   if (values.json) output.out(JSON.stringify(answer, null, 2));
