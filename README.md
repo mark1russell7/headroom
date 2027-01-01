@@ -1705,6 +1705,17 @@ This read has a target for a window of 3 days: 99.5 % of the calls are good. Als
 
 The sink can keep the readings of each host for 30 days. The file [`docs/data/readings-retention.json`](docs/data/readings-retention.json) has one metric rule for each reading, with sizes for two hosts with two drives each. The sizes of the rules are 285 MiB in sum. For three hosts, `node packages/daemon/src/readings-retention.ts 3` prints the file with 428 MiB. With more hosts than the file has room for, the sink removes the oldest points before 30 days. Examine the free room of the sink first: the field `bytes` has the sum. Put its list `metrics` into the file that the variable `SINK_RETENTION` of the sink names, and start the sink again. With no rule, the sink keeps the readings for 7 days, together with the points of all other services. The rules are data in `readings-retention.ts`.
 
+Two checks tell if the sink keeps the readings:
+
+```sh
+node packages/daemon/src/sink-retention-check.ts <retention file> 2
+headroom hosts --kept
+```
+
+- **The file.** The first command examines the retention file of the sink for two hosts. It names each reading with no rule, with a short time or with a small size. It also gives the faults that make the sink refuse the file, and the size that is left for the profiles. The procedure is `readings.retention`.
+- **The sink.** The second command asks the running sink for points that are older than 8 days. It names each reading with no such point. A sink that got its rules less than 8 days ago has none yet. The procedure is `readings.kept`. Each query gives a span and a count in `headroom.sink_kept.queries`. A query that finds a gap also gives a log record.
+- **The exit code.** Each command ends with 1 when it finds a gap.
+
 `headroom hosts` asks the sink for the newest readings of each computer:
 
 ```sh

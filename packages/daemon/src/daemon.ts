@@ -79,6 +79,7 @@ import { NO_NODE } from "./node-watch.ts";
 import { startLagCheck, type StartLagCheck } from "./start-lag-check.ts";
 import { keepStartsBeforeStop } from "./starts-before-stop.ts";
 import { daemonPolicy, daemonRegistry, DEFAULT_PORT, SLEEP_GAP_MS, type ServeOptions } from "./serve-parts.ts";
+import { keptReadingsProcedure, retentionCheckProcedure } from "./sink-kept.ts";
 import { hostReadingsProcedure } from "./sink-readings.ts";
 import { SLOW_SAMPLE_IDS } from "./starts-cli.ts";
 import { resumePlanFile, writeResumePlan } from "./resume.ts";
@@ -281,6 +282,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     readingsProcedure(() => readingsOf(engine.status(), computer, NO_NODE, { startLog: startLag?.gate() ?? null })),
     // H329: the readings of each computer, from the sink that gets the metrics of this daemon.
     hostReadingsProcedure(() => sinkUrl),
+    // H340: the readings that are older than the default time of the sink, and the check of its retention file.
+    keptReadingsProcedure(() => sinkUrl),
+    retentionCheckProcedure(),
     // H336: the last round of the canary lease. The canary starts after the start of the telemetry.
     canaryProcedure(() => canary?.readings() ?? []),
     // H333: the last round of the link to the parent of this broker.
