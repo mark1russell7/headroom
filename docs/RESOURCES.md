@@ -614,6 +614,16 @@ The walk uses `fs.promises.opendir` and `lstat`, 4 folders at the same time:
 
 A full walk of 16 million entries is too slow for each day. In a sample tree with an install, 97 % of the entries are in `node_modules/.pnpm`, and only an install changes that folder. The report keeps its size with a key from `.pnpm/lock.yaml`, and the next report walks it again only when the key changed. The walk uses calls that wait, because the report has a process of its own. For 42,000 entries in the cache, they took 0.14 s and not 1.1 s. The guard of the walks holds the run before each place while a memory hold is on.
 
+Three reports on that computer on 2027-01-01 gave this result:
+
+| Report | Time of the walk | Named part of the growth |
+| --- | --- | --- |
+| the first, with no saved sizes | 439 s | no earlier report |
+| the second, 8 minutes later | 164 s | 46 %, and a test file of 300 MB had its size and its owner |
+| the third, 5 minutes later | 139 s | 100 % |
+
+The report reads the free space before the walk. Programs write during the walk, and the free space moved by 400 MB during the third one. So a short time between two reports gives an unsure part. The daily report has a day between two walks of some minutes.
+
 On Windows, a walk of a full drive costs kernel memory, so `--full` is refused there. The change journal names the folders with new files outside the places. They explain the loss only when their files are not larger than it. On a drive with ReFS, a file can share its blocks with another one, and then its length tells nothing about the space.
 
 **The daily report (H72).** A growth has a name only against an earlier report, so the daemon makes one each day:
