@@ -5,6 +5,8 @@
  *   another reparse point. Thus it counts no file two times, and it cannot go in a loop.
  * - A file with more than one hard link counts one time for each set of walks that share `seen`.
  * - The walk stops at its deadline, or at its limit of files. Then its result is partial, and its sizes are lower limits.
+ * - The size of a file is its length. `diskBytes` is the space that the file system gives to the files, the folders and the
+ *   links. Many small files use much more space than their length, so only `diskBytes` explains the free space of a drive.
  * - A `Walker` can continue a partial walk later from the same entry. Thus the report gives the time that is left to the large places.
  */
 
@@ -27,6 +29,10 @@ export interface WalkerOptions {
   readonly parallel?: number | undefined;
   /** The most files that the walk counts. Then it stops, and its result is partial. With no value, only the deadline stops it. */
   readonly maxFiles?: number | undefined;
+  /** The folders that the walk leaves out, because another walk sizes them. */
+  readonly skip?: ReadonlySet<string> | undefined;
+  /** True for a walk that also counts the space of the folders and of the links in `diskBytes`, and that stays on one file system. */
+  readonly allocated?: boolean | undefined;
 }
 
 /** The options of one walk. */
@@ -53,6 +59,8 @@ export interface WalkResult {
   readonly newestMs: number;
   /** The bytes of the files with one link. The pnpm store counts these files as unused. */
   readonly oneLinkBytes: number;
+  /** The space that the file system gives to the files, or also to the folders and the links with the option `allocated`. */
+  readonly diskBytes: number;
   /** The size of each folder to the depth of the options, in bytes. */
   readonly folderBytes: ReadonlyMap<string, number>;
 }
@@ -69,6 +77,9 @@ interface Task {
   readonly item: Item;
   readonly dir: Dir | null;
 }
+
+/** The size of one block in the data of a file. Each platform of Node uses it. */
+const BLOCK_BYTES = 512;
 
 /** This function gives the data of a path without a link that it follows, or `null` when the path cannot be read. */
 async function lstatOf(path: string): Promise<BigIntStats | null> {
@@ -99,6 +110,10 @@ export class Walker {
   readonly #parallel: number;
   readonly #now: () => number;
   readonly #maxFiles: number;
+  readonly #skip: ReadonlySet<string>;
+  readonly #allocated: boolean;
+  /** The file system of the root. */
+  #device: bigint | null = null;
   #started = false;
   #done = false;
   #exists = false;
@@ -111,6 +126,7 @@ export class Walker {
   #errors = 0;
   #newest = 0;
   #oneLink = 0;
+  #disk = 0;
   readonly #folderBytes = new Map<string, number>();
 
   constructor(root: string, options: WalkerOptions = {}) {
@@ -120,6 +136,8 @@ export class Walker {
     this.#parallel = Math.max(1, options.parallel ?? PARALLEL);
     this.#now = options.now ?? Date.now;
     this.#maxFiles = options.maxFiles ?? Number.POSITIVE_INFINITY;
+    this.#skip = options.skip ?? new Set<string>();
+    this.#allocated = options.allocated ?? false;
   }
 
   /** This function tells if the walk must stop: at the deadline, or at its limit of files. */
@@ -152,6 +170,7 @@ export class Walker {
       partial: !this.#done,
       newestMs: this.#newest,
       oneLinkBytes: this.#oneLink,
+      diskBytes: this.#disk,
       folderBytes: this.#folderBytes,
     };
   }
@@ -180,7 +199,13 @@ export class Walker {
       this.#oneLink += size;
     }
     this.#bytes += size;
+    this.#disk += Number(stats.blocks) * BLOCK_BYTES;
     for (const owner of owners) this.#folderBytes.set(owner, (this.#folderBytes.get(owner) ?? 0) + size);
+  }
+
+  /** This function counts the space of a folder or of a link. */
+  #space(stats: BigIntStats): void {
+    if (this.#allocated) this.#disk += Number(stats.blocks) * BLOCK_BYTES;
   }
 
   async #start(): Promise<void> {
@@ -198,6 +223,8 @@ export class Walker {
       return;
     }
     this.#touch(stats);
+    this.#space(stats);
+    this.#device = stats.dev;
     this.#folders = 1;
     this.#queue.push({ path: this.#root, depth: 0, owners: [] });
   }
@@ -244,7 +271,9 @@ export class Walker {
           this.#links++;
           return;
         }
+        if (this.#allocated && stats.dev !== this.#device) return;
         this.#touch(stats);
+        this.#space(stats);
       }
       try {
         dir = await opendir(item.path, { bufferSize: 64 });
@@ -265,9 +294,14 @@ export class Walker {
         // On Windows, each reparse point is a link here: a symbolic link, a junction or a placeholder of a cloud file.
         if (entry.isSymbolicLink()) {
           this.#links++;
+          if (this.#allocated) {
+            const link = await lstatOf(path);
+            if (link !== null) this.#space(link);
+          }
           continue;
         }
         if (entry.isDirectory()) {
+          if (this.#skip.has(path)) continue;
           this.#folders++;
           const depth = item.depth + 1;
           this.#queue.push({ path, depth, owners: depth <= this.#depth ? [...item.owners, path] : item.owners });

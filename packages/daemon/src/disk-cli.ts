@@ -1,8 +1,8 @@
 /**
  * The command `headroom disk` (H21).
  *
- * - `headroom disk report [--drive C:] [--deep] [--json]` sizes the known places of each drive, and saves the report. With
- *   `--guard`, it waits for the end of a memory hold and takes the slot `files` first. The daemon starts it so each day.
+ * - `headroom disk report [--drive C:] [--deep | --full] [--json]` sizes the known places of each drive, and saves the report.
+ *   With `--full`, each worktree and each other folder is also a place, with its owner. With `--guard`, it waits for the end of a memory hold and takes the slot `files` first. The daemon starts it so each day.
  * - `headroom disk clean [--apply] [--json]` removes only the data that is disposable by definition. Without `--apply`, it is a dry run.
  * - `headroom disk speed [--rated-tb 600] [--rated-years 5] [--json]` gives the use of each drive and of its write life (H37).
  *
@@ -10,10 +10,11 @@
  * The speed comes from the daemon.
  */
 
-import { homedir } from "node:os";
+import { homedir, setPriority } from "node:os";
 import { parseArgs } from "node:util";
-import { changeJournals, driveSize, liveTempIds, RATED_YEARS_DEFAULT, type Config, type DriveRatings, type JobPhase, type JobState } from "@headroom/core";
+import { changeJournals, driveSize, liveTempIds, RATED_YEARS_DEFAULT, type Config, type DriveRatings, type FolderHolder, type JobPhase, type JobState } from "@headroom/core";
 import type { Connection } from "./client.ts";
+import { fullPlaces } from "./disk-places.ts";
 import { cleanLines, listProcesses, pnpmStorePrune, runClean, type DaemonView } from "./disk-clean.ts";
 import {
   driveLetters,
@@ -23,6 +24,7 @@ import {
   parseWslImages,
   pnpmStorePath,
   readDrives,
+  readNewestReport,
   readReport,
   realOf,
   reportLines,
@@ -32,13 +34,14 @@ import {
   userTemp,
   type DaemonFacts,
   type DiskReport,
+  type ReportMode,
 } from "./disk-report.ts";
 import { diskCleanLogPath, diskReportPath } from "./paths.ts";
 import { printer } from "./print.ts";
 import type { DaemonStatus, DiskSpeedAnswer } from "./procedures.ts";
 import { guarded, systemDeps, type GuardDeps } from "./worktree-cli.ts";
 
-export const DISK_USAGE = "headroom disk report [--drive C:] [--deep] [--guard [--holder <name>] [--wait 30m] [--min-free-mem 2g]] [--json] | headroom disk clean [--apply] [--json] | headroom disk speed [--rated-tb 600] [--rated-years 5] [--json]";
+export const DISK_USAGE = "headroom disk report [--drive C:] [--deep | --full] [--guard [--holder <name>] [--wait 30m] [--min-free-mem 2g]] [--json] | headroom disk clean [--apply] [--json] | headroom disk speed [--rated-tb 600] [--rated-years 5] [--json]";
 
 /** The outputs of the command. The tests replace them. */
 export interface DiskOutput {
@@ -86,7 +89,7 @@ export function parseDrive(value: string | undefined): string | null | undefined
 }
 
 /** This function makes a disk report of this computer, and saves it. It gives the report and the path of the saved file. */
-export async function makeReport(mode: "quick" | "deep", drive: string | null, connection: Connection | null): Promise<{ report: DiskReport; saved: string | null }> {
+export async function makeReport(mode: ReportMode, drive: string | null, connection: Connection | null): Promise<{ report: DiskReport; saved: string | null }> {
   const platform = process.platform;
   const home = homedir();
   const env = process.env;
@@ -94,7 +97,11 @@ export async function makeReport(mode: "quick" | "deep", drive: string | null, c
   const drives = readDrives(platform === "win32" ? driveLetters() : ["/", home], platform);
   const store = await pnpmStorePath();
   const wsl = platform === "win32" ? parseWslImages((await runProgram("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss", "/s"])) ?? "") : [];
-  const places = knownPlaces({ platform, env, home, drives, daemon: facts, pnpmStore: store, wslImages: wsl });
+  const full = mode === "full";
+  const known = knownPlaces({ platform, env, home, drives, daemon: facts, pnpmStore: store, wslImages: wsl });
+  // With no daemon, the report still has its places, and the repository is the owner of a worktree.
+  const holders = (await connection?.call<FolderHolder[]>(["resources", "folderHolders"], {}).catch(() => null)) ?? [];
+  const places = full ? fullPlaces({ known, home, gitRoot: gitRootOf(home), mounts: ["/"], holders }) : known;
   const system = (env["SystemDrive"] ?? "C:").toUpperCase();
   const deepRoots = [home, ...(platform === "win32" ? drives.filter((each) => each.mount.toUpperCase() !== system).map((each) => `${each.mount}\\`) : [])];
   const groups = facts?.tempRoot ? jobTempGroups(facts.tempRoot, facts.live) : null;
@@ -106,9 +113,9 @@ export async function makeReport(mode: "quick" | "deep", drive: string | null, c
       : [`Temp root of the jobs ${facts?.tempRoot ?? ""}: folders of live jobs ${groups.live.length}, of jobs that are not live ${groups.ended.length}, kept ${groups.kept.length}, other entries ${groups.other.length}.`]),
     ...(store === null ? ["`pnpm store path` gave no answer, so the report has no pnpm store."] : []),
   ];
-  const path = diskReportPath(drive);
+  const path = diskReportPath(drive, full);
   // H72: the saved report is the one before this run with the same drives, so the new report names what grew since then.
-  const report = await runReport({ mode, drive, places, drives, deepRoots, notes, before: readReport(path), journals: await changeJournals() });
+  const report = await runReport({ mode, drive, places, drives, deepRoots, notes, before: readReport(path), holders, journals: await changeJournals() });
   try {
     await saveReport(path, report);
     return { report, saved: path };
@@ -117,19 +124,26 @@ export async function makeReport(mode: "quick" | "deep", drive: string | null, c
   }
 }
 
+/** The priority of the process of a full report: the lowest one, because its walk is long and no one waits for it. */
+const FULL_PRIORITY = 19;
+
 /** This function gives the output of `headroom disk report`, and its exit code. */
 async function reportCommand(argv: readonly string[], connection: Connection | null, output: DiskOutput, guardDeps: Partial<GuardDeps>): Promise<number> {
   const { values } = parseArgs({
     args: [...argv],
-    options: { drive: { type: "string" }, deep: { type: "boolean" }, json: { type: "boolean" }, guard: { type: "boolean" }, holder: { type: "string" }, wait: { type: "string" }, "min-free-mem": { type: "string" } },
+    options: { drive: { type: "string" }, deep: { type: "boolean" }, full: { type: "boolean" }, json: { type: "boolean" }, guard: { type: "boolean" }, holder: { type: "string" }, wait: { type: "string" }, "min-free-mem": { type: "string" } },
   });
   const drive = parseDrive(values.drive);
   if (drive === undefined) {
     output.err(`headroom disk report --drive needs a drive letter, for example C: or D:, not ${values.drive ?? ""}.`);
     return 2;
   }
+  if (values.full === true && (values.deep === true || drive !== null)) return (output.err("headroom disk report: --full has all the drives and its own depth, so do not add --deep or --drive."), 2);
+  // A walk of all the folders raised the kernel pool of Windows, and the change journal names the same folders there.
+  if (values.full === true && process.platform === "win32") return (output.err("headroom disk report: Windows has no --full. The report without it reads the change journal of each drive."), 2);
   const run = async (): Promise<number> => {
-    const { report, saved } = await makeReport(values.deep === true ? "deep" : "quick", drive, connection);
+    if (values.full === true) setPriority(FULL_PRIORITY);
+    const { report, saved } = await makeReport(values.full === true ? "full" : values.deep === true ? "deep" : "quick", drive, connection);
     if (values.json === true) output.out(JSON.stringify(report, null, 2));
     else for (const line of reportLines(report, saved)) output.out(line);
     return 0;
@@ -143,7 +157,7 @@ async function cleanCommand(argv: readonly string[], connection: Connection | nu
   const { values } = parseArgs({ args: [...argv], options: { apply: { type: "boolean" }, json: { type: "boolean" } } });
   const platform = process.platform;
   const home = homedir();
-  let report = readReport(diskReportPath());
+  let report = readNewestReport();
   if (report === null || report.drive !== null || Date.now() - Date.parse(report.at) > REPORT_MAX_AGE_MS) {
     output.err("No disk report of all the drives from the last 24 hours. The cleanup makes a quick report first.");
     report = (await makeReport("quick", null, connection)).report;

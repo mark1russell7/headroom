@@ -3,7 +3,8 @@
  *
  * - The report runs in the process of the command, not in the daemon. The daemon only reads the saved summary for the dashboard.
  * - Each place has a class. The class tells what `headroom disk clean` does with it: it removes it, it removes a part, or Mark decides.
- * - The report has a time budget: 30 seconds, or 3 minutes with `--deep`. Each place gets a share of the time that is left.
+ * - `--full` adds a place for each worktree and each other folder (`disk-places.ts`), so the places cover the drive. The daemon starts it each day.
+ * - The report has a time budget: 30 seconds, 3 minutes with `--deep`, or 20 minutes with `--full`. Each place gets a share of the time that is left.
  *   A place whose share runs out gets a partial size, and the report tells it.
  */
 
@@ -13,8 +14,10 @@ import { mkdir, readdir, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import { writeFileAtomic } from "@mark1russell7/files/atomic";
-import { diskSize, isLeaseId, KEEP_MARK, type DiskSpace, type OpenJournal } from "@headroom/core";
+import { diskSize, isLeaseId, KEEP_MARK, type DiskSpace, type FolderHolder, type OpenJournal } from "@headroom/core";
+import { storeKey } from "./disk-places.ts";
 import { changeLines, changeOf, type ReportChange } from "./disk-change.ts";
+import { diskReportPath } from "./paths.ts";
 import { driveWrites, writesLines, type DriveWrites, type SavedPosition } from "./disk-writes.ts";
 import { walk, Walker, type WalkResult } from "./disk-walk.ts";
 
@@ -23,6 +26,14 @@ export const QUICK_BUDGET_MS = 30_000;
 
 /** The time budget of the deep report, in ms. The quick places get `QUICK_BUDGET_MS` of it, and the deep walk gets the rest. */
 export const DEEP_BUDGET_MS = 180_000;
+
+/** The time budget of the full report, in ms. Only its first run reads all the `.pnpm` folders, so the next runs are short. */
+export const FULL_BUDGET_MS = 1_200_000;
+
+/** The size of a report: a short list of places, the largest folders also, or each folder of the drive. */
+export type ReportMode = "quick" | "deep" | "full";
+
+const BUDGETS: Readonly<Record<ReportMode, number>> = { quick: QUICK_BUDGET_MS, deep: DEEP_BUDGET_MS, full: FULL_BUDGET_MS };
 
 /** The depth of the folders in the deep report. */
 export const DEEP_DEPTH = 3;
@@ -56,6 +67,22 @@ export interface Place {
   readonly class: PlaceClass;
   /** The steps for Mark, for the places that Mark decides. */
   readonly how?: string | undefined;
+  /** Who fills the place: the holder of the last job in a worktree, or its repository. Absent for a place that is its own owner, for example a cache. */
+  readonly owner?: string | undefined;
+  /** The places inside this one, which its walk leaves out. */
+  readonly skip?: ReadonlySet<string> | undefined;
+  /** The `.pnpm` folder of a tree. Its size stays until the next install. */
+  readonly store?: string | undefined;
+}
+
+/** The size of the `.pnpm` folder of a place, which the next report uses again when no install changed the folder. */
+export interface StoreSize {
+  readonly key: string;
+  readonly mb: number;
+  readonly oneLinkMb: number;
+  readonly diskMb: number;
+  readonly files: number;
+  readonly links: number;
 }
 
 /** The size of one place. */
@@ -79,6 +106,10 @@ export interface ReportItem {
   readonly errors: number;
   /** The MB of the files with one link: the space that a delete of the place gives back. A report from before H72 has it only for the pnpm store. */
   readonly oneLinkMb?: number | undefined;
+  /** The space that the file system gives to the place, with its folders and its links. Only the full report has it. */
+  readonly diskMb?: number | undefined;
+  readonly owner?: string | undefined;
+  readonly store?: StoreSize | undefined;
   readonly how?: string | undefined;
 }
 
@@ -111,7 +142,7 @@ export interface SummaryItem {
 /** The summary that the dashboard shows: the time of the last report and its largest places. */
 export interface ReportSummary {
   readonly at: string;
-  readonly mode: "quick" | "deep";
+  readonly mode: ReportMode;
   readonly ms: number;
   readonly drives: readonly DiskSpace[];
   readonly top: readonly SummaryItem[];
@@ -127,7 +158,7 @@ export interface ReportSummary {
 export interface DiskReport {
   readonly version: 1;
   readonly at: string;
-  readonly mode: "quick" | "deep";
+  readonly mode: ReportMode;
   /** The drive of `--drive`, or `null` for all the drives. */
   readonly drive: string | null;
   readonly ms: number;
@@ -448,7 +479,7 @@ export function knownPlaces(input: PlaceInput): Place[] {
 
 /** The options of a report run. */
 export interface ReportOptions {
-  readonly mode: "quick" | "deep";
+  readonly mode: ReportMode;
   readonly drive: string | null;
   readonly places: readonly Place[];
   readonly drives: readonly DiskSpace[];
@@ -462,6 +493,8 @@ export interface ReportOptions {
   readonly before?: DiskReport | null | undefined;
   /** The reader of the change journals of the drives, or `null` for a platform with none. */
   readonly journals?: OpenJournal | null | undefined;
+  /** The holder of the last job in each folder. It names the owner of a folder of the journal. */
+  readonly holders?: readonly FolderHolder[] | undefined;
 }
 
 const MBYTES = 1024 * 1024;
@@ -480,43 +513,84 @@ interface Sizing {
   readonly place: Place;
   readonly paths: readonly string[];
   readonly walkers: readonly Walker[];
+  /** The walk of the `.pnpm` folder, or its size from the report before this one. */
+  readonly store: { readonly key: string | null; readonly walker: Walker | null; readonly kept: StoreSize | null } | null;
+}
+
+/** The parts of a report run that each place needs. */
+interface SizingContext {
+  readonly drive: string | null;
+  readonly platform: NodeJS.Platform;
+  readonly seen: Set<string>;
+  readonly now: () => number;
+  /** True for the full report: it counts the space on the drive, and it stays on one file system. */
+  readonly allocated: boolean;
+  /** The `.pnpm` sizes of the report before this one, by place. */
+  readonly stores: ReadonlyMap<string, StoreSize>;
 }
 
 /** This function gives the walkers of one place. A place with no path on the drive of the filter gives `null`. */
-async function sizingOf(place: Place, drive: string | null, platform: NodeJS.Platform, seen: Set<string>, now: () => number): Promise<Sizing | null> {
+async function sizingOf(place: Place, context: SizingContext): Promise<Sizing | null> {
+  const { drive, platform, seen, now, allocated } = context;
   const paths: string[] = [];
   for (const path of place.paths) {
     const real = await realOf(path);
     if (driveMatches(driveOf(real, platform), drive)) paths.push(real);
   }
   if (paths.length === 0) return null;
-  return { place, paths, walkers: paths.map((path) => new Walker(path, { seen, now })) };
+  const { store } = place;
+  const walkers = paths.map((path) => new Walker(path, { seen, now, allocated, skip: new Set([...(place.skip ?? []), ...(store === undefined ? [] : [store])]) }));
+  if (store === undefined) return { place, paths, walkers, store: null };
+  // The key comes before the walk. An install during the walk changes the key, so the next report reads the folder again.
+  const key = storeKey(store);
+  const last = context.stores.get(place.id);
+  const kept = key !== null && last?.key === key ? last : null;
+  return { place, paths, walkers, store: { key, kept, walker: kept === null ? new Walker(store, { seen, now, allocated }) : null } };
+}
+
+/** This function gives the walkers of a place, with the walker of its `.pnpm` folder. */
+const walkersOf = (sizing: Sizing): readonly Walker[] => [...sizing.walkers, ...(sizing.store?.walker ? [sizing.store.walker] : [])];
+
+/** This function gives the size of the `.pnpm` folder of a place for the next report. A folder with no end of its walk gives `null`. */
+function storeSizeOf(sizing: Sizing): StoreSize | null {
+  const { store } = sizing;
+  if (store === null || store.key === null) return null;
+  if (store.kept !== null) return store.kept;
+  const size = store.walker?.result();
+  if (size === undefined || size.partial || size.errors > 0) return null;
+  return { key: store.key, mb: size.bytes / MBYTES, oneLinkMb: size.oneLinkBytes / MBYTES, diskMb: size.diskBytes / MBYTES, files: size.files, links: size.links };
 }
 
 /** This function continues the walks of one place until the deadline. */
 async function runSizing(sizing: Sizing, deadline: number): Promise<void> {
-  for (const walker of sizing.walkers) if (!walker.done) await walker.run(deadline);
+  for (const walker of walkersOf(sizing)) if (!walker.done) await walker.run(deadline);
 }
 
 /** This function gives the item of one place from the results of its walkers. */
-function itemOf(sizing: Sizing, platform: NodeJS.Platform): ReportItem {
+function itemOf(sizing: Sizing, platform: NodeJS.Platform, allocated: boolean): ReportItem {
   const { place, paths } = sizing;
-  const results: WalkResult[] = sizing.walkers.map((walker) => walker.result());
+  const results: WalkResult[] = walkersOf(sizing).map((walker) => walker.result());
+  const kept = sizing.store?.kept ?? null;
+  const store = storeSizeOf(sizing);
   const bytes = results.reduce((sum, result) => sum + result.bytes, 0);
   const oneLink = results.reduce((sum, result) => sum + result.oneLinkBytes, 0);
+  const disk = results.reduce((sum, result) => sum + result.diskBytes, 0);
   return {
     id: place.id,
     label: place.label,
     paths,
     drive: driveOf(paths[0] ?? "", platform),
     class: place.class,
-    mb: bytes / MBYTES,
-    files: results.reduce((sum, result) => sum + result.files, 0),
+    mb: bytes / MBYTES + (kept?.mb ?? 0),
+    files: results.reduce((sum, result) => sum + result.files, 0) + (kept?.files ?? 0),
     partial: results.some((result) => result.partial),
     missing: results.every((result) => !result.exists),
-    links: results.reduce((sum, result) => sum + result.links, 0),
+    links: results.reduce((sum, result) => sum + result.links, 0) + (kept?.links ?? 0),
     errors: results.reduce((sum, result) => sum + result.errors, 0),
-    oneLinkMb: oneLink / MBYTES,
+    oneLinkMb: oneLink / MBYTES + (kept?.oneLinkMb ?? 0),
+    ...(allocated ? { diskMb: disk / MBYTES + (kept?.diskMb ?? 0) } : {}),
+    ...(place.owner === undefined ? {} : { owner: place.owner }),
+    ...(store === null ? {} : { store }),
     ...(place.how === undefined ? {} : { how: place.how }),
   };
 }
@@ -559,33 +633,36 @@ const PASSES = 20;
 /**
  * This function runs a report. The first pass sizes the places one after the other in half of the time. Each place gets
  * the time that is left, divided by the count of places that are left. The next passes continue the places that are not
- * done, in the same way. Thus the small places give their unused time to the large places.
+ * done, in the same way. Thus the small places give their unused time to the large places. The full report sizes each place
+ * to its end before the next one. Thus a run that is too short still gives true sizes.
  */
 export async function runReport(options: ReportOptions): Promise<DiskReport> {
   const now = options.now ?? Date.now;
   const platform = options.platform ?? process.platform;
   const start = now();
-  const budget = options.budgetMs ?? (options.mode === "deep" ? DEEP_BUDGET_MS : QUICK_BUDGET_MS);
-  const quickEnd = start + Math.min(budget, QUICK_BUDGET_MS);
-  const seen = new Set<string>();
+  const budget = options.budgetMs ?? BUDGETS[options.mode];
+  const full = options.mode === "full";
+  const quickEnd = start + (full ? budget : Math.min(budget, QUICK_BUDGET_MS));
+  const stores = new Map((options.before?.items ?? []).flatMap((item) => (item.store === undefined ? [] : [[item.id, item.store] as const])));
+  const context: SizingContext = { drive: options.drive, platform, seen: new Set<string>(), now, allocated: full, stores };
   const sizings: Sizing[] = [];
   for (const place of options.places) {
-    const sizing = await sizingOf(place, options.drive, platform, seen, now);
+    const sizing = await sizingOf(place, context);
     if (sizing !== null) sizings.push(sizing);
   }
   const firstEnd = start + (quickEnd - start) / 2;
   for (const [index, sizing] of sizings.entries()) {
-    await runSizing(sizing, now() + Math.max(0, firstEnd - now()) / (sizings.length - index));
+    await runSizing(sizing, full ? quickEnd : now() + Math.max(0, firstEnd - now()) / (sizings.length - index));
   }
   for (let pass = 0; pass < PASSES && now() < quickEnd; pass++) {
-    const open = sizings.filter((sizing) => sizing.walkers.some((walker) => !walker.done));
+    const open = sizings.filter((sizing) => walkersOf(sizing).some((walker) => !walker.done));
     if (open.length === 0) break;
     for (const [index, sizing] of open.entries()) {
       await runSizing(sizing, now() + Math.max(0, quickEnd - now()) / (open.length - index));
     }
   }
-  const items = sizings.map((sizing) => itemOf(sizing, platform));
-  for (const sizing of sizings) for (const walker of sizing.walkers) await walker.close();
+  const items = sizings.map((sizing) => itemOf(sizing, platform, full));
+  for (const sizing of sizings) for (const walker of walkersOf(sizing)) await walker.close();
   const deep: DeepRoot[] = [];
   if (options.mode === "deep") {
     const end = start + budget;
@@ -616,7 +693,7 @@ export async function runReport(options: ReportOptions): Promise<DiskReport> {
   };
   const journals = options.journals ?? null;
   const written = journals === null ? {} : await driveWrites({ open: journals, mounts: drives.map((each) => each.mount), before: options.before?.journals ?? [], at: base.at, now });
-  return { ...base, ...written, summary: summaryOf({ ...base, ...written }, changeOf(options.before ?? null, base)) };
+  return { ...base, ...written, summary: summaryOf({ ...base, ...written }, changeOf(options.before ?? null, { ...base, ...written }, options.holders)) };
 }
 
 /** This function gives the free space of each drive of a list, with `statfs`. A drive that cannot be read is not in the list. */
@@ -679,8 +756,8 @@ export function reportLines(report: DiskReport, savedTo: string | null): string[
   if (report.summary.change !== undefined) lines.push(...changeLines(report.summary.change));
   lines.push(...writesLines(report.writes ?? []));
   const partial = report.items.filter((item) => item.partial).length;
-  if (partial > 0) lines.push(`Partial places: ${partial}. The time ran out, so their sizes are lower limits. --deep gives more time.`);
-  if (report.items.some((item) => item.id.startsWith("node_modules:"))) {
+  if (partial > 0) lines.push(`Partial places: ${partial}. The time ran out, so their sizes are lower limits. ${report.mode === "full" ? "The next full report reuses the stores that this one sized." : "--deep gives more time."}`);
+  if (report.mode !== "full" && report.items.some((item) => item.id.startsWith("node_modules:"))) {
     lines.push("A block clone of ReFS shares its blocks. Thus node_modules on a Dev Drive uses less space than its size.");
   }
   for (const root of report.deep) {
@@ -707,9 +784,10 @@ export function readReport(path: string): DiskReport | null {
   }
 }
 
-/** This function reads the summary of the saved report for the dashboard, or gives `null`. */
-export function readSummary(path: string): ReportSummary | null {
-  return readReport(path)?.summary ?? null;
+/** This function reads the newest report of all the drives, a full one or not, or gives `null`. */
+export function readNewestReport(): DiskReport | null {
+  const reports = [diskReportPath(null, true), diskReportPath()].flatMap((path) => readReport(path) ?? []);
+  return reports.reduce<DiskReport | null>((newest, each) => (newest === null || Date.parse(each.at) > Date.parse(newest.at) ? each : newest), null);
 }
 
 /** This function lists a folder for the tests and the cleanup. It gives no entries when the folder cannot be read. */

@@ -81,7 +81,7 @@ describe("the change of a drive between two reports", () => {
     expect(drive?.lostMb).toBe(12);
     expect(drive?.places.map((place) => [place.id, Math.round(place.mb)])).toEqual([["cache", 6], ["logs", -4]]);
     expect(drive?.unexplainedMb).toBeCloseTo(10, BAND);
-    expect(reportLines(second, null).join("\n")).toContain(`drive ${mount()} lost 12 MB. The places: Place cache +6 MB, Place logs -4 MB. No place explains +10 MB. The places name 37 % of the growth, under the target of 90 %.`);
+    expect(reportLines(second, null).join("\n")).toContain(`drive ${mount()} lost 12 MB. The places: Place cache +6 MB, Place logs -4 MB. The owners: Place cache +6 MB. No place explains +10 MB. The places name 37 % of the growth, under the target of 90 %.`);
   });
 
   it("counts a new hard link as no growth, because it uses no space", async () => {
@@ -90,7 +90,7 @@ describe("the change of a drive between two reports", () => {
     const first = await report(["store", "app"], 50_000, 60_000);
     linkSync(shared, join(base, "app", "shared.bin"));
     const second = await report(["store", "app"], 50_000, 120_000, first);
-    expect(second.summary.change?.drives).toEqual([{ mount: mount(), lostMb: 0, places: [], unexplainedMb: 0, unread: 0 }]);
+    expect(second.summary.change?.drives).toEqual([{ mount: mount(), lostMb: 0, places: [], owners: [], unexplainedMb: 0, unread: 0 }]);
   });
 
   const at = (minute: number): string => new Date(minute * 60_000).toISOString();
@@ -99,7 +99,7 @@ describe("the change of a drive between two reports", () => {
 
   it("gives no growth to a partial place, and counts it", () => {
     const change = changeOf(of(1, 500, [item("a", 10, true), item("b", 5)]), of(2, 400, [item("a", 90), item("b", 25)]));
-    expect(change?.drives).toEqual([{ mount: "D:", lostMb: 100, places: [{ id: "b", label: "b", mb: 20 }], unexplainedMb: 80, unread: 1 }]);
+    expect(change?.drives).toEqual([{ mount: "D:", lostMb: 100, places: [{ id: "b", label: "b", mb: 20 }], owners: [{ owner: "b", mb: 20 }], unexplainedMb: 80, unread: 1 }]);
     expect(changeLines(change ?? { since: at(1), drives: [] })[0]).toContain("1 places have no full size in one of the reports.");
   });
 
@@ -112,6 +112,42 @@ describe("the change of a drive between two reports", () => {
     expect(changeOf(null, of(2, 400, []))).toBeNull();
     expect(changeOf(of(1, 500, [], "D:"), of(2, 400, []))).toBeNull();
     expect(changeOf(of(2, 500, []), of(2, 400, []))).toBeNull();
+  });
+
+  it("names the owners of the growth by the space on the drive, and not by the length of the files", () => {
+    const tree = (id: string, mb: number, diskMb: number, owner?: string) => ({ ...item(id, mb), diskMb, ...(owner === undefined ? {} : { owner }) });
+    const full = (report: ComparedReport): ComparedReport => ({ ...report, mode: "full" });
+    const before = full(of(1, 1000, [tree("a", 10, 15, "session:one"), tree("b", 10, 15, "session:one"), tree("gone", 30, 45, "session:two")]));
+    const after = full(of(2, 900, [tree("a", 30, 45, "session:one"), tree("b", 30, 55, "session:one"), tree("cache", 40, 70)]));
+    const [drive] = changeOf(before, after)?.drives ?? [];
+    // 30 + 40 for the first owner, 70 for the cache, and the second owner gave back 45. The drive lost 100, so 5 have no name.
+    expect(drive?.owners).toEqual([{ owner: "session:one", mb: 70 }, { owner: "cache", mb: 70 }]);
+    expect(drive?.unexplainedMb).toBe(5);
+    expect(namedRatio(drive ?? { places: [], unexplainedMb: 0 })).toBeCloseTo(140 / 145, 5);
+    expect(changeLines(changeOf(before, after) ?? { since: at(1), drives: [] })[0]).toContain("The owners: session:one +70 MB, cache +70 MB.");
+    // Against a quick report, each worktree has no earlier size, so its full size is no growth.
+    expect(changeOf(of(1, 1000, []), after)).toBeNull();
+    expect(changeOf(before, of(2, 900, []))).toBeNull();
+  });
+
+  it("names the folders of the change journal for the loss that no place explains, and not more than that loss", () => {
+    const store = { ...item("store", 10), paths: ["D:\\store"] };
+    const modules = { ...item("modules", 10), paths: ["D:\\git\\app\\node_modules"] };
+    const folder = (path: string, newMb: number) => ({ path, newMb, newFiles: 1, grownMb: 0, grownFiles: 0 });
+    const writes = (since: string, problem: string | null = null) => [{ mount: "D:", since, newMb: 0, grownMb: 0, folders: [folder("D:\\store\\v11", 50), folder("D:\\git\\app", 30), folder("D:\\git\\app-wt\\one", 60), folder("D:\\logs", 20)], unread: 0, partial: false, problem }];
+    const change = (lostMb: number, since = at(1), problem: string | null = null) =>
+      changeOf(of(1, 500, [store, modules]), { ...of(2, 500 - lostMb, [{ ...store, mb: 60 }, { ...modules, mb: 20 }]), writes: writes(since, problem) }, [{ folder: "D:\\git\\app-wt\\one\\packages", holder: "session:one", at: 1 }])?.drives[0];
+    // The store counts as a place. The folder of the app has 20 MB outside its node_modules.
+    const drive = change(160);
+    expect(drive?.folders).toEqual([{ path: "D:\\git\\app-wt\\one", mb: 60 }, { path: "D:\\git\\app", mb: 20 }, { path: "D:\\logs", mb: 20 }]);
+    expect(drive).toMatchObject({ foldersMb: 100, unexplainedMb: 0 });
+    expect(drive?.owners?.[0]).toEqual({ owner: "session:one", mb: 60 });
+    expect(namedRatio(drive ?? { places: [], unexplainedMb: 1 })).toBe(1);
+    expect(change(110)).toMatchObject({ foldersMb: 50, unexplainedMb: 0 });
+    expect(change(260)).toMatchObject({ foldersMb: 100, unexplainedMb: 100 });
+    // A journal with another start, or with a fault, explains nothing.
+    expect(change(160, at(0))).toMatchObject({ unexplainedMb: 100 });
+    expect(change(160, at(1), "no access")).toMatchObject({ unexplainedMb: 100 });
   });
 
   it("counts two mounts of one file system one time, and gives a path to the longest mount", () => {

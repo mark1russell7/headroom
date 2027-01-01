@@ -83,10 +83,10 @@ import {
 } from "@headroom/core";
 import { connect, type Connection } from "./client.ts";
 import { listProcesses } from "./disk-clean.ts";
-import { gitRootOf } from "./disk-report.ts";
+import { gitRootOf, readReport, type DiskReport } from "./disk-report.ts";
 import { walk } from "./disk-walk.ts";
 import { parseMemory, parseTime } from "./parse.ts";
-import { headroomHome, worktreeChangesPath, worktreeLogPath, worktreePlanPath, worktreeRemovalsPath, worktreeSummaryPath } from "./paths.ts";
+import { diskReportPath, headroomHome, worktreeChangesPath, worktreeLogPath, worktreePlanPath, worktreeRemovalsPath, worktreeSummaryPath } from "./paths.ts";
 import { printerOutput } from "./print.ts";
 import { registeredRepositories, repositoryRoots } from "./worktree-roots.ts";
 import { takeWalkGuard, WALK_WAIT_MS, WalkHeldError } from "./walk-guard.ts";
@@ -287,19 +287,46 @@ export function finishedLines(report: FinishedReport, holdersKnown: boolean): st
   return lines;
 }
 
-/** This function gives the lines of `headroom worktree list --owners` (H72): each tree with its owner and its size. */
-export function ownerLines(owners: readonly TreeOwner[], holdersKnown: boolean): string[] {
+/** The oldest full disk report whose sizes the list uses. The daemon makes one each day, so a failed day does not stop the list. */
+const SAVED_SIZES_MS = 36 * 3_600_000;
+
+/** The sizes of the worktrees from a full disk report. */
+export interface SavedSizes {
+  readonly at: string;
+  readonly measure: NonNullable<WorktreeRunner["measure"]>;
+}
+
+/**
+ * This function gives the sizes of the last full disk report, or `null` with no report of the last 36 hours. A tree that is
+ * not in the report, or has no full size in it, gets a walk. Thus a list of many trees does not walk each of them again.
+ */
+export function savedSizes(report: DiskReport | null, runner: Pick<WorktreeRunner, "measure">, now: number = Date.now()): SavedSizes | null {
+  if (report === null || !(now - Date.parse(report.at) < SAVED_SIZES_MS)) return null;
+  const sizes = new Map(report.items.flatMap((item) => (item.partial || item.diskMb === undefined ? [] : item.paths.map((path) => [path, item.diskMb] as const))));
+  return {
+    at: report.at,
+    measure: async (path, limit) => {
+      const mb = sizes.get(path);
+      if (mb !== undefined) return { bytes: mb * 1024 * 1024, newestMs: 0, partial: false };
+      return (await runner.measure?.(path, limit)) ?? { bytes: 0, newestMs: 0, partial: true };
+    },
+  };
+}
+
+/** This function gives the lines of `headroom worktree list --owners` (H72): each tree with its owner and its size. `sizesAt` is the time of the disk report that gave the sizes. */
+export function ownerLines(owners: readonly TreeOwner[], holdersKnown: boolean, sizesAt: string | null = null): string[] {
   const size = (bytes: number): string => diskSize(bytes / (1024 * 1024));
   const trees = owners.flatMap((owner) => owner.trees);
   const lines = [`Worktrees: ${trees.length}, ${size(owners.reduce((sum, owner) => sum + owner.bytes, 0))}.`];
   for (const owner of owners) {
-    lines.push(`${owner.holder ?? "No known owner"}: ${owner.trees.length}, ${size(owner.bytes)}`);
+    lines.push(`${owner.holder ?? `repository ${owner.repo ?? "unknown"} (no job ran in these trees)`}: ${owner.trees.length}, ${size(owner.bytes)}`);
     for (const tree of owner.trees) {
       const bytes = tree.bytes === null ? "no size" : `${tree.partial ? "at least " : ""}${size(tree.bytes)}`;
       lines.push(`  ${tree.path}  ${bytes} (${tree.branch ?? "no branch"}, ${tree.state}, last change ${timeText(tree.changedAt)})`);
     }
   }
-  if (!holdersKnown) lines.push("The daemon did not answer, so the list names no owner.");
+  if (!holdersKnown) lines.push("The daemon did not answer, so the list names only repositories as owners.");
+  if (sizesAt !== null) lines.push(`The sizes are the space on the drive from the full disk report of ${sizesAt.slice(0, 16).replace("T", " ")} UTC. A tree that is not in it got a walk.`);
   lines.push("The size counts each file of the tree. A file that pnpm links from its store uses its space one time, so a removal can give back less.");
   return lines;
 }
@@ -547,9 +574,10 @@ async function listCommand(argv: readonly string[], deps: WorktreeDeps): Promise
     const readHolders = async (): Promise<FolderHolder[] | null> => (await deps.connect()?.call<FolderHolder[]>(["resources", "folderHolders"], {}).catch(() => null)) ?? null;
     if (values.owners === true) {
       const holders = await readHolders();
-      const owners = await ownedTrees(scan, holders ?? [], runner, { gate });
-      if (values.json === true) output.out(JSON.stringify({ at: new Date(scan.at).toISOString(), roots: scan.roots, holders: holders !== null, owners }, null, 2));
-      else for (const line of ownerLines(owners, holders !== null)) output.out(line);
+      const saved = savedSizes(readReport(diskReportPath(null, true)), runner);
+      const owners = await ownedTrees(scan, holders ?? [], saved ?? runner, { gate });
+      if (values.json === true) output.out(JSON.stringify({ at: new Date(scan.at).toISOString(), roots: scan.roots, holders: holders !== null, sizesAt: saved?.at ?? null, owners }, null, 2));
+      else for (const line of ownerLines(owners, holders !== null, saved?.at)) output.out(line);
       return 0;
     }
     if (values.merged === true) {

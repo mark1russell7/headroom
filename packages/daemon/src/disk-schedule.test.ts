@@ -4,10 +4,10 @@ import type { Alert } from "@headroom/core";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DriveChange, ReportChange } from "./disk-change.ts";
 import { diskCommand } from "./disk-cli.ts";
-import { readReport } from "./disk-report.ts";
+import { readNewestReport, readReport } from "./disk-report.ts";
 import { DISK_REPORT_OUTCOME_ATTRIBUTE, DISK_REPORT_RETRY_MS, DISK_REPORT_RUNS_METRIC, DISK_REPORT_SPAN, DiskReportSchedule, reportArgs, unnamedNote } from "./disk-schedule.ts";
 import { diskReportPath } from "./paths.ts";
 import { WALK_NOT_STARTED } from "./worktree-cli.ts";
@@ -112,12 +112,45 @@ describe("the guard of the daily disk report", () => {
   it("starts no report while a memory hold is on", async () => {
     const err: string[] = [];
     const out: string[] = [];
+    expect(reportArgs("cli.ts", "win32").slice(2)).toEqual(["report", "--guard", "--holder", "headroom"]);
+    expect(reportArgs("cli.ts", "linux").slice(2)).toEqual(["report", "--full", "--guard", "--holder", "headroom"]);
     const args = reportArgs("cli.ts").slice(2);
-    expect(args).toEqual(["report", "--guard", "--holder", "headroom"]);
     const code = await diskCommand([...args, "--wait", "1s"], null, { out: (text) => out.push(text), err: (text) => err.push(text) }, { memory: async () => () => 100, pool: undefined, sleep: () => new Promise((done) => setTimeout(done, 20)) });
     expect(code).toBe(WALK_NOT_STARTED);
     expect(out).toEqual([]);
     expect(err.join("\n")).toContain("headroom disk report");
+  });
+});
+
+describe("the full report", () => {
+  let base = "";
+  beforeEach(() => {
+    base = mkdtempSync(join(tmpdir(), "headroom-full-report-"));
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it("refuses a drive, the deep report and Windows", async () => {
+    const err: string[] = [];
+    const output = { out: (): void => undefined, err: (text: string) => void err.push(text) };
+    expect(await diskCommand(["report", "--full", "--deep"], null, output)).toBe(2);
+    expect(await diskCommand(["report", "--full", "--drive", "D:"], null, output)).toBe(2);
+    expect(err).toHaveLength(2);
+    if (process.platform === "win32") expect(await diskCommand(["report", "--full"], null, output)).toBe(2);
+  });
+
+  it("has a file of its own, and the newest of the two reports is the one of the dashboard", () => {
+    vi.stubEnv("HEADROOM_HOME", base);
+    expect(readNewestReport()).toBeNull();
+    const save = (path: string, at: number): void => writeFileSync(path, JSON.stringify({ version: 1, at: new Date(at).toISOString(), drive: null, items: [], summary: { top: [] } }));
+    save(diskReportPath(), NOW);
+    expect(Date.parse(readNewestReport()?.at ?? "")).toBe(NOW);
+    save(diskReportPath(null, true), NOW + 1);
+    expect(Date.parse(readNewestReport()?.at ?? "")).toBe(NOW + 1);
+    save(diskReportPath(), NOW + 2);
+    expect(Date.parse(readNewestReport()?.at ?? "")).toBe(NOW + 2);
   });
 });
 

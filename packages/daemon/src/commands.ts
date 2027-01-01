@@ -22,7 +22,7 @@
  * - `headroom gpu [--json]`: each GPU adapter with its memory, its use and its owners, and the leased jobs (H36).
  * - `headroom starts <pid> [--at <time>] | --top|--slow|--match <text> [--hours <n>] | --daily [--days <n>]`: the start log. It gives the program of a pid, the top starters (H193) and the slow steps (H199). It also counts the starts of a command line and of each day.
  * - `headroom docker [--json]`: each container with its owner, its memory and its cores, the VM and the disk use of Docker (H38).
- * - `headroom disk report [--drive C:] [--deep] [--json]`: what uses the space of each drive (H21).
+ * - `headroom disk report [--drive C:] [--deep | --full] [--json]`: what uses the space of each drive (H21).
  * - `headroom disk clean [--apply] [--json]`: a dry run of the safe cleanup. With `--apply`, it deletes only disposable data (H21).
  * - `headroom worktree list | clean [--dry-run] [--orphans] | remove <path>`: the git worktrees of the sessions, and a safe removal (H175).
  * - `headroom expiry [--json]`: the certificates, the trusts, the tokens and the keys with their end and the time that is left.
@@ -474,11 +474,12 @@ const HELP = `headroom: the memory and job broker of this computer
   ${PEAKS_USAGE}
                The memory peaks of each process and container of 512 MB or more, by minute, kept 7 days.
                Each holder gives its largest minute, its owner and its lease. --key: the minutes of one holder.
-  headroom disk report [--drive C:] [--deep] [--guard] [--json]
+  headroom disk report [--drive C:] [--deep | --full] [--guard] [--json]
                What uses the space: the temp folders, the caches, the disk images, node_modules and more.
                It saves the report to ~/.headroom/disk-report.json. --deep: the largest folders, 3 minutes.
                --drive D: saves to disk-report-d.json, so the next daily report keeps its growth.
-               The daemon runs it each day. --guard: wait for the end of a memory hold, and take the slot files.
+               --full: each worktree and each other folder is a place with its owner, 20 minutes at most. Not on Windows.
+               The daemon runs it each day, with --full on Linux and macOS. --guard: wait for the end of a memory hold, and take the slot files.
   headroom disk clean [--apply] [--json]
                A dry run. --apply deletes only the temp folders of ended jobs, old trace files and,
                when safe, the unused pnpm packages. Each other large place goes to Mark.
@@ -487,6 +488,7 @@ const HELP = `headroom: the memory and job broker of this computer
                for each state and repository: active, removable, keep, broken and orphan.
                --merged gives the trees whose branch is merged or gone, by owner. It removes nothing.
                --owners gives each tree with its owner and its size, the largest owner first.
+               It takes the sizes from the last full disk report, and walks only the trees that are not in it.
   headroom worktree clean [--dry-run] [--max 20] [--min-free-mem 2g] [--pause 5s] [--idle 24h] [--root <folder>]... [--json]
                Removes each idle tree whose work is on a remote. Deletes only node_modules of a kept tree.
                Prunes the broken trees. It does not delete a main checkout or an orphan. A run changes at most

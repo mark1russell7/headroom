@@ -73,9 +73,11 @@ export interface OwnedTree {
   readonly partial: boolean;
 }
 
-/** All the trees of one owner, with their size. `holder` is `null` for the trees where no lease of the store ran. */
+/** All the trees of one owner, with their size. `holder` is `null` for the trees where no lease of the store ran. Then the owner is `repo`. */
 export interface TreeOwner {
   readonly holder: string | null;
+  /** The repository that owns the trees with no holder. Absent with a holder. */
+  readonly repo?: string | undefined;
   readonly bytes: number;
   readonly trees: readonly OwnedTree[];
 }
@@ -167,19 +169,20 @@ export interface OwnedOptions {
 
 /**
  * This function gives each worktree of a scan with its owner and its size. It walks one tree at a time. The owner with the
- * most bytes comes first, and the trees with no known owner come last.
+ * most bytes comes first. The trees where no job ran come last, one group for each repository.
  */
 export async function ownedTrees(scan: Pick<WorktreeScan, "trees">, holders: readonly FolderHolder[], runner: Pick<WorktreeRunner, "measure">, options: OwnedOptions = {}): Promise<TreeOwner[]> {
-  const owners = new Map<string | null, OwnedTree[]>();
+  const owners = new Map<string, Pick<TreeOwner, "holder" | "repo"> & { trees: OwnedTree[] }>();
   for (const { path, repo, branch, state, changedAt } of scan.trees) {
     await options.gate?.();
     const size = await runner.measure?.(path);
     const holder = holderOf(path, holders, options.platform);
-    const list = owners.get(holder) ?? [];
-    list.push({ path, repo, branch, state, changedAt, bytes: size?.bytes ?? null, partial: size?.partial === true });
-    owners.set(holder, list);
+    const key = JSON.stringify([holder, holder === null ? repo : null]);
+    const owner = owners.get(key) ?? { holder, ...(holder === null ? { repo } : {}), trees: [] };
+    owner.trees.push({ path, repo, branch, state, changedAt, bytes: size?.bytes ?? null, partial: size?.partial === true });
+    owners.set(key, owner);
   }
-  return [...owners]
-    .map(([holder, trees]) => ({ holder, bytes: trees.reduce((sum, tree) => sum + (tree.bytes ?? 0), 0), trees: trees.sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0) || a.path.localeCompare(b.path)) }))
+  return [...owners.values()]
+    .map(({ trees, ...owner }) => ({ ...owner, bytes: trees.reduce((sum, tree) => sum + (tree.bytes ?? 0), 0), trees: trees.sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0) || a.path.localeCompare(b.path)) }))
     .sort((a, b) => Number(a.holder === null) - Number(b.holder === null) || b.bytes - a.bytes || (a.holder ?? "").localeCompare(b.holder ?? ""));
 }

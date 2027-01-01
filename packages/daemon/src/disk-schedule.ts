@@ -2,9 +2,11 @@
  * The daily disk report of the daemon (H72).
  *
  * A report names the writer of a drive only against an earlier report. With no schedule, the growth of a day had a name
- * only when a person started the command two times. Thus the daemon starts the quick report 24 hours after the last one.
+ * only when a person started the command two times. Thus the daemon starts a report 24 hours after the last one.
  *
- * - The report runs in a child process, so the tick of the daemon does not wait. It has the budget of the quick report.
+ * - On Windows, it is the quick report, and the change journal names the other folders. Other systems have no such journal, so
+ *   there it is the full report, which has a place for each folder.
+ * - The report runs in a child process, so the tick of the daemon does not wait.
  * - The child has the guard of the worktree walks (`walk-guard.ts`). It waits for the end of a memory hold and takes the slot
  *   `files`, so it does not run beside another walk. A run that the guard stopped starts again after one hour.
  * - A report of a person counts too, so the next run starts 24 hours after it.
@@ -147,9 +149,12 @@ export class DiskReportSchedule {
   }
 }
 
+/** This function tells if the daily report of a platform is the full one. Only Windows has a change journal. */
+export const dailyReportIsFull = (platform: NodeJS.Platform = process.platform): boolean => platform !== "win32";
+
 /** This function gives the arguments of the child process of the daily report. */
-export function reportArgs(cli: string): string[] {
-  return [cli, "disk", "report", "--guard", "--holder", "headroom"];
+export function reportArgs(cli: string, platform: NodeJS.Platform = process.platform): string[] {
+  return [cli, "disk", "report", ...(dailyReportIsFull(platform) ? ["--full"] : []), "--guard", "--holder", "headroom"];
 }
 
 /** This function gives the launch of the daily report: `headroom disk report --guard` in a child process with no window. */
