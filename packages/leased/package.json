@@ -5,6 +5,9 @@
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
+  "bin": {
+    "headroom-leased": "./src/cli.ts"
+  },
   "description": "Procedures for the heavy commands of a repository, and the middleware that runs each one under a lease of headroom.",
   "scripts": {
     "test": "vitest run",
@@ -15,6 +18,7 @@
   "devDependencies": {
     "@mark1russell7/cue": "^9.0.0",
     "@mark1russell7/rigor-testkit": "^0.2.1",
+    "@modelcontextprotocol/sdk": "^1.32.1",
     "@opentelemetry/context-async-hooks": "^3.1.1",
     "@types/node": "^26.6.4",
     "typescript": "^7.0.2",
@@ -25,9 +29,13 @@
     "@headroom/daemon": "workspace:*",
     "@mark1russell7/optional": "^1.6.0",
     "@mark1russell7/otel-ts": "^0.21.13",
+    "@mark1russell7/service": "^0.15.1",
+    "@mark1russell7/text": "^0.0.52",
     "@opentelemetry/api": "^1.10.0",
+    "@procedures/cli-kit": "^0.75.1",
     "@procedures/client": "^0.75.1",
     "@procedures/docker": "^0.75.1",
+    "@procedures/mcp-server": "^0.75.1",
     "@procedures/pnpm": "^0.75.1",
     "@procedures/shell": "^0.75.1",
     "@procedures/vitest": "^0.75.1",

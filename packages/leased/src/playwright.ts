@@ -48,6 +48,7 @@ export const playwrightTestProcedure: AnyProcedure = createProcedure()
   .meta({
     description: "Run the browser tests of a project one time with its own Playwright (no shell)",
     effects: { reads: ["fs"], writes: ["fs", "process"] },
+    calls: ["shell.run"],
     job: { kind: "browser", inputs: ["files", "projects", "grep", "workers"] },
     args: ["files"],
     output: "json",
