@@ -504,7 +504,7 @@ const ConfigSetInput = z.object({
     .nullable()
     .optional()
     .describe(
-      "The engine that picks the next lease of the queue: broker is the rules of the broker, and scheduler is the lease queue of @mark1russell7/scheduler. The change acts at the next tick, and the leases stay. null gives the default: broker.",
+      "The engine that picks the next lease of the queue: broker is the rules of the broker, and scheduler is the lease queue of @mark1russell7/scheduler. The change acts at the next tick, and the leases stay. null gives the default of the platform: scheduler on Linux, and broker on each other platform.",
     ),
   startRateRule: z
     .enum(START_RATE_RULES)

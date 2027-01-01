@@ -9,6 +9,7 @@ import { DEFAULT_HEALTH, type ServiceHealth } from "./services.ts";
 import type { Sampler } from "./sampler.ts";
 import { START_CAP_DEFAULT } from "./start-cap.ts";
 import { HOLDS_POLICY } from "./pool.ts";
+import { defaultQueueEngine } from "./queue-engine.ts";
 import { Store } from "./store.ts";
 
 /** The presence settings of H33 by default. */
@@ -820,7 +821,7 @@ describe("Engine disk leases and temp folders", () => {
       const engine = new Engine({ sampler, store: new Store(":memory:"), sessionsDir: "/nowhere" });
       expect(() => engine.setConfig({ jobTemp: "relative\\tmp" })).toThrow(/absolute path/);
       expect(engine.sweepJobTemp()).toEqual([]);
-      expect(engine.setConfig({ jobTemp: root })).toEqual({ jobTemp: root, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, gridFile: null, outsideBudgets: {}, night: null, nightCores: null, rolesFile: null, itemsFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, learnedLimit: false, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, personHolders: null, asksFolder: null, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY, queueEngine: "broker", guessedStart: "hold", startRateRule: "peak", driveRatings: {} });
+      expect(engine.setConfig({ jobTemp: root })).toEqual({ jobTemp: root, health: DEFAULT_HEALTH, expiry: {}, spawnHeavy: 600, batteryFloor: 25, usageFile: null, gridFile: null, outsideBudgets: {}, night: null, nightCores: null, rolesFile: null, itemsFile: null, memoryReserveMb: 1024, cpuReserve: 2, ...PRESENCE_SETTINGS, autoDrainMb: 6144, worktreeAutoClean: false, reapAuto: false, learnedLimit: false, safeStopImages: ["SystemSettings.exe"], safeStopDryRun: false, personHolders: null, asksFolder: null, startTrace: ["session", "mcp", "service", "docker"], startTraceHold: ["session"], startCap: START_CAP_DEFAULT, alerts: {}, grantPolicy: HOLDS_POLICY, queueEngine: defaultQueueEngine(), guessedStart: "hold", startRateRule: "peak", driveRatings: {} });
       const ended = engine.request({ holder: "a", job: "test", amounts: {}, ttlMs: 60_000 });
       const active = engine.request({ holder: "b", job: "test", amounts: {}, ttlMs: 60_000 });
       engine.release(ended.id, "the job ended", null, { tempMb: 0 });

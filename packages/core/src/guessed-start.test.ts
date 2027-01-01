@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Broker, PERSON_PRIORITY, type Capacity } from "./broker.ts";
 import { Engine } from "./engine.ts";
 import { GUESSED_START_DEFAULT, GUESSED_START_RULES, guessedStartOf, isGuessedStartRule, type GuessedStartRule } from "./guessed-start.ts";
-import { nextPick, type EngineState, type QueueEngine } from "./queue-engine.ts";
+import { defaultQueueEngine, nextPick, type EnginePick, type EngineState, type QueueEngine } from "./queue-engine.ts";
 import type { Sampler } from "./sampler.ts";
 import { Store } from "./store.ts";
 
@@ -21,7 +21,7 @@ afterEach(() => {
 });
 
 /** This function makes a queue: `running` has 5000 MB, and a first request of 7000 MB waited `waitedMs`. */
-function queueOf(guessedStart: GuessedStartRule | undefined, options: { readonly running?: string; readonly priority?: number; readonly waitedMs?: number; readonly queueEngine?: QueueEngine; readonly pickNext?: (state: EngineState) => string | null } = {}) {
+function queueOf(guessedStart: GuessedStartRule | undefined, options: { readonly running?: string; readonly priority?: number; readonly waitedMs?: number; readonly queueEngine?: QueueEngine; readonly pickNext?: (state: EngineState) => EnginePick | null } = {}) {
   let now = 1_000_000;
   let next = 0;
   const broker = new Broker({ now: () => now, newId: () => `l${++next}`, isAlive: () => true, used: () => 0, reserveMb: 1000, runMs: (lease) => RUNS[lease.job] ?? null, guessedStart, queueEngine: options.queueEngine, pickNext: options.pickNext });
@@ -55,7 +55,7 @@ describe("the rule of a guessed start of the first request", () => {
     /** The run of the push in the questions for the scheduler. */
     const runs = (rule: GuessedStartRule, waitedMs: number): (number | null)[] => {
       const seen = new Set<number | null>();
-      const pickNext = (state: EngineState): string | null => {
+      const pickNext = (state: EngineState): EnginePick | null => {
         for (const each of state.waiting) if (each.id === "l3") seen.add(each.runMs);
         return nextPick(state);
       };
@@ -163,7 +163,7 @@ describe("the setting of a guessed start", () => {
   it("refuses an unknown rule, and changes nothing", () => {
     const engine = start(new Store(":memory:"));
     expect(() => engine.setConfig({ guessedStart: "other" as never, queueEngine: "scheduler" })).toThrow("The rule of a guessed start must be one of hold, pass");
-    expect(engine.config()).toMatchObject({ guessedStart: "hold", queueEngine: "broker" });
+    expect(engine.config()).toMatchObject({ guessedStart: "hold", queueEngine: defaultQueueEngine() });
     engine.close();
   });
 });

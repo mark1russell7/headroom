@@ -245,8 +245,8 @@ export type { CapHistory, CapLeaseRow, CapShareGate, CapWait, LeaseStarts, PoolL
 export { comparePicks, recordedPicks, replayPicks } from "./pick-replay.ts";
 export type { LeasePick, PickComparison, PickDifference, PickWaits } from "./pick-replay.ts";
 export { GUESSED_START_DEFAULT, GUESSED_START_RULES, guessedStartOf, isGuessedStartRule, type GuessedStartRule } from "./guessed-start.ts";
-export { isQueueEngine, nextPick, QUEUE_ENGINES, queueEngineOf } from "./queue-engine.ts";
-export type { EngineRun, EngineState, EngineWaiter, QueueEngine, QueuePlace } from "./queue-engine.ts";
+export { defaultQueueEngine, isQueueEngine, nextPick, QUEUE_ENGINES, queueEngineOf } from "./queue-engine.ts";
+export type { EnginePick, EngineRun, EngineState, EngineWaiter, QueueEngine, QueuePlace } from "./queue-engine.ts";
 export {
   HEAD_BACKTEST_BASE_MS,
   HEAD_BACKTEST_DRAIN_MS,

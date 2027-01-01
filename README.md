@@ -1764,18 +1764,21 @@ A pick is the grant of one lease at one time. Before a new engine takes the pick
 
 ### The engine of the queue
 
-Two engines can pick the next lease. `broker` is the default: the rules of the broker pick. `scheduler` is the policy `lease-queue` of [`@mark1russell7/scheduler`](https://github.com/mark1russell7/scheduler). The broker keeps the parts of the host: the measured memory, the conflicts, the loans and the inner leases.
+Two engines can pick the next lease. With `broker`, the rules of the broker pick. `scheduler` is the policy `lease-queue` of [`@mark1russell7/scheduler`](https://github.com/mark1russell7/scheduler). The broker keeps the parts of the host: the measured memory, the conflicts, the end of each loan and the inner leases.
+
+The platform gives the default. On Linux it is `scheduler`, because the replay of a recorded queue gave equal picks there. On Windows it is `broker` until the same replay passes there.
 
 - `headroom config queue-engine scheduler` sets the scheduler engine. The next tick uses it, and no lease changes.
-- `headroom config queue-engine --clear` is the way back. It needs no restart, and the leases that run stay.
+- `headroom config queue-engine broker` is the way back. It needs no restart, and the leases that run stay.
+- `headroom config queue-engine --clear` gives the default of the platform.
 - `headroom config queue-engine` shows the engine, its starts and its differences from the rules of the broker. The procedure `resources.queue` gives the same view.
-- Before a switch, start `headroom report picks` on the store of the computer. Its gate of the switch must pass.
+- Before a switch by hand, start `headroom report picks` on the store of the computer. Its gate of the switch must pass.
 - The broker examines each pick again. A pick that breaks a limit of the computer does not start. Thus the engine cannot use more memory than the broker lets it use.
 - A difference has one of three kinds. `refused` is a pick that the limits of the broker keep in the queue. `passed` is a start ahead of the first request that the rules of the broker keep back. `kept` is a lease that the engine does not pick, and that the rules of the broker start.
 - A fault of the engine stops no start. The engine can throw, or it can pick a lease that is not in the queue. Then the rules of the broker pick for the rest of the tick. The next tick asks the engine again.
 - `headroom.engine.faults` counts each fault. The operation `queue.pick` is a fault of the engine. The operation `queue.ask` is a fault of the broker while it reads the leases for the engine. The first fault in a row also gives a log record with its error.
-- One difference is known. A lease with `--force` can go before a first request with no expected start. The scheduler does not count the reserve as free room for it.
-- Under the pooled grant policy, the broker picks, because the scheduler reads amounts and has no pooled margin.
+- One difference is known. A lease with `--force` can go before a first request with no expected start. The broker counts the reserve in the cap of that request, and the scheduler does not.
+- Under the pooled grant policy, the scheduler also picks. It gets the growth of the margin as the need of a lease, and the amount of the lease as its claim.
 - The gauge `headroom.queue.engine` names the engine. The counters are `headroom.queue.engine.starts` and `headroom.queue.engine.differences`. The first difference of a lease is also a line in the log.
 - `comparePicks` of the core compares two lists of picks. The option `makeBroker` of `poolReplay` replays the history on another queue.
 - The report is the procedure `report.picks`. Its span is `pick replay`, with the counts and the gate as attributes.

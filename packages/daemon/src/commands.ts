@@ -139,6 +139,7 @@ import { type LeaseDiskCap,
   isQueueEngine,
   parseGrantPolicy,
   QUEUE_ENGINES,
+  defaultQueueEngine,
   policyText,
   POOLED_LEVEL,
   startsLine,
@@ -2124,8 +2125,8 @@ function printConfig(config: Config): void {
   if (config.queueEngine !== undefined) {
     printer.line(
       config.queueEngine === "broker"
-        ? "queue-engine: broker (the default). The rules of the broker pick the next lease."
-        : "queue-engine: scheduler. The lease queue of @mark1russell7/scheduler picks the next lease. The way back is headroom config queue-engine --clear.",
+        ? `queue-engine: broker${engineNote("broker")}. The rules of the broker pick the next lease.`
+        : `queue-engine: scheduler${engineNote("scheduler")}. The lease queue of @mark1russell7/scheduler picks the next lease. The way back is headroom config queue-engine broker.`,
     );
   }
   // A daemon of an older version has no setting guessedStart.
@@ -2173,12 +2174,17 @@ async function grantPolicyConfig(connection: Connection, value: string | undefin
   return 0;
 }
 
+/** This function gives the note of an engine that is the default of this platform. */
+function engineNote(engine: Config["queueEngine"]): string {
+  return engine === defaultQueueEngine() ? " (the default)" : "";
+}
+
 /** The usage of `headroom config queue-engine`. */
-const QUEUE_ENGINE_USAGE = `Usage: headroom config queue-engine (show the engine and its differences), headroom config queue-engine ${QUEUE_ENGINES.join("|")}, or headroom config queue-engine --clear (the default: broker)`;
+const QUEUE_ENGINE_USAGE = `Usage: headroom config queue-engine (show the engine and its differences), headroom config queue-engine ${QUEUE_ENGINES.join("|")}, or headroom config queue-engine --clear (the default of this platform: ${defaultQueueEngine()})`;
 
 /**
- * `headroom config queue-engine broker|scheduler` sets the engine that picks the next lease. `--clear` is the way back to
- * the default. With no value, the command shows the engine, its starts and its differences from the rules of the broker.
+ * `headroom config queue-engine broker|scheduler` sets the engine that picks the next lease. `--clear` gives
+ * the default of the platform. With no value, the command shows the engine, its starts and its differences from the rules of the broker.
  */
 async function queueEngineConfig(connection: Connection, value: string | undefined, clear: boolean, extra: boolean): Promise<number> {
   if (extra || (clear && value !== undefined) || (value !== undefined && !isQueueEngine(value))) return (printer.error(QUEUE_ENGINE_USAGE), 2);

@@ -1080,7 +1080,7 @@ export interface Config {
    * lease at its peak so far, with one margin for the growth of all of them.
    */
   readonly grantPolicy: GrantPolicy;
-  /** The engine that picks the next lease of the queue: `broker` (the default) or `scheduler`. */
+  /** The engine that picks the next lease of the queue: `broker` or `scheduler`. The platform gives the default. */
   readonly queueEngine: QueueEngine;
   /** The rule of a later request with a known run, when the start of the first request is a guess: `hold` (the default) or `pass`. */
   readonly guessedStart: GuessedStartRule;
