@@ -1727,10 +1727,23 @@ The two gates must pass before a change, and one fails. Thus the default stays `
 - **The callers of git.** On one evening, git started 169 to 182 git processes a minute on a Linux computer, and its web transport 41 to 44 more.
   - The trace kept only the names of the programs, so no record told which git command it was. The trace of Linux also reads the command line of each `git` and each `node`.
   - It keeps a label with the subcommand or the name of the script, and no other argument. The store keeps the counts of each hour for 14 days. `headroom report git` gives them.
+  - A shell that becomes git with no fork counts as one git process, for the program that started the shell. The rate uses only the minutes in which the trace counted.
+  - The commands of that evening are not known. The store of that computer has only the names of the programs, and the new counts start with this release.
+  - On 2027-01-01, a count of 12 minutes on a different Linux computer had 1,676 git starts. Git itself started 129 of them: `git fetch` 76, `git push` 36 and `git commit` 17. No command got missing objects in that time.
   - A partial clone (`--filter=blob:none`) gives this ratio of four git processes for each web transport. A command that reads the files of a revision starts one fetch for each missing file.
   - In a partial clone with 191 missing files, one `git grep` with a revision started 191 fetches, 191 `git index-pack` and 191 `git maintenance`.
   - `headroom git fill [<folder>] [--rev <revision>]` asks git for the list of the missing files, and gets them all with one fetch. Then the same `git grep` starts no fetch.
   - A test with 20 files holds the count: at most 8 git processes for the fill and the search together.
+  - No part of headroom starts the fill, because it downloads data into the clone of a person. The report names the command when it finds such fetches.
+  - The replay with 90 fewer starts a minute shows the gain for the waits. This table is from the store of one Linux computer. It is not the computer of that evening:
+
+    | Day | Waits for the cap | With 90 fewer starts a minute | Jobs that waited |
+    |---|---|---|---|
+    | 2026-12-28 | 33.0 min | 30.0 min | 21, then 18 |
+    | 2026-12-29 | 138.4 min | 136.4 min | 36, then 34 |
+    | 2026-12-30 | 3.9 min | 2.3 min | 4, then 3 |
+    | 2026-12-31 | 1.3 min | 1.2 min | 5, then 3 |
+
 - **The Node programs that start git.** On 2027-01-01, `headroom report git` counted for 12 minutes on a Linux computer. Three kinds of Node programs started most of the git processes.
   - A review tool asked git for the remote, the branch, the commit and the state of the files, with one start for each question. Test runs made their repositories again for each test.
   - In this repository, the test of a run on another computer started the most: 533 git processes in one run. It builds its repository one time and copies the files for each test, and it starts 418.

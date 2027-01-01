@@ -13,7 +13,7 @@
  * The procedure `report.git` gives the report, and the command is its CLI face. The labels hold no argument of a command.
  */
 
-import { countText, MISSING_FETCH, readGitStarts, type GitStarts } from "@headroom/core";
+import { countText, MISSING_FETCH, readGitStarts, type GitCounts, type GitStarts } from "@headroom/core";
 import { errorMessage } from "@mark1russell7/text";
 import type { Printer } from "@mark1russell7/text/print";
 import { metrics } from "@opentelemetry/api";
@@ -30,7 +30,6 @@ export const GIT_REPORT_SPAN = "git starts report";
 export const GIT_REPORT_READS_METRIC = "headroom.report.git.reads";
 
 const HOUR_MS = 3_600_000;
-const HOUR_MINUTES = 60;
 /** The most lines of each list in the text. The JSON has all the callers. */
 const SHOWN = 10;
 
@@ -49,10 +48,11 @@ export interface GitCaller {
 
 /** The report of the callers of git. */
 export interface GitReport {
+  /** The start of the first hour of the window. The counts are in whole hours. */
   readonly from: number;
   readonly to: number;
-  /** The hours of the window with a count. */
-  readonly hours: number;
+  /** The minutes of the window in which the trace counted. The rate of each caller uses them. */
+  readonly minutes: number;
   readonly starts: number;
   /** The git commands that start other git processes, the most starts first. */
   readonly byGit: readonly GitCaller[];
@@ -81,12 +81,12 @@ function callers(rows: readonly GitStarts[]): GitCaller[] {
   });
 }
 
-/** This function gives the report of the rows of a window. */
-export function gitReport(rows: readonly GitStarts[], from: number, to: number): GitReport {
+/** This function gives the report of the counts of a window. */
+export function gitReport({ minutes, rows }: GitCounts, from: number, to: number): GitReport {
   return {
-    from,
+    from: Math.floor(from / HOUR_MS) * HOUR_MS,
     to,
-    hours: new Set(rows.map((row) => row.hour)).size,
+    minutes,
     starts: rows.reduce((sum, row) => sum + row.starts, 0),
     byGit: callers(rows.filter((row) => row.nested)),
     byProgram: callers(rows.filter((row) => !row.nested)),
@@ -94,20 +94,20 @@ export function gitReport(rows: readonly GitStarts[], from: number, to: number):
 }
 
 /** This function writes the line of one caller. */
-function callerLine(each: GitCaller, hours: number): string {
+function callerLine(each: GitCaller, minutes: number): string {
   const commands = each.commands.slice(0, 3).map(({ command, starts }) => `${command} ${countText(starts)}`).join(", ");
   const owner = each.owners[0];
   const most = owner === undefined ? "" : ` Most: ${owner.owner} ${countText(owner.starts)}.`;
-  return `  ${each.caller}: ${countText(each.starts)} starts, ${(each.starts / (hours * HOUR_MINUTES)).toFixed(1)} a minute (${commands}).${most}`;
+  return `  ${each.caller}: ${countText(each.starts)} starts, ${(each.starts / minutes).toFixed(1)} a minute (${commands}).${most}`;
 }
 
 /** This function gives the lines of the report. `null` is a store with no counts. */
 export function gitReportLines(report: GitReport | null): string[] {
-  if (report === null || report.hours === 0) return ["The store has no count of the git starts in this window. The counts come from the start trace of Linux. On Windows, use: headroom starts --top"];
-  const list = (title: string, each: readonly GitCaller[]): string[] => (each.length === 0 ? [] : [title, ...each.slice(0, SHOWN).map((caller) => callerLine(caller, report.hours))]);
+  if (report === null || report.minutes === 0) return ["The store has no count of the git starts in this window. The counts come from the start trace of Linux. On Windows, use: headroom starts --top"];
+  const list = (title: string, each: readonly GitCaller[]): string[] => (each.length === 0 ? [] : [title, ...each.slice(0, SHOWN).map((caller) => callerLine(caller, report.minutes))]);
   const missing = report.byGit.reduce((sum, each) => sum + each.missingFetches, 0);
   return [
-    `The git processes from ${new Date(report.from).toISOString()} to ${new Date(report.to).toISOString()}: ${countText(report.starts)} starts in ${report.hours} hours with a count.`,
+    `The git processes from ${new Date(report.from).toISOString()} to ${new Date(report.to).toISOString()}: ${countText(report.starts)} starts in ${countText(Math.round(report.minutes))} minutes with a count.`,
     ...list("The git commands that start git processes:", report.byGit),
     ...list("The programs that start git:", report.byProgram),
     ...(missing === 0 ? [] : [`${countText(missing)} fetches got the missing objects of a partial clone. One fetch gets them all: headroom git fill <folder>`]),
@@ -122,13 +122,13 @@ export interface GitReportInput {
 
 const GitReportSchema: z.ZodType<GitReportInput> = z
   .object({
-    from: z.number().int().min(0).describe("The start of the window in ms since the epoch. An hour counts when it starts in the window."),
+    from: z.number().int().min(0).describe("The start of the window in ms since the epoch. The counts are in whole hours, so the hour that holds this time is in the report."),
     to: z.number().int().min(1).describe("The end of the window in ms since the epoch, not in the window"),
   })
   .refine((input) => input.from < input.to, "The start of the window is not before its end.");
 
-/** This function gives the procedure `report.git`. `read` reads the rows of a window from the store. */
-export function gitReportProcedures(read: (from: number, to: number) => readonly GitStarts[] | null): AnyProcedure[] {
+/** This function gives the procedure `report.git`. `read` reads the counts of a window from the store. */
+export function gitReportProcedures(read: (from: number, to: number) => GitCounts | null): AnyProcedure[] {
   const report = createProcedure()
     .path(["report", "git"])
     .input(zodAdapter<GitReportInput>(GitReportSchema))
@@ -144,9 +144,9 @@ export function gitReportProcedures(read: (from: number, to: number) => readonly
       let outcome = "error";
       try {
         return inChildSpan(GIT_REPORT_SPAN, { "headroom.report.window": (input.to - input.from) / 1000 }, (span) => {
-          const rows = read(input.from, input.to);
-          const result = rows === null ? null : gitReport(rows, input.from, input.to);
-          outcome = result === null || result.hours === 0 ? "no_data" : "read";
+          const counts = read(input.from, input.to);
+          const result = counts === null ? null : gitReport(counts, input.from, input.to);
+          outcome = result === null || result.minutes === 0 ? "no_data" : "read";
           const nested = (result?.byGit ?? []).reduce((sum, each) => sum + each.starts, 0);
           span?.setAttributes({ "headroom.report.outcome": outcome, "headroom.report.git.starts": result?.starts ?? 0, "headroom.report.git.nested": nested });
           return result;

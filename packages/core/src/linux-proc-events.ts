@@ -8,7 +8,7 @@
  *   start until the exec, the exit, or `EXEC_WAIT_MS`.
  */
 
-import { hasCommandLabel } from "./git-callers.ts";
+import { hasCommandLabel, isGitProgram } from "./git-callers.ts";
 import type { TraceEvent } from "./trace.ts";
 
 /** One event of the kernel. The names are the ones of `linux/cn_proc.h`. An ID of a process is a `tgid`. */
@@ -183,12 +183,15 @@ export class ProcTree {
 
   /**
    * This function gives the event of a second exec, for a program with a label. A script with `#!/usr/bin/env node` and a
-   * shell with `exec node` become a Node program in this way. The start keeps its name, so the counts of the sources stay.
+   * shell with `exec node` become a Node program in this way, and `sh -c "git log"` becomes git. The start keeps its name,
+   * so the counts of the sources stay.
    */
   #exec(pid: number, at: number): void {
     const node = this.#nodes.get(pid);
-    const command = this.#labelOf(pid, this.#facts(pid)?.name ?? null);
-    if (node !== undefined && command !== null) this.#emit({ type: "exec", key: node.key, pid, command, at });
+    const name = this.#facts(pid)?.name ?? null;
+    if (node === undefined || name === null) return;
+    const command = this.#labelOf(pid, name) ?? (isGitProgram(name) ? name : null);
+    if (command !== null) this.#emit({ type: "exec", key: node.key, pid, name, command, at });
   }
 
   #labelOf(pid: number, name: string | null): string | null {

@@ -37,7 +37,7 @@ import { KIND_PEAKS_KEPT, KIND_RUN_MIN_MS, runKind } from "./young-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
 import type { CapHistory } from "./cap-replay.ts";
 import { ioWindow, type IoWindow } from "./io-owners.ts";
-import type { GitStarts } from "./git-callers.ts";
+import type { GitCounts, GitStarts } from "./git-callers.ts";
 import { bytesOfTable, LEASE_USE_ROW_BYTES, type LeaseUseRow, type LeaseUseTable } from "./lease-use.ts";
 import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
@@ -319,12 +319,16 @@ const MIGRATIONS: readonly Migration[] = [
 /** The time that the store keeps the git starts of each hour: 14 days. */
 export const GIT_STARTS_KEEP_MS: number = 14 * 86_400_000;
 
-/** The table of the git processes of each caller in each hour. The labels have no argument of a command (`git-callers.ts`). */
+/** One hour in ms: the size of a part of the counts of the git starts. */
+const GIT_HOUR_MS = 3_600_000;
+
+/** The table of the git processes of each caller in each hour, and the time that the trace counted in each hour. The labels have no argument of a command (`git-callers.ts`). */
 const GIT_STARTS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS git_starts (
   hour INTEGER NOT NULL, owner TEXT NOT NULL, caller TEXT NOT NULL, nested INTEGER NOT NULL, command TEXT NOT NULL, starts INTEGER NOT NULL,
   PRIMARY KEY (hour, owner, caller, nested, command)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS git_hours (hour INTEGER PRIMARY KEY, ms INTEGER NOT NULL);
 `;
 
 /** The table of the refusals of the floor of a command (H218), with the signature of the command. */
@@ -2264,20 +2268,28 @@ export class Store {
   }
 
   /** This function adds the git starts of the last minute to the counts of their hours. */
-  addGitStarts(rows: readonly GitStarts[]): void {
-    if (rows.length === 0) return;
+  addGitStarts(rows: readonly GitStarts[], counted: { readonly from: number; readonly to: number } | null): void {
+    if (rows.length === 0 && counted === null) return;
+    const time = this.#db.prepare("INSERT INTO git_hours (hour, ms) VALUES (?, ?) ON CONFLICT (hour) DO UPDATE SET ms = ms + excluded.ms");
     const add = this.#db.prepare(
       `INSERT INTO git_starts (hour, owner, caller, nested, command, starts) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (hour, owner, caller, nested, command) DO UPDATE SET starts = starts + excluded.starts`,
     );
     transaction(this.#db, () => {
       for (const row of rows) add.run(row.hour, row.owner, row.caller, row.nested ? 1 : 0, row.command, row.starts);
+      for (let at = counted?.from ?? 0; counted !== null && at < counted.to; ) {
+        const hour = Math.floor(at / GIT_HOUR_MS) * GIT_HOUR_MS;
+        const end = Math.min(counted.to, hour + GIT_HOUR_MS);
+        time.run(hour, Math.round(end - at));
+        at = end;
+      }
     });
   }
 
   /** This function removes the git starts of the hours before `before`. */
   pruneGitStarts(before: number): void {
     this.#db.prepare("DELETE FROM git_starts WHERE hour < ?").run(before);
+    this.#db.prepare("DELETE FROM git_hours WHERE hour < ?").run(before);
   }
 
   /** This function writes the measured use of each granted lease at one memory sample, in MB. */
@@ -2811,14 +2823,18 @@ export function readPoolHistory(path: string, until: number, options: PoolLeases
  * This function reads the git starts of the hours in a window from a store file, the most starts first. It opens the
  * file read-only. It gives `null` for a store with no such table, from before the trace read the command lines.
  */
-export function readGitStarts(path: string, from: number, to: number): GitStarts[] | null {
+export function readGitStarts(path: string, from: number, to: number): GitCounts | null {
   const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
   try {
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'git_starts'").get() === undefined) return null;
-    return db
+    // The counts are in whole hours, so the hour that holds `from` is in the window.
+    const first = Math.floor(from / GIT_HOUR_MS) * GIT_HOUR_MS;
+    const time = db.prepare("SELECT sum(ms) AS ms FROM git_hours WHERE hour >= ? AND hour < ?").get(first, to);
+    const rows = db
       .prepare("SELECT hour, owner, caller, nested, command, starts FROM git_starts WHERE hour >= ? AND hour < ? ORDER BY starts DESC, hour, owner, caller, command")
-      .all(from, to)
+      .all(first, to)
       .map((row) => ({ hour: Number(row["hour"]), owner: String(row["owner"]), caller: String(row["caller"]), nested: Number(row["nested"]) === 1, command: String(row["command"]), starts: Number(row["starts"]) }));
+    return { minutes: Number(time?.["ms"] ?? 0) / 60_000, rows };
   } finally {
     db.close();
   }

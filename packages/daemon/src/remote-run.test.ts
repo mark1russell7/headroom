@@ -11,7 +11,7 @@ import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-log
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { createProcedureHost } from "@procedures/peer";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoAnswer } from "./call-limit.ts";
 import { NOT_STARTED } from "./cancel-cli.ts";
 import { connectTo, type Connection } from "./client.ts";
@@ -145,7 +145,12 @@ async function runFrom(cwd: string, pool: Pool | Error, script: string, more: Pa
 
 const jobsOf = (folder: string): string[] => readdirSync(join(folder, "jobs"));
 
+/** The tests of the runs on a worker that ran. Each of them starts git. */
+let runs = 0;
 describe.skipIf(process.platform === "win32")("a run on a worker", () => {
+  beforeEach(() => {
+    runs += 1;
+  });
   it("runs on the changed files in the folder of the caller, and gives the output, the exit code and the named file", async () => {
     const { root, app } = repo();
     const { pool, folder } = await serve(root);
@@ -502,9 +507,12 @@ describe("the settings of the pool", () => {
     for (const wrong of [{ zone: "x" }, { result: ["a"] }, { remote: "auto", detach: true }, { remote: "auto", slot: ["docker"] }, { remote: " " }, { remote: "auto", result: ["../a"] }, { remote: "auto", result: ["C:/a"] }]) expect(remoteOption(wrong)).toHaveProperty("error");
   });
 
-  it("starts git no more than it must for the tests of this file", () => {
+  it("starts git no more than it must for the tests of this file", ({ skip }) => {
+    skip(runs === 0, "no test of a run on a worker ran, so there is no count");
     // Before the one `rev-parse` and the copied repository, this file started git 533 times.
     const starts = readdirSync(traces).length;
     expect(starts).toBeLessThanOrEqual(450);
+    // A trace that does not reach git gives no file, and then the count above proves nothing.
+    expect(starts).toBeGreaterThan(runs);
   });
 });

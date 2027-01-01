@@ -1035,6 +1035,8 @@ export class Engine {
   #traceError: string | null = null;
   /** True after the fault of a trace that failed, so the listeners get it one time. */
   #traceFaulted = false;
+  /** The start of the time in which the trace counted the git starts after the last write, or `null`. */
+  #gitCountedFrom: number | null = null;
   /** The book of the trace: the live processes of the traced trees and the counts of each source. */
   #book = new TraceBook();
   /** The root of each granted lease, by its process ID and its start. */
@@ -1701,7 +1703,8 @@ export class Engine {
       const levels = [...this.#measurements, ...driveSamples(this.#driveSpeeds.speeds())];
       this.#store.saveSample(now, this.#memory, this.#owners, this.#load, levels, minute.written, minute.read, this.#readers);
       this.#store.saveLeaseUse(now, this.#leaseUseNow());
-      this.#store.addGitStarts(this.#book.takeGitStarts());
+      this.#store.addGitStarts(this.#book.takeGitStarts(), this.#gitCountedFrom === null ? null : { from: this.#gitCountedFrom, to: now });
+      this.#gitCountedFrom = null;
       this.#store.saveMemoryPeaks(now, this.#peaks.close());
       this.#recordTrends(now);
     }
@@ -5148,6 +5151,7 @@ export class Engine {
     this.#book.prune(this.#processes, now);
     // A cover before the reader runs loses the names of the processes that end before it reads them (H193).
     if (trace.failure() !== null || trace.ready?.() === false) return;
+    if (trace.commands === true) this.#gitCountedFrom ??= now;
     for (const cover of traceCovers(this.#book, { processes: this.#processes, owners: this.#ownership, leases, kinds: this.#traceKinds, self: process.pid, now })) {
       const key = trace.cover(cover.root.pid, { hold: this.#traceHold.includes(cover.root.kind) });
       if (key === null) this.#book.refuse(cover.root.pid, cover.startedAt);
@@ -5218,6 +5222,7 @@ export class Engine {
     if (kinds.length > 0) return;
     this.#trace?.close();
     this.#trace = null;
+    this.#gitCountedFrom = null;
     this.#book = new TraceBook();
   }
 

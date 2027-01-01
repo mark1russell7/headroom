@@ -431,7 +431,7 @@ export { certificateAddress, checkExpiry, EXPIRY_MAX, expiries, expiryText, left
 export { floorRefusals, keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readCapHistory, readPoolHistory, readGitStarts, readResourceSamples, readRolesFile } from "./store.ts";
 export { commandLabel, MISSING_FETCH } from "./git-callers.ts";
 export { fillMissingObjects, type GitFill } from "./git-fill.ts";
-export type { GitStarts } from "./git-callers.ts";
+export type { GitCounts, GitStarts } from "./git-callers.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, LeaseUseQuery, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";

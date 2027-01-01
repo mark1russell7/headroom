@@ -67,6 +67,7 @@ export function linuxStartTrace(root = "/proc"): LinuxStartTrace {
     cpuMs: () => last?.cpuMs ?? 0,
     jobs: () => keys.size,
     failure: () => failure,
+    commands: true,
     losses: () => last?.losses ?? 0,
     ready: () => last !== null && failure === null,
     starts: () => (failure === null ? last?.starts : undefined),

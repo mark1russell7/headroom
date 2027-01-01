@@ -2,12 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { commandLabel, MISSING_FETCH } from "./git-callers.ts";
+import { commandLabel, hasCommandLabel, MISSING_FETCH } from "./git-callers.ts";
+import { Engine } from "./engine.ts";
 import { ProcTree, type ProcFacts } from "./linux-proc-events.ts";
 import { readGitStarts, Store } from "./store.ts";
-import { TraceBook, type TraceContext, type TraceRoot } from "./trace.ts";
+import { TraceBook, type StartTrace, type TraceContext, type TraceEvent, type TraceRoot } from "./trace.ts";
 
-const HOUR = 3_600_000;
+const MIN = 60_000;
+const HOUR = 60 * MIN;
 const T0 = Date.UTC(2026, 0, 5, 8);
 
 const folders: string[] = [];
@@ -39,6 +41,9 @@ describe("the label of a command line", () => {
     [["node"], "node"],
   ])("gives the package or the script of %j", (argv, label) => {
     expect(commandLabel("node", argv)).toBe(label);
+    // Node renames its main thread, and Linux then gives that name for the process.
+    expect(hasCommandLabel("node-MainThread")).toBe(true);
+    expect(commandLabel("node-MainThread", argv)).toBe(label);
   });
 
   it("holds no address and no secret of a command", () => {
@@ -105,6 +110,24 @@ describe("the callers of the git starts", () => {
     expect(book.takeGitStarts()).toEqual([]);
   });
 
+  it("counts a shell that becomes git with no fork one time, for the program that started the shell", () => {
+    const { run, change, book } = computer();
+    run(20, 10, ["node", "scripts/check.ts"]);
+    run(21, 20, ["sh", "-c", "git grep x HEAD"]);
+    change(21, ["git", "grep", "x", "HEAD"]);
+    run(30, 21, ["git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "origin", "--stdin"]);
+    // Git starts its own shell, and the shell becomes git. The process stays under the outermost git command.
+    run(31, 30, ["sh", "-c", "git index-pack --stdin"]);
+    change(31, ["git", "index-pack", "--stdin"]);
+    change(31, ["git", "index-pack", "--stdin", "--fix-thin"]);
+    const own = { hour: T0, owner: "session:shop" };
+    expect(book.takeGitStarts()).toEqual([
+      { ...own, caller: "node check.ts", nested: false, command: "git grep", starts: 1 },
+      { ...own, caller: "git grep", nested: true, command: MISSING_FETCH, starts: 1 },
+      { ...own, caller: "git grep", nested: true, command: "git index-pack", starts: 1 },
+    ]);
+  });
+
   it("names the Node program, also when a shell became that program with a second exec", () => {
     const { run, change, book } = computer();
     run(20, 10, ["node", "scripts/check.ts"]);
@@ -126,14 +149,57 @@ describe("the git starts of the store", () => {
     const store = new Store(path);
     const row = { hour: T0, owner: "session:shop", caller: "node checks", nested: false, command: "git log", starts: 4 };
     const fetches = { ...row, caller: "git grep", nested: true, command: MISSING_FETCH, starts: 30 };
-    store.addGitStarts([]);
-    store.addGitStarts([row, { ...row, hour: T0 - HOUR, starts: 50 }]);
-    store.addGitStarts([row, fetches]);
-    expect(readGitStarts(path, T0, T0 + HOUR)).toEqual([fetches, { ...row, starts: 8 }]);
+    store.addGitStarts([], null);
+    store.addGitStarts([row, { ...row, hour: T0 - HOUR, starts: 50 }], { from: T0 - 5 * MIN, to: T0 + 2 * MIN });
+    store.addGitStarts([row, fetches], { from: T0 + 2 * MIN, to: T0 + 12 * MIN });
+    const counts = { minutes: 12, rows: [fetches, { ...row, starts: 8 }] };
+    expect(readGitStarts(path, T0, T0 + HOUR)).toEqual(counts);
+    // The counts are in whole hours, so a window that starts in the hour has all of it.
+    expect(readGitStarts(path, T0 + 48 * MIN, T0 + HOUR)).toEqual(counts);
     store.pruneGitStarts(T0 - HOUR);
-    expect(readGitStarts(path, 0, T0 + HOUR)).toHaveLength(3);
+    expect(readGitStarts(path, 0, T0 + HOUR)).toMatchObject({ minutes: 17, rows: { length: 3 } });
     store.pruneGitStarts(T0);
-    expect(readGitStarts(path, 0, T0 + HOUR)).toHaveLength(2);
+    expect(readGitStarts(path, 0, T0 + HOUR)).toMatchObject({ minutes: 12, rows: { length: 2 } });
     store.close();
+  });
+
+  it("gets the counts and their time from the trace of the daemon", () => {
+    const path = storePath();
+    let now = T0;
+    let keys = 0;
+    let events: TraceEvent[] = [];
+    const trace: StartTrace = {
+      commands: true,
+      cover: () => ++keys,
+      drain: () => events.splice(0),
+      cpuMs: () => 0,
+      jobs: () => keys,
+      failure: () => null,
+      close: () => undefined,
+    };
+    const engine = new Engine({
+      sampler: {
+        memory: () => ({ totalMb: 28_000, availableMb: 20_000, commitMb: 10_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+        processes: () => [{ pid: 77, ppid: 1, name: "bash", workingMb: 10, privateMb: 10, startedAt: T0 - MIN }],
+        startTrace: () => trace,
+        close: () => undefined,
+      },
+      store: new Store(path),
+      now: () => now,
+      sessionsDir: "/nowhere",
+    });
+    engine.setConfig({ startTrace: ["other"] });
+    engine.tick();
+    expect(keys).toBe(1);
+    events = [{ type: "start", key: 1, pid: 90, ppid: 77, name: "git", at: now, command: "git log" }];
+    for (let seconds = 0; seconds < 5 * 60; seconds += 10) {
+      now += 10_000;
+      engine.tick();
+    }
+    engine.close();
+    const counts = readGitStarts(path, T0, T0 + HOUR);
+    expect(counts?.rows).toMatchObject([{ hour: T0, caller: "bash", nested: false, command: "git log", starts: 1 }]);
+    expect(counts?.minutes).toBeGreaterThanOrEqual(4);
+    expect(counts?.minutes).toBeLessThanOrEqual(5);
   });
 });

@@ -24,6 +24,7 @@ const ROWS = [
   { ...row, hour: T0 + HOUR, caller: "git grep", nested: true, command: "git index-pack", starts: 1200 },
   { ...row, hour: T0 + HOUR, caller: "git fetch", nested: true, command: "git-remote-http", starts: 12 },
 ];
+const COUNTS = { minutes: 120, rows: ROWS };
 const interceptors = [tracingInterceptor({ onSpan: () => undefined })];
 
 let folder = "";
@@ -39,7 +40,7 @@ beforeEach(() => {
   folder = mkdtempSync(join(tmpdir(), "headroom-git-report-"));
   path = join(folder, "headroom.db");
   const store = new Store(path);
-  store.addGitStarts(ROWS);
+  store.addGitStarts(ROWS, { from: T0, to: T0 + 2 * HOUR });
   store.close();
   capture = captureTelemetry({ sdk: "external" });
   telemetry = startTelemetry({
@@ -64,8 +65,8 @@ async function outcomes(name: string): Promise<Record<string, unknown>> {
 
 describe("headroom report git", () => {
   it("names the git commands and the programs that start git, with a count for each", () => {
-    const report = gitReport(ROWS, T0, T0 + 2 * HOUR);
-    expect(report).toMatchObject({ hours: 2, starts: 2592 });
+    const report = gitReport(COUNTS, T0, T0 + 2 * HOUR);
+    expect(report).toMatchObject({ minutes: 120, starts: 2592 });
     expect(report.byGit.map(({ caller, starts, missingFetches }) => [caller, starts, missingFetches])).toEqual([
       ["git grep", 2400, 1200],
       ["git fetch", 12, 0],
@@ -81,12 +82,21 @@ describe("headroom report git", () => {
     expect(text).toContain("One fetch gets them all: headroom git fill <folder>");
     out.length = 0;
     expect(await gitReportCommand(["--from", "2026-01-05T20:00Z", "--to", "2026-01-05T21:00Z", "--json"], printer, path)).toBe(0);
-    expect(JSON.parse(out.join(""))).toMatchObject({ hours: 1, starts: 180, byGit: [] });
+    expect(JSON.parse(out.join(""))).toMatchObject({ minutes: 60, starts: 180, byGit: [] });
+  });
+
+  it("gives the rate of the minutes with a count, and not of the full hour", () => {
+    // The daemon started at 20:48, and the report comes at 21:00.
+    const report = gitReport({ minutes: 12, rows: [{ ...row, starts: 2004 }] }, T0 + 48 * 60_000, T0 + HOUR);
+    const text = gitReportLines(report).join("\n");
+    expect(text).toContain("2,004 starts in 12 minutes with a count.");
+    expect(text).toContain("node checks: 2,004 starts, 167.0 a minute");
+    expect(report.from).toBe(T0);
   });
 
   it("tells that a store has no count, and where to look on Windows", () => {
-    for (const none of [null, gitReport([], T0, T0 + HOUR)]) expect(gitReportLines(none)).toEqual([expect.stringContaining("headroom starts --top")]);
-    expect(gitReportLines(gitReport([row], T0, T0 + HOUR)).join("\n")).not.toContain("headroom git fill");
+    for (const none of [null, gitReport({ minutes: 0, rows: [] }, T0, T0 + HOUR)]) expect(gitReportLines(none)).toEqual([expect.stringContaining("headroom starts --top")]);
+    expect(gitReportLines(gitReport({ minutes: 60, rows: [row] }, T0, T0 + HOUR)).join("\n")).not.toContain("headroom git fill");
   });
 
   it("reads the window of the command, and gives the code 2 for a wrong option", async () => {
@@ -98,8 +108,8 @@ describe("headroom report git", () => {
   });
 
   it("runs as the procedure report.git, with a span, and counts the reads by their outcome", async () => {
-    const answers = [() => ROWS, () => null, () => { throw new Error("the file is not a database"); }];
-    const call = callerOf(defineModule("test", gitReportProcedures(() => (answers.shift() ?? (() => []))())));
+    const answers = [() => COUNTS, () => null, () => { throw new Error("the file is not a database"); }];
+    const call = callerOf(defineModule("test", gitReportProcedures(() => (answers.shift() ?? (() => null))())));
     const input = { from: T0, to: T0 + 2 * HOUR };
     expect((await call<GitReport>(["report", "git"], input, { interceptors })).starts).toBe(2592);
     expect(await call(["report", "git"], input, { interceptors })).toBeNull();

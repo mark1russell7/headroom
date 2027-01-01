@@ -22,7 +22,7 @@
  * 1,500 starts, and the pool tag "Icp " of the packets did not grow.
  */
 
-import { gitCaller, GitStartCounter, isGitProgram, type GitStarts } from "./git-callers.ts";
+import { gitCaller, GitStartCounter, isGitProgram, outermostGit, type GitCallerOf, type GitStarts } from "./git-callers.ts";
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import type { Lease, ProgramStarts } from "./broker.ts";
 import type { LeaseRoot } from "./lease-roots.ts";
@@ -59,8 +59,11 @@ export type TraceEvent =
       /** The label of the command line of a `git` or a `node` (`commandLabel`). Only the trace of Linux gives it. */
       readonly command?: string | null | undefined;
     }
-  /** A known process changed its program with no fork, for example a shell script with `exec node`. Only the trace of Linux gives it. */
-  | { readonly type: "exec"; readonly key: number; readonly pid: number; readonly command: string; readonly at: number }
+  /**
+   * A known process changed its program with no fork, for example a shell script with `exec node`. `name` is the new
+   * program. Only the trace of Linux gives it.
+   */
+  | { readonly type: "exec"; readonly key: number; readonly pid: number; readonly name: string; readonly command: string; readonly at: number }
   /** A process of the job `key` ended. The exit code is `null` when the reader did not hold a handle to the process. */
   | { readonly type: "exit"; readonly key: number; readonly pid: number; readonly exitCode: number | null; readonly at: number }
   /** The last process of the job `key` ended. The job gets no more processes. */
@@ -114,6 +117,8 @@ export interface StartTrace {
   jobs(): number;
   /** This function gives the reason when the reader stopped with an error, or `null` while it runs. */
   failure(): string | null;
+  /** True when the messages have the labels of the command lines (`commandLabel`), so the store counts the git starts. */
+  readonly commands?: boolean;
   /** This function stops the reader and closes the handles. The processes go on, and they stay in their jobs. */
   close(): void;
   /** This function gives the times that the system dropped messages of the trace. Only Linux has it (H285). */
@@ -273,6 +278,8 @@ interface Traced {
   readonly command: string | null;
   /** The label of the outermost git command above the process, or `null` for a program that is not git. */
   readonly git: string | null;
+  /** The caller of the process when it is git, or when it becomes git later with no fork. */
+  readonly caller: GitCallerOf;
 }
 
 /** The counts of one source in one bucket. */
@@ -413,7 +420,7 @@ export class TraceBook {
    */
   root(key: number, root: TraceRoot, at: number, startedAt?: number): void {
     this.#roots.set(key, root);
-    this.#live.set(root.pid, { owner: root.owner, kind: root.kind, lease: root.lease, name: root.name, source: null, at, created: startedAt ?? null, command: null, git: isGitProgram(root.name) ? root.name : null });
+    this.#live.set(root.pid, { owner: root.owner, kind: root.kind, lease: root.lease, name: root.name, source: null, at, created: startedAt ?? null, command: null, git: isGitProgram(root.name) ? root.name : null, caller: gitCaller(null) });
     this.#kinds.set(root.owner, root.kind);
     this.#since ??= at;
   }
@@ -454,7 +461,11 @@ export class TraceBook {
       }
       if (event.type === "exec") {
         const traced = this.#live.get(event.pid);
-        if (traced !== undefined) this.#live.set(event.pid, { ...traced, command: event.command });
+        if (traced === undefined) continue;
+        // A shell that becomes git is one git process. Its start has the name of the shell, so the count comes here.
+        const became = traced.git === null && isGitProgram(event.name);
+        if (became) this.#git.add(event.at, traced.owner, traced.caller, event.command);
+        this.#live.set(event.pid, { ...traced, command: event.command, git: became ? outermostGit(traced.caller, event.command) : traced.git });
         continue;
       }
       // A nested job sends a second message for the same start, and the job of a root sends one for the root. A known
@@ -478,13 +489,10 @@ export class TraceBook {
       const source = [owner, nameOf(event.ppid), name].join(SEPARATOR);
       this.#kinds.set(owner, kind);
       const command = event.command ?? null;
-      let git: string | null = null;
-      if (isGitProgram(name)) {
-        const caller = gitCaller(parent ?? null);
-        git = caller.nested ? caller.caller : (command ?? name);
-        this.#git.add(event.at, owner, caller, command ?? name);
-      }
-      this.#live.set(event.pid, { owner, kind, lease, name, source, at: event.at, created, command, git });
+      const caller = gitCaller(parent ?? null);
+      const git = isGitProgram(name) ? outermostGit(caller, command ?? name) : null;
+      if (git !== null) this.#git.add(event.at, owner, caller, command ?? name);
+      this.#live.set(event.pid, { owner, kind, lease, name, source, at: event.at, created, command, git, caller });
       this.#count(source, event.at, "starts");
       if (lease !== null) this.#countProgram(lease, name);
       owners.push({ key: event.key, pid: event.pid, at: event.at, owner, kind });
