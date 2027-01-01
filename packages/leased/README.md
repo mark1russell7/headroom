@@ -12,6 +12,25 @@ const output = await invokePath(["vitest", "run"], { cwd: "packages/core" }, {
 });
 ```
 
+## The command and the MCP server
+
+The command `headroom-leased` is a host of the five procedures and of `command.map`. Each call gets the lease of the middleware.
+
+```sh
+node packages/leased/src/cli.ts tsc check --project tsconfig.json --cwd packages/core
+node packages/leased/src/cli.ts vitest run --json --data '{"cwd":"packages/core","include":["src/canary.test.ts"]}'
+node packages/leased/src/cli.ts mcp
+```
+
+- The first two lines run one procedure and print its result. The exit code is 1 after an error.
+- The last line is an MCP server over stdio. It has one tool for each procedure.
+- `--wait 10m` sets the longest wait for a lease, and `--holder` sets the holder. Both also operate after `mcp`.
+- The host uses the headroom program of this repository. It does not offer `shell.run`, because that procedure runs each command with no lease.
+- A signal stops the job of each call and ends its lease. The end of the input of the MCP server does the same.
+- The host sends its telemetry with the settings of the daemon. The name of its service is `headroom-leased`.
+
+An MCP server uses memory in each session. So this repository does not put it in the settings of a client.
+
 ## What the middleware does
 
 - It reads the resource model of a procedure: the field `job` of its metadata. A procedure with no such field gets no lease.
@@ -71,12 +90,19 @@ Each error is a `LeaseError` with a code, a kind and the report of the run. The 
 
 ## The telemetry
 
-Each call has the span `lease <procedure>`. The span has the lease, the rung, the amount, the peak and the wait. A call with no lease also writes one warning.
+Each call has the span `lease <procedure>`. In the host, its parent is the span of the procedure call. The span has the lease, the rung, the amount, the peak and the wait. A call with no lease also writes one warning.
 
 | Instrument | Kind | Unit | Attributes | Meaning |
 | --- | --- | --- | --- | --- |
 | `headroom.leased.commands` | counter | `{command}` | `headroom.command.outcome`, `rpc.method` | The commands that a caller asked to map. The outcome is `mapped` or a reason |
 | `headroom.leased.duration` | histogram | `s` | `rpc.method`, `headroom.job.kind`, `headroom.lease.outcome`, `error.type` | The time of each call with a resource model, with the wait for its lease |
+
+## The gates
+
+- `host.test.ts` calls each of the five procedures through the command and through the MCP server. Each call must have a lease.
+- `lease-gate.test.ts` fails for a procedure with a resource model and no lease.
+- The speed gate of the daemon (`packages/daemon/bench`) times 50 calls through the middleware, with a stub for the command. The branch takes at most 1.5 times the time of the base commit.
+- The lane `leased` of `mutation.json` changes the middleware, its errors and the map of a command. The tests must fail.
 
 ## The limits
 

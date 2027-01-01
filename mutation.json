@@ -20,6 +20,16 @@
           "src/room-shares.ts"
         ]
       }
+    },
+    "leased": {
+      "dir": "packages/leased",
+      "vitestConfig": "vitest.mutation.config.ts",
+      "mutate": [
+        "src/middleware.ts",
+        "src/lease-error.ts",
+        "src/command-map.ts"
+      ],
+      "gate": 90
     }
   }
 }

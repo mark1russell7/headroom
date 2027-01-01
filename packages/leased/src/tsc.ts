@@ -40,6 +40,7 @@ export const tscCheckProcedure: AnyProcedure = createProcedure()
   .meta({
     description: "Check the types of a project with its own TypeScript (no shell)",
     effects: { reads: ["fs"], writes: ["fs", "process"] },
+    calls: ["shell.run"],
     job: { kind: "typecheck", inputs: ["project", "build", "noEmit"] },
     args: ["project"],
     output: "json",
