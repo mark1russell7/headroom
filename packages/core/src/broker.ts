@@ -934,6 +934,7 @@ function endedLease(lease: Lease, end: LeaseEnd, now: number): Lease {
     ...(end.usage === undefined ? {} : { usage: end.usage }),
     ...(end.exitCode === undefined ? {} : { exitCode: end.exitCode }),
     ...(end.signal === undefined ? {} : { signal: end.signal }),
+    ...(end.diskCap === undefined ? {} : { diskCap: end.diskCap }),
     ...processesOf(lease, end.processes),
   };
 }

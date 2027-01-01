@@ -283,6 +283,19 @@ describe("Store", () => {
     memory.close();
   });
 
+  it("keeps the cap of the disk rate of a job, and a job with no cap has none (H37)", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "headroom-disk-cap-")), "headroom.db");
+    const store = new Store(path);
+    let id = 0;
+    const broker = new Broker({ now: () => 1000, newId: () => `l${++id}`, isAlive: () => true });
+    const caps = [{ mbPerSecond: 50, error: null }, { mbPerSecond: 50, error: "no io controller" }, undefined];
+    for (const diskCap of caps) store.saveLease({ ...broker.request({ holder: "shop", job: "build", amounts: {} }), ...(diskCap && { diskCap }) });
+    store.close();
+    const again = new Store(path);
+    expect(["l1", "l2", "l3"].map((each) => again.lease(each)?.diskCap)).toEqual(caps);
+    again.close();
+  });
+
   it("adds the columns of the exit and the log to an older table of leases, and keeps its rows", () => {
     const path = join(mkdtempSync(join(tmpdir(), "headroom-leases-")), "old.db");
     const old = new DatabaseSync(path);

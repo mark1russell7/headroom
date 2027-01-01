@@ -10,7 +10,7 @@ let count = 0;
 /** This function gives a new folder for one case. The folder does not exist yet, so the write must make it. */
 const folder = (): string => join(root, `case-${++count}`, "ends");
 
-const END: LeaseEnd = { id: "0d8e16fd-1aa1-42ea-8f00-000000000001", at: 1_763_000_000_000, reason: "the job ended with code 5, peak 120 MB", peakMb: 120, usage: { cpuMs: 30, tempMb: 2 }, exitCode: 5, processes: 4 };
+const END: LeaseEnd = { id: "0d8e16fd-1aa1-42ea-8f00-000000000001", at: 1_763_000_000_000, reason: "the job ended with code 5, peak 120 MB", peakMb: 120, usage: { cpuMs: 30, tempMb: 2 }, exitCode: 5, processes: 4, diskCap: { mbPerSecond: 50, error: "no io controller" } };
 
 describe("the end records of jobs (H202)", () => {
   it("writes a record that a read gives back, in a folder that the write makes", () => {
@@ -52,7 +52,7 @@ describe("the end records of jobs (H202)", () => {
   it("drops each field that has the wrong type, and keeps the rest of the record", () => {
     const dir = folder();
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "odd.json"), JSON.stringify({ id: "odd", at: 7, reason: "r", exitCode: 1.5, signal: 9, peakMb: "big", usage: { cpuMs: "x" }, processes: -1 }));
+    writeFileSync(join(dir, "odd.json"), JSON.stringify({ id: "odd", at: 7, reason: "r", exitCode: 1.5, signal: 9, peakMb: "big", usage: { cpuMs: "x" }, processes: -1, diskCap: { mbPerSecond: 50 } }));
     expect(readLeaseEnd(dir, "odd")).toEqual({ id: "odd", at: 7, reason: "r" });
   });
 

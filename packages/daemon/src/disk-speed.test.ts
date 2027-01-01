@@ -6,7 +6,7 @@ import { createProcedureHost, peerHostOptions } from "@procedures/peer";
 import { afterEach, describe, expect, it } from "vitest";
 import { connectTo, type Connection } from "./client.ts";
 import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "./serve-parts.ts";
-import { DRIVE_RATING_USAGE, diskCommand, driveRatingChange, driveRatingLines } from "./disk-cli.ts";
+import { DRIVE_RATING_USAGE, diskCommand, driveRatingChange, driveRatingLines, unreadRatingLine } from "./disk-cli.ts";
 import { DISK_IO_METRIC, DISK_IO_TIME_METRIC, diskSpeedMetrics } from "./disk-speed-metrics.ts";
 import { diskProcedures, type DiskSpeedAnswer } from "./procedures.ts";
 
@@ -76,6 +76,8 @@ describe("headroom disk speed", () => {
     const connection = await host(twoDays(), { "/": { terabytes: 600, years: 5 } });
     expect((await run([], connection)).out.at(-1)).toContain("one week uses 0.6% of a rated year");
     expect((await run(["--rated-tb", "300", "--rated-years", "5"], connection)).out.at(-1)).toContain("one week uses 1.3% of a rated year");
+    // Half the years of the setting: the rated year has two times the bytes.
+    expect((await run(["--rated-years", "2.5"], connection)).out.at(-1)).toContain("one week uses 0.3% of a rated year");
   });
 
   it("shows no read, and never 0, for a drive with no counters and for a rated drive with few readings", async () => {
@@ -109,6 +111,12 @@ describe("headroom config drive-rating", () => {
   it("refuses a wrong use", () => {
     for (const values of [[], ["/"], ["/", "many"], ["/", "0"], ["/", "600", "-1"], ["/", "600", "5", "6"]]) expect(driveRatingChange({}, values, false)).toBeUndefined();
     expect(driveRatingChange({}, ["/", "600"], true)).toBeUndefined();
+  });
+
+  it("warns of a rating for a drive that the daemon does not read", () => {
+    const drives = [{ mount: "/" }, { mount: "C:" }] as unknown as DiskSpeedAnswer["drives"];
+    expect(unreadRatingLine("/home", drives)).toBe("headroom: the daemon reads no drive /home, so its rating has no effect. The drives are / and C:.");
+    expect([unreadRatingLine("/", drives), unreadRatingLine("c", drives), unreadRatingLine("/", [])]).toEqual([null, null, null]);
   });
 
   it("gives the lines of the setting", () => {

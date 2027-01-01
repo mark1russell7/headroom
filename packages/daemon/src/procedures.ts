@@ -1564,7 +1564,7 @@ export function serviceProcedures(idle: IdleRestart, stop: CleanStop = () => 0):
 
 const DiskSpeedInput = z.object({
   ratedTerabytes: z.number().positive().max(RATED_TERABYTES_MAX).optional().describe("The rated terabytes written of the drive, from its maker, for example 600. Default: the setting driveRatings of each drive."),
-  ratedYears: z.number().positive().max(RATED_YEARS_MAX).default(RATED_YEARS_DEFAULT).describe("The years of the warranty of the drive. Default: 5."),
+  ratedYears: z.number().positive().max(RATED_YEARS_MAX).optional().describe(`The years of the warranty of the drive. Default: the setting of the drive, or ${RATED_YEARS_DEFAULT} with ratedTerabytes.`),
 });
 type DiskSpeedInput = z.infer<typeof DiskSpeedInput>;
 
@@ -1610,8 +1610,14 @@ export function diskProcedures(summary: () => ReportSummary | null, speeds: () =
       const set = ratings();
       return {
         drives: speeds().map((drive) => {
-          // The rating of the call comes first, then the setting of the drive.
-          const rating = ratedTerabytes === undefined ? (set[drive.mount] ?? null) : { terabytes: ratedTerabytes, years: ratedYears };
+          // Each value of the call comes first. With no terabytes in the call, the setting of the drive gives them.
+          const kept = set[drive.mount];
+          const rating =
+            ratedTerabytes !== undefined
+              ? { terabytes: ratedTerabytes, years: ratedYears ?? RATED_YEARS_DEFAULT }
+              : kept === undefined
+                ? null
+                : { terabytes: kept.terabytes, years: ratedYears ?? kept.years };
           return { ...drive, rating, life: rating === null || drive.writtenBytesPerDay === null ? null : writeLife(drive.writtenBytesPerDay, rating) };
         }),
       };

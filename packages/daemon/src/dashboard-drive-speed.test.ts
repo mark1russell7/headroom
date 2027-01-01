@@ -25,7 +25,7 @@ async function speedOf(readings: readonly (readonly [number, readonly DriveReadi
   const speeds = new DriveSpeeds();
   for (const [at, drives] of readings) speeds.add(at, drives);
   const speed = diskProcedures(() => null, () => speeds.speeds(), () => ratings).find((each) => each.path.join(".") === "disk.speed");
-  return (speed?.handler as unknown as (input: unknown, context: unknown) => Promise<DiskSpeedAnswer>)({ ratedYears: 5 }, {});
+  return (speed?.handler as unknown as (input: unknown, context: unknown) => Promise<DiskSpeedAnswer>)({}, {});
 }
 
 /** This function loads the page with this speed, or with a daemon that has no such procedure. It gives the texts of the card. */

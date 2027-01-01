@@ -606,7 +606,7 @@ headroom disk speed                      # how busy each drive is, and the use o
 `headroom disk speed` gives for each drive the busy time, the read rate and the write rate of the last minute. It also gives the written bytes of at most 30 days.
 
 - The maker of an SSD gives a rating in terabytes written, and the years of the warranty. `headroom config drive-rating C: 600 5` keeps the rating of a drive.
-- `headroom config drive-rating C: --clear` removes the rating. For one call, `--rated-tb 600 --rated-years 5` gives another rating.
+- `headroom config drive-rating C: --clear` removes the rating. For one call, `--rated-tb 600 --rated-years 5` gives another rating. A rating of a drive that the daemon does not read has no effect, and a warning tells it.
 - The answer gives the part of one rated year that one week uses, and the years until the rated bytes are written. It needs one day of readings.
 - Linux gives the counters of the whole device of a partition. Windows gives the counters of each volume, so add the volumes of one SSD.
 - The daemon reads the counters with the processes, with no program start. It saves the bytes of each day, so a restart loses no byte.

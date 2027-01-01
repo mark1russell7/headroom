@@ -1,9 +1,10 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JobState } from "@headroom/core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { connectTo } from "./client.ts";
 import { startTestDaemon, type TestDaemon } from "./fixtures/test-daemon.ts";
 import type { DiskSpeedAnswer } from "./procedures.ts";
 
@@ -43,6 +44,18 @@ describe("the disk rate of a job and the rating of a drive, with a real daemon (
     if (process.platform === "win32") expect(active).toBe(false);
     const line = headroom("job", "capped").stdout;
     expect(line).toContain(active ? "disk rate at most 50 MB a second" : "the disk cap of 50 MB a second is not active (");
+  });
+
+  it("gives the cap while the job runs, from its first heartbeat", { timeout: 90_000 }, async () => {
+    const run = spawn(process.execPath, [cli, "run", "--job", "capped-long", "--mem", "20m", "--disk-rate", "50m", "--", process.execPath, "-e", "setTimeout(() => {}, 60000)"], { cwd: home, env: envOf(home), stdio: "ignore" });
+    const ended = new Promise((resolve) => run.once("exit", resolve));
+    try {
+      const running = async () => (await connectTo(daemon.discovery).call<JobState[]>(["resources", "job"], { query: "capped-long" }))[0];
+      await vi.waitFor(async () => expect(await running()).toMatchObject({ state: "running", diskCap: { mbPerSecond: 50 } }), { timeout: 30_000, interval: 200 });
+    } finally {
+      run.kill();
+      await ended;
+    }
   });
 
   it("keeps the rating of a drive in the settings, and disk speed uses it", { timeout: 90_000 }, () => {

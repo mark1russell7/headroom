@@ -225,7 +225,7 @@ import { shellWatch, writeCommandFile } from "./shell-gone.ts";
 import { JobPacer } from "./start-pace.ts";
 import { windowsCommand } from "./winshell.ts";
 import { worktreeCommand } from "./worktree-cli.ts";
-import type { DaemonStatus, NativeAnswer, RenewAnswer } from "./procedures.ts";
+import type { DaemonStatus, DiskSpeedAnswer, NativeAnswer, RenewAnswer } from "./procedures.ts";
 import { autoSlots, BROWSER_SLOT, DOCKER_SLOT } from "./slots.ts";
 import { callText, parseCall } from "./job-call.ts";
 import { keyOfRun, memoryAutoLine } from "./job-key.ts";
@@ -249,7 +249,7 @@ import { PACE_REPORT_USAGE, paceReportLines } from "./pace-report.ts";
 import { callHeadReport, callPaceReport, callPoolReport } from "./reports.ts";
 import { ALERTS_USAGE, alertsChange, alertsLines } from "./alerts-cli.ts";
 import { GITHUB_USAGE, githubCommand } from "./github-quota.ts";
-import { DRIVE_RATING_USAGE, driveRatingChange, driveRatingLines } from "./disk-cli.ts";
+import { DRIVE_RATING_USAGE, driveRatingChange, driveRatingLines, unreadRatingLine } from "./disk-cli.ts";
 import { isOutsideBudget, OUTSIDE_CONFIG_USAGE, outsideChange, outsideConfigLines } from "./outside-budgets.ts";
 import { EXPIRY_CONFIG_USAGE, EXPIRY_USAGE, expiryCommand, expiryLine, expiryLines } from "./expiry.ts";
 import { DEFAULT_HEALTH_TEXT, healthChange, healthLines, servicesCommand, servicesLine, SERVICES_USAGE } from "./services-cli.ts";
@@ -1759,11 +1759,12 @@ async function runJob(argv: string[], note: RunNote, stop: RunStop): Promise<num
     ...(memoryStop !== null ? { exitCode: code } : exit.code === null ? {} : { exitCode: exit.code }),
     ...(exit.signal === null ? {} : { signal: exit.signal }),
     ...(processes === null ? {} : { processes }),
+    ...(diskCap === null ? {} : { diskCap }),
   };
   // H202: the end record keeps the exit when no daemon answers the release, for example during a restart of the daemon.
   const recorded = writeLeaseEnd(leaseEndsDir(), { ...release, at: Date.now() });
   try {
-    await scope.send((steps) => sendRelease(connect() ?? latest, { ...release, ...(diskCap === null ? {} : { diskCap }), ...(result.limit === null ? {} : { memoryLimit: result.limit }), ...(result.left === undefined ? {} : { left: result.left }), ...steps }));
+    await scope.send((steps) => sendRelease(connect() ?? latest, { ...release, ...(result.limit === null ? {} : { memoryLimit: result.limit }), ...(result.left === undefined ? {} : { left: result.left }), ...steps }));
     if (recorded) removeLeaseEnd(leaseEndsDir(), lease.id);
   } catch {
     // The daemon ends the lease anyway when this process exits. It reads the end record first.
@@ -2538,6 +2539,10 @@ async function configCommand(argv: string[]): Promise<number> {
     const driveRatings = driveRatingChange(config.driveRatings ?? {}, positionals.slice(1), values.clear === true);
     if (driveRatings === undefined) return (printer.error(`Usage: ${DRIVE_RATING_USAGE}`), 2);
     printConfig(await connection.call<Config>(["config", "set"], { driveRatings }));
+    if (values.clear !== true) {
+      const note = unreadRatingLine(positionals[1] ?? "", (await connection.call<DiskSpeedAnswer>(["disk", "speed"], {})).drives);
+      if (note !== null) printer.error(note);
+    }
     return 0;
   }
   if (name === "spawn-heavy") return spawnHeavyConfig(connection, value, values.clear === true, positionals.length > 2);

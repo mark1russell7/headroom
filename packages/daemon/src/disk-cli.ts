@@ -188,6 +188,12 @@ export function driveRatingChange(current: DriveRatings, values: readonly string
   return { ...others, [mountOf(drive)]: rating };
 }
 
+/** This function gives the warning for a rating of a drive that the daemon does not read, or `null`. Such a rating has no effect. */
+export function unreadRatingLine(drive: string, drives: DiskSpeedAnswer["drives"]): string | null {
+  if (drives.length === 0 || drives.some((each) => each.mount === mountOf(drive))) return null;
+  return `headroom: the daemon reads no drive ${mountOf(drive)}, so its rating has no effect. The drives are ${drives.map((each) => each.mount).join(" and ")}.`;
+}
+
 /** This function gives the lines of the setting for `headroom config`. A daemon of an older version gives no line. */
 export function driveRatingLines(config: Partial<Pick<Config, "driveRatings">>): string[] {
   if (config.driveRatings === undefined) return [];
