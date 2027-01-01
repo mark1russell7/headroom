@@ -184,11 +184,38 @@ export function recentOtherStarts(leases: readonly RealRun[], cap: ReplayStartCa
   return othersOver(leases, cap, RECENT_STARTS_MS, (sample) => sample.recent ?? null);
 }
 
+/**
+ * This function gives the end of the line from each sample to the next, for the rates of `recentOtherStarts`. It gives `null` when one of the two samples has no such rate. A lease that started between the two samples can
+ * make all its starts at once, but the model spreads them over its run. A rise that these starts can explain is not a rise
+ * outside the leases, because the lease did not have them before its grant.
+ */
+function recentLineEnds(leases: readonly RealRun[], cap: ReplayStartCap, recentOthers: readonly (number | null)[]): (number | null)[] {
+  const byGrant = [...leases].sort((a, b) => a.grantedAt - b.grantedAt);
+  let next = 0;
+  return cap.samples.map((sample, index) => {
+    const end = cap.samples[index + 1];
+    const from = recentOthers[index] ?? null;
+    const to = recentOthers[index + 1] ?? null;
+    if (end === undefined) return null;
+    while ((byGrant[next]?.grantedAt ?? Number.POSITIVE_INFINITY) <= sample.at) next += 1;
+    let hidden = 0;
+    for (let at = next, lease = byGrant[at]; lease !== undefined && lease.grantedAt <= end.at; lease = byGrant[++at]) {
+      const run = new StartFlow();
+      const processes = cap.starts.get(lease.id)?.processes ?? 0;
+      run.add(lease.grantedAt, lease.endedAt, processes);
+      hidden += processes - run.total(end.at);
+    }
+    if (from === null || to === null || end.at - sample.at > RATE_STEP_MAX_MS) return null;
+    return to <= from ? to : Math.max(from, to - (hidden * MINUTE_MS) / RECENT_STARTS_MS);
+  });
+}
+
 /** The start cap of a replay over time. The replay moves it to each tick, and the broker asks it for each waiting lease. */
 export class ReplayCap {
   readonly #options: ReplayStartCap;
   readonly #others: readonly (number | null)[];
   readonly #recentOthers: readonly (number | null)[];
+  readonly #recentEnds: readonly (number | null)[];
   readonly #real: readonly RealRun[];
   readonly #realFlow = new StartFlow();
   readonly #flow = new StartFlow();
@@ -209,6 +236,7 @@ export class ReplayCap {
     this.#real = [...leases].sort((a, b) => a.grantedAt - b.grantedAt);
     this.#others = otherStarts(leases, options);
     this.#recentOthers = recentOtherStarts(leases, options);
+    this.#recentEnds = recentLineEnds(leases, options, this.#recentOthers);
   }
 
   /** This function gives the spawn class of a lease at its request. */
@@ -251,8 +279,8 @@ export class ReplayCap {
 
   /**
    * This function gives the starts outside the leases at this time, or `null` with no read. The rate over the window of the
-   * cap comes first. Between two samples, it is on the straight line from one to the next. A time with no such sample
-   * gets the average over 10 minutes with the same middle.
+   * cap comes first. Between two samples, it is on the line of `recentLineEnds`. A time with no such sample gets the average
+   * over 10 minutes with the same middle.
    */
   #other(): number | null {
     const { samples } = this.#options;
@@ -260,9 +288,8 @@ export class ReplayCap {
     const recent = this.#recentOthers[this.#sample] ?? null;
     if (sample !== undefined && recent !== null && this.#now - sample.at <= RATE_STEP_MAX_MS) {
       const next = samples[this.#sample + 1];
-      const nextRecent = this.#recentOthers[this.#sample + 1] ?? null;
-      if (next === undefined || nextRecent === null || next.at - sample.at > RATE_STEP_MAX_MS) return recent;
-      return recent + ((nextRecent - recent) * (this.#now - sample.at)) / (next.at - sample.at);
+      const end = this.#recentEnds[this.#sample] ?? null;
+      return next === undefined || end === null ? recent : recent + ((end - recent) * (this.#now - sample.at)) / (next.at - sample.at);
     }
     const middle = samples[this.#middle];
     return middle === undefined || Math.abs(middle.at - this.#now - SAMPLE_LEAD_MS) > RATE_STEP_MAX_MS ? null : (this.#others[this.#middle] ?? null);
