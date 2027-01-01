@@ -148,7 +148,7 @@ describe("the procedures of the rooms", () => {
     const traces = [await boxes.agents.call<RoomTraceView>("roomTrace"), await boxes.pool.call<RoomTraceView>("roomTrace")];
     expect(new Set(view.events.map((event) => event.ev))).toEqual(new Set(["report", "order", "count"]));
     expect(traces.map((trace) => trace.events.some((event) => event.ev === "word" && event.applied))).toEqual([true, true]);
-    expect(roomTraceFindings(view, traces)).toEqual([]);
+    expect(roomTraceFindings([view], traces)).toEqual([]);
     expect((await host.call<RoomTraceView>("roomTrace", { after: view.next })).events).toEqual([]);
 
     const balanced = (await capture.spans()).filter((span) => span.name === ROOM_REPORT_SPAN).map((span) => span.attributes[ROOM_BALANCED_ATTRIBUTE]);

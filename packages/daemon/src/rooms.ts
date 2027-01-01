@@ -193,6 +193,10 @@ const ReportInput = z.object({
   limitMb: mb.describe("The most memory that the leases of the box can hold, in MB"),
   heldMb: mb.describe("The memory that the leases of the box hold, in MB"),
   wantMb: mb.optional().describe("The memory that the leases of the box hold and wait for, in MB. The policy of the host reads it"),
+  first: z
+    .object({ needMb: mb.describe("The limit that the box needs for a start of the lease, in MB"), waitedMs: z.number().min(0).describe("The time since the start of its wait, in ms") })
+    .optional()
+    .describe("The first waiting lease of the box. The policy of the host reads it"),
 });
 
 const BoxInput = z.discriminatedUnion("do", [
@@ -240,14 +244,14 @@ export function roomProcedures(engine: Engine): AnyProcedure[] {
       return { room: null };
     }),
     procedure<RoomOrder, RoomAnswer>("roomApply", OrderInput, { write: true }, [], "Apply an order of the parent: a new limit with a number. A copy, an older number and an order for an earlier life change nothing. The answer has the report for the parent.", (input) => applyRoomOrder(engine, input)),
-    procedure<TraceInput, RoomTraceView>("roomTrace", TraceInput, { write: false }, [], "Give the trace of the rooms of this daemon: the reports, the orders and the counts of a host, and the orders and the room of a box. A lab reads it from each daemon.", ({ after }) => engine.roomTrace(after)),
     ...boxProcedures(engine),
   ];
 }
 
 /** This function gives the calls of a parent: the shares of its boxes, their reports and the moves of room. */
-export function boxProcedures(engine: Pick<Engine, "rooms" | "reportRoom" | "setBox" | "moveRoom" | "cancelRoomMove" | "setRoomPolicy">): AnyProcedure[] {
+export function boxProcedures(engine: Pick<Engine, "rooms" | "reportRoom" | "setBox" | "moveRoom" | "cancelRoomMove" | "setRoomPolicy" | "roomTrace">): AnyProcedure[] {
   return [
+    procedure<TraceInput, RoomTraceView>("roomTrace", TraceInput, { write: false }, [], "Give the trace of the rooms of this daemon: the reports, the orders and the counts of a host, and the orders and the room of a box. A lab reads it from each daemon.", ({ after }) => engine.roomTrace(after)),
     procedure<PolicyInput, ShareChange>("boxPolicy", PolicyInput, { write: true }, ["policy"], "Set the policy that divides the memory of this host between its boxes. manual is the default. fair gives each box its floor, and the rest in equal parts to the boxes that want more.", ({ policy, floorMb }) =>
       changeShares("policy", "*", () => engine.setRoomPolicy(policy === "fair" ? { kind: "fair", floorMb: floorMb ?? 0 } : null)),
     ),

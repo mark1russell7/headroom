@@ -35,6 +35,7 @@ const CHANGES: Readonly<Record<string, (engine: Engine) => unknown>> = {
   setBox: (engine) => engine.setBox({ do: "expect", box: "box", mb: 1 }),
   moveRoom: (engine) => engine.moveRoom("a", "b", 1),
   cancelRoomMove: (engine) => engine.cancelRoomMove("a"),
+  setRoomPolicy: (engine) => engine.setRoomPolicy(null),
   recordNativeRefusal: (engine) => engine.recordNativeRefusal({} as never),
   recordNativeCheck: (engine) => engine.recordNativeCheck({} as never),
   raise: (engine) => engine.raise("lease-of-test", 5),
@@ -53,7 +54,7 @@ const READS = [
   "history", "holdView", "innerWaits", "jobs", "leaseKeyRow", "leaseTree", "mcpServers", "nativeRefusalCounts", "note", "onCapHold", "onChange", "onSafeStop", "peaks", "peer", "processPeak", "poolTags", "ports", "powerEvent",
   "powerStatus", "predictMemory", "reapList", "reapLog", "reapRequestNotice", "reapShadow", "runEstimate", "runLeftEstimate", "safeStops", "services", "spawnClass", "startBudgetOf", "startCapNotice",
   "startCapStatus", "startPaceOf", "startSlowOf", "status", "suggest", "thermalStatus", "tick", "treeMb", "waitFor",
-  "diskTrends", "driveSpeeds", "leaseStartBudget", "onSafeStopList", "personHolders", "safeStopListChanges",
+  "roomTrace", "diskTrends", "driveSpeeds", "leaseStartBudget", "onSafeStopList", "personHolders", "safeStopListChanges",
 ];
 
 const dirs: string[] = [];
@@ -133,7 +134,7 @@ describe("the engine that only reads", () => {
     dirs.push(dir);
     const sampler: Sampler = { memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 0, commitLimitMb: 80_000, kernelPagedMb: 0, kernelNonpagedMb: 0 }), processes: () => [], close: () => undefined };
     const engine = new Engine({ sampler, store: new Store(join(dir, "headroom.db")), sessionsDir: "/nowhere", readOnly: true, grantsRooms: true, reserveMb: 1000 });
-    const shares = ["reportRoom", "setBox", "moveRoom", "cancelRoomMove"];
+    const shares = ["reportRoom", "setBox", "moveRoom", "cancelRoomMove", "setRoomPolicy"];
     for (const [name, call] of Object.entries(CHANGES)) {
       if (shares.includes(name)) expect(() => call(engine), name).not.toThrow();
       else expect(() => call(engine), name).toThrow(ReadOnlyError);

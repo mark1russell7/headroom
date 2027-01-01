@@ -2249,20 +2249,22 @@ export class Engine {
   }
 
   /** This function gives the shares from the store. The memory of the boxes is the memory of the computer less the reserve. */
-  #roomShares(): RoomShares {
-    return new RoomShares({ memoryMb: Math.max(0, this.#memory.totalMb - this.#reserveMb), epoch: this.#broker.grantNumber().epoch, store: this.#storeIdentity.id, state: this.#store.roomShares() ?? undefined });
+  #roomShares(state = this.#store.roomShares()): RoomShares {
+    return new RoomShares({ memoryMb: Math.max(0, this.#memory.totalMb - this.#reserveMb), epoch: this.#broker.grantNumber().epoch, store: this.#storeIdentity.id, state: state ?? undefined });
   }
 
   /** This function changes the shares. The store has the change before the caller gets the answer, so no order can be lost by a crash. */
   #changeShares<T>(change: (shares: RoomShares) => T, heard?: (result: T) => void): T {
-    const shares = this.#roomShares();
-    const numbers = new Map(shares.state().boxes.map((share) => [share.box, share.number]));
+    const stored = this.#store.roomShares();
+    // The shares of a restored store give new orders at their start (H332), so the old numbers come from the store.
+    const numbers = new Map(stored?.boxes.map((share) => [share.box, JSON.stringify(share.number)]));
+    const shares = this.#roomShares(stored);
     const result = change(shares);
     this.#store.saveRoomShares(shares.state());
     // The trace has only the changes that the store has.
     heard?.(result);
     const { boxes, memoryMb, countedMb } = shares.view();
-    for (const { box, number, targetMb } of boxes) if (number !== null && number !== numbers.get(box)) this.#roomTrace.add({ at: this.#clock(), ev: "order", box, number, limitMb: targetMb });
+    for (const { box, number, targetMb } of boxes) if (number !== null && JSON.stringify(number) !== numbers.get(box)) this.#roomTrace.add({ at: this.#clock(), ev: "order", box, number, limitMb: targetMb });
     const count = JSON.stringify([memoryMb, countedMb]);
     if (count !== this.#tracedCount) this.#roomTrace.add({ at: this.#clock(), ev: "count", memoryMb, countedMb });
     this.#tracedCount = count;

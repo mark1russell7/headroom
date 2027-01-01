@@ -1,7 +1,7 @@
 import { seedOf } from "@mark1russell7/rigor-generators";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { attachedRoom, roomReport } from "./room-grant.ts";
+import { applyRoomOrder, attachedRoom, roomReport, settleRoom } from "./room-grant.ts";
 import { fairLimits, WANT_STEP_MB } from "./room-policy.ts";
 import { RoomShares } from "./room-shares.ts";
 
@@ -17,6 +17,16 @@ describe("the fair division of the memory", () => {
     // A size is a hard limit, and the free rest stays at the host.
     expect(fairLimits(9000, 500, [box("a", 2000, 9000), box("b", 300, 0)])).toEqual([2000, 300]);
     expect(fairLimits(0, 500, [box("a", 2000, 9000)])).toEqual([0]);
+  });
+
+  it("gives one box the memory of its first lease when the equal parts are too small for all", () => {
+    const waits = (name: string, needMb: number, waitedMs: number, sizeMb = 10_000) => ({ ...box(name, sizeMb, needMb), first: { needMb, waitedMs } });
+    // The lease of `b` waited the longest. Without this rule, each box gets 5,000 MB and no job starts.
+    expect(fairLimits(10_000, 0, [waits("a", 6000, 10), waits("b", 6000, 20)])).toEqual([4000, 6000]);
+    expect(fairLimits(10_000, 1000, [waits("a", 9000, 30), waits("b", 9000, 20)])).toEqual([9000, 1000]);
+    // A lease that fits in the equal part, or that can never fit, changes nothing.
+    expect(fairLimits(10_000, 0, [waits("a", 4992, 99), waits("b", 6000, 1)])).toEqual([4000, 6000]);
+    expect(fairLimits(10_000, 0, [waits("a", 6000, 99, 5500), waits("b", 11_000, 99)])).toEqual([5000, 5000]);
   });
 
   it("holds the sum, the sizes and the floors, and no box can get more without a smaller box", () => {
@@ -92,6 +102,38 @@ describe("the policy in the shares of a host", () => {
     hear("b", 0, 10_000);
     expect(limits()).toEqual({ a: 5000, b: 5000 });
     expect(shares.started("a")).toEqual({ ok: true });
+  });
+
+  it("gives each of two large leases its start, one after the other", () => {
+    const { shares } = made();
+    shares.setPolicy({ kind: "fair", floorMb: 0 });
+    const names = ["a", "b"] as const;
+    const jobs = { a: { heldMb: 0, left: 3 }, b: { heldMb: 0, left: 3 } };
+    const rooms = { a: attachedRoom("host", "a", "a-1", 0), b: attachedRoom("host", "b", "b-1", 0) };
+    for (let round = 0; round < 20; round += 1) {
+      for (const name of names) {
+        const job = jobs[name];
+        if (job.heldMb > 0 && (job.left -= 1) === 0) job.heldMb = 0;
+        if (job.heldMb === 0 && job.left > 0 && rooms[name].targetMb >= 6000) job.heldMb = 6000;
+        const waits = job.heldMb === 0 && job.left > 0;
+        const wish = { wantMb: job.left > 0 ? 6000 : 0, ...(waits ? { first: { needMb: 6000, waitedMs: round } } : {}) };
+        rooms[name] = settleRoom(rooms[name], job.heldMb);
+        const { order } = shares.report(roomReport(rooms[name], job.heldMb, wish), round);
+        if (order !== null) rooms[name] = applyRoomOrder(rooms[name], order, job.heldMb).state;
+        expect(rooms.a.limitMb + rooms.b.limitMb).toBeLessThanOrEqual(10_000);
+      }
+    }
+    expect([jobs.a.left, jobs.b.left]).toEqual([0, 0]);
+  });
+
+  it("brings a host back under its memory after the memory got smaller", () => {
+    const { shares, hear } = made();
+    hear("a", 0, 0);
+    hear("b", 0, 0);
+    const smaller = new RoomShares({ memoryMb: 8000, epoch: 1, state: { ...shares.state(), policy: { kind: "fair", floorMb: 1000 } } });
+    const settled = (name: string) => smaller.report({ box: name, attach: `${name}-1`, kind: "settled", number: smaller.order(name)?.number ?? null, limitMb: smaller.order(name)?.limitMb ?? 0, heldMb: 0, wantMb: 0 }, 2);
+    for (const name of ["a", "b", "a", "b"]) settled(name);
+    expect(smaller.view()).toMatchObject({ countedMb: 2000, freeMb: 6000 });
   });
 
   it("refuses a limit and a move by hand until the policy goes, and keeps the policy in the state", () => {

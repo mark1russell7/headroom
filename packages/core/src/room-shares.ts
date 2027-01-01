@@ -32,7 +32,7 @@
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { compareGrantNumbers, isGrantNumber, isOtherStore, newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
 import { isRoomMb, type RoomOrder, type RoomReport } from "./room-grant.ts";
-import { fairLimits, type RoomPolicy } from "./room-policy.ts";
+import { fairLimits, type FirstWait, type PolicyBox, type RoomPolicy } from "./room-policy.ts";
 
 /** The attach names of the earlier lives of a box that the parent keeps. */
 const PAST_ATTACHES = 32;
@@ -62,6 +62,8 @@ export interface BoxShare {
   readonly regainMb?: number | undefined;
   /** The memory that the box wanted in its last report, in MB. A box of an older version gives no value. */
   readonly wantMb?: number | undefined;
+  /** The first waiting lease of the last report. */
+  readonly first?: FirstWait | undefined;
 }
 
 /** A move of room from one box to another one (H335). `shrink`: the parent waits for the first box. `grow`: it waits for the second one. */
@@ -307,7 +309,7 @@ export class RoomShares {
    * it is in a move. Or it waits for its limit after a restore, or the host stopped it. So a stopped box can start again.
    */
   #balance(floorMb: number): number {
-    const open: Array<BoxShare & { readonly wantMb: number }> = [];
+    const open: Array<BoxShare & PolicyBox> = [];
     let keptMb = 0;
     for (const share of this.#boxes.values()) {
       const { wantMb } = share;
@@ -340,8 +342,9 @@ export class RoomShares {
     if (report.number !== null && !isGrantNumber(report.number)) throw withErrorKind(new RangeError("The number of a report has an epoch and a sequence of 0 or more"), "invalid");
     if (!isRoomMb(report.limitMb)) throw withErrorKind(new RangeError("The limit of a report must be a number of MB of 0 or more"), "invalid");
     if (report.wantMb !== undefined && !isRoomMb(report.wantMb)) throw withErrorKind(new RangeError("The wanted memory of a report must be a number of MB of 0 or more"), "invalid");
+    if (report.first !== undefined && !(isRoomMb(report.first.needMb) && isRoomMb(report.first.waitedMs))) throw withErrorKind(new RangeError("The first waiting lease of a report has a need and a wait of 0 or more"), "invalid");
     const known = this.#boxes.get(report.box);
-    const share = known === undefined ? undefined : { ...known, wantMb: report.wantMb };
+    const share = known === undefined ? undefined : { ...known, wantMb: report.wantMb, first: report.first };
     const answer = (verdict: ReportVerdict, moved: readonly RoomMove[] = []): ReportAnswer => ({ box: report.box, verdict, order: verdict === "settled" || verdict === "shrinking" ? this.#pending(report.box) : this.order(report.box), moved });
     if (share === undefined) return { box: report.box, verdict: "unknown", order: null, moved: [] };
     if (share.stoppedMb !== null) return { box: report.box, verdict: "stopped", order: null, moved: [] };
@@ -406,7 +409,8 @@ export class RoomShares {
       this.#issue({ ...share, stoppedMb: Math.max(share.stoppedMb, limitMb) }, limitMb);
       return DONE;
     }
-    const short = this.#short(Math.max(0, limitMb - share.countedMb));
+    // A smaller limit takes no memory, so it is possible also when the host counts more than its memory.
+    const short = limitMb <= share.countedMb ? null : this.#short(limitMb - share.countedMb);
     if (short !== null) return refused(short);
     this.#issue({ ...share, countedMb: Math.max(share.countedMb, limitMb) }, limitMb);
     return DONE;

@@ -3,7 +3,12 @@
  *
  * With no policy, a person or a program sets each limit. With the policy `fair`, each report of a box changes the limits:
  * each box gets its floor first. The rest goes to the boxes that want more, in equal parts, and no box gets more than it
- * wants. The policy gives only wishes: the shares (`room-shares.ts`) count each grow and each shrink as before. Thus the
+ * wants.
+ *
+ * Equal parts can be too small for each waiting lease of two boxes, and then no job starts. So one box gets the memory that
+ * its first waiting lease needs: the box whose lease waited the longest. The other boxes divide the rest.
+ *
+ * The policy gives only wishes: the shares (`room-shares.ts`) count each grow and each shrink as before. Thus the
  * sum of the counted memory stays in the memory of the host.
  *
  * This module has no clock and no input or output.
@@ -24,6 +29,16 @@ export interface PolicyBox {
   readonly sizeMb: number;
   /** The memory that the leases of the box hold and wait for, in MB. */
   readonly wantMb: number;
+  /** The first waiting lease of the box, or no value when no lease waits. */
+  readonly first?: FirstWait | undefined;
+}
+
+/** The first lease that waits in a box. */
+export interface FirstWait {
+  /** The limit that the box needs for a start of the lease, in MB: the held memory and the amount of the lease. */
+  readonly needMb: number;
+  /** The time since the start of its wait, in ms. It is a duration, so the clocks of two boxes can differ. */
+  readonly waitedMs: number;
 }
 
 /** This function divides an amount in equal parts, and no part is more than its wish. */
@@ -41,6 +56,22 @@ function level(amountMb: number, wishes: readonly number[]): number[] {
 
 /** This function gives the fair limit of each box in MB. The sum of the limits is not above `memoryMb`. */
 export function fairLimits(memoryMb: number, floorMb: number, boxes: readonly PolicyBox[]): number[] {
+  const equal = equalLimits(memoryMb, floorMb, boxes);
+  let chosen = -1;
+  let longest = -1;
+  for (const [index, { sizeMb, first }] of boxes.entries()) {
+    if (first === undefined || first.needMb <= (equal[index] as number) || Math.ceil(first.needMb) > Math.min(sizeMb, memoryMb) || first.waitedMs <= longest) continue;
+    chosen = index;
+    longest = first.waitedMs;
+  }
+  if (chosen < 0) return equal;
+  const needMb = Math.ceil(boxes[chosen]?.first?.needMb ?? 0);
+  const others = equalLimits(memoryMb - needMb, floorMb, boxes.filter((_, index) => index !== chosen));
+  return [...others.slice(0, chosen), needMb, ...others.slice(chosen)];
+}
+
+/** This function gives the limits in equal parts above the floors. */
+function equalLimits(memoryMb: number, floorMb: number, boxes: readonly PolicyBox[]): number[] {
   const floors = boxes.map((box) => Math.min(floorMb, box.sizeMb));
   const first = level(memoryMb, floors);
   const more = boxes.map((box, index) => Math.max(0, Math.min(box.sizeMb, Math.ceil(box.wantMb / WANT_STEP_MB) * WANT_STEP_MB) - (floors[index] as number)));

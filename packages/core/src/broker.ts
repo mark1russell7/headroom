@@ -994,8 +994,8 @@ export class Broker {
   /** The grant policy of the memory (h296). */
   #grant: GrantPolicy;
   #queueEngine: QueueEngine;
-  /** The engine that picked at the last tick. */
-  #enginePicks: QueueEngine = "broker";
+  /** The engine that picked at the last tick. Before the first tick, it is the engine of the setting. */
+  #enginePicks: QueueEngine;
   #engineStarts = 0;
   /** The kind of the last difference of each lease. A lease that waits for many ticks gives one event. */
   readonly #engineDiffers = new Map<string, EngineDifference>();
@@ -1103,6 +1103,7 @@ export class Broker {
     this.#loanMaxMs = options.loanMaxMs ?? LOAN_MAX_DEFAULT_MS;
     this.#grant = options.grant ?? HOLDS_POLICY;
     this.#queueEngine = options.queueEngine ?? "broker";
+    this.#enginePicks = this.#queueEngine;
     this.#pickNext = options.pickNext ?? nextPick;
     this.#ratios = options.ratios ?? (() => null);
     this.#deadlockMs = options.deadlockMs ?? DEADLOCK_GRACE_DEFAULT_MS;
@@ -1127,7 +1128,7 @@ export class Broker {
    */
   attachRoom(parent: string, box: string, attach: string): RoomReport {
     this.#grantedRoom = attachedRoom(parent, box, attach, this.roomHeldMb());
-    return roomReport(this.#grantedRoom, this.roomHeldMb(), this.roomWantMb());
+    return roomReport(this.#grantedRoom, this.roomHeldMb(), this.roomWish());
   }
 
   /** This function takes the parent away (H333). The broker uses the memory of its computer again. */
@@ -1146,13 +1147,13 @@ export class Broker {
     const heldMb = this.roomHeldMb();
     const { state, verdict } = applyRoomOrder(this.#grantedRoom, order, heldMb);
     this.#grantedRoom = state;
-    return { verdict, applied: verdict === "newer", report: roomReport(state, heldMb, this.roomWantMb()) };
+    return { verdict, applied: verdict === "newer", report: roomReport(state, heldMb, this.roomWish()) };
   }
 
   /** This function gives the report of this broker to its parent (H333), or `null` for a broker with no parent. */
   roomReport(): RoomReport | null {
     this.#settleRoom();
-    return this.#grantedRoom === null ? null : roomReport(this.#grantedRoom, this.roomHeldMb(), this.roomWantMb());
+    return this.#grantedRoom === null ? null : roomReport(this.#grantedRoom, this.roomHeldMb(), this.roomWish());
   }
 
   /**
@@ -1166,17 +1167,22 @@ export class Broker {
   }
 
   /**
-   * This function gives the memory that the leases hold and wait for, in MB (H333). An inner lease that waits adds only the
-   * part above the holds of its outer leases.
+   * This function gives the wish of this box for the policy of its parent (H333). The wish has the memory that its leases
+   * hold and wait for. It also has the first waiting lease. An inner lease adds only the part above the holds of its outer leases.
    */
-  roomWantMb(): number {
-    let sum = this.roomHeldMb();
+  roomWish(): Required<Pick<RoomReport, "wantMb">> & Pick<RoomReport, "first"> {
+    const heldMb = this.roomHeldMb();
+    let wantMb = heldMb;
+    let first: { readonly lease: Lease; readonly mb: number } | null = null;
     for (const lease of this.#leases.values()) {
       if (lease.state !== "waiting") continue;
       const given = this.#ancestors(lease).reduce((total, outer) => total + this.#ownRoomMb(outer), 0);
-      sum += Math.max(0, (heldAmounts(lease)[MEMORY] ?? 0) - given);
+      const mb = Math.max(0, (heldAmounts(lease)[MEMORY] ?? 0) - given);
+      if (mb === 0) continue;
+      wantMb += mb;
+      if (first === null || lease.requestedAt < first.lease.requestedAt) first = { lease, mb };
     }
-    return sum;
+    return { wantMb, ...(first === null ? {} : { first: { needMb: heldMb + first.mb, waitedMs: Math.max(0, this.#now() - first.lease.requestedAt) } }) };
   }
 
   /** This function gives the memory that a granted lease adds to the held memory of the box (H333). */

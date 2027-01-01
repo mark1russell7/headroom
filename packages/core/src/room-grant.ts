@@ -26,6 +26,7 @@
  */
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
+import type { FirstWait } from "./room-policy.ts";
 import { grantVerdict, isGrantNumber, pastStoresAfter, type GrantNumber, type GrantVerdict } from "./grant-number.ts";
 
 /** The room of a box: the state that the box keeps across a restart. */
@@ -68,6 +69,8 @@ export interface RoomReport {
   readonly heldMb: number;
   /** The memory that the leases of the box hold and wait for, in MB. The policy of the parent reads it. An older box gives no value. */
   readonly wantMb?: number | undefined;
+  /** The first waiting lease of the box, for the policy. With no waiting lease, there is no value. */
+  readonly first?: FirstWait | undefined;
 }
 
 /** The verdict of a box on an order: the verdict on its number, or `other` for the order of another box or another life. */
@@ -122,7 +125,7 @@ export function applyRoomOrder(state: RoomState, order: RoomOrder, heldMb: numbe
 }
 
 /** This function gives the report of a box. */
-export function roomReport(state: RoomState, heldMb: number, wantMb?: number): RoomReport {
+export function roomReport(state: RoomState, heldMb: number, wish: Pick<RoomReport, "wantMb" | "first"> = {}): RoomReport {
   const kind = state.number === null ? "attach" : state.limitMb > state.targetMb ? "shrinking" : "settled";
-  return { box: state.box, attach: state.attach, kind, number: state.number, limitMb: state.limitMb, heldMb, ...(wantMb === undefined ? {} : { wantMb }) };
+  return { box: state.box, attach: state.attach, kind, number: state.number, limitMb: state.limitMb, heldMb, ...wish };
 }

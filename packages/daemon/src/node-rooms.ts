@@ -26,6 +26,8 @@ export interface NodeBox {
   readonly box: string;
   /** The full size of the box, in MB. */
   readonly memoryMb: number;
+  /** The most memory that the policy of the node can give the box, in MB. With no value, it is the full size. */
+  readonly mostMb?: number | undefined;
   /** The token that the box sends with each report, or `null` for a guest with no daemon. */
   readonly token: string | null;
 }
@@ -42,9 +44,10 @@ const roomsSchema = z
   .object({
     format: z.literal(ROOMS_FORMAT),
     reserveMb: size,
-    boxes: z.array(z.object({ box: z.string().trim().min(1).max(200), memoryMb: size, tokenFile: z.string().min(1).optional() }).strict()).min(1),
+    boxes: z.array(z.object({ box: z.string().trim().min(1).max(200), memoryMb: size, mostMb: size.optional(), tokenFile: z.string().min(1).optional() }).strict()).min(1),
   })
   .strict()
+  .refine((rooms) => rooms.boxes.every((each) => (each.mostMb ?? each.memoryMb) >= each.memoryMb), "a box has a mostMb below its memoryMb")
   .refine((rooms) => new Set(rooms.boxes.map((each) => each.box)).size === rooms.boxes.length, "two boxes have the same name");
 
 /** The readers of `loadRooms`. The tests give their own. */
@@ -59,8 +62,9 @@ export function parseRooms(text: string, readers: RoomsReaders = {}): NodeRooms 
   const readText = readers.readText ?? ((path: string) => readFileSync(path, "utf8"));
   const { reserveMb, boxes } = roomsSchema.parse(JSON.parse(text));
   const taken = new Set(readers.otherTokens ?? []);
-  const read = boxes.map(({ box, memoryMb, tokenFile }): NodeBox => {
-    if (tokenFile === undefined) return { box, memoryMb, token: null };
+  const read = boxes.map(({ box, memoryMb, mostMb, tokenFile }): NodeBox => {
+    const sizes = { memoryMb, ...(mostMb === undefined ? {} : { mostMb }) };
+    if (tokenFile === undefined) return { box, ...sizes, token: null };
     let token: string;
     try {
       token = readText(tokenFile).trim();
@@ -71,7 +75,7 @@ export function parseRooms(text: string, readers: RoomsReaders = {}): NodeRooms 
     // Two boxes with one token are one caller, so one of them could give away the room of the other one.
     if (taken.has(token)) throw withErrorKind(new Error(`the token of ${box} is also the token of another box or of the tailnet`), BAD_SETTINGS);
     taken.add(token);
-    return { box, memoryMb, token };
+    return { box, ...sizes, token };
   });
   return { reserveMb, boxes: read };
 }
@@ -96,9 +100,15 @@ export function boxTokens(rooms: NodeRooms): BoxToken[] {
  * verdict `unknown`, and its room does not grow. A box in the store that the file does not have keeps its count.
  */
 export function expectBoxes(engine: Pick<Engine, "setBox" | "rooms">, rooms: NodeRooms, log: (line: string) => void): void {
-  for (const { box, memoryMb } of rooms.boxes) {
-    const answer = changeShares("expect", box, () => engine.setBox({ do: "expect", box, mb: memoryMb }));
-    if (!answer.ok) log(`headroom gives no new size to the box ${box}: ${answer.reason}.`);
+  const known = new Set(engine.rooms().boxes.map((each) => each.box));
+  for (const { box, memoryMb, mostMb = memoryMb } of rooms.boxes) {
+    // A new box counts at its full size until its first report. After that, the policy can give it more.
+    for (const mb of known.has(box) || mostMb === memoryMb ? [mostMb] : [memoryMb, mostMb]) {
+      const answer = changeShares("expect", box, () => engine.setBox({ do: "expect", box, mb }));
+      if (answer.ok) continue;
+      log(`headroom gives no new size to the box ${box}: ${answer.reason}.`);
+      break;
+    }
   }
   const named = new Set(rooms.boxes.map((each) => each.box));
   for (const { box, countedMb } of engine.rooms().boxes) {

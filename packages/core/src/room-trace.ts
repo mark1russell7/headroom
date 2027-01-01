@@ -12,7 +12,7 @@
 import { grantNumberText, type GrantNumber } from "./grant-number.ts";
 
 /** The format of a trace. */
-export const ROOM_TRACE_FORMAT = "headroom-rooms/1";
+export const ROOM_TRACE_FORMAT = "headroom-room-trace/1";
 /** The events that a trace keeps. */
 export const ROOM_TRACE_SIZE = 4096;
 
@@ -84,13 +84,16 @@ export interface RoomFinding {
   readonly why: string;
 }
 
-/** This function gives each break of the rules of the rooms in the trace of a host and the traces of its boxes. */
-export function roomTraceFindings(host: RoomTraceView, boxes: readonly RoomTraceView[]): RoomFinding[] {
+/**
+ * This function gives each break of the rules of the rooms in the traces of a host and of its boxes. `hosts` has one trace
+ * for each life of the host, because a box can apply an order that the host gave before its restart.
+ */
+export function roomTraceFindings(hosts: readonly RoomTraceView[], boxes: readonly RoomTraceView[]): RoomFinding[] {
   const findings: RoomFinding[] = [];
-  for (const view of [host, ...boxes]) if (view.dropped > 0) findings.push({ check: "gap", at: null, box: null, why: `the trace ${view.life} lost ${view.dropped} events` });
+  for (const view of [...hosts, ...boxes]) if (view.dropped > 0) findings.push({ check: "gap", at: null, box: null, why: `the trace ${view.life} lost ${view.dropped} events` });
   const orders = new Set<string>();
   const key = (box: string, number: GrantNumber, limitMb: number): string => JSON.stringify([box, number.store ?? null, grantNumberText(number), limitMb]);
-  for (const event of host.events) {
+  for (const event of hosts.flatMap((host) => host.events)) {
     if (event.ev === "order") orders.add(key(event.box, event.number, event.limitMb));
     if (event.ev === "count" && event.countedMb > event.memoryMb) findings.push({ check: "sum", at: event.at, box: null, why: `the host counts ${event.countedMb} MB, and it has ${event.memoryMb} MB` });
   }

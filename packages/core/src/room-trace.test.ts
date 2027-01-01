@@ -28,13 +28,13 @@ describe("the trace of the rooms", () => {
     const first = trace.read();
     expect([first.next, first.dropped, first.events.length]).toEqual([3, 0, 3]);
     trace.add(room(4));
-    expect(trace.read(first.next)).toEqual({ format: "headroom-rooms/1", life: "life", next: 4, dropped: 0, events: [room(4)] });
+    expect(trace.read(first.next)).toEqual({ format: "headroom-room-trace/1", life: "life", next: 4, dropped: 0, events: [room(4)] });
     expect(trace.read()).toMatchObject({ next: 4, dropped: 2, events: [room(3), room(4)] });
     expect(trace.read(4).events).toEqual([]);
   });
 
   it("passes a good trace, and fails each broken rule", () => {
-    const checks = (host: RoomTraceEvent[], box: RoomTraceEvent[], size?: number) => roomTraceFindings(traceOf(host, size), [traceOf(box)]).map((finding) => finding.check);
+    const checks = (host: RoomTraceEvent[], box: RoomTraceEvent[], size?: number) => roomTraceFindings([traceOf(host, size)], [traceOf(box)]).map((finding) => finding.check);
     expect(checks([order], [room(0), word, room(500, 400)])).toEqual([]);
     expect(checks([{ at: 1, ev: "count", memoryMb: 100, countedMb: 101 }], [])).toEqual(["sum"]);
     expect(checks([order], [room(0), room(500)])).toEqual(["silence"]);
@@ -48,6 +48,27 @@ describe("the trace of the rooms", () => {
     // A new life of the box starts at the memory of its leases.
     expect(checks([], [room(0), room(300, 300, "a-2")])).toEqual([]);
     expect(checks([order, order], [], 1)).toEqual(["gap"]);
+    // A restart of the host starts a new trace, so the findings get the trace of each life.
+    const box = [traceOf([room(0), word, room(500)])];
+    expect(roomTraceFindings([traceOf([])], box).map((finding) => finding.check)).toEqual(["order"]);
+    expect(roomTraceFindings([traceOf([order]), traceOf([])], box)).toEqual([]);
+  });
+
+  it("has the first orders of a restored store", () => {
+    const store = new Store(":memory:");
+    const host = new Engine({ sampler: sampler(12_000), store, now: () => 1, sessionsDir: "/nowhere", reserveMb: 0 });
+    host.setBox({ do: "expect", box: "a", mb: 4000 });
+    const report: RoomReport = { box: "a", attach: "a-1", kind: "attach", number: null, limitMb: 0, heldMb: 0 };
+    host.reportRoom(report);
+    // The store now has the shares of another store, as after a restore of a copy.
+    const shares = store.roomShares();
+    if (shares === null) throw new Error("the store has no shares");
+    store.saveRoomShares({ ...shares, store: "another-store" });
+    const { next } = host.roomTrace();
+    const answer = host.reportRoom(report);
+    expect(answer.order).toMatchObject({ limitMb: 0 });
+    expect(host.roomTrace(next).events).toContainEqual({ at: 1, ev: "order", box: "a", number: answer.order?.number, limitMb: 0 });
+    host.close();
   });
 });
 
@@ -116,7 +137,7 @@ function operate(seed: number, broken: string | null): { readonly findings: Retu
   const waiting = jobs.filter((job) => boxes.get(job.box)?.get(job.id)?.state !== "granted").length;
   const grows = traces.flatMap((trace) => trace.events).filter((event) => event.ev === "word" && event.applied).length;
   for (const engine of [host, ...boxes.values()]) engine.close();
-  return { findings: roomTraceFindings(view, traces), waiting, grows };
+  return { findings: roomTraceFindings([view], traces), waiting, grows };
 }
 
 describe("a host and its boxes on a network with faults", () => {
