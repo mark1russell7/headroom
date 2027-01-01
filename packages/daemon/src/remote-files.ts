@@ -82,20 +82,24 @@ export async function gitText(runner: GitRunner, folder: string, args: readonly 
   throw withErrorKind(new Error(`git ${args[0] ?? ""} failed: ${result.stderr.trim().split("\n").at(-1) ?? `code ${result.code}`}`), COMMAND_FAILED);
 }
 
-/** This function reads the source of a job in the folder `cwd`. It throws `FilesRefused` when the files cannot leave this computer. */
+/**
+ * This function reads the source of a job in the folder `cwd`. It throws `FilesRefused` when the files cannot leave this
+ * computer. One start of git answers each question of `rev-parse`, because each start counts in the start limit.
+ */
 export async function readSource(cwd: string, runner: GitRunner): Promise<JobSource> {
-  const found = await runner.git(["-C", cwd, "rev-parse", "--show-toplevel", "HEAD"]);
-  const [root, head] = found.stdout.trim().split("\n");
-  if (found.code !== 0 || root === undefined || head === undefined || !isCommit(head)) throw new FilesRefused("the folder is not in a git repository with a commit");
+  const found = await runner.git(["-C", cwd, "rev-parse", "--show-toplevel", "--show-prefix", "HEAD", "HEAD^{tree}"]);
+  // At the top folder, the line of the prefix is empty. So the text keeps its empty lines.
+  const [root, prefix, head, tree] = found.stdout.split("\n");
+  if (found.code !== 0 || root === undefined || prefix === undefined || head === undefined || !isCommit(head)) throw new FilesRefused("the folder is not in a git repository with a commit");
   const repository = repositoryId((await runner.git(["-C", root, "remote", "get-url", "origin"])).stdout.trim());
   if (repository === null) throw new FilesRefused("the repository has no remote `origin` on GitHub, so a worker cannot know it");
   // The real path of git and the current folder can differ by a link, so git gives the folder too.
-  const folder = (await gitText(runner, cwd, ["rev-parse", "--show-prefix"])).replace(/\/$/, "");
+  const folder = prefix.replace(/\/$/, "");
   const snapshot = await snapshotTree(root, runner as WorktreeRunner);
   if ("error" in snapshot) throw new FilesRefused(snapshot.error);
   let commit = head;
   let changed: string[] = [];
-  if (snapshot.tree !== (await gitText(runner, root, ["rev-parse", "HEAD^{tree}"]))) {
+  if (snapshot.tree !== tree) {
     commit = await gitText(runner, root, ["commit-tree", snapshot.tree, "-p", head, "-m", "The files of a remote lease"], SNAPSHOT_ENV);
     changed = (await gitText(runner, root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=d", head, commit])).split("\0").filter((name) => name !== "");
   }

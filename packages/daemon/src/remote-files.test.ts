@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeRunner } from "@headroom/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { FilesRefused, gitText, newestKnown, PACK_REF_PREFIX, packEstimate, readSource, repositoryId, writePack } from "./remote-files.ts";
+import { type GitRunner, FilesRefused, gitText, newestKnown, PACK_REF_PREFIX, packEstimate, readSource, repositoryId, writePack } from "./remote-files.ts";
 
 // The files of a remote lease with real git: the snapshot of the changes, and the pack that a clone reads.
 
@@ -39,6 +39,21 @@ function repo(): { root: string; app: string; clone: string } {
 const take = (clone: string, file: string, commit: string): string => git(clone, "fetch", "-q", "--no-tags", file, `+${PACK_REF_PREFIX}/*:refs/leases/${commit}/*`);
 
 describe("the files of a remote lease", () => {
+  it("asks git for its folders and its commit in one start", async () => {
+    const { root, app } = repo();
+    writeFileSync(join(app, "src", "a.txt"), "two\n");
+    const asked: string[] = [];
+    const counted: GitRunner = { ...runner, git: (args, options) => (asked.push(args[2] ?? ""), runner.git(args, options)) };
+    const source = await readSource(join(app, "src"), counted);
+    expect(source).toMatchObject({ folder: "src", head: git(app, "rev-parse", "HEAD"), changed: ["src/a.txt"] });
+    expect(asked).toEqual(["rev-parse", "remote", "read-tree", "add", "write-tree", "commit-tree", "diff-tree", "rev-list"]);
+    git(app, "checkout", "-q", "--", ".");
+    asked.length = 0;
+    expect(await readSource(app, counted)).toMatchObject({ folder: "", commit: source.head, changed: [] });
+    expect(asked).toEqual(["rev-parse", "remote", "read-tree", "add", "write-tree", "rev-list"]);
+    await expect(readSource(root, counted)).rejects.toThrow(/not in a git repository/);
+  });
+
   it("names a GitHub repository with no credential, and no other one", () => {
     expect(repositoryId("https://user:pass@github.com/Example/App.git")).toBe("github.com/example/app");
     expect(repositoryId("git@github.com:Example/App.git")).toBe("github.com/example/app");
