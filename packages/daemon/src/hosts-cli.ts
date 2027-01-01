@@ -51,8 +51,9 @@ export function hostReadingsLines(answer: HostReadingsAnswer, minutes: number): 
 export function keptReadingsLines(answer: KeptReadingsAnswer): string[] {
   const days = (at: number): number => Math.floor((answer.now - at) / 86_400_000);
   return [
-    ...answer.kept.map(({ metric, hosts }) => `${metric}: ${hosts.map(({ host, at }) => `${host} has a point that is ${days(at)} days old`).join(", ")}`),
-    ...(answer.absent.length === 0 ? [] : [`The sink has no point older than ${days(answer.until)} days of ${answer.absent.join(", ")}.`]),
+    ...answer.metrics.map(({ metric, hosts }) => `${metric}: ${hosts.map(({ host, at }) => (at === null ? `${host} has no point older than ${days(answer.until)} days` : `${host} has a point that is ${days(at)} days old`)).join(", ")}`),
+    ...(answer.metrics.length > 0 ? [] : ["The sink has no readings."]),
+    ...(answer.unsent.length === 0 ? [] : [`No computer sends ${answer.unsent.join(", ")}.`]),
     ...(answer.failed.length === 0 ? [] : [`The sink gave no answer for ${answer.failed.join(", ")}.`]),
   ];
 }

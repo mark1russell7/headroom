@@ -8,15 +8,15 @@ import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-log
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { invokeProcedure } from "@procedures/client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Connection } from "./client.ts";
 import { sendReadings, startRealSink, type RealSink } from "./fixtures/real-sink.ts";
 import { hostsCommand } from "./hosts-cli.ts";
-import { MEMORY_PRESSURE_METRIC, MEMORY_TOTAL_METRIC, readingsOf, type Readings } from "./readings.ts";
+import { MEMORY_COMMIT_METRIC, MEMORY_PRESSURE_METRIC, MEMORY_TOTAL_METRIC, readingsOf, type Readings } from "./readings.ts";
 import { READING_SERIES } from "./readings-retention.ts";
 import {
-  KEPT_READINGS_ABSENT_ATTRIBUTE,
   KEPT_READINGS_GAP,
+  KEPT_READINGS_GAPS_ATTRIBUTE,
   KEPT_READINGS_METRIC,
   KEPT_READINGS_RESULT_ATTRIBUTE,
   KEPT_READINGS_SPAN,
@@ -67,6 +67,14 @@ describe("the check of a retention file of the sink", () => {
     expect(retentionCheckLines(large, 2)[0]).toMatch(/^The sink refuses the file: /);
   });
 
+  it("gives the problems of a file with a rule that has no pattern or no size", async () => {
+    const broken = sinkFile([{ maxAgeMs: 1, maxBytes: 1 }, { pattern: MEMORY_TOTAL_METRIC, maxAgeMs: 30 * DAY }]);
+    const { value } = (await invokeProcedure(retentionCheckProcedure(), { rules: broken })) as { readonly value: RetentionCheck };
+    expect(value.problems).toEqual([expect.stringContaining("metrics[0]: pattern"), expect.stringContaining("metrics[1]: maxBytes")]);
+    expect(value.gaps[0]).toEqual({ metric: MEMORY_TOTAL_METRIC, cause: "size" });
+    expect(value.gaps).toHaveLength(METRICS.length);
+  });
+
   it("is a procedure that gets the text of the file", async () => {
     const output = (await invokeProcedure(retentionCheckProcedure(), { rules: sinkFile() })) as { readonly value: RetentionCheck };
     expect(output.value).toEqual(checkSinkRetention(sinkFile()));
@@ -81,10 +89,18 @@ describe("the readings that are older than the default time of the sink", () => 
     ...readingsOf({ at: 0, memory, starts: { perMinute: 1, exact: true, spanMs: 1, owners: [], jobs: [] }, disks: [], leases: [] }, "host-a"),
     disks: [{ mount: "/", freeMb: 1, totalMb: 2, dropMbPerHour: 0 }],
   };
-  // `readingMetrics` does not send the lag of the start log, so the sink has no point of these metrics.
+  // `readingMetrics` does not send the lag of the start log, so no computer of this sink sends these metrics.
   const lag = METRICS.filter((metric) => metric.startsWith("headroom.start_log."));
-  // The points get the present time, and the clock of the sink is 10 days later. Thus the sink sees points that are 10 days old.
-  const later = (): number => Date.now() + 10 * DAY;
+  const sent = METRICS.filter((metric) => !lag.includes(metric));
+  /** This function sends the readings of a computer with a clock that is `days` behind. */
+  const send = async (host: string, days: number, read: Readings = readings): Promise<void> => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - days * DAY });
+    try {
+      await sendReadings(sink.endpoint, host, () => read);
+    } finally {
+      vi.useRealTimers();
+    }
+  };
   let sink: RealSink;
   let capture: TelemetryCapture;
   let context: ReturnType<typeof startTelemetry>;
@@ -100,8 +116,9 @@ describe("the readings that are older than the default time of the sink", () => 
     });
     // The file of this sink has each rule but one. The points of that one metric have the default time.
     const rules = retentionOf(sinkFile(FILE.metrics.filter(({ pattern }) => pattern !== MEMORY_TOTAL_METRIC)));
-    sink = await startRealSink(join(folder, "sink.db"), { rules, now: later, pruneEverySeconds: 1 });
-    await sendReadings(sink.endpoint, "host-a", () => readings);
+    sink = await startRealSink(join(folder, "sink.db"), { rules, pruneEverySeconds: 1 });
+    await send("host-a", 10);
+    await send("host-a", 0);
   });
   afterAll(async () => {
     await sink.stop();
@@ -110,31 +127,49 @@ describe("the readings that are older than the default time of the sink", () => 
   });
 
   it("stay in the sink with their rule, and the one with no rule goes at the next prune", async () => {
-    let answer: KeptReadingsAnswer = await keptReadings({ baseUrl: sink.endpoint, now: later });
-    for (let round = 0; round < 40 && !answer.absent.includes(MEMORY_TOTAL_METRIC); round += 1) {
+    let answer: KeptReadingsAnswer = await keptReadings({ baseUrl: sink.endpoint });
+    const gapsOf = ({ metrics }: KeptReadingsAnswer) => metrics.flatMap(({ metric, hosts }) => hosts.filter(({ at }) => at === null).map(({ host }) => [metric, host]));
+    for (let round = 0; round < 40 && gapsOf(answer).length === 0; round += 1) {
       await new Promise((resolve) => setTimeout(resolve, 250));
-      answer = await keptReadings({ baseUrl: sink.endpoint, now: later });
+      answer = await keptReadings({ baseUrl: sink.endpoint });
     }
-    expect(lag).toHaveLength(4);
-    expect([...answer.absent].sort()).toEqual([MEMORY_TOTAL_METRIC, ...lag].sort());
-    expect(answer.kept.map(({ metric }) => metric)).toEqual(METRICS.filter((metric) => !answer.absent.includes(metric)));
-    for (const { hosts } of answer.kept) expect(hosts).toEqual([{ host: "host-a", at: expect.any(Number) }]);
-    expect(answer).toMatchObject({ result: "partial", failed: [] });
+    expect(gapsOf(answer)).toEqual([[MEMORY_TOTAL_METRIC, "host-a"]]);
+    expect(answer).toMatchObject({ result: "partial", unsent: lag, failed: [] });
+    expect(answer.metrics.map(({ metric }) => metric)).toEqual(sent);
     // The query is a child span of its caller, for example of the call of the procedure.
     await trace.getTracer("test").startActiveSpan("caller", async (caller) => {
-      await keptReadings({ baseUrl: sink.endpoint, now: later });
+      await keptReadings({ baseUrl: sink.endpoint });
       caller.end();
     });
     const span = (await capture.spans()).find((each) => each.name === KEPT_READINGS_SPAN);
-    expect(span?.attributes[KEPT_READINGS_ABSENT_ATTRIBUTE]).toBe(answer.absent.join(" "));
-    expect(span?.attributes[KEPT_READINGS_RESULT_ATTRIBUTE]).toBe("partial");
+    expect(span?.attributes).toMatchObject({ [KEPT_READINGS_RESULT_ATTRIBUTE]: "partial", [KEPT_READINGS_GAPS_ATTRIBUTE]: MEMORY_TOTAL_METRIC });
     expect((await capture.logRecords()).some((record) => record.body === KEPT_READINGS_GAP)).toBe(true);
     expect((await capture.metricPoints()).some((point) => point.name === KEPT_READINGS_METRIC && point.attributes[KEPT_READINGS_RESULT_ATTRIBUTE] === "partial")).toBe(true);
+  }, 30_000);
+
+  it("show the gap of one computer, and no gap for a metric that the computer does not send", async () => {
+    await send("host-b", 0, { ...readings, pressure: null });
+    const output = (await invokeProcedure(keptReadingsProcedure(() => sink.endpoint), {})) as { readonly value: KeptReadingsAnswer };
+    expect(output.value.result).toBe("partial");
+    const hosts = Object.fromEntries(output.value.metrics.map((each) => [each.metric, each.hosts]));
+    expect(hosts[MEMORY_COMMIT_METRIC]).toEqual([{ host: "host-a", at: expect.any(Number) }, { host: "host-b", at: null }]);
+    expect(hosts[MEMORY_PRESSURE_METRIC]).toEqual([{ host: "host-a", at: expect.any(Number) }]);
   });
 
-  it("are not the points of the last 8 days", async () => {
-    const output = (await invokeProcedure(keptReadingsProcedure(() => sink.endpoint), {})) as { readonly value: KeptReadingsAnswer };
-    expect(output.value).toMatchObject({ result: "absent", kept: [], absent: METRICS, failed: [] });
+  it("are all there with each rule, and the metrics that no computer sends do not fail the check", async () => {
+    const full = await startRealSink(join(folder, "full.db"), { rules: retentionOf(sinkFile(FILE.metrics)), pruneEverySeconds: 1 });
+    const first = sink;
+    sink = full;
+    try {
+      expect(await keptReadings({ baseUrl: full.endpoint })).toMatchObject({ result: "absent", metrics: [], unsent: METRICS });
+      await send("host-a", 0);
+      expect((await keptReadings({ baseUrl: full.endpoint })).result).toBe("absent");
+      await send("host-a", 10);
+      expect(await keptReadings({ baseUrl: full.endpoint })).toMatchObject({ result: "kept", unsent: lag, failed: [] });
+    } finally {
+      sink = first;
+      await full.stop();
+    }
   });
 
   it("give an error when the sink does not answer", async () => {
@@ -149,8 +184,8 @@ describe("headroom hosts --kept", () => {
     now: 30 * DAY,
     until: 22 * DAY,
     result: "partial",
-    kept: [{ metric: MEMORY_TOTAL_METRIC, hosts: [{ host: "host-a", at: 20 * DAY }] }],
-    absent: [MEMORY_PRESSURE_METRIC],
+    metrics: [{ metric: MEMORY_TOTAL_METRIC, hosts: [{ host: "host-a", at: 20 * DAY }, { host: "host-b", at: null }] }],
+    unsent: [MEMORY_PRESSURE_METRIC],
     failed: ["other"],
   };
   const run = async (args: readonly string[], given: KeptReadingsAnswer = answer) => {
@@ -171,7 +206,7 @@ describe("headroom hosts --kept", () => {
   it("gives a line for each reading with an old point, and fails when one is missing", async () => {
     expect(await run(["--kept"])).toEqual({
       code: 1,
-      out: [`${MEMORY_TOTAL_METRIC}: host-a has a point that is 10 days old`, `The sink has no point older than 8 days of ${MEMORY_PRESSURE_METRIC}.`, "The sink gave no answer for other."],
+      out: [`${MEMORY_TOTAL_METRIC}: host-a has a point that is 10 days old, host-b has no point older than 8 days`, `No computer sends ${MEMORY_PRESSURE_METRIC}.`, "The sink gave no answer for other."],
       err: [],
       calls: ["readings.kept"],
     });

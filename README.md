@@ -1713,7 +1713,7 @@ headroom hosts --kept
 ```
 
 - **The file.** The first command examines the retention file of the sink for two hosts. It names each reading with no rule, with a short time or with a small size. It also gives the faults that make the sink refuse the file, and the size that is left for the profiles. The procedure is `readings.retention`.
-- **The sink.** The second command asks the running sink for points that are older than 8 days. It names each reading with no such point. A sink that got its rules less than 8 days ago has none yet. The procedure is `readings.kept`. Each query gives a span and a count in `headroom.sink_kept.queries`. A query that finds a gap also gives a log record.
+- **The sink.** The second command asks the running sink for points that are older than 8 days. It names each computer that sends a reading and has no such point. A new computer, or a sink that got its rules less than 8 days ago, has none yet. A reading that no computer sends is no gap. The procedure is `readings.kept`. Each query gives a span and a count in `headroom.sink_kept.queries`. A query that finds a gap also gives a log record.
 - **The exit code.** Each command ends with 1 when it finds a gap.
 
 `headroom hosts` asks the sink for the newest readings of each computer:

@@ -40,12 +40,17 @@ interface Row {
   readonly top?: readonly [Unit, string];
 }
 
+/** This function gives the writers of all drives. The page shows them in a card of their own, not in the card of a drive. */
+function writers(): ResourceOwner[] {
+  return [40, 30].map((value, i) => ({ owner: `session:writer-${i + 1}`, kind: "session", value, unit: "MB" }));
+}
+
 const KINDS: Readonly<Record<ResourceKind, Row>> = {
   memory: { id: "memory", unit: "MB", capacity: 28_672, used: 22_528, free: 6144, name: "Memory", amount: "6 GBfree of 28 GB", trend: "The free part in the window", alert: ["runaway", "runaway:77"], lease: [2048, "2 GB"], top: ["MB", "40 MB"] },
   commit: { id: "commit", unit: "MB", capacity: 81_920, used: 30_720, free: 51_200, name: "Commit charge", amount: "50 GBfree of 80 GB", trend: "The free part in the window", alert: ["commit"] },
   pool: { id: "pool:nonpaged", unit: "MB", capacity: null, used: 900, free: null, name: "Non-paged pool", amount: "900 MBin use", trend: "The used part in the window", alert: ["pool", "pool"] },
   desktop: { id: "desktop", unit: "count", capacity: null, used: 310, free: null, name: "Processes of the session", amount: "310in use", trend: "The used part in the window", alert: ["desktop"] },
-  disk: { id: "disk:D:", unit: "MB", capacity: 512_000, used: 409_600, free: 102_400, name: "Drive D:", amount: "100 GBfree of 500 GB", trend: "The free part in the window", alert: ["forecast", "forecast:disk:D:"], lease: [3072, "3 GB"] },
+  disk: { id: "disk:D:", unit: "MB", capacity: 512_000, used: 409_600, free: 102_400, name: "Drive D:", amount: "100 GBfree of 500 GB", trend: "The free part in the window", alert: ["forecast", "forecast:disk:D:"], lease: [3072, "3 GB"], detail: { owners: writers() } },
   cpu: { id: "cpu", unit: "cores", capacity: 16, used: 11.5, free: 4.5, name: "CPU", amount: "4.5 coresfree of 16 cores", trend: "The free part in the window", alert: ["cpu"], lease: [3, "3 cores"], top: ["cores", "40 cores"] },
   slot: { id: "browser", unit: "count", capacity: 2, used: 1, free: 1, name: "Slot browser", amount: "1free of 2", trend: "The free part in the window", alert: ["over"], lease: [1, "1"] },
   net: { id: "net:in", unit: "MB/s", capacity: 125, used: 12, free: 113, name: "Network in", amount: "12 MB/sin use", trend: "The used part in the window", alert: ["stop"] },
@@ -179,5 +184,9 @@ describe("the resource cards of the dashboard (H25)", () => {
       users: users.map((name) => expect.stringContaining(name)),
     });
     if (row.top) expect(card?.users[0]).toBe(`${users[0]}${row.top[1]}`);
+  });
+
+  it("shows the top writers of the drives in a card of their own", () => {
+    expect(cards.get("writes")).toEqual([expect.objectContaining({ name: "Writes to all drives", users: ["writer-140 MB", "writer-230 MB"] })]);
   });
 });

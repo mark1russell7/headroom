@@ -101,8 +101,9 @@ Each call has the span `lease <procedure>`. In the host, its parent is the span 
 
 - `host.test.ts` calls each of the five procedures through the command and through the MCP server. Each call must have a lease.
 - `lease-gate.test.ts` fails for a procedure with a resource model and no lease.
-- The speed gate of the daemon (`packages/daemon/bench`) times 50 calls through the middleware, with a stub for the command. The branch takes at most 1.5 times the time of the base commit.
-- The lane `leased` of `mutation.json` changes the middleware, its errors and the map of a command. The tests must fail.
+- The speed gate of the daemon (`packages/daemon/bench`) times 50 calls through the middleware, with a stub for the command. The branch takes at most 1.5 times the time of the base commit. Today the speed workflow does not start for a change of this package only.
+- The lane `leased` of `mutation.json` changes the middleware, its errors and the map of a command. The tests must fail. Today the mutation workflow does not have this lane.
+- `notes/leased-gates-workflows.patch` has the two changes of the workflow files that are missing. Remove these notes with the patch.
 
 ## The limits
 

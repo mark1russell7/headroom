@@ -3,7 +3,8 @@
  * the sink puts them into the retention file of the sink. This module has the two checks of that step:
  *
  * - `readings.kept` asks the running sink for the points that are older than its default time of 7 days. A metric with no rule
- *   has no such point. A sink that is younger than 8 days has none of any metric.
+ *   has no such point. The answer has each computer that sends the metric at this time, so a gap of one computer shows. A
+ *   computer or a sink that is younger than 8 days has a gap too. A metric that no computer sends is no gap.
  * - `readings.retention` examines the text of a retention file (`sink-retention-check.ts`). The caller gives the text, so the
  *   daemon reads no file for a caller.
  */
@@ -12,8 +13,8 @@ import { diagnostics } from "@mark1russell7/otel-ts/log";
 import { metrics } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
-import { MEMORY_PRESSURE_METRIC } from "./readings.ts";
 import { READING_SERIES, READINGS_AGE_MS, READINGS_HOSTS } from "./readings-retention.ts";
+import { HOST_WINDOW_MINUTES } from "./hosts-cli.ts";
 import { pointsOfSink, type HostPoint, type SinkReadingsOptions } from "./sink-readings.ts";
 import type { RetentionCheck } from "./sink-retention-check.ts";
 import { inChildSpanAsync, SERVICE_NAME } from "./spans.ts";
@@ -29,18 +30,18 @@ export const KEPT_READINGS_SPAN = "sink kept readings";
 export const KEPT_READINGS_METRIC = "headroom.sink_kept.queries";
 /** The result of a query: `kept`, `partial`, `absent` or `failed`. */
 export const KEPT_READINGS_RESULT_ATTRIBUTE = "headroom.sink_kept.result";
-/** The metrics with no old point, in the log record and on the span. */
-export const KEPT_READINGS_ABSENT_ATTRIBUTE = "headroom.sink_kept.absent_metrics";
+/** The metrics with a gap, in the log record and on the span. */
+export const KEPT_READINGS_GAPS_ATTRIBUTE = "headroom.sink_kept.gap_metrics";
 /** The metrics whose request failed, in the log record. */
 export const KEPT_READINGS_FAILED_ATTRIBUTE = "headroom.sink_kept.failed_metrics";
 /** The body of the log record of a query that does not find each reading. */
 export const KEPT_READINGS_GAP = "The sink does not have an old point of each reading";
 
-/** One metric with a point that is older than the default time of the sink. */
+/** One metric, with each computer that sends it at this time or that has an old point of it. */
 export interface KeptMetric {
   readonly metric: string;
-  /** The newest old point of each computer, in the order of the names. */
-  readonly hosts: readonly { readonly host: string; readonly at: number }[];
+  /** The time of the newest old point of each computer, in the order of the names. It is `null` for a gap: the sink has no old point. */
+  readonly hosts: readonly { readonly host: string; readonly at: number | null }[];
 }
 
 /** The answer of `readings.kept`. */
@@ -50,23 +51,24 @@ export interface KeptReadingsAnswer {
   readonly now: number;
   /** The end of the window: each point in the answer is before this time. */
   readonly until: number;
-  /** `kept` when each metric has an old point. The memory stalls do not count, because a computer with no PSI sends none. */
+  /** `kept` with no gap, `partial` with a gap or a failed request, and `absent` when the sink has no old point at all. */
   readonly result: "kept" | "partial" | "absent";
-  readonly kept: readonly KeptMetric[];
-  /** The metrics with no old point. */
-  readonly absent: readonly string[];
+  /** The metrics that a computer sends, or that have an old point. */
+  readonly metrics: readonly KeptMetric[];
+  /** The metrics that no computer sends, for example the lag of the start log with no start log. They are no gap. */
+  readonly unsent: readonly string[];
   /** The metrics whose request failed. */
   readonly failed: readonly string[];
 }
 
-/** This function gives the newest point of each computer. A point with no name of a computer does not count. */
-function hostsOf(points: readonly HostPoint[]): KeptMetric["hosts"] {
+/** This function gives the time of the newest point of each computer. A point with no name of a computer does not count. */
+function newestOf(points: readonly HostPoint[]): ReadonlyMap<string, number> {
   const newest = new Map<string, number>();
   for (const { resource, timeMs } of points) {
     const host = resource?.[HOST_NAME_ATTRIBUTE];
     if (typeof host === "string" && host !== "") newest.set(host, Math.max(newest.get(host) ?? 0, timeMs));
   }
-  return [...newest].sort(([a], [b]) => (a < b ? -1 : 1)).map(([host, at]) => ({ host, at }));
+  return newest;
 }
 
 /** This function counts one query by its result. */
@@ -77,38 +79,45 @@ function countQuery(result: string): void {
     .add(1, { [KEPT_READINGS_RESULT_ATTRIBUTE]: result });
 }
 
-/** This function asks the sink for a point of each reading that is older than `KEPT_AGE_MS`. It rejects when each request fails. */
+/** This function asks the sink for the readings that are older than `KEPT_AGE_MS`, and for the computers that send readings at this time. It rejects when each request fails. */
 export async function keptReadings(options: Omit<SinkReadingsOptions, "minutes"> = {}): Promise<KeptReadingsAnswer> {
   const now = (options.now ?? Date.now)();
   const until = now - KEPT_AGE_MS;
   const names = READING_SERIES.map(({ metric }) => metric);
   return inChildSpanAsync(KEPT_READINGS_SPAN, {}, async (span) => {
-    const answers = await pointsOfSink(names, { since: now - READINGS_AGE_MS, until }, options);
-    const error: unknown = answers.find((answer) => answer.status === "rejected")?.reason;
-    const failed = names.filter((_, index) => answers[index]?.status === "rejected");
+    const [old, recent] = await Promise.all([
+      pointsOfSink(names, { since: now - READINGS_AGE_MS, until }, options),
+      pointsOfSink(names, { since: now - HOST_WINDOW_MINUTES * 60_000 }, options),
+    ]);
+    const rejected = [...old, ...recent].find((answer) => answer.status === "rejected");
+    const failed = names.filter((_, index) => old[index]?.status === "rejected" || recent[index]?.status === "rejected");
     if (failed.length === names.length) {
       countQuery("failed");
-      diagnostics(SERVICE_NAME).warn(KEPT_READINGS_GAP, { "error.type": errorType(error), [KEPT_READINGS_FAILED_ATTRIBUTE]: failed.join(" ") });
-      throw error;
+      diagnostics(SERVICE_NAME).warn(KEPT_READINGS_GAP, { "error.type": errorType(rejected?.reason), [KEPT_READINGS_FAILED_ATTRIBUTE]: failed.join(" ") });
+      throw rejected?.reason;
     }
-    const all = names.map((metric, index) => {
-      const answer = answers[index];
-      return { metric, hosts: answer?.status === "fulfilled" ? hostsOf(answer.value) : [] };
+    const pointsOf = (answer: PromiseSettledResult<HostPoint[]> | undefined): readonly HostPoint[] => (answer?.status === "fulfilled" ? answer.value : []);
+    const all = names.flatMap((metric, index): KeptMetric[] => {
+      if (failed.includes(metric)) return [];
+      const kept = newestOf(pointsOf(old[index]));
+      const hosts = [...new Set([...kept.keys(), ...newestOf(pointsOf(recent[index])).keys()])].sort();
+      return [{ metric, hosts: hosts.map((host) => ({ host, at: kept.get(host) ?? null })) }];
     });
-    const kept = all.filter(({ hosts }) => hosts.length > 0);
-    const absent = all.filter(({ metric, hosts }) => hosts.length === 0 && !failed.includes(metric)).map(({ metric }) => metric);
-    const gap = failed.length > 0 || absent.some((metric) => metric !== MEMORY_PRESSURE_METRIC);
-    const result = kept.length === 0 ? "absent" : gap ? "partial" : "kept";
-    span?.setAttributes({ [KEPT_READINGS_RESULT_ATTRIBUTE]: result, [KEPT_READINGS_ABSENT_ATTRIBUTE]: absent.join(" ") });
+    const sent = all.filter(({ hosts }) => hosts.length > 0);
+    const unsent = all.filter(({ hosts }) => hosts.length === 0).map(({ metric }) => metric);
+    const gaps = sent.filter(({ hosts }) => hosts.some(({ at }) => at === null)).map(({ metric }) => metric);
+    const none = sent.every(({ hosts }) => hosts.every(({ at }) => at === null));
+    const result = none ? "absent" : gaps.length + failed.length > 0 ? "partial" : "kept";
+    span?.setAttributes({ [KEPT_READINGS_RESULT_ATTRIBUTE]: result, [KEPT_READINGS_GAPS_ATTRIBUTE]: gaps.join(" ") });
     countQuery(result);
     if (result !== "kept") {
       diagnostics(SERVICE_NAME).warn(KEPT_READINGS_GAP, {
-        ...(failed.length === 0 ? {} : { "error.type": errorType(error) }),
-        [KEPT_READINGS_ABSENT_ATTRIBUTE]: absent.join(" "),
+        ...(rejected === undefined ? {} : { "error.type": errorType(rejected.reason) }),
+        [KEPT_READINGS_GAPS_ATTRIBUTE]: gaps.join(" "),
         [KEPT_READINGS_FAILED_ATTRIBUTE]: failed.join(" "),
       });
     }
-    return { format: KEPT_READINGS_FORMAT, now, until, result, kept, absent, failed };
+    return { format: KEPT_READINGS_FORMAT, now, until, result, metrics: sent, unsent, failed };
   });
 }
 
@@ -118,8 +127,8 @@ const keptSchema: z.ZodType<KeptReadingsAnswer> = z
     now: z.number(),
     until: z.number(),
     result: z.enum(["kept", "partial", "absent"]),
-    kept: z.array(z.object({ metric: z.string(), hosts: z.array(z.object({ host: z.string(), at: z.number() }).strict()) }).strict()),
-    absent: z.array(z.string()),
+    metrics: z.array(z.object({ metric: z.string(), hosts: z.array(z.object({ host: z.string(), at: z.number().nullable() }).strict()) }).strict()),
+    unsent: z.array(z.string()),
     failed: z.array(z.string()),
   })
   .strict();
@@ -135,7 +144,7 @@ export function keptReadingsProcedure(sink: () => string | undefined): AnyProced
     .input(zodAdapter<z.infer<typeof NoInput>>(NoInput))
     .output(zodAdapter<KeptReadingsAnswer>(keptSchema))
     .meta({
-      description: "Tell which readings the sink keeps for longer than its default time of 7 days, and which readings have no old point",
+      description: "Tell which readings the sink keeps for longer than its default time of 7 days, and which computers have no old point of a reading",
       args: [],
       output: "json",
       effects: { reads: ["headroom"], writes: [], destructive: false },

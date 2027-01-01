@@ -15,8 +15,8 @@ export interface RealSink {
   readonly stop: () => Promise<void>;
 }
 
-/** This function starts the sink on the store file `path`. Its two servers get free ports from the system. `options` has the rules and the clock of the sink. */
-export async function startRealSink(path: string, options: Pick<Options, "rules" | "now" | "pruneEverySeconds"> = {}): Promise<RealSink> {
+/** This function starts the sink on the store file `path`. Its two servers get free ports from the system. `options` has the rules of the sink and the time between two prunes. */
+export async function startRealSink(path: string, options: Pick<Options, "rules" | "pruneEverySeconds"> = {}): Promise<RealSink> {
   // The sink does not tell the port that it got for the port 0. Thus this function reads the port of each server that listens.
   const ports: number[] = [];
   const listen = Server.prototype.listen;

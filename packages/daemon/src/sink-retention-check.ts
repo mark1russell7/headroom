@@ -33,7 +33,9 @@ export interface RetentionCheck {
 export function checkSinkRetention(text: string, hosts: number = READINGS_HOSTS): RetentionCheck {
   const rules = retentionOf(text);
   const given = rules.metrics ?? [];
-  const wanted = readingsRetention(hosts).map((reading) => ({ ...reading, rule: metricRuleOf(given, reading.pattern) }));
+  // A rule with no pattern is in `problems`. The function of the sink throws on it, so it does not get such a rule.
+  const named = given.filter(({ pattern }) => typeof pattern === "string");
+  const wanted = readingsRetention(hosts).map((reading) => ({ ...reading, rule: metricRuleOf(named, reading.pattern) }));
   const gaps = wanted.flatMap(({ pattern: metric, rule }): RetentionGap[] => {
     if (rule === undefined) return [{ metric, cause: "no rule" }];
     if (!(rule.maxAgeMs >= READINGS_AGE_MS)) return [{ metric, cause: "age" }];
@@ -41,7 +43,9 @@ export function checkSinkRetention(text: string, hosts: number = READINGS_HOSTS)
     return rule.maxBytes >= needed ? [] : [{ metric, cause: "size" }];
   });
   const sized = [rules.spans, rules.logs, rules.points, ...(rules.events ?? []), ...given];
-  return { gaps, problems: retentionProblems(rules), bytes: sized.reduce((sum, rule) => sum + rule.maxBytes, 0), profileBytes: profileRuleOf(rules).maxBytes };
+  // A size that is no whole number is in `problems`, and it counts as 0 here.
+  const size = (bytes: number): number => (Number.isSafeInteger(bytes) ? bytes : 0);
+  return { gaps, problems: retentionProblems(rules), bytes: sized.reduce((sum, rule) => sum + size(rule.maxBytes), 0), profileBytes: size(profileRuleOf(rules).maxBytes) };
 }
 
 const CAUSES: Readonly<Record<RetentionGap["cause"], string>> = {
