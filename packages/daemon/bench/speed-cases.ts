@@ -128,11 +128,14 @@ function middlewareCase(times: number): SpeedCase {
   };
 }
 
+/** The id of the case of the middleware. The child of the gate holds this case to one core. */
+export const MIDDLEWARE_CASE = "50 calls through the lease middleware";
+
 /** The cases by id. */
 export const CASES: Readonly<Record<string, SpeedCase>> = {
   "readings of 10 leases": readingsCase(10),
   "readings of 1000 leases": readingsCase(1000),
   "100 reads of a command with 3 files": commandCase(3, 100),
   "a read of a command with 1000 files": commandCase(1000, 1),
-  "50 calls through the lease middleware": middlewareCase(50),
+  [MIDDLEWARE_CASE]: middlewareCase(50),
 };
