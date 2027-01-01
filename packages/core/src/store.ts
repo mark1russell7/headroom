@@ -52,7 +52,7 @@ import { redactCommand } from "./redact.ts";
 import { averageRate, SPAWN_HEAVY_DEFAULT, SPAWN_RUNS, windowStartRate, type RunStarts, type SpawnClass } from "./spawn.ts";
 import { FIRST_RUNS, startCapOf, startRateRuleOf, type StartCap, type StartCapHold, type StartCapHoldOutcome, type StartRateRule } from "./start-cap.ts";
 import { isWaitCause, type LeaseWait, type WaitCause } from "./wait-causes.ts";
-import type { RatePoint } from "./starts.ts";
+import { RECENT_STARTS_SAMPLE, type RatePoint } from "./starts.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
 import type { PastRun } from "./past-runs.ts";
 import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource } from "./predict.ts";
@@ -2871,13 +2871,16 @@ export function readCapHistory(path: string, until: number): CapHistory {
       .prepare("SELECT at, kernel_paged_mb, kernel_nonpaged_mb FROM memory WHERE at < ? ORDER BY at")
       .all(until)
       .map((row) => ({ at: Number(row["at"]), pagedMb: Number(row["kernel_paged_mb"]), nonpagedMb: Number(row["kernel_nonpaged_mb"]) }));
-    const rates = db
-      .prepare("SELECT at, used FROM resource_samples WHERE id = 'procs' AND at < ? ORDER BY at")
-      .all(until)
-      .map((row): RatePoint => [Number(row["at"]), number(row["used"])]);
+    const ratesOf = (id: string): RatePoint[] =>
+      db
+        .prepare("SELECT at, used FROM resource_samples WHERE id = ? AND at < ? ORDER BY at")
+        .all(id, until)
+        .map((row): RatePoint => [Number(row["at"]), number(row["used"])]);
+    const rates = ratesOf("procs");
+    const recentRates = ratesOf(RECENT_STARTS_SAMPLE);
     const hasHolds = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'start_cap_holds'").get() !== undefined;
     const holds = hasHolds ? db.prepare(`SELECT * FROM start_cap_holds WHERE since < ? ORDER BY ${CAP_HOLD_ORDER}`).all(until).map(capHold) : [];
-    return { leases, pools, rates, holds, cap: startCapOf(settings.get("startCap")), rateRule: startRateRuleOf(settings.get("startRateRule")), rateRuleSince: number(settings.get("startRateRuleAt")), levelMb: autoDrainOf(settings.get("autoDrainMb")), heavyLimit: spawnLimitOf(settings.get("spawnHeavy")) };
+    return { leases, pools, rates, recentRates, holds, cap: startCapOf(settings.get("startCap")), rateRule: startRateRuleOf(settings.get("startRateRule")), rateRuleSince: number(settings.get("startRateRuleAt")), levelMb: autoDrainOf(settings.get("autoDrainMb")), heavyLimit: spawnLimitOf(settings.get("spawnHeavy")) };
   } finally {
     db.close();
   }

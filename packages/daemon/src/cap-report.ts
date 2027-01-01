@@ -124,6 +124,11 @@ export interface CapReport {
   readonly counted: number;
   /** The first hour of the asked window with the counts of the process starts, or `null` with no such hour. */
   readonly countsFrom: number | null;
+  /**
+   * The samples of the window, and how many have the start rate over the 2 minutes of the cap. The replay uses the
+   * average over 10 minutes for the others.
+   */
+  readonly samples: { readonly total: number; readonly recent: number };
   /** The rule of the setting `startRateRule`. The gate of the cap share uses the replay with this rule. */
   readonly rateRule: StartRateRule;
   /** The time of the last change of the rule, when it is after the start of the window, else `null`. The gate of the cap share is then no read. */
@@ -201,6 +206,7 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
   // The gate compares the real waits with the replay of the rule that gave them. After a change in the window, there is no such replay.
   const rateRuleSince = history.rateRuleSince !== null && history.rateRuleSince > from ? history.rateRuleSince : null;
   const share = capShareGate(real, of(history.rateRule === "window" ? window : peak));
+  const samples = cap.samples.filter((sample) => sample.at >= from && sample.at < to);
   // The light and the middle jobs of all the kinds: a spawn-heavy job can wait longer, because it brings the starts.
   const inWindow = pool.leases.filter((lease) => lease.requestedAt >= from && lease.requestedAt < to);
   const deriveIds = new Set(inWindow.filter((lease) => cap.starts.get(lease.id)?.spawn.heavy === false).map((lease) => lease.id));
@@ -220,6 +226,7 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
     share: withCount === 0 || rateRuleSince !== null ? { ...share, passed: null } : share,
     counted: withCount,
     countsFrom,
+    samples: { total: samples.length, recent: samples.filter((sample) => typeof sample.recent === "number").length },
     rateRule: history.rateRule,
     rateRuleSince,
     pools: poolLevelGate(peak.pools, window.pools, history.levelMb),
@@ -234,7 +241,7 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
             p50ErrorMb: quantile(errors.map((each) => each.errorMb), 0.5),
             p90ErrorMb: quantile(errors.map((each) => each.errorMb), 0.9),
           },
-    derived: options.derive === true ? deriveStartCap(cap.samples.filter((sample) => sample.at >= from && sample.at < to), inWindow.map((lease) => lease.grantedAt), waitsWith) : null,
+    derived: options.derive === true ? deriveStartCap(samples, inWindow.map((lease) => lease.grantedAt), waitsWith) : null,
     fewer: fewer === null || options.fewerStarts === undefined ? null : { perMinute: options.fewerStarts, waits: waitMinutes(history.rateRule, of(fewer), fewer.leastAvailableMb) },
   };
 }
@@ -301,6 +308,7 @@ export function capReportLines(report: CapReport): string[] {
     ...(report.rateRuleSince === null ? [] : [`The rule of the start rate changed at ${new Date(report.rateRuleSince).toISOString()}. The real waits before that time come from the other rule, so the gate of the cap share gives no read. Give --from with that time.`]),
     `Leases with a count of their process starts: ${countText(report.counted)} of ${countText(real.leases)}.${real.leases > 0 && report.counted === 0 ? " The replay has no starts of the jobs, so the gate of the cap share gives no read." : ""}`,
     ...(report.countsFrom === null || report.countsFrom <= report.from ? [] : [`The counts of the process starts begin at ${new Date(report.countsFrom).toISOString()}. Give --counted to start the window there.`]),
+    `Samples with the start rate of the last 2 minutes: ${countText(report.samples.recent)} of ${countText(report.samples.total)}.${report.samples.recent < report.samples.total ? " For the others, the replay uses the average of 10 minutes, so its minutes are not exact." : ""}`,
     `Gate of the kernel pools with the rule window: ${verdict(pools.passed)}. ${pools.passedLevel.length} of ${pools.tested} tested hours pass the level of ${gb(pools.levelMb)}. ${pools.overBefore} hours were above it before. Largest rise: ${Math.round(pools.mostRiseMb)} MB.`,
     report.rates.all.length === 0 ? "The expected start rate of a lease: no read." : "The expected start rate of a lease:",
     ...report.rates.all.map((each) => rateLine(each, "all jobs")),
@@ -358,6 +366,8 @@ export function capReportProcedures(read: (input: CapReportInput) => CapReport):
             "headroom.report.leases": result.real.leases,
             "headroom.report.leases.counted": result.counted,
             "headroom.report.counted_window": input.counted === true,
+            "headroom.report.samples": result.samples.total,
+            "headroom.report.samples.recent": result.samples.recent,
             "headroom.start_cap.rate.rule": result.rateRule,
             "headroom.report.cap_share.gate": verdict(result.share.passed),
             "headroom.report.kernel_pools.gate": verdict(result.pools.passed),

@@ -13,7 +13,7 @@ export function headroomHome(): string {
 }
 
 /**
- * The folder of the settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json`, `parent.json`, `worker.json` and `workers.json`. The default is the folder of headroom.
+ * The folder of the settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json`, `parent.json`, `arbiter.json`, `worker.json` and `workers.json`. The default is the folder of headroom.
  * `HEADROOM_SETTINGS` changes it. Thus a service can get its settings from a folder that the daemon cannot write.
  */
 export function settingsDir(): string {
@@ -33,6 +33,11 @@ export function roomsPath(): string {
 /** The parent of this broker: `parent.json` in the folder of the settings. With no file, the broker sends no report. */
 export function parentPath(): string {
   return join(settingsDir(), "parent.json");
+}
+
+/** The arbiter above the hosts: `arbiter.json` in the folder of the settings. With no file, the canary has no level `rack`. */
+export function arbiterPath(): string {
+  return join(settingsDir(), "arbiter.json");
 }
 
 /** The settings of the worker of this computer: `worker.json` in the folder of the settings. Only `headroom worker serve` reads it. */

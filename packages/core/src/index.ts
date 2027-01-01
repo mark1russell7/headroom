@@ -918,6 +918,7 @@ export {
   largestStartSource,
   poolForecastError,
   RECENT_STARTS_MS,
+  RECENT_STARTS_SAMPLE,
   startCost,
   startCostText,
   startsFromRates,

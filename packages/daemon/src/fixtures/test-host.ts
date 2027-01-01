@@ -1,17 +1,17 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { AnyProcedure } from "@procedures/client";
+import { hostPolicy, tracingInterceptor, type AnyProcedure } from "@procedures/client";
 import { createProcedureHost, peerHostOptions } from "@procedures/peer";
 import { DEFAULT_PORT, daemonPolicy, daemonRegistry } from "../serve-parts.ts";
 
-/** This function starts an HTTP host of procedures on a free port, with the policy of the daemon. It gives the endpoint and the stop. */
-export async function startTestHost(procedures: readonly AnyProcedure[], token: string): Promise<{ readonly endpoint: string; readonly stop: () => Promise<void> }> {
+/** This function starts an HTTP host of procedures on a free port, with the policy of the daemon. With the token `null`, the host takes each call, as an arbiter does. It gives the endpoint and the stop. */
+export async function startTestHost(procedures: readonly AnyProcedure[], token: string | null): Promise<{ readonly endpoint: string; readonly stop: () => Promise<void> }> {
   const base = peerHostOptions(
     {
       id: "headroom-test",
       transports: [{ type: "http", port: DEFAULT_PORT, host: "127.0.0.1", basePath: "/api" }],
       registry: daemonRegistry(procedures),
-      policy: daemonPolicy(token),
+      policy: token === null ? hostPolicy({ expose: procedures.map((each) => each.path.join(".")), interceptors: [tracingInterceptor({ onSpan: () => undefined })] }) : daemonPolicy(token),
     },
     "headroom",
   );

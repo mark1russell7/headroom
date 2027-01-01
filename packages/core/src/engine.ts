@@ -51,7 +51,7 @@ import { GUESSED_START_RULES, isGuessedStartRule, type GuessedStartRule } from "
 import { isQueueEngine, QUEUE_ENGINES, type QueueEngine } from "./queue-engine.ts";
 import type { RecordedStarts, StartMisses } from "./start-misses.ts";
 import type { EndedWait } from "./wait-causes.ts";
-import { largestStartSource, NO_STARTS, poolForecastError, RATE_STEP_MAX_MS, RECENT_STARTS_MS, startCost, startsFromRates, StartTracker, type PoolForecastError, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
+import { largestStartSource, NO_STARTS, poolForecastError, RATE_STEP_MAX_MS, RECENT_STARTS_MS, RECENT_STARTS_SAMPLE, startCost, startsFromRates, StartTracker, type PoolForecastError, type ProcessStarts, type RatePoint, type StartCost } from "./starts.ts";
 import { forecastCap, jobsOverBudget, machineStartRate, NO_START_BUDGET, startBudget, startPaceOf, startSlowOf, statedStartBudget, type StartBudget, type StartPaceRule, type StartSlow } from "./start-budget.ts";
 import {
   capAt,
@@ -1718,7 +1718,13 @@ export class Engine {
       const minute = this.#closeMinute(now);
       this.#readers = this.#counters.closeReaders();
       // H199: the busy time of each drive goes to the store, so a slow commit of the start log gets its cause.
-      const levels = [...this.#measurements, ...driveSamples(this.#driveSpeeds.speeds())];
+      // The start cap reads the starts of the last 2 minutes. Its replay needs the same rate, and `procs` has only the average of 10 minutes.
+      const recentStarts = this.#startTracker.recent(now);
+      const levels = [
+        ...this.#measurements,
+        ...driveSamples(this.#driveSpeeds.speeds()),
+        ...(recentStarts === null ? [] : [{ id: RECENT_STARTS_SAMPLE, capacity: null, used: recentStarts, free: null }]),
+      ];
       this.#store.saveSample(now, this.#memory, this.#owners, this.#load, levels, minute.written, minute.read, this.#readers);
       this.#store.saveLeaseUse(now, this.#leaseUseNow());
       this.#store.addGitStarts(this.#book.takeGitStarts(), this.#gitCountedFrom === null ? null : { from: this.#gitCountedFrom, to: now });
