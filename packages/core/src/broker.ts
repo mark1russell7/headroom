@@ -1127,7 +1127,7 @@ export class Broker {
    */
   attachRoom(parent: string, box: string, attach: string): RoomReport {
     this.#grantedRoom = attachedRoom(parent, box, attach, this.roomHeldMb());
-    return roomReport(this.#grantedRoom, this.roomHeldMb());
+    return roomReport(this.#grantedRoom, this.roomHeldMb(), this.roomWantMb());
   }
 
   /** This function takes the parent away (H333). The broker uses the memory of its computer again. */
@@ -1146,13 +1146,13 @@ export class Broker {
     const heldMb = this.roomHeldMb();
     const { state, verdict } = applyRoomOrder(this.#grantedRoom, order, heldMb);
     this.#grantedRoom = state;
-    return { verdict, applied: verdict === "newer", report: roomReport(state, heldMb) };
+    return { verdict, applied: verdict === "newer", report: roomReport(state, heldMb, this.roomWantMb()) };
   }
 
   /** This function gives the report of this broker to its parent (H333), or `null` for a broker with no parent. */
   roomReport(): RoomReport | null {
     this.#settleRoom();
-    return this.#grantedRoom === null ? null : roomReport(this.#grantedRoom, this.roomHeldMb());
+    return this.#grantedRoom === null ? null : roomReport(this.#grantedRoom, this.roomHeldMb(), this.roomWantMb());
   }
 
   /**
@@ -1162,6 +1162,20 @@ export class Broker {
   roomHeldMb(): number {
     let sum = 0;
     for (const lease of this.#leases.values()) if (lease.state === "granted") sum += this.#ownRoomMb(lease);
+    return sum;
+  }
+
+  /**
+   * This function gives the memory that the leases hold and wait for, in MB (H333). An inner lease that waits adds only the
+   * part above the holds of its outer leases.
+   */
+  roomWantMb(): number {
+    let sum = this.roomHeldMb();
+    for (const lease of this.#leases.values()) {
+      if (lease.state !== "waiting") continue;
+      const given = this.#ancestors(lease).reduce((total, outer) => total + this.#ownRoomMb(outer), 0);
+      sum += Math.max(0, (heldAmounts(lease)[MEMORY] ?? 0) - given);
+    }
     return sum;
   }
 

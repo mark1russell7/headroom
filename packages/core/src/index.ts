@@ -199,6 +199,10 @@ export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseE
 export type { BrokerOptions, Capacity, CycleBreak, EngineDifference, EngineDifferenceEvent, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, KindBreak, KindPeak, Lease, LeaseDiskCap, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PickFault, PickOperation, PoolView, ProgramStarts, QueueEngineView } from "./broker.ts";
 export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber } from "./grant-number.ts";
 export type { GrantAdmission, GrantGateEntry, GrantNumber, GrantVerdict } from "./grant-number.ts";
+export { fairLimits, WANT_STEP_MB } from "./room-policy.ts";
+export type { PolicyBox, RoomPolicy } from "./room-policy.ts";
+export { ROOM_TRACE_FORMAT, ROOM_TRACE_SIZE, RoomTrace, roomTraceFindings } from "./room-trace.ts";
+export type { RoomCheck, RoomFinding, RoomTraceEvent, RoomTraceView } from "./room-trace.ts";
 export type { RoomAnswer, RoomOrder, RoomReport, RoomState, RoomVerdict } from "./room-grant.ts";
 export type { BoxChange, BoxShare, ReportAnswer, ReportVerdict, RoomMove, RoomSharesView, ShareChange } from "./room-shares.ts";
 export { blocksItself, deadlockStep, drawnOf, drawOf, footOf, heldNodes, isStuck, leaseTreeOrder, liveTempIds, unusedOf } from "@mark1russell7/scheduler/lease-tree";

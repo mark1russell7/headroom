@@ -1554,6 +1554,16 @@ A broker with no parent uses the memory of its computer. A broker with a parent 
 - **silence:** a box that hears nothing keeps its last grant, also across a restart. A box that the host does not hear keeps its count, so its memory goes to no other box.
 - **stop:** a box that the host stopped holds no memory. Before the host starts it again, `resources.boxSet` with `started` takes its memory back, or refuses the start.
 
+**The policy.** With no policy, a person or a program sets each limit. `resources.boxPolicy` with `{"policy":"fair","floorMb":1024}` lets the host divide its memory:
+
+- Each box that runs gets the floor. The rest goes in equal parts to the boxes that want more, and no box gets more than it wants.
+- The wish of a box is the memory that its leases hold and wait for. Each report has it in `wantMb`.
+- A box cannot grow above its size in `resources.boxSet` with `expect`.
+- The host keeps the memory of a stopped box, and of a box of an older version that reports no wish.
+- While the policy is on, the host refuses a limit and a move by hand. `{"policy":"manual"}` takes the policy away, and the limits stay.
+
+**The trace.** `resources.roomTrace` gives the last events of the rooms of a daemon as data: 4,096 or more, in the memory of the daemon. A host gives its reports, its orders and its counted memory. A box gives the orders that it got and its room. `roomTraceFindings` of the core examines the traces of a host and its boxes. It finds a sum above the memory, a growth in silence, a limit that no host ordered, and leases above the limit. After a restart, the trace has a new `life` and no old events, so a lab reads it before each restart.
+
 A lost message is not a fault, because each report gets the last order again. `resources.boxes` gives the limit and the counted memory of each box. The procedures are the messages.
 
 #### The link of a box to its host
@@ -1642,7 +1652,7 @@ With no more files, the daemon only reads. With the file `rooms.json`, it also g
 - A box with a `tokenFile` has a daemon with `parent.json`. Each box has its own token of 32 characters or more. The token permits only the report of that box.
 - A box with no `tokenFile` has no daemon. It counts at its full size.
 - When a size does not fit in the memory of the node, the daemon does not use it and names the box in the log.
-- The local procedures `resources.boxes`, `resources.boxSet`, `resources.boxMove` and `resources.boxMoveCancel` read and change the shares. The daemon serves them on `127.0.0.1` only.
+- The local procedures `resources.boxes`, `resources.boxSet`, `resources.boxMove`, `resources.boxMoveCancel` and `resources.boxPolicy` read and change the shares. The daemon serves them on `127.0.0.1` only.
 
 #### The remote read
 
