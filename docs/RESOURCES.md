@@ -1765,6 +1765,9 @@ The store also keeps the rate of the last 2 minutes at each minute, and the repl
   - A shell that becomes git with no fork counts as one git process, for the program that started the shell. The rate uses only the minutes in which the trace counted.
   - The commands of that evening are not known. The store of that computer has only the names of the programs, and the new counts start with this release.
   - On 2027-01-01, a count of 12 minutes on a different Linux computer had 1,676 git starts. Git itself started 129 of them: `git fetch` 76, `git push` 36 and `git commit` 17. No command got missing objects in that time.
+  - A longer count on a Linux computer, up to 2027-01-01 12:53 UTC, has 109,043 git starts in 502 minutes. Git itself started 13,306 of them, 26.5 a minute.
+  - The largest callers were `git fetch` with 4,598 starts, `git commit` with 2,315, `git-receive-pack` with 1,822 and `git push` with 1,529. Only 30 fetches got missing objects.
+  - `git maintenance` was 3,791 of the 13,306 starts, and `git commit` started 2,269 of these. With `git -c maintenance.auto=false commit`, a commit starts no other git process. Thus a test that makes many commits can use this setting.
   - A partial clone (`--filter=blob:none`) gives this ratio of four git processes for each web transport. A command that reads the files of a revision starts one fetch for each missing file.
   - In a partial clone with 191 missing files, one `git grep` with a revision started 191 fetches, 191 `git index-pack` and 191 `git maintenance`.
   - `headroom git fill [<folder>] [--rev <revision>]` asks git for the list of the missing files, and gets them all with one fetch. Then the same `git grep` starts no fetch.
