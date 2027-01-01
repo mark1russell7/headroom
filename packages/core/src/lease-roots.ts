@@ -11,6 +11,8 @@
  *   with that ID. A process with that ID and a later start is a new process, and it is not the root.
  * - At its first match, the root keeps its start. A later read accepts only a process with the ID and the same start.
  * - A process with no start is not proof of a new process, so it stays the root, as before this rule.
+ * - A lease that came after the last read has no match yet. Its client asked for it a moment ago, so its ID is the root
+ *   until the next read (`current`). Without this rule, the first starts of a new job count for no lease.
  */
 
 import type { Lease } from "./broker.ts";
@@ -64,6 +66,19 @@ export class LeaseRoots {
     }
     for (const id of this.#seen.keys()) if (!granted.has(id)) this.#seen.delete(id);
     return roots;
+  }
+
+  /**
+   * This function gives the roots of the last read, `roots`, and a root for each granted lease that no read saw yet. Such a
+   * root has no start. The engine uses it for the starts that it reads between two reads of the processes.
+   */
+  current(roots: ReadonlyMap<string, LeaseRoot>, leases: readonly Lease[]): Map<string, LeaseRoot> {
+    const all = new Map(roots);
+    for (const lease of leases) {
+      if (lease.state !== "granted" || lease.pid === null || this.#seen.get(lease.id)?.pid === lease.pid) continue;
+      all.set(lease.id, { pid: lease.pid, startedAt: undefined });
+    }
+    return all;
   }
 }
 

@@ -851,6 +851,14 @@ H29 counts all the starts exactly, from the sequence numbers of Windows. An owne
 - The counter `headroom.daemon.starts` gives the processes that the daemon started itself. Its attributes are `headroom.daemon.path` and `headroom.daemon.asked`.
 - The counter `headroom.trace.missed_starts` has the attribute `headroom.trace.miss.reason`.
 
+**The starts of a job by program (H227).** The record of a job gives its starts by program. On 2027-01-01, the store of a Linux computer had 2,144 jobs of 10 hours with two or more processes. Only 818 of them had their programs. There were three causes:
+
+- **The new lease.** The engine reads the processes each 10 seconds, and that read gives the root of each lease. The end of each lease also reads the trace. A job that started between the two had no root, so its first start and all its children counted for no job. After the change, the client of a new lease is its root until the next read.
+- **The last batch.** The reader of Linux gives its starts one time each second. The last starts of a job came after the end of its lease, and the book had already forgotten it. After the change, an ended lease keeps its root for 3 seconds, and the next read completes its record. A start from after the end does not count.
+- **The inner job.** A process that the trace covered later got the outer lease. After the change, it gets the lease of the nearest client above it. The memory of an inner job stays in the outer lease.
+
+The counter `headroom.trace.job_starts` shows the gap. `headroom.trace.named` is `false` for the starts that a client counted and that no row of the record has. A probe on the real kernel ran the same seven jobs on the daemon before and after the change. Before, the two short jobs, the two inner jobs and one more job had no programs. After it, each record has programs.
+
 **Linux (H285).** `trace-linux.ts` gives the same trace from the process events of the kernel (the process connector of netlink). `trace-linux-reader.ts` is its worker thread.
 
 - The kernel tells each fork, exec and exit of the computer. No process moves to a different cgroup, and no child can leave the trace. Thus `hold` has no effect.
