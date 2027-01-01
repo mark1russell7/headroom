@@ -27,7 +27,7 @@
     "@mark1russell7/optional": "^1.6.0",
     "@mark1russell7/otel-ts": "^0.21.13",
     "@mark1russell7/rigor-statistics": "^0.2.9",
-    "@mark1russell7/scheduler": "^0.2.0",
+    "@mark1russell7/scheduler": "^0.3.0",
     "@mark1russell7/service": "^0.15.1",
     "@mark1russell7/sqlite": "^0.9.0",
     "@mark1russell7/text": "^0.0.52",

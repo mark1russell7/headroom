@@ -24,12 +24,15 @@
  * box go on, and a box that has this order refuses each order of the lost time. After its answer, the box gets its limit
  * back when the memory is free. A box that the old copy does not have is unknown, and `expect` adds it again.
  *
+ * With a policy (`room-policy.ts`), each report of a box also sets the limits of all boxes that the policy can change.
+ *
  * This module has no clock and no input or output.
  */
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { compareGrantNumbers, isGrantNumber, isOtherStore, newerGrantNumber, nextGrantNumber, type GrantNumber } from "./grant-number.ts";
 import { isRoomMb, type RoomOrder, type RoomReport } from "./room-grant.ts";
+import { fairLimits, type FirstWait, type PolicyBox, type RoomPolicy } from "./room-policy.ts";
 
 /** The attach names of the earlier lives of a box that the parent keeps. */
 const PAST_ATTACHES = 32;
@@ -57,6 +60,10 @@ export interface BoxShare {
   readonly heardAt: number | null;
   /** The limit that the box gets back after a restore of the store of the parent (H332), in MB. No value: the box has it. */
   readonly regainMb?: number | undefined;
+  /** The memory that the box wanted in its last report, in MB. A box of an older version gives no value. */
+  readonly wantMb?: number | undefined;
+  /** The first waiting lease of the last report. */
+  readonly first?: FirstWait | undefined;
 }
 
 /** A move of room from one box to another one (H335). `shrink`: the parent waits for the first box. `grow`: it waits for the second one. */
@@ -75,6 +82,8 @@ export interface RoomSharesState {
   readonly last: GrantNumber | null;
   readonly boxes: readonly BoxShare[];
   readonly moves: readonly RoomMove[];
+  /** The policy that sets the limits. With no value, a person or a program sets them. */
+  readonly policy?: RoomPolicy | undefined;
 }
 
 /** The view of the shares. */
@@ -105,6 +114,8 @@ export interface ReportAnswer {
   readonly order: RoomOrder | null;
   /** The moves that this report ended. */
   readonly moved: readonly RoomMove[];
+  /** The number of limits that the policy changed after this report. With no policy, there is no value. */
+  readonly balanced?: number | undefined;
 }
 
 /** A change of the share of one box. `expect` gives a new box or a new size. `started` comes before the next start of the box. */
@@ -114,6 +125,9 @@ export type BoxChange = { readonly do: "expect" | "limit"; readonly box: string;
 export type ShareChange = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
 const DONE: ShareChange = { ok: true };
+
+/** The reason of a refusal of a change by hand while a policy sets the limits. */
+const BY_POLICY = "the policy of the host sets the limits";
 
 /** This function gives a refusal. */
 function refused(reason: string): ShareChange {
@@ -150,6 +164,7 @@ export class RoomShares {
   readonly #boxes = new Map<string, BoxShare>();
   #moves: RoomMove[] = [];
   #last: GrantNumber | null;
+  #policy: RoomPolicy | undefined;
 
   constructor(options: RoomSharesOptions) {
     if (!isRoomMb(options.memoryMb)) throw withErrorKind(new RangeError("The memory of the host must be a number of 0 or more"), "invalid");
@@ -159,6 +174,7 @@ export class RoomShares {
     this.#last = options.state?.last ?? null;
     for (const box of options.state?.boxes ?? []) this.#boxes.set(box.box, box);
     this.#moves = [...(options.state?.moves ?? [])];
+    this.#policy = options.state?.policy;
     const wrote = options.state?.store;
     if (wrote !== undefined && this.#store !== undefined && wrote !== this.#store) this.#restored();
   }
@@ -176,7 +192,7 @@ export class RoomShares {
 
   /** This function gives the state for the store. */
   state(): RoomSharesState {
-    return { ...(this.#store === undefined ? {} : { store: this.#store }), last: this.#last, boxes: [...this.#boxes.values()], moves: [...this.#moves] };
+    return { ...(this.#store === undefined ? {} : { store: this.#store }), last: this.#last, boxes: [...this.#boxes.values()], moves: [...this.#moves], ...(this.#policy === undefined ? {} : { policy: this.#policy }) };
   }
 
   /** This function gives the state with the sums. */
@@ -209,6 +225,7 @@ export class RoomShares {
     if (!isRoomMb(limitMb)) throw withErrorKind(new RangeError("The limit of a box must be a number of MB of 0 or more"), "invalid");
     const share = this.#boxes.get(box);
     if (share === undefined) return refused(`no box has the name ${box}`);
+    if (this.#policy !== undefined) return refused(BY_POLICY);
     if (this.#moveOf(box) !== undefined) return refused(`a move of room changes ${box} at this time`);
     if (share.regainMb !== undefined) return refused(waitsForRegain(box));
     return this.#set(share, limitMb);
@@ -221,6 +238,7 @@ export class RoomShares {
   move(from: string, to: string, mb: number, now: number): ShareChange {
     if (!(isRoomMb(mb) && mb > 0)) throw withErrorKind(new RangeError("A move needs an amount of MB above 0"), "invalid");
     if (from === to) return refused("a move needs two boxes");
+    if (this.#policy !== undefined) return refused(BY_POLICY);
     const source = this.#boxes.get(from);
     const target = this.#boxes.get(to);
     if (source === undefined || target === undefined) return refused(`no box has the name ${source === undefined ? from : to}`);
@@ -273,11 +291,60 @@ export class RoomShares {
     return DONE;
   }
 
+  /**
+   * This function sets the policy of the host, or takes it away with `null`. The limits stay as they are until the next
+   * report of a box. A move that is open goes on, and the policy does not change its two boxes.
+   */
+  setPolicy(policy: RoomPolicy | null): ShareChange {
+    if (policy !== null && !isRoomMb(policy.floorMb)) throw withErrorKind(new RangeError("The floor of the policy must be a number of MB of 0 or more"), "invalid");
+    this.#policy = policy ?? undefined;
+    return DONE;
+  }
+
+  /**
+   * This function sets the limits by the policy, and gives the number of the changed limits. The shrinks come first. A grow
+   * takes only free memory, so a box gets the rest of its part when another box reports its shrink.
+   *
+   * Some boxes are not in the division, and the policy keeps their memory for them. Such a box did not report its wish, or
+   * it is in a move. Or it waits for its limit after a restore, or the host stopped it. So a stopped box can start again.
+   */
+  #balance(floorMb: number): number {
+    const open: Array<BoxShare & PolicyBox> = [];
+    let keptMb = 0;
+    for (const share of this.#boxes.values()) {
+      const { wantMb } = share;
+      if (wantMb !== undefined && share.attach !== null && share.stoppedMb === null && share.regainMb === undefined && this.#moveOf(share.box) === undefined) open.push({ ...share, wantMb });
+      else keptMb += Math.max(share.targetMb, share.countedMb, share.stoppedMb ?? 0);
+    }
+    const limits = fairLimits(this.#memoryMb - keptMb, floorMb, open);
+    let changed = 0;
+    const set = (box: string, limitMb: number): void => {
+      if (this.#set(this.#boxes.get(box) as BoxShare, limitMb).ok) changed += 1;
+    };
+    for (const [index, { box, targetMb }] of open.entries()) if ((limits[index] as number) < targetMb) set(box, limits[index] as number);
+    for (const [index, { box, targetMb, countedMb }] of open.entries()) {
+      const limitMb = Math.min(limits[index] as number, countedMb + Math.max(0, Math.floor(this.#memoryMb - this.#counted())));
+      if (limitMb > targetMb) set(box, limitMb);
+    }
+    return changed;
+  }
+
   /** This function applies a report of a box, and gives the order that the box must apply. */
   report(report: RoomReport, now: number): ReportAnswer {
+    const heard = this.#hear(report, now);
+    if (this.#policy === undefined || heard.verdict === "unknown" || heard.verdict === "stopped" || heard.verdict === "old-life") return heard;
+    const balanced = this.#balance(this.#policy.floorMb);
+    // The policy can change the order of this box, so the answer has the order after it.
+    return { ...heard, order: heard.order === null ? this.#pending(report.box) : this.order(report.box), balanced };
+  }
+
+  #hear(report: RoomReport, now: number): ReportAnswer {
     if (report.number !== null && !isGrantNumber(report.number)) throw withErrorKind(new RangeError("The number of a report has an epoch and a sequence of 0 or more"), "invalid");
     if (!isRoomMb(report.limitMb)) throw withErrorKind(new RangeError("The limit of a report must be a number of MB of 0 or more"), "invalid");
-    const share = this.#boxes.get(report.box);
+    if (report.wantMb !== undefined && !isRoomMb(report.wantMb)) throw withErrorKind(new RangeError("The wanted memory of a report must be a number of MB of 0 or more"), "invalid");
+    if (report.first !== undefined && !(isRoomMb(report.first.needMb) && isRoomMb(report.first.waitedMs))) throw withErrorKind(new RangeError("The first waiting lease of a report has a need and a wait of 0 or more"), "invalid");
+    const known = this.#boxes.get(report.box);
+    const share = known === undefined ? undefined : { ...known, wantMb: report.wantMb, first: report.first };
     const answer = (verdict: ReportVerdict, moved: readonly RoomMove[] = []): ReportAnswer => ({ box: report.box, verdict, order: verdict === "settled" || verdict === "shrinking" ? this.#pending(report.box) : this.order(report.box), moved });
     if (share === undefined) return { box: report.box, verdict: "unknown", order: null, moved: [] };
     if (share.stoppedMb !== null) return { box: report.box, verdict: "stopped", order: null, moved: [] };
@@ -342,7 +409,8 @@ export class RoomShares {
       this.#issue({ ...share, stoppedMb: Math.max(share.stoppedMb, limitMb) }, limitMb);
       return DONE;
     }
-    const short = this.#short(Math.max(0, limitMb - share.countedMb));
+    // A smaller limit takes no memory, so it is possible also when the host counts more than its memory.
+    const short = limitMb <= share.countedMb ? null : this.#short(limitMb - share.countedMb);
     if (short !== null) return refused(short);
     this.#issue({ ...share, countedMb: Math.max(share.countedMb, limitMb) }, limitMb);
     return DONE;

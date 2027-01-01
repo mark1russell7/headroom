@@ -1,4 +1,4 @@
-import { Engine, HOLDS_POLICY, Store, type Config, type HeadView, type PoolView, type QueueEngineView, type Sampler } from "@headroom/core";
+import { defaultQueueEngine, Engine, HOLDS_POLICY, Store, type Config, type HeadView, type PoolView, type QueueEngineView, type Sampler } from "@headroom/core";
 import { describe, expect, it } from "vitest";
 import { resourceProcedures } from "./procedures.ts";
 
@@ -21,11 +21,12 @@ describe("the procedures of the queue engine", () => {
       return (await (procedure.handler as unknown as (value: unknown, context: unknown) => Promise<T>)(parsed, {})) as T;
     };
     const differences = { refused: 0, passed: 0, kept: 0 };
-    expect(await call<QueueEngineView>("resources.queue", {})).toEqual({ engine: "broker", picks: "broker", starts: 0, differences, faults: 0 });
+    expect(await call<QueueEngineView>("resources.queue", {})).toEqual({ engine: defaultQueueEngine(), picks: defaultQueueEngine(), starts: 0, differences, faults: 0 });
     expect((await call<Config>("config.set", { queueEngine: "scheduler" })).queueEngine).toBe("scheduler");
     expect(await call<QueueEngineView>("resources.queue", {})).toEqual({ engine: "scheduler", picks: "scheduler", starts: 0, differences, faults: 0 });
     await expect(call<Config>("config.set", { queueEngine: "other" })).rejects.toThrow();
-    expect((await call<Config>("config.set", { queueEngine: null })).queueEngine).toBe("broker");
+    expect((await call<Config>("config.set", { queueEngine: "broker" })).queueEngine).toBe("broker");
+    expect((await call<Config>("config.set", { queueEngine: null })).queueEngine).toBe(defaultQueueEngine());
     engine.close();
   });
 });

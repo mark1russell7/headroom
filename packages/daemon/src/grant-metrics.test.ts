@@ -201,7 +201,7 @@ describe("the metrics of the queue engine", () => {
 
   it("gives the lines of the log and of the command line", () => {
     const line = engineDifferenceLine({ leaseId: "l1", job: "j".repeat(300), kind: "kept", at: 1 });
-    expect(line).toBe(`The scheduler engine differs from the rules of the broker at the lease l1 (${"j".repeat(120)}): it did not pick the lease, but the rules of the broker let it start. The way back: headroom config queue-engine --clear`);
+    expect(line).toBe(`The scheduler engine differs from the rules of the broker at the lease l1 (${"j".repeat(120)}): it did not pick the lease, but the rules of the broker let it start. The way back: headroom config queue-engine broker`);
     expect(queueEngineLine({ engine: "scheduler", picks: "broker", starts: 12, differences: { refused: 1, passed: 0, kept: 3 }, faults: 2 })).toBe(
       "queue-engine: scheduler. The broker picked at the last tick. Starts by the scheduler engine since the start of the daemon: 12. Differences from the rules of the broker: 4 (1 refused, 0 passed, 3 kept). Faults: 2.",
     );

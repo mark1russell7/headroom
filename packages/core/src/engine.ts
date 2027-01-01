@@ -17,6 +17,8 @@ import { KERNEL_JUMP_ID, KernelJumps, kernelJumpMessage, startedInJump, type Ker
 import { holdMargin, LONG_HOLD_MARGIN, RUN_WINDOW_RUNS } from "./long-hold.ts";
 import { GrantGate, type GrantAdmission, type GrantGateEntry, type GrantNumber } from "./grant-number.ts";
 import type { RoomAnswer, RoomOrder, RoomReport, RoomState } from "./room-grant.ts";
+import type { RoomPolicy } from "./room-policy.ts";
+import { RoomTrace, type RoomTraceEvent, type RoomTraceView } from "./room-trace.ts";
 import { RoomShares, type BoxChange, type ReportAnswer, type RoomSharesView, type ShareChange } from "./room-shares.ts";
 import { kindPeak, runKind } from "./young-hold.ts";
 import { growingTagsText } from "./pool-advice.ts";
@@ -937,6 +939,10 @@ export class Engine {
   readonly #storeIdentity: StoreIdentity;
   /** H333: the room of the last write to the store. */
   #savedRoom: RoomState | null = null;
+  /** H333: the events of the rooms for a lab, and the last written state of the own room and of the counts. */
+  readonly #roomTrace = new RoomTrace(randomUUID());
+  #tracedRoom = "";
+  #tracedCount = "";
   /** H178: the expected run time of each job and holder, with the time of the read. */
   readonly #runTimes = new Map<string, { readonly at: number; readonly ms: number | null }>();
   /** H78: the key of each lease, or `null` for a lease with no key. */
@@ -2148,7 +2154,11 @@ export class Engine {
     this.#changes("applyRoom");
     const before = this.#broker.room();
     const answer = this.#broker.applyRoom(order);
-    if (!answer.applied) return answer;
+    const word: RoomTraceEvent = { at: this.#clock(), ev: "word", box: order.box, number: order.number, limitMb: order.limitMb, applied: answer.applied };
+    if (!answer.applied) {
+      this.#roomTrace.add(word);
+      return answer;
+    }
     try {
       this.#saveRoom();
     } catch (error) {
@@ -2156,6 +2166,8 @@ export class Engine {
       this.#broker.restoreRoom(before);
       throw error;
     }
+    this.#roomTrace.add(word);
+    this.#traceRoom();
     return answer;
   }
 
@@ -2166,6 +2178,7 @@ export class Engine {
   roomReport(): RoomReport | null {
     const report = this.#broker.roomReport();
     if (!this.#readOnly) this.#saveRoom();
+    this.#traceRoom();
     return report;
   }
 
@@ -2185,7 +2198,32 @@ export class Engine {
   /** This function applies a report of a box, and gives the order that the box must apply (H333). */
   reportRoom(report: RoomReport): ReportAnswer {
     this.#changesShares("reportRoom");
-    return this.#changeShares((shares) => shares.report(report, this.#clock()));
+    return this.#changeShares(
+      (shares) => shares.report(report, this.#clock()),
+      (answer) => this.#roomTrace.add({ at: this.#clock(), ev: "report", box: report.box, verdict: answer.verdict, limitMb: report.limitMb, heldMb: report.heldMb, wantMb: report.wantMb ?? null }),
+    );
+  }
+
+  /** This function sets the policy that divides the memory between the boxes (H333). With `null`, a person or a program sets the limits. */
+  setRoomPolicy(policy: RoomPolicy | null): ShareChange {
+    this.#changesShares("setRoomPolicy");
+    return this.#changeShares((shares) => shares.setPolicy(policy));
+  }
+
+  /** This function gives the trace of the rooms of this daemon, from the index `after` (H333). */
+  roomTrace(after = 0): RoomTraceView {
+    return this.#roomTrace.read(after);
+  }
+
+  /** This function writes the own room to the trace when a value changed. */
+  #traceRoom(): void {
+    const room = this.#broker.room();
+    if (room === null) return;
+    const event = { box: room.box, attach: room.attach, targetMb: room.targetMb, limitMb: room.limitMb, heldMb: this.#broker.roomHeldMb() };
+    const text = JSON.stringify(event);
+    if (text === this.#tracedRoom) return;
+    this.#tracedRoom = text;
+    this.#roomTrace.add({ at: this.#clock(), ev: "room", ...event });
   }
 
   /** This function changes the share of a box (H333): a new box, a limit, a stop by the host or the next start. */
@@ -2211,15 +2249,25 @@ export class Engine {
   }
 
   /** This function gives the shares from the store. The memory of the boxes is the memory of the computer less the reserve. */
-  #roomShares(): RoomShares {
-    return new RoomShares({ memoryMb: Math.max(0, this.#memory.totalMb - this.#reserveMb), epoch: this.#broker.grantNumber().epoch, store: this.#storeIdentity.id, state: this.#store.roomShares() ?? undefined });
+  #roomShares(state = this.#store.roomShares()): RoomShares {
+    return new RoomShares({ memoryMb: Math.max(0, this.#memory.totalMb - this.#reserveMb), epoch: this.#broker.grantNumber().epoch, store: this.#storeIdentity.id, state: state ?? undefined });
   }
 
   /** This function changes the shares. The store has the change before the caller gets the answer, so no order can be lost by a crash. */
-  #changeShares<T>(change: (shares: RoomShares) => T): T {
-    const shares = this.#roomShares();
+  #changeShares<T>(change: (shares: RoomShares) => T, heard?: (result: T) => void): T {
+    const stored = this.#store.roomShares();
+    // The shares of a restored store give new orders at their start (H332), so the old numbers come from the store.
+    const numbers = new Map(stored?.boxes.map((share) => [share.box, JSON.stringify(share.number)]));
+    const shares = this.#roomShares(stored);
     const result = change(shares);
     this.#store.saveRoomShares(shares.state());
+    // The trace has only the changes that the store has.
+    heard?.(result);
+    const { boxes, memoryMb, countedMb } = shares.view();
+    for (const { box, number, targetMb } of boxes) if (number !== null && JSON.stringify(number) !== numbers.get(box)) this.#roomTrace.add({ at: this.#clock(), ev: "order", box, number, limitMb: targetMb });
+    const count = JSON.stringify([memoryMb, countedMb]);
+    if (count !== this.#tracedCount) this.#roomTrace.add({ at: this.#clock(), ev: "count", memoryMb, countedMb });
+    this.#tracedCount = count;
     return result;
   }
 
@@ -5242,6 +5290,7 @@ export class Engine {
    */
   #persist(ticked: readonly Lease[]): Lease[] {
     const stops = this.#stopInner();
+    this.#traceRoom();
     const changed = ticked.map((lease) => stops.find((stop) => stop.lease.id === lease.id)?.lease ?? lease);
     const peaks = this.#broker.takePeaks();
     this.#store.saveLeasePeaks(peaks, this.#now());

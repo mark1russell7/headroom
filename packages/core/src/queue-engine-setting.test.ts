@@ -6,9 +6,10 @@ import type { EngineDifferenceEvent } from "./broker.ts";
 import { Engine } from "./engine.ts";
 import { HOLDS_POLICY } from "./pool.ts";
 import type { Sampler } from "./sampler.ts";
+import { defaultQueueEngine } from "./queue-engine.ts";
 import { Store } from "./store.ts";
 
-// The engine of the queue is a setting. The default is the broker, and `null` is the way back at each time.
+// The engine of the queue is a setting. The platform gives the default, and `broker` is the way back at each time.
 
 const SAME = { refused: 0, passed: 0, kept: 0 };
 
@@ -35,18 +36,28 @@ function start(store: Store, free: { mb: number }, clock: { now: number } = { no
 }
 
 describe("the engine of the queue as a setting", () => {
-  it("is off by default: the broker picks, and the scheduler starts nothing", () => {
+  it("is the engine of the platform with no setting, and that engine picks", () => {
     const engine = start(new Store(":memory:"), { mb: 9000 });
-    expect(engine.config().queueEngine).toBe("broker");
+    const byDefault = defaultQueueEngine();
+    expect(engine.config().queueEngine).toBe(byDefault);
+    expect(engine.request({ holder: "shop", job: "tests", amounts: { memory: 500 } }).state).toBe("granted");
+    expect(engine.queueEngineView()).toEqual({ engine: byDefault, picks: byDefault, starts: byDefault === "scheduler" ? 1 : 0, differences: SAME, faults: 0 });
+    engine.close();
+  });
+
+  it("is off with the setting broker: the broker picks, and the scheduler starts nothing", () => {
+    const engine = start(new Store(":memory:"), { mb: 9000 });
+    expect(engine.setConfig({ queueEngine: "broker" }).queueEngine).toBe("broker");
     expect(engine.request({ holder: "shop", job: "tests", amounts: { memory: 500 } }).state).toBe("granted");
     expect(engine.queueEngineView()).toEqual({ engine: "broker", picks: "broker", starts: 0, differences: SAME, faults: 0 });
     engine.close();
   });
 
-  it("picks with the scheduler after the switch, keeps the setting after a restart, and gives the broker back on null", () => {
+  it("picks with the scheduler after the switch, keeps the setting after a restart, and gives the broker back on its name", () => {
     const path = storePath();
     const free = { mb: 9000 };
     const first = start(new Store(path), free);
+    first.setConfig({ queueEngine: "broker" });
     const running = first.request({ holder: "shop", job: "before", amounts: { memory: 8000 } });
     const waits = first.request({ holder: "shop", job: "waits", amounts: { memory: 4000 } });
     expect([running.state, waits.state]).toEqual(["granted", "waiting"]);
@@ -60,7 +71,7 @@ describe("the engine of the queue as a setting", () => {
 
     const second = start(new Store(path), free);
     expect(second.queueEngineView().engine).toBe("scheduler");
-    expect(second.setConfig({ queueEngine: null }).queueEngine).toBe("broker");
+    expect(second.setConfig({ queueEngine: "broker" }).queueEngine).toBe("broker");
     // The way back keeps the lease that the scheduler started, and the broker picks the next one.
     expect(second.get(waits.id)?.state).toBe("granted");
     expect(second.request({ holder: "shop", job: "after", amounts: { memory: 500 } }).state).toBe("granted");
@@ -68,13 +79,13 @@ describe("the engine of the queue as a setting", () => {
     second.close();
   });
 
-  it("refuses an unknown engine and changes nothing, and reads an unknown text of the store as the broker", () => {
+  it("refuses an unknown engine and changes nothing, and reads an unknown text of the store as the default", () => {
     const store = new Store(":memory:");
     const engine = start(store, { mb: 9000 });
     expect(() => engine.setConfig({ queueEngine: "other" as never, grantPolicy: { mode: "pooled", level: 0.99 } })).toThrow("The engine of the queue must be one of broker, scheduler");
-    expect(engine.config()).toMatchObject({ queueEngine: "broker", grantPolicy: HOLDS_POLICY });
+    expect(engine.config()).toMatchObject({ queueEngine: defaultQueueEngine(), grantPolicy: HOLDS_POLICY });
     store.setConfig("queueEngine", "other");
-    expect(store.config().queueEngine).toBe("broker");
+    expect(store.config().queueEngine).toBe(defaultQueueEngine());
     engine.close();
   });
 

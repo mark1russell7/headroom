@@ -1,4 +1,4 @@
-import { Engine, Store, type ReportAnswer, type RoomAnswer, type RoomReport, type RoomSharesView, type RoomState, type Sampler, type ShareChange } from "@headroom/core";
+import { Engine, roomTraceFindings, Store, type ReportAnswer, type RoomAnswer, type RoomReport, type RoomSharesView, type RoomState, type RoomTraceView, type Sampler, type ShareChange } from "@headroom/core";
 import { captureTelemetry, type TelemetryCapture } from "@mark1russell7/rigor-testkit/otel";
 import { trace } from "@opentelemetry/api";
 import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
@@ -8,7 +8,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { READ_FAILURES_METRIC } from "./read-failures.ts";
 import { resourceProcedures } from "./procedures.ts";
 import {
+  ROOM_BALANCED_ATTRIBUTE,
   ROOM_BOX_METRIC,
+  ROOM_CHANGE_ATTRIBUTE,
   ROOM_CHANGE_SPAN,
   ROOM_CHANGES_METRIC,
   ROOM_FREE_METRIC,
@@ -117,6 +119,42 @@ describe("the procedures of the rooms", () => {
     const moved = (await capture.logRecords()).filter((each) => each.eventName === ROOM_MOVED_EVENT);
     expect(moved.map((each) => each.body)).toEqual(["3000 MB moved from agents to pool."]);
     expect(spans.map((span) => span.spanContext().spanId)).toContain(moved[0]?.spanContext?.spanId);
+  });
+
+  it("divides the memory by the policy fair, and gives the trace of each daemon", async () => {
+    const capture = capturedContext();
+    const host = daemon();
+    const boxes = { agents: daemon(), pool: daemon() };
+    expect(await host.call<ShareChange>("boxPolicy", { policy: "fair", floorMb: 1024 })).toEqual({ ok: true });
+    for (const box of ["agents", "pool"] as const) {
+      await host.call("boxSet", { do: "expect", box, mb: 8000 });
+      await boxes[box].call("roomAttach", { parent: "host", box });
+    }
+    boxes.pool.engine.request({ holder: "shop", job: "tests", amounts: { memory: 6000 } });
+    const round = async (): Promise<void> => {
+      for (const box of ["agents", "pool"] as const) await exchange(host, boxes[box], (await boxes[box].call<{ report: RoomReport }>("roomReport")).report);
+    };
+    await round();
+    await round();
+    const limits = (await host.call<RoomSharesView>("boxes")).boxes.map((each) => [each.box, each.targetMb]);
+    // The wish of the pool goes up to a multiple of 64 MB.
+    expect(limits).toEqual([
+      ["agents", 1024],
+      ["pool", 6016],
+    ]);
+    expect(await host.call<ShareChange>("boxSet", { do: "limit", box: "pool", mb: 100 })).toEqual({ ok: false, reason: "the policy of the host sets the limits" });
+
+    const view = await host.call<RoomTraceView>("roomTrace");
+    const traces = [await boxes.agents.call<RoomTraceView>("roomTrace"), await boxes.pool.call<RoomTraceView>("roomTrace")];
+    expect(new Set(view.events.map((event) => event.ev))).toEqual(new Set(["report", "order", "count"]));
+    expect(traces.map((trace) => trace.events.some((event) => event.ev === "word" && event.applied))).toEqual([true, true]);
+    expect(roomTraceFindings([view], traces)).toEqual([]);
+    expect((await host.call<RoomTraceView>("roomTrace", { after: view.next })).events).toEqual([]);
+
+    const balanced = (await capture.spans()).filter((span) => span.name === ROOM_REPORT_SPAN).map((span) => span.attributes[ROOM_BALANCED_ATTRIBUTE]);
+    expect(balanced.every((count) => typeof count === "number")).toBe(true);
+    const changes = (await capture.metricPoints()).filter((point) => point.name === ROOM_CHANGES_METRIC);
+    expect(changes.map((point) => point.attributes[ROOM_CHANGE_ATTRIBUTE])).toEqual(expect.arrayContaining(["policy", "balance"]));
   });
 
   it("gives a log record and a count for a refused order and for a refused change", async () => {

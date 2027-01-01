@@ -170,7 +170,7 @@ const DIFFERENCE_TEXTS: Readonly<Record<EngineDifference, string>> = {
 
 /** This function gives the line of the log for the first difference of one kind for a lease. */
 export function engineDifferenceLine(event: EngineDifferenceEvent): string {
-  return `The scheduler engine differs from the rules of the broker at the lease ${event.leaseId} (${event.job.slice(0, 120)}): ${DIFFERENCE_TEXTS[event.kind]}. The way back: headroom config queue-engine --clear`;
+  return `The scheduler engine differs from the rules of the broker at the lease ${event.leaseId} (${event.job.slice(0, 120)}): ${DIFFERENCE_TEXTS[event.kind]}. The way back: headroom config queue-engine broker`;
 }
 
 /** This function gives the line of the command line for the engine of the queue. A daemon from before the count of the faults gives no count. */

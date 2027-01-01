@@ -2,9 +2,9 @@ import { mulberry32 } from "@mark1russell7/rigor-generators";
 import { describe, expect, it } from "vitest";
 import { Broker, PERSON_PRIORITY, type BrokerOptions, type Capacity, type Lease, type LeaseRequest } from "./broker.ts";
 import { comparePicks, replayPicks } from "./pick-replay.ts";
-import { HOLDS_POLICY, POOLED_POLICY } from "./pool.ts";
+import { HOLDS_POLICY, POOLED_POLICY, ratioTable } from "./pool.ts";
 import { poolReplay, type PoolLease, type PoolMemorySample, type PoolReplayOptions, type PoolReplayRun } from "./pool-replay.ts";
-import { isQueueEngine, nextPick, queueEngineOf, type EngineRun, type EngineState, type EngineWaiter } from "./queue-engine.ts";
+import { defaultQueueEngine, isQueueEngine, nextPick, queueEngineOf, type EnginePick, type EngineRun, type EngineState, type EngineWaiter } from "./queue-engine.ts";
 import { MEMORY } from "./types.ts";
 
 const SECOND = 1000;
@@ -28,45 +28,51 @@ const state = (more: Partial<EngineState>): EngineState => ({
 });
 
 describe("the names of the engines", () => {
-  it("gives the broker for no setting and for an unknown name", () => {
-    expect([undefined, "", "other", "broker", "scheduler"].map(queueEngineOf)).toEqual(["broker", "broker", "broker", "broker", "scheduler"]);
+  it("gives the scheduler on Linux and the broker on each other platform, for no setting and for an unknown name", () => {
+    const on = (platform: NodeJS.Platform) => [undefined, "", "other", "broker", "scheduler"].map((value) => queueEngineOf(value, platform));
+    expect(on("linux")).toEqual(["scheduler", "scheduler", "scheduler", "broker", "scheduler"]);
+    expect(on("win32")).toEqual(["broker", "broker", "broker", "broker", "scheduler"]);
+    expect([defaultQueueEngine("linux"), defaultQueueEngine("win32"), defaultQueueEngine("darwin")]).toEqual(["scheduler", "broker", "broker"]);
     expect([isQueueEngine("scheduler"), isQueueEngine("other"), isQueueEngine(undefined)]).toEqual([true, false, false]);
   });
 });
 
+/** This function gives the id of the next pick, or `null`. */
+const idOf = (at: EngineState): string | null => nextPick(at)?.id ?? null;
+
 describe("one pick of the scheduler engine", () => {
   it("gives no lease for an empty queue, and none that does not fit", () => {
-    expect(nextPick(state({}))).toBeNull();
-    expect(nextPick(state({ waiting: [waiter("large", 1001)] }))).toBeNull();
-    expect(nextPick(state({ waiting: [waiter("exact", 1000)] }))).toBe("exact");
+    expect(idOf(state({}))).toBeNull();
+    expect(idOf(state({ waiting: [waiter("large", 1001)] }))).toBeNull();
+    expect(idOf(state({ waiting: [waiter("exact", 1000)] }))).toBe("exact");
   });
 
   it("gives the first lease that fits, and the order of the queue breaks a tie", () => {
-    expect(nextPick(state({ waiting: [waiter("large", 2000), waiter("z", 500), waiter("a", 500)] }))).toBe("z");
+    expect(idOf(state({ waiting: [waiter("large", 2000), waiter("z", 500), waiter("a", 500)] }))).toBe("z");
   });
 
   it("puts a lease of a person first, then the class of the item, then the priority with its age", () => {
     const old = waiter("old", 600, { since: START - 30 * MINUTE });
-    expect(nextPick(state({ waiting: [old, waiter("high", 600, { priority: 90 })] }))).toBe("high");
-    expect(nextPick(state({ waiting: [old, waiter("high", 600, { priority: 70 })] }))).toBe("old");
-    expect(nextPick(state({ waiting: [waiter("late", 600, { priority: 1000, itemClass: 1 }), old] }))).toBe("old");
-    expect(nextPick(state({ waiting: [old, waiter("person", 600, { person: true, itemClass: 9 })] }))).toBe("person");
+    expect(idOf(state({ waiting: [old, waiter("high", 600, { priority: 90 })] }))).toBe("high");
+    expect(idOf(state({ waiting: [old, waiter("high", 600, { priority: 70 })] }))).toBe("old");
+    expect(idOf(state({ waiting: [waiter("late", 600, { priority: 1000, itemClass: 1 }), old] }))).toBe("old");
+    expect(idOf(state({ waiting: [old, waiter("person", 600, { person: true, itemClass: 9 })] }))).toBe("person");
   });
 
   it("keeps the place of a first request after its wait, and lets a lease pass that ends before its start", () => {
     const head = waiter("head", 3000, { since: START - 2 * MINUTE });
     const running = [run("big", 3000, START + 5 * MINUTE)];
-    expect(nextPick(state({ running, waiting: [head, waiter("short", 500, { runMs: 4 * MINUTE })] }))).toBe("short");
-    expect(nextPick(state({ running, waiting: [head, waiter("long", 500, { runMs: 6 * MINUTE })] }))).toBe("long");
-    expect(nextPick(state({ running, waiting: [head, waiter("long", 1000, { runMs: 6 * MINUTE })] }))).toBe("long");
-    expect(nextPick(state({ running, waiting: [{ ...head, needs: { [MEMORY]: 3500 } }, waiter("long", 1000, { runMs: 6 * MINUTE })] }))).toBeNull();
+    expect(idOf(state({ running, waiting: [head, waiter("short", 500, { runMs: 4 * MINUTE })] }))).toBe("short");
+    expect(idOf(state({ running, waiting: [head, waiter("long", 500, { runMs: 6 * MINUTE })] }))).toBe("long");
+    expect(idOf(state({ running, waiting: [head, waiter("long", 1000, { runMs: 6 * MINUTE })] }))).toBe("long");
+    expect(idOf(state({ running, waiting: [{ ...head, needs: { [MEMORY]: 3500 } }, waiter("long", 1000, { runMs: 6 * MINUTE })] }))).toBeNull();
     // Before its wait of a minute the first request keeps no place.
-    expect(nextPick(state({ running, waiting: [{ ...head, since: START, needs: { [MEMORY]: 3500 } }, waiter("long", 1000, { runMs: 6 * MINUTE })] }))).toBe("long");
+    expect(idOf(state({ running, waiting: [{ ...head, since: START, needs: { [MEMORY]: 3500 } }, waiter("long", 1000, { runMs: 6 * MINUTE })] }))).toBe("long");
   });
 
   it("uses the backfill limit when no end gives the room of the first request", () => {
     const head = waiter("head", 1500, { since: START - 2 * MINUTE });
-    const ask = (runMs: number, needMb = 600, start = START - 5 * MINUTE): string | null => nextPick(state({ running: [run("server", 6000, null, { start })], waiting: [head, waiter("next", needMb, { runMs })] }));
+    const ask = (runMs: number, needMb = 600, start = START - 5 * MINUTE): string | null => idOf(state({ running: [run("server", 6000, null, { start })], waiting: [head, waiter("next", needMb, { runMs })] }));
     expect([ask(10 * MINUTE), ask(11 * MINUTE)]).toEqual(["next", null]);
     // The first request waits for 500 MB of others, so a later lease can go in the cap of that room.
     expect(ask(11 * MINUTE, 500)).toBe("next");
@@ -76,7 +82,7 @@ describe("one pick of the scheduler engine", () => {
 
   it("keeps the place of a first request behind a gate", () => {
     const head = waiter("head", 500, { since: START - 2 * MINUTE, gate: { opener: "other" } });
-    const ask = (runMs: number, needMb = 800): string | null => nextPick(state({ running: [run("other", 0, START + 5 * MINUTE)], waiting: [head, waiter("next", needMb, { runMs })] }));
+    const ask = (runMs: number, needMb = 800): string | null => idOf(state({ running: [run("other", 0, START + 5 * MINUTE)], waiting: [head, waiter("next", needMb, { runMs })] }));
     expect([ask(4 * MINUTE), ask(6 * MINUTE), ask(6 * MINUTE, 500)]).toEqual(["next", null, "next"]);
   });
 
@@ -85,8 +91,49 @@ describe("one pick of the scheduler engine", () => {
     const running = [run("first", 1000, START + MINUTE), run("second", 1000, START + 9 * MINUTE)];
     const small = (runMs: number): EngineWaiter => waiter("small", 0, { needs: { gpu: 1 }, runMs });
     // The room of the first request comes with the second end, so the lease of 8 minutes cannot delay it.
-    expect(nextPick(state({ free: { [MEMORY]: -500, gpu: 1 }, running, waiting: [{ ...head, needs: { [MEMORY]: 1000, gpu: 1 } }, small(8 * MINUTE)] }))).toBe("small");
-    expect(nextPick(state({ free: { [MEMORY]: 0, gpu: 1 }, running, waiting: [{ ...head, needs: { [MEMORY]: 1000, gpu: 1 } }, small(8 * MINUTE)] }))).toBeNull();
+    expect(idOf(state({ free: { [MEMORY]: -500, gpu: 1 }, running, waiting: [{ ...head, needs: { [MEMORY]: 1000, gpu: 1 } }, small(8 * MINUTE)] }))).toBe("small");
+    expect(idOf(state({ free: { [MEMORY]: 0, gpu: 1 }, running, waiting: [{ ...head, needs: { [MEMORY]: 1000, gpu: 1 } }, small(8 * MINUTE)] }))).toBeNull();
+  });
+});
+
+describe("the loans, the reserve and the claim in one pick", () => {
+  const long = run("long", 3000, null);
+  const loaned = (id: string, needMb: number, more: Partial<EngineWaiter> = {}): EngineWaiter => waiter(id, needMb, { runMs: MINUTE, loanMs: MINUTE, ...more });
+
+  it("starts a lease on a loan only when it can borrow and the long leases lend the room", () => {
+    const ask = (lease: EngineWaiter, lendMb?: number): EnginePick | null => nextPick(state({ running: [long], waiting: [lease], ...(lendMb === undefined ? {} : { lendable: { [MEMORY]: lendMb } }) }));
+    expect(ask(loaned("fits", 1000), 500)).toEqual({ id: "fits", loan: false });
+    expect(ask(loaned("short", 1500), 500)).toEqual({ id: "short", loan: true });
+    expect([ask(loaned("large", 1501), 500), ask(loaned("none", 1500)), ask(waiter("whole", 1500), 500)]).toEqual([null, null, null]);
+  });
+
+  it("gives no loan that delays the first request, and none behind a gate of the host", () => {
+    const head = waiter("head", 2000, { since: START - 2 * MINUTE });
+    const running = [run("big", 3000, START + 5 * MINUTE)];
+    const ask = (loanMs: number): EnginePick | null => nextPick(state({ running, lendable: { [MEMORY]: 2000 }, waiting: [head, loaned("next", 2500, { runMs: loanMs, loanMs })] }));
+    expect([ask(4 * MINUTE), ask(6 * MINUTE)]).toEqual([{ id: "next", loan: true }, null]);
+    expect(nextPick(state({ running, lendable: { [MEMORY]: 2000 }, waiting: [loaned("gated", 2500, { gate: { opener: "big" } })] }))).toBeNull();
+  });
+
+  it("pays a free room below 0 from the room to lend and from the reserve", () => {
+    const ask = (lease: EngineWaiter): EnginePick | null => nextPick(state({ free: { [MEMORY]: -300 }, lendable: { [MEMORY]: 1000 }, running: [long], waiting: [lease] }));
+    expect([ask(loaned("loan", 700)), ask(loaned("loan", 701))]).toEqual([{ id: "loan", loan: true }, null]);
+    const forced = (needMb: number): EngineWaiter => waiter("force", needMb, { reserve: { [MEMORY]: 1000 } });
+    expect([ask(forced(700)), ask(forced(701))]).toEqual([{ id: "force", loan: false }, null]);
+  });
+
+  it("starts a lease whose needs fit below its claim, and keeps the claim of a first request that waits", () => {
+    expect(nextPick(state({ waiting: [waiter("grows", 900, { claim: { [MEMORY]: 9000 } })] }))).toEqual({ id: "grows", loan: false });
+    const head = (claimMb: number): EngineWaiter => waiter("head", 1100, { since: START - 2 * MINUTE, claim: { [MEMORY]: claimMb } });
+    const ask = (claimMb: number): string | null => idOf(state({ running: [run("big", 1000, START + 5 * MINUTE)], waiting: [head(claimMb), waiter("next", 500, { runMs: 6 * MINUTE })] }));
+    expect([ask(1500), ask(1501)]).toEqual(["next", null]);
+  });
+
+  it("starts no later lease in the room of a lease that this tick granted", () => {
+    const granted = run("now", 4200, START + 3 * MINUTE, { start: START, place: { since: START - MINUTE, priority: 50, person: false, itemClass: 2, runMs: 3 * MINUTE } });
+    const waiting = [waiter("head", 7000, { since: START - 20 * MINUTE }), waiter("small", 100, { runMs: MINUTE })];
+    expect(idOf(state({ free: { [MEMORY]: 73 }, running: [granted], waiting }))).toBeNull();
+    expect(idOf(state({ free: { [MEMORY]: 100 }, running: [granted], waiting }))).toBe("small");
   });
 });
 
@@ -138,13 +185,13 @@ const HOST: Partial<BrokerOptions> = {
 };
 
 /** This function gives one history to a broker on a simulated clock. After each tick it gives the rows of the leases. */
-function play(seed: number, options: Partial<BrokerOptions>, { forced = false, before }: { readonly forced?: boolean; readonly before?: (broker: Broker, at: number) => void } = {}): { readonly rows: unknown[][]; readonly broker: Broker; readonly waited: number } {
+function play(seed: number, options: Partial<BrokerOptions>, { forced = false, useOf = () => 0.8, before }: { readonly forced?: boolean; readonly useOf?: (ageMs: number) => number; readonly before?: (broker: Broker, at: number) => void } = {}): { readonly rows: unknown[][]; readonly broker: Broker; readonly waited: number } {
   const { steps, loadMb } = historyOf(seed, forced);
   let now = START;
   let id = 0;
   const known = new Map<string, number | null>();
   const runs = new Map<string, number>();
-  const usedMb = (lease: Lease): number => (lease.state === "granted" ? (lease.amounts[MEMORY] ?? 0) * 0.8 : 0);
+  const usedMb = (lease: Lease): number => (lease.state === "granted" ? (lease.amounts[MEMORY] ?? 0) * useOf(now - (lease.grantedAt ?? now)) : 0);
   const broker = new Broker({ now: () => now, newId: () => `l${(id += 1)}`, reserveMb: 1024, usedMb, runMs: (lease) => known.get(lease.id) ?? null, runLeftMs: () => null, ...HOST, ...options });
   const all = (): Lease[] => broker.leases().filter((lease) => known.has(lease.id));
   const ends = (): number[] => all().filter((lease) => lease.state === "granted").map((lease) => (lease.grantedAt ?? 0) + (runs.get(lease.id) ?? 0));
@@ -230,11 +277,45 @@ describe("the queue on the scheduler engine", () => {
     expect(differences).toBeLessThan(30);
   });
 
-  it("lets the broker pick under the pooled policy", () => {
-    const before = (broker: Broker): void => broker.setPolicy(POOLED_POLICY);
-    const engine = play(1, { queueEngine: "scheduler" }, { before });
-    expect(engine.broker.queueEngine()).toEqual({ engine: "scheduler", picks: "broker", starts: 0, differences: SAME, faults: 0 });
-    expect(engine.rows).toEqual(play(1, {}, { before }).rows);
+  /** The options of a history in which the long leases lend: a job uses 80% of its amount for 3 minutes, and then 20%. */
+  const LENDS: Partial<BrokerOptions> = { longRunMs: 5 * MINUTE, loanMaxMs: 10 * MINUTE };
+  const useOf = (ageMs: number): number => (ageMs < 3 * MINUTE ? 0.8 : 0.2);
+  /** The options of the pooled policy, with one table of the peaks for all the kinds. */
+  const peaks = ratioTable(Array.from({ length: 100 }, (_, index) => 0.3 + index / 200));
+  const POOLED: Partial<BrokerOptions> = { grant: POOLED_POLICY, ratios: () => peaks };
+
+  it.each(GROUPS)("gives each loan of the 10 histories from seed $from, with no start by the rules of the broker", ({ seeds }) => {
+    let loans = 0;
+    for (const seed of seeds) {
+      const real = play(seed, LENDS, { useOf });
+      const engine = play(seed, { ...LENDS, queueEngine: "scheduler" }, { useOf });
+      expect(engine.rows, `seed ${seed}`).toEqual(real.rows);
+      expect(engine.broker.queueEngine(), `seed ${seed}`).toMatchObject({ picks: "scheduler", differences: SAME, faults: 0 });
+      expect(engine.broker.leaseTree().loans, `seed ${seed}`).toBe(real.broker.leaseTree().loans);
+      loans += real.broker.leaseTree().loans;
+    }
+    expect(loans).toBeGreaterThan(10);
+  });
+
+  it.each(GROUPS)("picks under the pooled policy for the 10 histories from seed $from", ({ seeds }) => {
+    let starts = 0;
+    let differs = 0;
+    let kept = 0;
+    for (const seed of seeds) {
+      const real = play(seed, POOLED);
+      const engine = play(seed, { ...POOLED, queueEngine: "scheduler" });
+      expect(engine.rows, `seed ${seed}`).toEqual(real.rows);
+      expect(engine.broker.queueEngine(), `seed ${seed}`).toMatchObject({ engine: "scheduler", picks: "scheduler", differences: { refused: 0, passed: 0 }, faults: 0 });
+      starts += engine.broker.queueEngine().starts;
+      kept += engine.broker.queueEngine().differences.kept;
+      if (JSON.stringify(real.rows) !== JSON.stringify(brokerPlay(seed).rows)) differs += 1;
+    }
+    expect(starts).toBeGreaterThan(300);
+    // The two engines count a lease that the same tick granted in two ways: its growth, and its expected use. So the cap of
+    // a first request with no expected start can differ. It differs for 1 start of these 40 histories, and no grant changes.
+    expect(kept).toBeLessThanOrEqual(1);
+    // The pooled policy gives other grants than the holds, so the histories test it.
+    expect(differs).toBeGreaterThan(5);
   });
 });
 
@@ -257,7 +338,7 @@ describe("a fault of the scheduler engine", () => {
     let starts = 0;
     for (const seed of SOME_SEEDS.slice(0, 10)) {
       let calls = 0;
-      const pickNext = (state: EngineState): string | null => ((calls += 1) % 3 === 0 ? broken() : nextPick(state));
+      const pickNext = (state: EngineState): EnginePick | null => ((calls += 1) % 3 === 0 ? broken() : nextPick(state));
       const engine = play(seed, { queueEngine: "scheduler", pickNext });
       expect(engine.rows, `seed ${seed}`).toEqual(brokerPlay(seed).rows);
       expect(engine.broker.queueEngine().differences, `seed ${seed}`).toEqual(SAME);
@@ -282,7 +363,7 @@ describe("a fault of the scheduler engine", () => {
     let now = START;
     let id = 0;
     let fault = true;
-    const broker = new Broker({ queueEngine: "scheduler", now: () => now, newId: () => `l${(id += 1)}`, reserveMb: 0, pickNext: (state) => (fault ? "nobody" : nextPick(state)) });
+    const broker = new Broker({ queueEngine: "scheduler", now: () => now, newId: () => `l${(id += 1)}`, reserveMb: 0, pickNext: (state) => (fault ? { id: "nobody", loan: false } : nextPick(state)) });
     const tick = (): string | undefined => {
       const { id: own } = broker.request({ holder: "test", job: "a", amounts: { [MEMORY]: 100 } });
       now += SECOND;

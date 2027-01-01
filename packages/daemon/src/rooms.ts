@@ -9,7 +9,7 @@
  */
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { logs, metrics, SeverityNumber, type Attributes, type BatchObservableResult, type Meter } from "@opentelemetry/api";
-import { grantNumberText, type BoxChange, type Engine, type ReportAnswer, type RoomAnswer, type RoomOrder, type RoomReport, type RoomSharesView, type RoomState, type ShareChange } from "@headroom/core";
+import { grantNumberText, type BoxChange, type Engine, type ReportAnswer, type RoomAnswer, type RoomOrder, type RoomReport, type RoomSharesView, type RoomState, type RoomTraceView, type ShareChange } from "@headroom/core";
 import { createProcedure, zodAdapter, type AnyProcedure, type ProcedureContext } from "@procedures/client";
 import { z } from "zod";
 import { boxOf } from "./caller.ts";
@@ -45,6 +45,8 @@ export const ROOM_VERDICT_ATTRIBUTE = "headroom.room.verdict";
 export const ROOM_CHANGE_ATTRIBUTE = "headroom.room.change";
 export const ROOM_DONE_ATTRIBUTE = "headroom.room.done";
 export const ROOM_VALUE_ATTRIBUTE = "headroom.room.value";
+/** The number of limits that the policy of the host changed after a report. */
+export const ROOM_BALANCED_ATTRIBUTE = "headroom.room.balanced";
 
 /** The event names of the log records. */
 export const ROOM_REFUSED_EVENT = "headroom.room.refused";
@@ -119,20 +121,27 @@ export function reportRoom(engine: Pick<Engine, "reportRoom">, report: RoomRepor
     const answer = engine.reportRoom(report);
     span?.setAttributes({ [ROOM_VERDICT_ATTRIBUTE]: answer.verdict, ...(answer.order === null ? {} : { [GRANT_NUMBER_ATTRIBUTE]: grantNumberText(answer.order.number) }) });
     countMessage("report", answer.verdict);
+    if (answer.balanced !== undefined) span?.setAttribute(ROOM_BALANCED_ATTRIBUTE, answer.balanced);
+    if (answer.balanced !== undefined && answer.balanced > 0) countChange("balance", true, answer.balanced);
     for (const move of answer.moved) record(ROOM_MOVED_EVENT, false, `${move.mb} MB moved from ${move.from} to ${move.to}.`, { "headroom.room.from": move.from, "headroom.room.to": move.to, "headroom.room.mb": move.mb });
     return answer;
   });
 }
 
+/** This function counts changes of the shares. */
+function countChange(change: string, done: boolean, count = 1): void {
+  metrics
+    .getMeter(SERVICE_NAME)
+    .createCounter(ROOM_CHANGES_METRIC, { description: "The changes of the shares of the boxes", unit: "{change}" })
+    .add(count, { [ROOM_CHANGE_ATTRIBUTE]: change, [ROOM_DONE_ATTRIBUTE]: done });
+}
+
 /** This function makes a change of the shares in its span. A refused change gives a log record with the reason. */
-export function changeShares(change: BoxChange["do"] | "move" | "cancel", box: string, make: () => ShareChange): ShareChange {
+export function changeShares(change: BoxChange["do"] | "move" | "cancel" | "policy", box: string, make: () => ShareChange): ShareChange {
   return inChildSpan(ROOM_CHANGE_SPAN, { [ROOM_CHANGE_ATTRIBUTE]: change, [ROOM_BOX_ATTRIBUTE]: box }, (span) => {
     const answer = make();
     span?.setAttribute(ROOM_DONE_ATTRIBUTE, answer.ok);
-    metrics
-      .getMeter(SERVICE_NAME)
-      .createCounter(ROOM_CHANGES_METRIC, { description: "The changes of the shares of the boxes", unit: "{change}" })
-      .add(1, { [ROOM_CHANGE_ATTRIBUTE]: change, [ROOM_DONE_ATTRIBUTE]: answer.ok });
+    countChange(change, answer.ok);
     if (!answer.ok) record(ROOM_REFUSED_EVENT, true, `The host refused the change ${change} of ${box}: ${answer.reason}.`, { [ROOM_CHANGE_ATTRIBUTE]: change, [ROOM_BOX_ATTRIBUTE]: box, "headroom.room.reason": answer.reason });
     return answer;
   });
@@ -183,6 +192,11 @@ const ReportInput = z.object({
   number: number.nullable().describe("The number of the last applied order, or null before the first one"),
   limitMb: mb.describe("The most memory that the leases of the box can hold, in MB"),
   heldMb: mb.describe("The memory that the leases of the box hold, in MB"),
+  wantMb: mb.optional().describe("The memory that the leases of the box hold and wait for, in MB. The policy of the host reads it"),
+  first: z
+    .object({ needMb: mb.describe("The limit that the box needs for a start of the lease, in MB"), waitedMs: z.number().min(0).describe("The time since the start of its wait, in ms") })
+    .optional()
+    .describe("The first waiting lease of the box. The policy of the host reads it"),
 });
 
 const BoxInput = z.discriminatedUnion("do", [
@@ -195,6 +209,15 @@ type MoveInput = z.infer<typeof MoveInput>;
 
 const CancelMoveInput = z.object({ from: name.describe("The box that gives the room of the move") });
 type CancelMoveInput = z.infer<typeof CancelMoveInput>;
+
+const PolicyInput = z.object({
+  policy: z.enum(["manual", "fair"]).describe("manual: a person or a program sets each limit. fair: each report of a box sets the limits from the wishes of the boxes"),
+  floorMb: mb.optional().describe("The least room of each box that runs, in MB, for the policy fair. No value gives 0"),
+});
+type PolicyInput = z.infer<typeof PolicyInput>;
+
+const TraceInput = z.object({ after: whole.optional().describe("The value next of the last read. No value gives all events that the daemon has") });
+type TraceInput = z.infer<typeof TraceInput>;
 
 /** An output with no check: the engine gives it. */
 const anything = <T>(): ReturnType<typeof zodAdapter<T>> => zodAdapter<T>(z.custom<T>(() => true));
@@ -226,8 +249,12 @@ export function roomProcedures(engine: Engine): AnyProcedure[] {
 }
 
 /** This function gives the calls of a parent: the shares of its boxes, their reports and the moves of room. */
-export function boxProcedures(engine: Pick<Engine, "rooms" | "reportRoom" | "setBox" | "moveRoom" | "cancelRoomMove">): AnyProcedure[] {
+export function boxProcedures(engine: Pick<Engine, "rooms" | "reportRoom" | "setBox" | "moveRoom" | "cancelRoomMove" | "setRoomPolicy" | "roomTrace">): AnyProcedure[] {
   return [
+    procedure<TraceInput, RoomTraceView>("roomTrace", TraceInput, { write: false }, [], "Give the trace of the rooms of this daemon: the reports, the orders and the counts of a host, and the orders and the room of a box. A lab reads it from each daemon.", ({ after }) => engine.roomTrace(after)),
+    procedure<PolicyInput, ShareChange>("boxPolicy", PolicyInput, { write: true }, ["policy"], "Set the policy that divides the memory of this host between its boxes. manual is the default. fair gives each box its floor, and the rest in equal parts to the boxes that want more.", ({ policy, floorMb }) =>
+      changeShares("policy", "*", () => engine.setRoomPolicy(policy === "fair" ? { kind: "fair", floorMb: floorMb ?? 0 } : null)),
+    ),
     procedure<Empty, RoomSharesView>("boxes", Empty, { write: false }, [], "Give the boxes of this host: the limit and the counted memory of each one, the moves of room and the free memory.", () => engine.rooms()),
     procedure<RoomReport, ReportAnswer>("boxReport", ReportInput, { write: true }, [], "Apply a report of a box. The answer has the order that the box must apply, or null when it has the last one.", (input, context) => reportRoom(engine, ownReport(boxOf(context?.principal), input))),
     procedure<BoxChange, ShareChange>("boxSet", BoxInput, { write: true }, [], "Change the share of a box. expect: a new box or a new size. limit: a new limit. stopped: the host stopped the box. started: take its memory back before its start.", (input) => changeShares(input.do, input.box, () => engine.setBox(input))),

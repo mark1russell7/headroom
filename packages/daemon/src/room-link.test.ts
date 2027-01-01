@@ -325,4 +325,21 @@ describe("the settings of the link and of the rooms", () => {
     expectBoxes(host, { reserveMb: 4000, boxes: [{ box: "a", memoryMb: 12_000, token: null }, { box: "c", memoryMb: 20_000, token: null }] }, (line) => lines.push(line));
     expect(lines).toEqual([expect.stringMatching(/no new size to the box c: the host has 6000 MB free/), expect.stringMatching(/box b is not in the rooms file/)]);
   });
+
+  it("gives a box a size above its memory with mostMb, also at each later start, and serves the trace", () => {
+    const parsed = parseRooms(JSON.stringify({ format: ROOMS_FORMAT, reserveMb: 1000, boxes: [{ box: "a", memoryMb: 2000, mostMb: 5000 }] }));
+    expect(parsed.boxes).toEqual([{ box: "a", memoryMb: 2000, mostMb: 5000, token: null }]);
+    expect(() => parseRooms(JSON.stringify({ format: ROOMS_FORMAT, reserveMb: 1000, boxes: [{ box: "a", memoryMb: 2000, mostMb: 1000 }] }))).toThrow(/mostMb below its memoryMb/);
+    const host = hostEngine();
+    const lines: string[] = [];
+    const sizeOf = () => host.rooms().boxes.find((each) => each.box === "d");
+    const rooms: NodeRooms = { reserveMb: 4000, boxes: [{ box: "d", memoryMb: 1000, mostMb: 5000, token: null }] };
+    for (let start = 0; start < 2; start += 1) {
+      expectBoxes(host, rooms, (line) => lines.push(line));
+      expect(sizeOf()).toMatchObject({ sizeMb: 5000, targetMb: 1000, countedMb: 1000 });
+    }
+    expect(lines.filter((line) => line.includes("no new size"))).toEqual([]);
+    const paths = readOnlyProcedures(() => ({}) as Readings, host).map((each) => each.path.join("."));
+    expect(paths).toEqual(expect.arrayContaining(["resources.roomTrace", "resources.boxPolicy"]));
+  });
 });

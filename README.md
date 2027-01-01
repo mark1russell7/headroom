@@ -1554,6 +1554,17 @@ A broker with no parent uses the memory of its computer. A broker with a parent 
 - **silence:** a box that hears nothing keeps its last grant, also across a restart. A box that the host does not hear keeps its count, so its memory goes to no other box.
 - **stop:** a box that the host stopped holds no memory. Before the host starts it again, `resources.boxSet` with `started` takes its memory back, or refuses the start.
 
+**The policy.** With no policy, a person or a program sets each limit. `resources.boxPolicy` with `{"policy":"fair","floorMb":1024}` lets the host divide its memory:
+
+- Each box that runs gets the floor. The rest goes in equal parts to the boxes that want more, and no box gets more than it wants.
+- The wish of a box is the memory that its leases hold and wait for. Each report has it in `wantMb`.
+- Equal parts can be too small for a large lease of each box. Then the box whose first lease waited the longest gets the memory for that lease. So each box gets its start in turn.
+- A box cannot grow above its size in `resources.boxSet` with `expect`. In `rooms.json`, `mostMb` gives a box a size above its `memoryMb`.
+- The host keeps the memory of a stopped box, and of a box of an older version that reports no wish.
+- While the policy is on, the host refuses a limit and a move by hand. `{"policy":"manual"}` takes the policy away, and the limits stay.
+
+**The trace.** `resources.roomTrace` gives the last events of the rooms of a daemon as data: 4,096 or more, in the memory of the daemon. A host gives its reports, its orders and its counted memory. A box gives the orders that it got and its room. `roomTraceFindings` of the core examines the traces of a host and its boxes. It finds a sum above the memory, a growth in silence, a limit that no host ordered, and leases above the limit. After a restart, the trace has a new `life` and no old events. So a lab reads it before each restart, and gives the findings the trace of each life.
+
 A lost message is not a fault, because each report gets the last order again. `resources.boxes` gives the limit and the counted memory of each box. The procedures are the messages.
 
 #### The link of a box to its host
@@ -1642,7 +1653,7 @@ With no more files, the daemon only reads. With the file `rooms.json`, it also g
 - A box with a `tokenFile` has a daemon with `parent.json`. Each box has its own token of 32 characters or more. The token permits only the report of that box.
 - A box with no `tokenFile` has no daemon. It counts at its full size.
 - When a size does not fit in the memory of the node, the daemon does not use it and names the box in the log.
-- The local procedures `resources.boxes`, `resources.boxSet`, `resources.boxMove` and `resources.boxMoveCancel` read and change the shares. The daemon serves them on `127.0.0.1` only.
+- The local procedures `resources.boxes`, `resources.boxSet`, `resources.boxMove`, `resources.boxMoveCancel` and `resources.boxPolicy` read and change the shares. The daemon serves them on `127.0.0.1` only.
 
 #### The remote read
 
@@ -1764,18 +1775,21 @@ A pick is the grant of one lease at one time. Before a new engine takes the pick
 
 ### The engine of the queue
 
-Two engines can pick the next lease. `broker` is the default: the rules of the broker pick. `scheduler` is the policy `lease-queue` of [`@mark1russell7/scheduler`](https://github.com/mark1russell7/scheduler). The broker keeps the parts of the host: the measured memory, the conflicts, the loans and the inner leases.
+Two engines can pick the next lease. With `broker`, the rules of the broker pick. `scheduler` is the policy `lease-queue` of [`@mark1russell7/scheduler`](https://github.com/mark1russell7/scheduler). The broker keeps the parts of the host: the measured memory, the conflicts, the end of each loan and the inner leases.
+
+The platform gives the default. On Linux it is `scheduler`, because the replay of a recorded queue gave equal picks there. On Windows it is `broker` until the same replay passes there.
 
 - `headroom config queue-engine scheduler` sets the scheduler engine. The next tick uses it, and no lease changes.
-- `headroom config queue-engine --clear` is the way back. It needs no restart, and the leases that run stay.
+- `headroom config queue-engine broker` is the way back. It needs no restart, and the leases that run stay.
+- `headroom config queue-engine --clear` gives the default of the platform.
 - `headroom config queue-engine` shows the engine, its starts and its differences from the rules of the broker. The procedure `resources.queue` gives the same view.
-- Before a switch, start `headroom report picks` on the store of the computer. Its gate of the switch must pass.
+- Before a switch by hand, start `headroom report picks` on the store of the computer. Its gate of the switch must pass.
 - The broker examines each pick again. A pick that breaks a limit of the computer does not start. Thus the engine cannot use more memory than the broker lets it use.
 - A difference has one of three kinds. `refused` is a pick that the limits of the broker keep in the queue. `passed` is a start ahead of the first request that the rules of the broker keep back. `kept` is a lease that the engine does not pick, and that the rules of the broker start.
 - A fault of the engine stops no start. The engine can throw, or it can pick a lease that is not in the queue. Then the rules of the broker pick for the rest of the tick. The next tick asks the engine again.
 - `headroom.engine.faults` counts each fault. The operation `queue.pick` is a fault of the engine. The operation `queue.ask` is a fault of the broker while it reads the leases for the engine. The first fault in a row also gives a log record with its error.
-- One difference is known. A lease with `--force` can go before a first request with no expected start. The scheduler does not count the reserve as free room for it.
-- Under the pooled grant policy, the broker picks, because the scheduler reads amounts and has no pooled margin.
+- Two differences are known. A lease with `--force` can go before a first request with no expected start. The broker counts the reserve in the cap of that request, and the scheduler does not.
+- Under the pooled grant policy, the scheduler also picks. It gets the growth of the margin as the need of a lease, and the amount of the lease as its claim. There, a lease can start by the rules of the broker when the scheduler does not pick it. This is the second known difference, and its kind is `kept`. The gate of `headroom report picks` counts it too.
 - The gauge `headroom.queue.engine` names the engine. The counters are `headroom.queue.engine.starts` and `headroom.queue.engine.differences`. The first difference of a lease is also a line in the log.
 - `comparePicks` of the core compares two lists of picks. The option `makeBroker` of `poolReplay` replays the history on another queue.
 - The report is the procedure `report.picks`. Its span is `pick replay`, with the counts and the gate as attributes.
