@@ -1,13 +1,15 @@
 /**
  * The missing files of a partial clone, all in one fetch.
  *
- * A clone with `--filter=blob:none` has no file contents. A command, for example `git grep <revision>`, then reads each file on
- * its own. For each missing file, git starts `git fetch`, `git index-pack` and `git maintenance`. So 200 files are 600
+ * A clone with `--filter=blob:none` has no file contents. A command, for example `git grep <revision>` of git 2.47, then reads
+ * each file on its own. For each missing file, git starts `git fetch`, `git index-pack` and `git maintenance`. So 200 files are 600
  * or more processes, and each one counts against the start cap. `fillMissingObjects` asks git for the list first, and
  * gets the whole list with one fetch.
  */
 
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { runGitSync, type GitSyncResult, type GitSyncRunner } from "@procedures/git/objects";
+import { COMMAND_FAILED } from "./error-kinds.ts";
 
 /** The result of a fill. */
 export interface GitFill {
@@ -22,7 +24,7 @@ export interface GitFill {
 /** This function gives the error of a failed command, with the first line of the message of git. The name and the password of an address go. */
 function failed(command: string, { exitCode, stderr }: GitSyncResult): Error {
   const line = stderr.trim().split(/\r?\n/)[0] ?? "";
-  return new Error(`git ${command} failed (${exitCode ?? "no exit code"}): ${line.replace(/:\/\/[^/@\s]+@/g, "://")}`);
+  return withErrorKind(new Error(`git ${command} failed (${exitCode ?? "no exit code"}): ${line.replace(/:\/\/[^/@\s]+@/g, "://")}`), COMMAND_FAILED);
 }
 
 /** This function runs git and gives its output. */

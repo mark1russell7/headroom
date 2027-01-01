@@ -6,6 +6,7 @@
  */
 
 import { countText, fillMissingObjects, type GitFill } from "@headroom/core";
+import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import { errorMessage } from "@mark1russell7/text";
 import type { Printer } from "@mark1russell7/text/print";
 import { logs, metrics, SeverityNumber } from "@opentelemetry/api";
@@ -86,7 +87,7 @@ export async function gitFillCommand(argv: readonly string[], printer: Pick<Prin
   let parsed: { readonly values: { readonly rev?: string | undefined; readonly json?: boolean | undefined }; readonly positionals: readonly string[] };
   try {
     parsed = parseArgs({ args: [...argv], allowPositionals: true, options: { rev: { type: "string" }, json: { type: "boolean" } } });
-    if (parsed.positionals[0] !== "fill" || parsed.positionals.length > 2) throw new Error("headroom git has one action: fill.");
+    if (parsed.positionals[0] !== "fill" || parsed.positionals.length > 2) throw withErrorKind(new Error("headroom git has one action: fill."), "invalid");
   } catch (error) {
     printer.error(`${errorMessage(error)}\nUsage: ${GIT_FILL_USAGE}`);
     return 2;

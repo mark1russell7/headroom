@@ -34,7 +34,12 @@ function gitStarts(work: () => void): number {
   return readFileSync(file, "utf8").split("\n").filter((line) => line.startsWith('{"event":"start"')).length;
 }
 
-/** The same work in each test: a search in all the files of one revision. */
+/** This function reads each file of the revision with its own command, as a script does. No version of git can join these reads in one fetch. */
+function readEach(): void {
+  for (let file = 0; file < FILES; file += 1) git(["cat-file", "blob", `HEAD:file-${file}.txt`], clone);
+}
+
+/** A search in all the files of one revision. An older git gets the missing files one by one, and a newer git can get them together. */
 function search(): void {
   git(["grep", "-c", "the text", "HEAD"], clone);
 }
@@ -56,18 +61,26 @@ afterEach(() => void vi.unstubAllEnvs());
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 describe("the fill of a partial clone", () => {
-  it("starts less than half of the git processes of a search that gets the files one by one", () => {
-    const before = gitStarts(search);
-    // Git starts a fetch for each file, with more processes under it.
-    expect(before).toBeGreaterThan(2 * FILES);
+  it("starts less than half of the git processes of a work that gets the files one by one", () => {
+    const before = gitStarts(readEach);
+    // Each read starts a fetch, with more processes under it.
+    expect(before).toBeGreaterThan(3 * FILES);
     clone = partialClone();
     const after = gitStarts(() => {
       expect(fillMissingObjects(clone)).toEqual({ outcome: "filled", remote: "origin", missing: FILES });
+      readEach();
+    });
+    // The reads start no fetch. The rest does not grow with the files: the setting, the list, and the one fetch with its children.
+    expect(after).toBeLessThanOrEqual(FILES + 7);
+    expect(after).toBeLessThan(before / 2);
+  }, 60_000);
+
+  it("starts at most 8 git processes for the fill and a search, for each count of files", () => {
+    const starts = gitStarts(() => {
+      fillMissingObjects(clone);
       search();
     });
-    // The count does not grow with the files: the setting, the list, the one fetch with its children, and the search.
-    expect(after).toBeLessThanOrEqual(8);
-    expect(after).toBeLessThan(before / 2);
+    expect(starts).toBeLessThanOrEqual(8);
   }, 60_000);
 
   it("gets nothing for a clone with all the files of the revision, and for a whole clone", () => {

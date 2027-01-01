@@ -1733,7 +1733,8 @@ The two gates must pass before a change, and one fails. Thus the default stays `
   - A partial clone (`--filter=blob:none`) gives this ratio of four git processes for each web transport. A command that reads the files of a revision starts one fetch for each missing file.
   - In a partial clone with 191 missing files, one `git grep` with a revision started 191 fetches, 191 `git index-pack` and 191 `git maintenance`.
   - `headroom git fill [<folder>] [--rev <revision>]` asks git for the list of the missing files, and gets them all with one fetch. Then the same `git grep` starts no fetch.
-  - A test with 20 files holds the count: at most 8 git processes for the fill and the search together.
+  - That count is from git 2.47.3. In CI, a newer git got the missing files of such a search with one fetch. A script with one command for each file still starts one fetch for each file.
+  - Two tests with 20 files hold the count. The fill and a search start at most 8 git processes. The fill before 20 reads starts at most 7, and each read starts one.
   - No part of headroom starts the fill, because it downloads data into the clone of a person. The report names the command when it finds such fetches.
   - The replay with 90 fewer starts a minute shows the gain for the waits. This table is from the store of one Linux computer. It is not the computer of that evening:
 
@@ -2278,7 +2279,7 @@ A search program can run after its parent ends, and no session knows that the pr
 
 **The repair.** `startTestHost` turns the start cap of its daemon off, because these tests do not test the cap. A tree job reads each 25 ms in its first 250 ms (`EARLY_STEP_MS`).
 
-**The gate.** One test holds that the daemon of the tests has no cap, and `tree-job.test.ts` holds the peak of a short job. `scripts/busy-runs.ts` runs a command 50 times next to two busy processes on each processor. Its workflow input is a patch, `notes/repeat-test-busy.patch`.
+**The gate.** One test holds that the daemon of the tests has no cap, and `tree-job.test.ts` holds the peak of a short job. `scripts/busy-runs.ts` runs a command 50 times next to two busy processes on each processor. The workflow `repeat-test.yml` starts it with the input `busy`.
 
 ### H79: a typed command and its procedure
 
