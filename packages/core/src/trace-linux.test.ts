@@ -65,6 +65,37 @@ describe.runIf(process.platform === "linux")("the start trace of Linux", () => {
     }
   }, 30_000);
 
+  it("reads the label of a git process, also of a shell that becomes git", async () => {
+    const trace = linuxStartTrace();
+    for (let tries = 0; tries < 250 && trace.ready?.() !== true && trace.failure() === null; tries++) await pause(20);
+    if (trace.failure() !== null && process.env["HEADROOM_CGROUP_TEST"] !== "1") return trace.close();
+    // Each git process reads the input of the shell, so it lives until the end of that input.
+    // The pause of the second shell lets the trace read its first name.
+    const shell = spawn("/bin/sh", ["-c", "read line; exec 3<&0; git hash-object --stdin <&3 & sh -c 'sleep 0.5; exec git hash-object --stdin' <&3 & wait"], { stdio: ["pipe", "ignore", "ignore"] });
+    try {
+      await new Promise((resolve) => shell.once("spawn", resolve));
+      expect(trace.cover(shell.pid ?? 0)).not.toBeNull();
+      await pause(500);
+      shell.stdin?.write("go\n");
+      const events: TraceEvent[] = [];
+      const labels = (type: "start" | "exec"): unknown[] => events.flatMap((event) => (event.type === type && event.command != null ? [[event.name, event.command]] : []));
+      const until = async (done: () => boolean): Promise<void> => {
+        for (let tries = 0; tries < 200 && !done(); tries++) {
+          await pause(50);
+          events.push(...trace.drain());
+        }
+      };
+      await until(() => labels("start").length > 0 && labels("exec").length > 0);
+      expect(labels("start")).toEqual([["git", "git hash-object"]]);
+      expect(labels("exec")).toEqual([["git", "git hash-object"]]);
+      expect(trace.commands).toBe(true);
+    } finally {
+      shell.stdin?.end();
+      shell.kill("SIGKILL");
+      trace.close();
+    }
+  }, 30_000);
+
   it("gives the count of the starts through the sampler, and none before the trace", () => {
     const sampler = linuxSampler();
     expect(sampler.processSequence?.()).toBeUndefined();

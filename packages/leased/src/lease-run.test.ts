@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import type { JobState, Lease, Suggestion } from "@headroom/core";
+import type { JobState, Lease, Status, Suggestion } from "@headroom/core";
 import { callOfCommand } from "@headroom/daemon/src/command-call.ts";
 import { callText, parseCall } from "@headroom/daemon/src/job-call.ts";
 import { keyOfRun } from "@headroom/daemon/src/job-key.ts";
@@ -227,6 +227,12 @@ describe("a call through the middleware", () => {
 });
 
 describe("a call with the real tools", () => {
+  // The next tests start jobs with no past runs. With a start cap, each of them waits while the computer starts many processes.
+  it("has a daemon that holds no job for the process starts of the computer", async () => {
+    const { startCap } = await host.daemon.call<Status>(["resources", "status"], {});
+    expect(startCap).toMatchObject({ steps: [], cap: null });
+  });
+
   it("runs a test file with vitest under its lease", { timeout: 60_000 }, async () => {
     const cwd = join(host.project.cwd, "real");
     mkdirSync(join(cwd, "node_modules"), { recursive: true });

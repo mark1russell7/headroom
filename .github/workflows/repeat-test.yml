@@ -1,14 +1,28 @@
 # One test file of the daemon, 20 times, each time on its own runner. It is the gate of a repair of a flaky test: a person
 # starts it on the branch of the repair, and each run must pass. It does not run for a push or a pull request.
+#
+# With the input busy above 0, one runner does 50 runs in a row next to that many busy processes on each processor. That is
+# the gate of a test that failed only on a busy computer (scripts/busy-runs.ts).
 name: Repeat a test
 
 on:
   workflow_dispatch:
     inputs:
       file:
-        description: The test file, from the folder packages/daemon
+        description: The test file, from the folder of the package
         required: true
         default: src/shell-gone.test.ts
+      package:
+        description: The folder of the package in packages
+        required: true
+        default: daemon
+      name:
+        description: A part of the name of the tests, or nothing for each test of the file
+        default: ""
+      busy:
+        description: The busy processes on each processor, or 0 for 20 runners with no load
+        required: true
+        default: "0"
 
 permissions:
   contents: read
@@ -23,6 +37,7 @@ defaults:
 
 jobs:
   repeat:
+    if: inputs.busy == '0'
     name: run ${{ matrix.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -46,7 +61,34 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - uses: mark1russell7/template/.github/actions/pnpm-install@ca945514a1cbabebc74d5382ae0dcc376ce54aee # main
       - name: The test file
-        working-directory: packages/daemon
+        working-directory: packages/${{ inputs.package }}
         env:
           TEST_FILE: ${{ inputs.file }}
-        run: pnpm exec vitest run "$TEST_FILE"
+          TEST_NAME: ${{ inputs.name }}
+        run: pnpm exec vitest run "$TEST_FILE" -t "$TEST_NAME"
+
+  busy:
+    if: inputs.busy != '0'
+    name: 50 runs on a busy computer
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mark1russell7/template/.github/actions/setup-pnpm@ca945514a1cbabebc74d5382ae0dcc376ce54aee # main
+        with:
+          package-json-file: package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - uses: mark1russell7/template/.github/actions/pnpm-install@ca945514a1cbabebc74d5382ae0dcc376ce54aee # main
+      - name: The fifty runs
+        working-directory: packages/${{ inputs.package }}
+        env:
+          TEST_FILE: ${{ inputs.file }}
+          TEST_NAME: ${{ inputs.name }}
+          BUSY: ${{ inputs.busy }}
+        run: node ../../scripts/busy-runs.ts --runs 50 --busy "$BUSY" -- pnpm exec vitest run "$TEST_FILE" -t "$TEST_NAME"

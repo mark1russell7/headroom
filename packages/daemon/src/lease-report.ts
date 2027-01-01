@@ -192,6 +192,8 @@ export interface LeaseReport {
   readonly base: ReplaySide;
   /** The ladder of H78 with the rule of `PEAK_RULE`. */
   readonly current: ReplaySide;
+  /** The same ladder and rule when each past run counts, also an early failure. A report of an older version has none. */
+  readonly previous?: ReplaySide | undefined;
   /**
    * The ladder with the rule of the grid that the gates chose: of the rules that hold both gates, the lowest ratio. With no
    * such rule, the lowest ratio of the rules that hold the over gate. `null` when no rule holds the over gate.
@@ -292,14 +294,15 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
   // The replay counts the leases with a memory request and a peak, as the measures of the leases as they ran.
   const counted = new Set(window.filter((lease) => lease.memoryMb !== null && lease.peakMb !== null).map((lease) => lease.id));
   const history = leases.filter((lease) => lease.requestedAt <= until);
-  const replay = (name: string, rule: AmountRule, ladder: boolean): { side: ReplaySide; rows: ReplayRow[] } => {
-    const rows = replayLeases(history, { rule, ladder, defaultMb: AUTO_DEFAULT_MB, since, keyOf: replayKey }).filter((row) => counted.has(row.id));
+  const replay = (name: string, rule: AmountRule, ladder: boolean, plain = false): { side: ReplaySide; rows: ReplayRow[] } => {
+    const rows = replayLeases(history, { rule, ladder, plain, defaultMb: AUTO_DEFAULT_MB, since, keyOf: replayKey }).filter((row) => counted.has(row.id));
     const measures = measureRows(rows);
     const holds =
       measures === null ? "none" : holdsGates(measures) ? "both" : holdsOver(measures) ? "over" : measures.ratio <= RATIO_GATE ? "ratio" : "none";
     return { side: { name, rule, ladder, measures, holds }, rows };
   };
-  const base = replay(`base: rung job, ${ruleName(LEGACY_RULE)}`, LEGACY_RULE, false);
+  const base = replay(`base: rung job, ${ruleName(LEGACY_RULE)}`, LEGACY_RULE, false, true);
+  const previous = replay(`ladder, ${ruleName(PEAK_RULE)}, each past run counts`, PEAK_RULE, true, true);
   const current = replay(`ladder, ${ruleName(PEAK_RULE)} (PEAK_RULE)`, PEAK_RULE, true);
   const grid = RULE_GRID.map((rule) => replay(`ladder, ${ruleName(rule)}`, rule, true).side);
   const picked = chooseRule(grid.flatMap((side) => (side.measures === null ? [] : [{ name: side.name, rule: side.rule, measures: side.measures }])));
@@ -321,6 +324,7 @@ export function leaseReport(leases: readonly KeyedLease[], days: number, until: 
     waits: waitSplit(window, waits),
     base: base.side,
     current: current.side,
+    previous: previous.side,
     chosen: picked === null ? null : (grid.find((side) => side.name === picked.name) ?? null),
     byRung: measuresBy(current.rows, (row) => row.rung, RUNGS),
     byKind: measuresBy(current.rows, (row) => row.kind ?? "other", JOB_KINDS),
@@ -369,7 +373,7 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 /** This function gives the cells of the measures of a replay. */
 function measureCells(measures: AmountMeasures | null): string[] {
   return measures === null
-    ? ["0", "no read", "no read", "no read", "no read", "no read", "no read"]
+    ? ["0", ...Array.from({ length: 8 }, () => "no read")]
     : [
         String(measures.leases),
         percent(measures.defaultShare),
@@ -378,11 +382,13 @@ function measureCells(measures: AmountMeasures | null): string[] {
         times(measures.ratio),
         percent(measures.overShare),
         percent(measures.overHigh),
+        measures.unusedGb.toFixed(0),
+        measures.unusedGbHours.toFixed(1),
       ];
 }
 
 /** The header of the measures of a replay. */
-const MEASURE_HEADER = ["leases", "default", "measured", "kind", "request/peak", "over", "over 95%"] as const;
+const MEASURE_HEADER = ["leases", "default", "measured", "kind", "request/peak", "over", "over 95%", "unused GB", "unused GB h"] as const;
 
 /** The text of the gates that a rule holds. */
 const GATE_WORDS = { both: "both", over: "over only", ratio: "ratio only", none: "none" } as const;
@@ -421,10 +427,11 @@ export function leaseReportLines(report: LeaseReport): string[] {
     "",
     "Walk-forward replay: each request sees only the runs that ended before it. Measured or fitted: the rungs job, key, repo and fit.",
     "The gates: the upper end of the 95% Wilson interval of the over share is at most 5% (over 95%), and the request/peak sum is at most 1.5.",
+    "Unused: the memory that the leases reserve above their peaks, as a sum over the leases, and times their run time.",
     "The install wait of a replay is no read: the replay does not run the queue.",
     ...table(
       ["rule", ...MEASURE_HEADER, "gates"],
-      [report.base, report.current, ...(report.chosen === null ? [] : [{ ...report.chosen, name: `chosen: ${report.chosen.name}` }])].map((side) => [
+      [report.base, ...(report.previous === undefined ? [] : [report.previous]), report.current, ...(report.chosen === null ? [] : [{ ...report.chosen, name: `chosen: ${report.chosen.name}` }])].map((side) => [
         side.name,
         ...measureCells(side.measures),
         GATE_WORDS[side.holds],

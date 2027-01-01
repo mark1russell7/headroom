@@ -1719,10 +1719,38 @@ A later report of the same day read a store with 7 days of counts. It gives the 
 
 The two gates must pass before a change, and one fails. Thus the default stays `peak`.
 
-**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
+**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--fewer-starts <per minute>] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
 
 - **The split.** Each wait has four parts: the memory, the first request, the cap and other reasons. `--kind` counts only the jobs of one kind. The replay always has all the jobs.
+- **Fewer starts.** With `--fewer-starts 90`, the report has one more replay. In it, the computer starts 90 processes a minute less outside the leases. Thus the report shows what the repair of a tool gives.
 - **The memory.** The report gives the largest use of memory of the computer and of each replay in the window. This value counts the jobs of all the kinds, also with `--kind`.
+- **The callers of git.** On one evening, git started 169 to 182 git processes a minute on a Linux computer, and its web transport 41 to 44 more.
+  - The trace kept only the names of the programs, so no record told which git command it was. The trace of Linux also reads the command line of each `git` and each `node`.
+  - It keeps a label with the subcommand or the name of the script, and no other argument. The store keeps the counts of each hour for 14 days. `headroom report git` gives them.
+  - A shell that becomes git with no fork counts as one git process, for the program that started the shell. The rate uses only the minutes in which the trace counted.
+  - The commands of that evening are not known. The store of that computer has only the names of the programs, and the new counts start with this release.
+  - On 2027-01-01, a count of 12 minutes on a different Linux computer had 1,676 git starts. Git itself started 129 of them: `git fetch` 76, `git push` 36 and `git commit` 17. No command got missing objects in that time.
+  - A partial clone (`--filter=blob:none`) gives this ratio of four git processes for each web transport. A command that reads the files of a revision starts one fetch for each missing file.
+  - In a partial clone with 191 missing files, one `git grep` with a revision started 191 fetches, 191 `git index-pack` and 191 `git maintenance`.
+  - `headroom git fill [<folder>] [--rev <revision>]` asks git for the list of the missing files, and gets them all with one fetch. Then the same `git grep` starts no fetch.
+  - That count is from git 2.47.3. In CI, a newer git got the missing files of such a search with one fetch. A script with one command for each file still starts one fetch for each file.
+  - Two tests with 20 files hold the count. The fill and a search start at most 8 git processes. The fill before 20 reads starts at most 7, and each read starts one.
+  - No part of headroom starts the fill, because it downloads data into the clone of a person. The report names the command when it finds such fetches.
+  - The replay with 90 fewer starts a minute shows the gain for the waits. This table is from the store of one Linux computer. It is not the computer of that evening:
+
+    | Day | Waits for the cap | With 90 fewer starts a minute | Jobs that waited |
+    |---|---|---|---|
+    | 2026-12-28 | 33.0 min | 30.0 min | 21, then 18 |
+    | 2026-12-29 | 138.4 min | 136.4 min | 36, then 34 |
+    | 2026-12-30 | 3.9 min | 2.3 min | 4, then 3 |
+    | 2026-12-31 | 1.3 min | 1.2 min | 5, then 3 |
+
+- **The Node programs that start git.** On 2027-01-01, `headroom report git` counted for 12 minutes on a Linux computer. Three kinds of Node programs started most of the git processes.
+  - A review tool asked git for the remote, the branch, the commit and the state of the files, with one start for each question. Test runs made their repositories again for each test.
+  - In this repository, the test of a run on another computer started the most: 533 git processes in one run. It builds its repository one time and copies the files for each test, and it starts 418.
+  - The source of such a run asks for the top folder, the folder, the commit and its tree in one `git rev-parse`. Before, these were three starts.
+  - The other starts stay. Each makes or reads objects for a different part: the temporary index, the snapshot commit, the pack and the worktree of the worker.
+  - With 45 fewer starts a minute, the replay of 2026-12-29 gives 137.7 minutes of waits for the cap in place of 138.4. Thus these starts are not the main cause of the waits.
 - **The gate of the cap share.** The share is the part of the waits under a hold of the cap. The share of the replay must be within 10 % of the real share. When each wait is a wait for the cap, the share is 1 for each cap. Thus compare the minutes of the report too. The gate uses the replay with the rule of the setting `startRateRule`. The store keeps the time of the last change of that rule. When the change is in the window, the gate gives `no read`.
 - **The counts of the starts.** The report gives the count of the leases that have a count of their process starts. A computer with no job object gives no count, for example a Linux computer whose user manager has no message bus. Then the replay has no starts of the jobs, and the gate of the cap share gives `no read`.
 - **The start of the counts.** An hour has the counts when 90 % of its leases or more have one. When the first such hour comes after the start of the window, the report gives its time. With `--counted`, the window starts at that hour. The limit of 10 % does not change.
@@ -2217,6 +2245,41 @@ A search program can run after its parent ends, and no session knows that the pr
 - No rule of the grid held both gates. The lowest ratio at the over gate was 2.06. Within one job, the peaks vary much: the rung `job` alone gave 1.69 at 4.3% over.
 - The leases of before H78 have no key. Thus the replay tests only the rungs `job` and `kind`. The target of 90% measured or fitted has no read until the leases with a key fill the rungs `key`, `repo` and `fit`.
 - The wait of the install leases of a replay is no read, because the replay does not run the queue. As the leases ran, its 90th percentile was 2.95 minutes.
+
+### Early failures and the memory prediction
+
+**The problem.** A job that fails in its first seconds has a low peak. The next lease of the same job then got too little memory. A type check got 256 MB and used 308 MB, and test jobs used up to 1.1 GB of a lease of 704 MB.
+
+**The rules.** `packages/core/src/past-runs.ts` chooses the runs that count. The engine and the replay read the same functions, so the report measures the rule that runs.
+
+- A run does not count when it failed in less than a tenth of the usual time. The usual time is the median of the good runs of the rung. When the rung has no good run, it comes from the rungs `key` and `repo`.
+- Such a run counts when the lease limit stopped it, or when its peak is at or above the 90th percentile of the other runs.
+- The rungs `key` and `repo` read the runs of the same command first. A push does not use this rule, because its text does not tell its memory.
+
+**The replay.** `headroom report leases` has the side `previous`: the same ladder, where each past run counts. This is the replay of 7 days on one Linux computer, with 10,958 leases:
+
+| Measure | Each run counts | Early failures do not count |
+|---|---|---|
+| Leases above their amount | 432 (3.94%) | 414 (3.78%) |
+| Upper end of the 95% interval | 4.3% | 4.1% |
+| Memory reserved and not used | 4,407 GB | 4,395 GB |
+| The same over the time of each lease | 40.5 GB h | 37.3 GB h |
+
+- The first rule alone repaired no lease of that week, and added 0.6% to the memory not used. The usual time of the wider rungs repaired 23 leases.
+- The second rule lowers the amount of small commands, and pays for the memory that the first rule adds.
+
+**The gate.** `past-runs.test.ts` holds the amount after an early failure, in the engine and in the replay. Four of its tests fail when the first rule is off.
+
+### The tests of a lease on a busy computer
+
+**The problem.** One test of `lease-run.test.ts` runs the real vitest under a lease. It failed at times on a busy computer, and it passed alone. There were two causes.
+
+- **The start cap.** The daemon of the test read the starts of the whole computer. A job with no past runs adds 600 starts a minute. When the sum was above the cap, the lease waited, for 5 minutes at most. The test has 60 seconds. Alone, the test ended before the first read of the starts.
+- **The peak of a short job.** With no scope, the client read the tree of the job at its start and then each 250 ms. A job that ended sooner had a peak of 0 MB, and the next prediction read that value.
+
+**The repair.** `startTestHost` turns the start cap of its daemon off, because these tests do not test the cap. A tree job reads each 25 ms in its first 250 ms (`EARLY_STEP_MS`).
+
+**The gate.** One test holds that the daemon of the tests has no cap, and `tree-job.test.ts` holds the peak of a short job. `scripts/busy-runs.ts` runs a command 50 times next to two busy processes on each processor. The workflow `repeat-test.yml` starts it with the input `busy`.
 
 ### H79: a typed command and its procedure
 

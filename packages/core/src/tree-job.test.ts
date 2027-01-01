@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { jobMark, MARK_UNIT, markOf, OUTSIDE_MARK, outsideEnv, stopMarked } from "./job-mark.ts";
-import { COUNT_STEP_MS, endedChildrenMs, treeJob, treeJobIo, type TreeJobIo } from "./tree-job.ts";
+import { COUNT_STEP_MS, EARLY_STEP_MS, endedChildrenMs, treeJob, treeJobIo, type TreeJobIo } from "./tree-job.ts";
 
 /** A process of the false table. */
 interface Fake {
@@ -102,6 +102,26 @@ describe("the readings of the tree of a command", () => {
     step();
     processes.delete(11);
     expect(job.peakMb()).toBe(400);
+  });
+
+  it("has the peak of a job that ends before the first step of 250 ms, and then stops the early reads", () => {
+    const { io, processes } = table({ 10: { children: [], memoryMb: 0 } });
+    const loops = new Map<number, { step: () => void; running: boolean }>();
+    const every: TreeJobIo["every"] = (ms, step) => {
+      const loop = { step, running: true };
+      loops.set(ms, loop);
+      return () => void (loop.running = false);
+    };
+    const job = follow({ ...io, every });
+    const early = loops.get(EARLY_STEP_MS);
+    processes.set(10, { children: [], memoryMb: 120 });
+    early?.step();
+    processes.delete(10);
+    expect(job.peakMb()).toBe(120);
+    let reads = 1;
+    for (; early?.running === true && reads < 100; reads++) early.step();
+    expect(reads * EARLY_STEP_MS).toBeLessThan(COUNT_STEP_MS);
+    expect(loops.get(COUNT_STEP_MS)?.running).toBe(true);
   });
 
   it("adds the processor time of the live and the ended processes, and takes a larger time of the kernel", () => {

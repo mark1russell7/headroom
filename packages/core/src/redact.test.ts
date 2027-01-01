@@ -181,12 +181,15 @@ describe("the secrets of a command line never reach the store (H186)", () => {
       db.close();
       // H215: the reason of `--below-peak` is free text from the caller, so it gets the marks of a command line.
       const named = columns.filter((each) => /command|^job$|^below_peak$/.test(each.columnName)).map((each) => `${each.tableName}.${each.columnName}`);
-      expect(named.sort()).toEqual(COMMAND_COLUMNS.map(([table, column]) => `${table}.${column}`).sort());
+      expect(named.sort()).toEqual([...COMMAND_COLUMNS.map(([table, column]) => `${table}.${column}`), ...LABEL_COLUMNS].sort());
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 });
+
+/** The columns that keep the label of a command, for example `git fetch`. `commandLabel` makes it with no argument, so it has no secret to redact. */
+const LABEL_COLUMNS = ["git_starts.command"];
 
 /** All the values of all the tables of a file, as text. The start log keeps 64-bit hashes, so it reads big integers. */
 function allLogText(path: string): string {

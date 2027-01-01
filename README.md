@@ -250,6 +250,8 @@ The command `headroom starts` reads the file, so it needs no daemon:
 - `headroom starts --slow --hours 24` gives the spread of the lag and of the commit time over the span (H199). It also lists each slow step of the writer with its cause. With `--gate`, the exit code is 0 only when the p99 lag of the span is 250 ms or less.
 - `headroom starts --daily --days 7` gives the starts of each UTC day, by the program of the parent and the program. The log keeps its rows 24 hours, but the counts of each day stay 400 days.
 - `headroom starts --match <text>` counts the starts of the last 24 hours whose command line holds the text, and the node starts among them. `--hours <n>` gives a shorter span.
+- `headroom report git [--hours 24]` names who starts git on Linux, with a count for each. It has the git commands that start other git processes, and the programs that start git.
+- `headroom git fill [<folder>] [--rev <revision>]` gets all the missing files of a partial clone with one fetch. Without it, a command that reads the files one by one starts three or more processes for each file.
 - `headroom starts --daily --by holder` gives the starts of each UTC day by the owner of `headroom status`, for example `session:<name>`, with its kind.
 - `--json` gives the rows as data.
 
@@ -1158,12 +1160,14 @@ A gate can ask if a lease starts at the next tick, before it starts a job, with 
 headroom fits --mem 750m --cpu 1 --job "site install"    # exit 0: it starts at the next tick
 headroom fits --mem 4g --priority 31 --json              # { fits, loan, reason, state, amounts }
 headroom fits --mem auto --cpu 1 --priority 31 --job site-install -- node install.ts
+headroom fits --job site-install -- node install.ts      # with no amount, the same as --mem auto
 ```
 
 - `--mem auto` and `--cpu auto` take the amounts that `headroom run` takes for the job, from the peaks of its last runs. `--loan` gives the time limit of a loan (H219). The command after `--` gives the key of the job (H78), as for a run. So a gate asks what the run of the job asks.
 
 - The answer is a dry tick. The broker copies its leases, adds the request to the copy and ticks the copy with the capacity of this time. Then it reads the state of the request and drops the copy. No lease changes, and no id is taken.
 - Thus the answer counts each rule of a real tick. These are the free room, the rank in the queue, the conflicts of slots and spawns, the loans of H219 and the hold of H178.
+- With no `--mem` and no `--cpu`, the command asks for the amount of `--mem auto`.
 - `--job` and `--holder` give the past use of the job, and with it its expected time. Without them, the request has the holder and the job `headroom fits`, with no past use.
 - With `--holder` and no `--priority`, the answer has the priority that a run of this holder gets.
 - The exit code is 0 when the lease starts at the next tick, and 1 when it waits or cannot start at any time. Then the line on stderr gives the reason of the broker.
@@ -1247,6 +1251,11 @@ The light kinds are `git` and `read` (H222). `git` is a command of git or gh, an
 
 At each rung but `fit`, the amount is the 90th percentile of the peaks, 10% more and 128 MB more. The amount rounds up to 64 MB, and is at least 256 MB. The rungs `job`, `key` and `repo` read the last 20 runs. When the lease limit stopped one of these runs, the amount is at least 1.5 times that limit.
 
+Two rules choose the past runs that a rung reads:
+
+- An early failure does not count. This is a run that failed in less than a tenth of the usual time of its job. Its peak tells the memory of the start only. It counts when the lease limit stopped it, or when its peak is as high as the peaks of the other runs.
+- In the rungs `key` and `repo`, the runs of the same command come first. The other runs of the same key count only when no run of the same command is there.
+
 The peak of a `git push` comes from the hook of its repository and from the change, not from the text of the command. Thus a push has two more rules:
 
 - It reads the rungs `key` and `repo` before the rung `job`, and takes the larger amount of the two. One light push does not lower the lease of the next push.
@@ -1284,7 +1293,7 @@ headroom: --mem auto gives 1.0 GB: no read, because no run of this job, its key 
 - the share of the leases with a peak over their request
 - the 90th percentile of the wait of the install leases, from the request to the grant
 
-It gives them for the leases as they ran, and for a walk-forward replay: each request sees only the runs that ended before it. The replay compares the rule of before H78 with the ladder, over a grid of amount rules. There are two gates. The upper end of the 95% Wilson interval of the over share is at most 5%. The sum of the requests is at most 1.5 times the sum of the peaks. The report chooses the rule with the lowest ratio that holds both gates. When no rule holds both, it chooses the rule with the lowest ratio that holds the over gate. A lease of before H78 has no key. Thus the report takes its kind from its job text, and the replay can test only the rungs `job` and `kind`.
+It gives them for the leases as they ran, and for a walk-forward replay: each request sees only the runs that ended before it. The replay compares the rule of before H78 with the ladder, over a grid of amount rules. The side `previous` is the ladder that counts each past run, early failures too. The columns `unused GB` and `unused GB h` give the memory that the leases reserved and did not use. There are two gates. The upper end of the 95% Wilson interval of the over share is at most 5%. The sum of the requests is at most 1.5 times the sum of the peaks. The report chooses the rule with the lowest ratio that holds both gates. When no rule holds both, it chooses the rule with the lowest ratio that holds the over gate. A lease of before H78 has no key. Thus the report takes its kind from its job text, and the replay can test only the rungs `job` and `kind`.
 
 **The real wait by cause.** The report also splits the time from the request to the grant of each lease by cause. The largest cause tells which grant rule to change first.
 

@@ -232,8 +232,9 @@ import type { OwnStarts } from "./own-starts.ts";
 import { checkExpiry, expiries, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
 import { checkHealth, type ServiceHealth } from "./services.ts";
 import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, startsSumConflict, windowRate, type SpawnClass } from "./spawn.ts";
+import { peakReads } from "./past-runs.ts";
 import { PEAK_RULE, PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakInterval, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
-import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreIdentity, type StoreSyncs, type LeaseFloor, type LeaseKeyRow, type LeaseUseQuery } from "./store.ts";
+import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, GIT_STARTS_KEEP_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreIdentity, type StoreSyncs, type LeaseFloor, type LeaseKeyRow, type LeaseUseQuery } from "./store.ts";
 import { checkJobTemp, sweepJobTemp } from "./temp.ts";
 import { leaseTreeOrder, liveTempIds } from "@mark1russell7/scheduler/lease-tree";
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
@@ -1034,6 +1035,8 @@ export class Engine {
   #traceError: string | null = null;
   /** True after the fault of a trace that failed, so the listeners get it one time. */
   #traceFaulted = false;
+  /** The start of the time in which the trace counted the git starts after the last write, or `null`. */
+  #gitCountedFrom: number | null = null;
   /** The book of the trace: the live processes of the traced trees and the counts of each source. */
   #book = new TraceBook();
   /** The root of each granted lease, by its process ID and its start. */
@@ -1700,11 +1703,14 @@ export class Engine {
       const levels = [...this.#measurements, ...driveSamples(this.#driveSpeeds.speeds())];
       this.#store.saveSample(now, this.#memory, this.#owners, this.#load, levels, minute.written, minute.read, this.#readers);
       this.#store.saveLeaseUse(now, this.#leaseUseNow());
+      this.#store.addGitStarts(this.#book.takeGitStarts(), this.#gitCountedFrom === null ? null : { from: this.#gitCountedFrom, to: now });
+      this.#gitCountedFrom = null;
       this.#store.saveMemoryPeaks(now, this.#peaks.close());
       this.#recordTrends(now);
     }
     if (now - this.#prunedAt >= 3_600_000) {
       this.#prunedAt = now;
+      this.#store.pruneGitStarts(now - GIT_STARTS_KEEP_MS);
       this.#store.prune(now - this.#retentionMs, now - Math.max(this.#retentionMs, LEASE_KEEP_MS), now - Math.max(this.#retentionMs, REAP_KEEP_MS));
       this.#broker.forget(now - 3_600_000);
     }
@@ -1947,19 +1953,17 @@ export class Engine {
    */
   #peakReads(job: string, holder: string | undefined, key: JobKey | null): PeakReads {
     const repo = key?.repo ?? null;
-    return {
-      own: () => (holder === undefined ? [] : this.#store.peaksOf(job, holder, PEAK_RUNS, repo)),
-      job: () => this.#store.peaksOf(job, undefined, PEAK_RUNS, repo),
-      key: () => (key === null ? [] : this.#store.keyedPeaks(key, "key")),
-      repo: () => (key === null ? [] : this.#store.keyedPeaks(key, "repo")),
-      sized: () => (key === null ? [] : this.#store.sizedPeaks(key.kind, key.warm)),
-      kind: () => (key === null ? [] : this.#store.keyedPeaks(key, "kind")),
-      stops: (rung) => {
-        if (rung === "job") return this.#store.limitStopsOf(job, undefined, PEAK_RUNS, repo);
-        if (rung === "own") return holder === undefined ? [] : this.#store.limitStopsOf(job, holder, PEAK_RUNS, repo);
-        return key === null ? [] : this.#store.keyedLimitStops(key, rung);
+    const store = this.#store;
+    return peakReads(
+      {
+        own: (limit) => (holder === undefined ? [] : store.jobRuns(job, holder, limit, repo)),
+        job: (limit) => store.jobRuns(job, undefined, limit, repo),
+        keyed: (scope, limit, sameCommand) => (key === null ? [] : store.keyedRuns(key, scope, limit, sameCommand)),
+        sized: (limit) => (key === null ? [] : store.sizedRuns(key.kind, key.warm, limit)),
+        kind: (limit) => (key === null ? [] : store.keyedRuns(key, "kind", limit)),
       },
-    };
+      key,
+    );
   }
 
   /**
@@ -5147,6 +5151,7 @@ export class Engine {
     this.#book.prune(this.#processes, now);
     // A cover before the reader runs loses the names of the processes that end before it reads them (H193).
     if (trace.failure() !== null || trace.ready?.() === false) return;
+    if (trace.commands === true) this.#gitCountedFrom ??= now;
     for (const cover of traceCovers(this.#book, { processes: this.#processes, owners: this.#ownership, leases, kinds: this.#traceKinds, self: process.pid, now })) {
       const key = trace.cover(cover.root.pid, { hold: this.#traceHold.includes(cover.root.kind) });
       if (key === null) this.#book.refuse(cover.root.pid, cover.startedAt);
@@ -5217,6 +5222,7 @@ export class Engine {
     if (kinds.length > 0) return;
     this.#trace?.close();
     this.#trace = null;
+    this.#gitCountedFrom = null;
     this.#book = new TraceBook();
   }
 

@@ -66,7 +66,7 @@ import { startCapText } from "./parse.ts";
 import { inChildSpan } from "./spans.ts";
 
 /** The usage of the report. */
-export const CAP_REPORT_USAGE = "headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--json]";
+export const CAP_REPORT_USAGE = "headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--fewer-starts <per minute>] [--json]";
 
 /** The minutes of the waits of one replay, by their part. */
 export interface WaitMinutes {
@@ -134,6 +134,8 @@ export interface CapReport {
   readonly forecast: PoolForecastSummary | null;
   /** The cap that the window gives, or `null` without `--derive`. */
   readonly derived: CapDerivation | null;
+  /** The waits with fewer starts outside the leases and the rule of the setting, or `null` without `--fewer-starts`. */
+  readonly fewer: { readonly perMinute: number; readonly waits: WaitMinutes } | null;
 }
 
 /** The options of the report. */
@@ -145,6 +147,8 @@ export interface CapReportOptions {
   readonly counted?: boolean | undefined;
   readonly derive?: boolean | undefined;
   readonly reserveMb: number;
+  /** The starts in one minute that a repair takes away outside the leases. With a number, the report has one more replay. */
+  readonly fewerStarts?: number | undefined;
 }
 
 const MINUTE_MS = 60_000;
@@ -183,10 +187,11 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
   const countsFrom = countedFrom(pool.leases.map(({ id, requestedAt }) => ({ requestedAt, counted: startCounts.has(id) })), options.from, to);
   const from = options.counted === true ? (countsFrom ?? options.from) : options.from;
   const cap = replayStartCap(history);
-  const run = (rateRule: StartRateRule, steps: StartCap = cap.cap, stopLate?: PoolReplayOptions["stopLate"]): PoolReplayRun =>
-    poolReplay(pool.leases, pool.memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb, folds: [from, to], startCap: { ...cap, cap: steps, rateRule }, stopLate });
+  const run = (rateRule: StartRateRule, steps: StartCap = cap.cap, stopLate?: PoolReplayOptions["stopLate"], fewerPerMinute: number = 0): PoolReplayRun =>
+    poolReplay(pool.leases, pool.memory, { policy: HOLDS_POLICY, ramp: 0, reserveMb, folds: [from, to], startCap: { ...cap, cap: steps, rateRule, fewerPerMinute }, stopLate });
   const peak = run("peak");
   const window = run("window");
+  const fewer = options.fewerStarts === undefined ? null : run(history.rateRule, cap.cap, undefined, options.fewerStarts);
   const counted = pool.leases.filter((lease) => lease.requestedAt >= from && lease.requestedAt < to && (kind === null || (lease.kind ?? kindOf(lease.job)) === kind));
   const ids = new Set(counted.map((lease) => lease.id));
   const of = (each: PoolReplayRun): ReplayWait[] => each.waits.filter((wait) => ids.has(wait.id));
@@ -230,13 +235,14 @@ export function capReport(pool: PoolHistory, history: CapHistory, options: CapRe
             p90ErrorMb: quantile(errors.map((each) => each.errorMb), 0.9),
           },
     derived: options.derive === true ? deriveStartCap(cap.samples.filter((sample) => sample.at >= from && sample.at < to), inWindow.map((lease) => lease.grantedAt), waitsWith) : null,
+    fewer: fewer === null || options.fewerStarts === undefined ? null : { perMinute: options.fewerStarts, waits: waitMinutes(history.rateRule, of(fewer), fewer.leastAvailableMb) },
   };
 }
 
 /** This function reads the report from a store file. It opens the file read-only. */
-export function readCapReport(path: string, { from, to, kind, counted, derive }: CapReportInput): CapReport {
+export function readCapReport(path: string, { from, to, kind, counted, derive, fewerStarts }: CapReportInput): CapReport {
   const { history, reserveMb } = readPoolHistory(path, to);
-  return capReport(history, readCapHistory(path, to), { from, to, kind, counted, derive, reserveMb: reserveMb ?? MEMORY_RESERVE_DEFAULT_MB });
+  return capReport(history, readCapHistory(path, to), { from, to, kind, counted, derive, fewerStarts, reserveMb: reserveMb ?? MEMORY_RESERVE_DEFAULT_MB });
 }
 
 /** This function writes the result of a gate. */
@@ -284,13 +290,13 @@ export function capReportLines(report: CapReport): string[] {
   const { memory } = report;
   /** The largest use of memory is the memory of the computer less the least available memory. */
   const used = (leastMb: number | null): string => (memory === null || leastMb === null ? "" : ` Largest use of memory: ${gb(memory.totalMb - leastMb)} of ${gb(memory.totalMb)}.`);
+  const replay = (name: string, each: WaitMinutes): string =>
+    `${name}: ${each.total.toFixed(1)} min. Memory ${each.memory.toFixed(1)}, first request ${each.first.toFixed(1)}, cap ${each.cap.toFixed(1)}, other ${each.other.toFixed(1)}. Under a hold of the cap: ${each.capHold.toFixed(1)} (${shareText(each.leases === 0 ? null : each.held / each.leases)} of the leases).${each.notStarted === 0 ? "" : ` Not started: ${each.notStarted}.`}${used(each.leastAvailableMb)}`;
   return [
     `The replay of the start cap, ${new Date(report.from).toISOString()} to ${new Date(report.to).toISOString()}: ${countText(real.leases)} ${jobs}.`,
     `Real waits: ${real.total.toFixed(1)} min, ${real.capHold.toFixed(1)} min under a hold of the cap (${shareText(real.leases === 0 ? null : real.held / real.leases)} of the leases).${used(memory?.leastAvailableMb ?? null)}`,
-    ...report.waits.map(
-      (each) =>
-        `Replay, rule ${each.rule}: ${each.total.toFixed(1)} min. Memory ${each.memory.toFixed(1)}, first request ${each.first.toFixed(1)}, cap ${each.cap.toFixed(1)}, other ${each.other.toFixed(1)}. Under a hold of the cap: ${each.capHold.toFixed(1)} (${shareText(each.leases === 0 ? null : each.held / each.leases)} of the leases).${each.notStarted === 0 ? "" : ` Not started: ${each.notStarted}.`}${used(each.leastAvailableMb)}`,
-    ),
+    ...report.waits.map((each) => replay(`Replay, rule ${each.rule}`, each)),
+    ...(report.fewer === null ? [] : [replay(`Replay, rule ${report.fewer.waits.rule}, with ${countText(report.fewer.perMinute)} fewer starts a minute outside the leases`, report.fewer.waits)]),
     `Gate of the cap share, rule ${report.rateRule}: ${verdict(share.passed)}. Real ${shareText(share.realShare)}, replay ${shareText(share.replayShare)}, at most ${shareText(share.tolerance)} of the real share apart.`,
     ...(report.rateRuleSince === null ? [] : [`The rule of the start rate changed at ${new Date(report.rateRuleSince).toISOString()}. The real waits before that time come from the other rule, so the gate of the cap share gives no read. Give --from with that time.`]),
     `Leases with a count of their process starts: ${countText(report.counted)} of ${countText(real.leases)}.${real.leases > 0 && report.counted === 0 ? " The replay has no starts of the jobs, so the gate of the cap share gives no read." : ""}`,
@@ -318,6 +324,7 @@ export interface CapReportInput {
   readonly kind?: string | undefined;
   readonly counted?: boolean | undefined;
   readonly derive?: boolean | undefined;
+  readonly fewerStarts?: number | undefined;
 }
 
 const CapReportSchema: z.ZodType<CapReportInput> = z
@@ -327,6 +334,7 @@ const CapReportSchema: z.ZodType<CapReportInput> = z
     kind: z.string().min(1).max(64).optional().describe("The kind of the jobs whose waits the report counts, for example push. Default: all the jobs."),
     counted: z.boolean().optional().describe("True: start the window at the first hour with the counts of the process starts. The answer has the new start."),
     derive: z.boolean().optional().describe("True: also derive the start cap from the window, with one more replay for each tried cap."),
+    fewerStarts: z.number().positive().optional().describe("Replay also with this number of starts a minute less outside the leases. It shows what a repair of a tool gives."),
   })
   .refine((input) => input.from < input.to, "The start of the window is not before its end.");
 
@@ -353,6 +361,7 @@ export function capReportProcedures(read: (input: CapReportInput) => CapReport):
             "headroom.start_cap.rate.rule": result.rateRule,
             "headroom.report.cap_share.gate": verdict(result.share.passed),
             "headroom.report.kernel_pools.gate": verdict(result.pools.passed),
+            ...(result.fewer === null ? {} : { "headroom.report.fewer_starts": result.fewer.perMinute }),
             ...(result.derived === null ? {} : { "headroom.report.derived_cap": result.derived.cap === null ? "no read" : startCapText(result.derived.cap), "headroom.report.derived_cap.days": result.derived.days }),
           });
           return result;
@@ -363,16 +372,18 @@ export function capReportProcedures(read: (input: CapReportInput) => CapReport):
 }
 
 /** This function reads the window of the command. For a wrong option, it gives the text of the error. */
-export function capReportInput(values: { readonly days?: string | undefined; readonly from?: string | undefined; readonly to?: string | undefined; readonly kind?: string | undefined; readonly counted?: boolean | undefined; readonly derive?: boolean | undefined }, now: number): CapReportInput | string {
+export function capReportInput(values: { readonly days?: string | undefined; readonly from?: string | undefined; readonly to?: string | undefined; readonly kind?: string | undefined; readonly counted?: boolean | undefined; readonly derive?: boolean | undefined; readonly "fewer-starts"?: string | undefined }, now: number): CapReportInput | string {
   const { days, kind } = values;
   if (days !== undefined && (values.from !== undefined || values.to !== undefined)) return "--days and --from give the same window. Give only one of them.";
   if (values.to !== undefined && values.from === undefined) return "--to needs --from.";
   if (days !== undefined && !(Number(days) > 0 && Number.isFinite(Number(days)))) return `--days takes a number above 0, not "${days}".`;
+  const fewer = values["fewer-starts"];
+  if (fewer !== undefined && !(Number(fewer) > 0 && Number.isFinite(Number(fewer)))) return `--fewer-starts takes a number above 0, not "${fewer}".`;
   const to = values.to === undefined ? now : Date.parse(values.to);
   const from = values.from === undefined ? to - Number(days ?? 7) * DAY_MS : Date.parse(values.from);
   if (Number.isNaN(to) || Number.isNaN(from)) return "--from and --to take a time such as 2026-12-01T08:00Z.";
   if (from >= to) return "The start of the window is not before its end.";
-  return { from: Math.round(from), to, ...(kind === undefined ? {} : { kind }), ...(values.counted === true ? { counted: true } : {}), ...(values.derive === true ? { derive: true } : {}) };
+  return { from: Math.round(from), to, ...(kind === undefined ? {} : { kind }), ...(values.counted === true ? { counted: true } : {}), ...(values.derive === true ? { derive: true } : {}), ...(fewer === undefined ? {} : { fewerStarts: Number(fewer) }) };
 }
 
 /** The `headroom report cap` command: the CLI face of `report.cap`. Its exit code is 0 with a report, and 2 for a wrong option. */
@@ -380,7 +391,7 @@ export async function capReportCommand(argv: readonly string[], printer: Pick<Pr
   let input: CapReportInput | string;
   let json = false;
   try {
-    const { values } = parseArgs({ args: [...argv], options: { days: { type: "string" }, from: { type: "string" }, to: { type: "string" }, kind: { type: "string" }, counted: { type: "boolean" }, derive: { type: "boolean" }, json: { type: "boolean" } } });
+    const { values } = parseArgs({ args: [...argv], options: { days: { type: "string" }, from: { type: "string" }, to: { type: "string" }, kind: { type: "string" }, counted: { type: "boolean" }, derive: { type: "boolean" }, "fewer-starts": { type: "string" }, json: { type: "boolean" } } });
     json = values.json === true;
     input = capReportInput(values, now());
   } catch (error) {

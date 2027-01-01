@@ -11,10 +11,11 @@ import { LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-log
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { createProcedureHost } from "@procedures/peer";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoAnswer } from "./call-limit.ts";
 import { NOT_STARTED } from "./cancel-cli.ts";
 import { connectTo, type Connection } from "./client.ts";
+import { repositoryCopies } from "./fixtures/repository-copies.ts";
 import { startTestDaemon } from "./fixtures/test-daemon.ts";
 import { loadPool, parseWorkers, REMOTE_LOST_EVENT, REMOTE_PLACE_SPAN, REMOTE_RUN_SPAN, runRemote, type Pool, type RemoteRunOptions } from "./remote-run.ts";
 import { leaseCommand, workerHost } from "./remote-serve.ts";
@@ -32,7 +33,7 @@ afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop();
 });
 
-const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "core.autocrlf=false", ...args], { cwd, encoding: "utf8" }).trim();
+const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "core.autocrlf=false", "-c", "maintenance.auto=false", ...args], { cwd, encoding: "utf8" }).trim();
 
 function capturedContext(): TelemetryCapture {
   const capture = captureTelemetry({ sdk: "external" });
@@ -47,17 +48,33 @@ function capturedContext(): TelemetryCapture {
   return capture;
 }
 
-/** A repository with a committed file, a changed file and a new file. */
-function repo(): { root: string; app: string } {
-  const root = mkdtempSync(join(tmpdir(), "headroom-remote-"));
-  stops.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
-  const app = join(root, "app");
-  mkdirSync(join(app, "src"), { recursive: true });
+const copies = repositoryCopies((app) => {
+  mkdirSync(join(app, "src"));
   git(app, "init", "-q", "-b", "main");
   git(app, "remote", "add", "origin", "https://github.com/Example/App.git");
   writeFileSync(join(app, "src", "a.txt"), "committed\n");
   git(app, "add", "-A");
   git(app, "commit", "-q", "-m", "first");
+});
+
+// git writes one file for each of its processes into this folder, so the last test counts the starts of the file.
+let traces = "";
+beforeAll(() => {
+  traces = mkdtempSync(join(tmpdir(), "headroom-traces-"));
+  vi.stubEnv("GIT_TRACE2_EVENT", traces);
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+  copies.remove();
+  rmSync(traces, { recursive: true, force: true, maxRetries: 5 });
+});
+
+/** A repository with a committed file, a changed file and a new file. */
+function repo(): { root: string; app: string } {
+  const root = mkdtempSync(join(tmpdir(), "headroom-remote-"));
+  stops.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const app = join(root, "app");
+  copies.into(app);
   writeFileSync(join(app, "src", "a.txt"), "changed\n");
   writeFileSync(join(app, "src", "new.txt"), "new\n");
   return { root, app };
@@ -128,7 +145,12 @@ async function runFrom(cwd: string, pool: Pool | Error, script: string, more: Pa
 
 const jobsOf = (folder: string): string[] => readdirSync(join(folder, "jobs"));
 
+/** The tests of the runs on a worker that ran. Each of them starts git. */
+let runs = 0;
 describe.skipIf(process.platform === "win32")("a run on a worker", () => {
+  beforeEach(() => {
+    runs += 1;
+  });
   it("runs on the changed files in the folder of the caller, and gives the output, the exit code and the named file", async () => {
     const { root, app } = repo();
     const { pool, folder } = await serve(root);
@@ -483,5 +505,14 @@ describe("the settings of the pool", () => {
     expect(remoteOption({ remote: "auto" }, "linux")).toEqual({ worker: null, needs: { os: "linux" }, results: [], install: true });
     expect(remoteOption({ remote: "w1", os: "linux", zone: "leases", needs: ["browser, gpu"], result: ["out\\a.txt"], "no-install": true }, "win32")).toEqual({ worker: "w1", needs: { os: "linux", zone: "leases", has: ["browser", "gpu"] }, results: ["out/a.txt"], install: false });
     for (const wrong of [{ zone: "x" }, { result: ["a"] }, { remote: "auto", detach: true }, { remote: "auto", slot: ["docker"] }, { remote: " " }, { remote: "auto", result: ["../a"] }, { remote: "auto", result: ["C:/a"] }]) expect(remoteOption(wrong)).toHaveProperty("error");
+  });
+
+  it("starts git no more than it must for the tests of this file", ({ skip }) => {
+    skip(runs === 0, "no test of a run on a worker ran, so there is no count");
+    // Before the one `rev-parse` and the copied repository, this file started git 533 times.
+    const starts = readdirSync(traces).length;
+    expect(starts).toBeLessThanOrEqual(450);
+    // A trace that does not reach git gives no file, and then the count above proves nothing.
+    expect(starts).toBeGreaterThan(runs);
   });
 });

@@ -37,6 +37,7 @@ import { KIND_PEAKS_KEPT, KIND_RUN_MIN_MS, runKind } from "./young-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
 import type { CapHistory } from "./cap-replay.ts";
 import { ioWindow, type IoWindow } from "./io-owners.ts";
+import type { GitCounts, GitStarts } from "./git-callers.ts";
 import { bytesOfTable, LEASE_USE_ROW_BYTES, type LeaseUseRow, type LeaseUseTable } from "./lease-use.ts";
 import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
@@ -53,7 +54,8 @@ import { FIRST_RUNS, startCapOf, startRateRuleOf, type StartCap, type StartCapHo
 import { isWaitCause, type LeaseWait, type WaitCause } from "./wait-causes.ts";
 import type { RatePoint } from "./starts.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
-import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource, type SizedPeak } from "./predict.ts";
+import type { PastRun } from "./past-runs.ts";
+import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource } from "./predict.ts";
 import { MEMORY, type Amounts, type McpServerSpec, type OwnerKind, type OwnerUsage, type PoolTag, type SessionLoad, type SystemMemory } from "./types.ts";
 import type { FolderHolder } from "./worktree-finished.ts";
 
@@ -308,7 +310,26 @@ const MIGRATIONS: readonly Migration[] = [
   (db) => {
     addMissingColumns(db, "leases", { disk_cap: "TEXT" });
   },
+  // The git processes of each caller in each hour, from the start trace of Linux.
+  (db) => {
+    db.exec(GIT_STARTS_SCHEMA);
+  },
 ];
+
+/** The time that the store keeps the git starts of each hour: 14 days. */
+export const GIT_STARTS_KEEP_MS: number = 14 * 86_400_000;
+
+/** One hour in ms: the size of a part of the counts of the git starts. */
+const GIT_HOUR_MS = 3_600_000;
+
+/** The table of the git processes of each caller in each hour, and the time that the trace counted in each hour. The labels have no argument of a command (`git-callers.ts`). */
+const GIT_STARTS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS git_starts (
+  hour INTEGER NOT NULL, owner TEXT NOT NULL, caller TEXT NOT NULL, nested INTEGER NOT NULL, command TEXT NOT NULL, starts INTEGER NOT NULL,
+  PRIMARY KEY (hour, owner, caller, nested, command)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS git_hours (hour INTEGER PRIMARY KEY, ms INTEGER NOT NULL);
+`;
 
 /** The table of the refusals of the floor of a command (H218), with the signature of the command. */
 const FLOOR_REFUSALS_SCHEMA = `
@@ -680,6 +701,8 @@ export interface KeyedLease {
   readonly grantedAt: number | null;
   readonly endedAt: number | null;
   readonly exitCode: number | null;
+  /** This value is true when a signal stopped the run. */
+  readonly stopped?: boolean | undefined;
   /** The last reason of the lease, for example why its wait ended. */
   readonly reason?: string | null | undefined;
   /** This value is true when the run has a log file. A detached run always has one. */
@@ -690,6 +713,14 @@ export interface KeyedLease {
 
 /** The column of the lease limit that stopped a run (H266), or 0. The release writes it in the usage. */
 const LIMIT_STOP = "COALESCE(json_extract(l.usage, '$.limitStopMb'), 0)";
+
+/** The columns of a past run for the memory prediction. */
+const PAST_RUN = `l.peak_mb, ${LIMIT_STOP} AS stop_mb, l.ended_at - l.granted_at AS ran_ms, (COALESCE(l.exit_code, 0) <> 0 OR l.signal IS NOT NULL) AS failed`;
+
+/** This function reads a row with the columns of `PAST_RUN`. */
+function toPastRun(row: Record<string, unknown>): PastRun {
+  return { peakMb: Number(row["peak_mb"]), stopMb: Number(row["stop_mb"]), ranMs: row["ran_ms"] === null ? null : Number(row["ran_ms"]), failed: Number(row["failed"]) === 1 };
+}
 
 /** This function reads a row with the columns of a run with a measured peak (H215). */
 function toMeasuredRun(row: Record<string, unknown>): MeasuredRun {
@@ -736,7 +767,7 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
   const rows = db
     .prepare(
       `SELECT l.id, l.holder, l.job, l.state, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, ${LIMIT_STOP} AS limit_stop_mb, l.requested_at, l.granted_at,
-         l.ended_at, l.exit_code, l.reason AS end_reason, l.log IS NOT NULL AS logged, ${keys} FROM leases l ${join} WHERE l.requested_at >= ? ORDER BY l.requested_at, l.id`,
+         l.ended_at, l.exit_code, l.signal IS NOT NULL AS stopped, l.reason AS end_reason, l.log IS NOT NULL AS logged, ${keys} FROM leases l ${join} WHERE l.requested_at >= ? ORDER BY l.requested_at, l.id`,
     )
     .all(since);
   const number = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
@@ -752,6 +783,7 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
     grantedAt: number(row["granted_at"]),
     endedAt: number(row["ended_at"]),
     exitCode: number(row["exit_code"]),
+    stopped: Number(row["stopped"]) === 1,
     reason: row["end_reason"] === null || row["end_reason"] === undefined ? null : String(row["end_reason"]),
     logged: Number(row["logged"]) === 1,
     keyed: row["kind"] === null || row["kind"] === undefined ? null : toKeyRow(row),
@@ -1624,16 +1656,11 @@ export class Store {
   }
 
   /**
-   * This function reads the peak memory of the last runs of a job, the newest first. With a holder, only the runs of that holder.
-   * With a repo (H78), it leaves out the runs with a key of another repo. A run with no key stays.
+   * This function reads the last runs of a job with a measured peak, the newest first. With a holder, only the runs of that
+   * holder. With a repo (H78), it leaves out the runs with a key of another repo. A run with no key stays.
    */
-  peaksOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
-    return this.#ofJob("l.peak_mb", "l.peak_mb IS NOT NULL", job, holder, limit, repo);
-  }
-
-  /** This function reads the lease limits in MB that stopped the runs of `peaksOf` (H266). A run with no limit stop gives nothing. */
-  limitStopsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
-    return this.#ofJob(LIMIT_STOP, "l.peak_mb IS NOT NULL", job, holder, limit, repo).filter((mb) => mb > 0);
+  jobRuns(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): PastRun[] {
+    return this.#rowsOfJob(PAST_RUN, "l.peak_mb IS NOT NULL", job, holder, limit, repo).map(toPastRun);
   }
 
   /**
@@ -1645,16 +1672,20 @@ export class Store {
     return this.#ofJob("l.processes", COUNTED_STARTS, job, holder, limit, repo, testSet);
   }
 
-  /** This function reads one column of the last runs of a job, the newest first, for `peaksOf` and `runTimesOf`. */
+  /** This function reads one column of the last runs of a job, the newest first, for `startTotalsOf` and `runTimesOf`. */
   #ofJob(column: string, ran: string, job: string, holder: string | undefined, limit: number, repo: string | null, testSet: string | null = null): number[] {
+    return this.#rowsOfJob(`${column} AS value`, ran, job, holder, limit, repo, testSet).map((row) => Number(row["value"]));
+  }
+
+  /** This function reads columns of the last runs of a job, the newest first. */
+  #rowsOfJob(columns: string, ran: string, job: string, holder: string | undefined, limit: number, repo: string | null, testSet: string | null = null): Record<string, unknown>[] {
     const join = repo === null && testSet === null ? "" : "LEFT JOIN lease_keys k ON k.lease_id = l.id";
     const where = [
       `l.job = ?`, ran, ...(holder === undefined ? [] : ["l.holder = ?"]), ...(repo === null ? [] : ["(k.repo IS NULL OR k.repo = ?)"]),
       ...(testSet === null ? [] : ["k.test_set = ?"]),
     ];
     const values = [job, ...(holder === undefined ? [] : [holder]), ...(repo === null ? [] : [repo]), ...(testSet === null ? [] : [testSet]), limit];
-    const rows = this.#db.prepare(`SELECT ${column} AS value FROM leases l ${join} WHERE ${where.join(" AND ")} ORDER BY l.ended_at DESC LIMIT ?`).all(...values);
-    return rows.map((row) => Number(row["value"]));
+    return this.#db.prepare(`SELECT ${columns} FROM leases l ${join} WHERE ${where.join(" AND ")} ORDER BY l.ended_at DESC LIMIT ?`).all(...values);
   }
 
   /**
@@ -1724,16 +1755,15 @@ export class Store {
   }
 
   /**
-   * This function reads the peak memory of the last runs of a scope of a key, the newest first (H78). The rungs `key` and
-   * `repo` read 20 runs, and the rung `kind` reads 50.
+   * This function reads the last runs of a scope of a key with a measured peak, the newest first (H78). The rungs `key` and
+   * `repo` read 20 runs, and the rung `kind` reads 50. With `sameCommand`, it reads only the runs of the same command.
    */
-  keyedPeaks(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS): number[] {
-    return this.#keyed("l.peak_mb", "l.peak_mb IS NOT NULL", key, scope, limit);
-  }
-
-  /** This function reads the lease limits in MB that stopped the runs of `keyedPeaks` (H266). A run with no limit stop gives nothing. */
-  keyedLimitStops(key: JobKey, scope: KeyScope, limit: number = PEAK_RUNS): number[] {
-    return this.#keyed(LIMIT_STOP, "l.peak_mb IS NOT NULL", key, scope, limit).filter((mb) => mb > 0);
+  keyedRuns(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS, sameCommand = false): PastRun[] {
+    const scoped = keyWhere(key, scope);
+    return this.#db
+      .prepare(`SELECT ${PAST_RUN} FROM lease_keys k JOIN leases l ON l.id = k.lease_id WHERE ${scoped.where}${sameCommand ? " AND k.command = ?" : ""} AND l.peak_mb IS NOT NULL ORDER BY l.ended_at DESC LIMIT ?`)
+      .all(...scoped.values, ...(sameCommand ? [key.command] : []), limit)
+      .map(toPastRun);
   }
 
   /**
@@ -1760,15 +1790,15 @@ export class Store {
       .map((row) => Number(row["value"]));
   }
 
-  /** This function reads the count of packages and the peak of the last runs of a kind and a warm state over each repo. The fit of H78 uses them. */
-  sizedPeaks(kind: JobKey["kind"], warm: boolean | null, limit: number = FIT_RUNS): SizedPeak[] {
+  /** This function reads the last runs of a kind and a warm state with a count of packages, over each repo. The fit of H78 uses them. */
+  sizedRuns(kind: JobKey["kind"], warm: boolean | null, limit: number = FIT_RUNS): PastRun[] {
     return this.#db
       .prepare(
-        `SELECT k.packages, l.peak_mb FROM lease_keys k JOIN leases l ON l.id = k.lease_id
+        `SELECT ${PAST_RUN}, k.packages FROM lease_keys k JOIN leases l ON l.id = k.lease_id
          WHERE k.kind = ? AND k.warm IS ? AND k.packages > 0 AND l.peak_mb IS NOT NULL ORDER BY l.ended_at DESC LIMIT ?`,
       )
       .all(kind, warm === null ? null : warm ? 1 : 0, limit)
-      .map((row) => ({ packages: Number(row["packages"]), peakMb: Number(row["peak_mb"]) }));
+      .map((row) => ({ ...toPastRun(row), packages: Number(row["packages"]) }));
   }
 
   /**
@@ -2235,6 +2265,31 @@ export class Store {
       .prepare("SELECT * FROM reap_log WHERE at >= ? AND action IN ('asked', 'needs-owner') ORDER BY at DESC, id DESC")
       .all(since)
       .map(reapEntry);
+  }
+
+  /** This function adds the git starts of the last minute to the counts of their hours. */
+  addGitStarts(rows: readonly GitStarts[], counted: { readonly from: number; readonly to: number } | null): void {
+    if (rows.length === 0 && counted === null) return;
+    const time = this.#db.prepare("INSERT INTO git_hours (hour, ms) VALUES (?, ?) ON CONFLICT (hour) DO UPDATE SET ms = ms + excluded.ms");
+    const add = this.#db.prepare(
+      `INSERT INTO git_starts (hour, owner, caller, nested, command, starts) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (hour, owner, caller, nested, command) DO UPDATE SET starts = starts + excluded.starts`,
+    );
+    transaction(this.#db, () => {
+      for (const row of rows) add.run(row.hour, row.owner, row.caller, row.nested ? 1 : 0, row.command, row.starts);
+      for (let at = counted?.from ?? 0; counted !== null && at < counted.to; ) {
+        const hour = Math.floor(at / GIT_HOUR_MS) * GIT_HOUR_MS;
+        const end = Math.min(counted.to, hour + GIT_HOUR_MS);
+        time.run(hour, Math.round(end - at));
+        at = end;
+      }
+    });
+  }
+
+  /** This function removes the git starts of the hours before `before`. */
+  pruneGitStarts(before: number): void {
+    this.#db.prepare("DELETE FROM git_starts WHERE hour < ?").run(before);
+    this.#db.prepare("DELETE FROM git_hours WHERE hour < ?").run(before);
   }
 
   /** This function writes the measured use of each granted lease at one memory sample, in MB. */
@@ -2759,6 +2814,27 @@ export function readPoolHistory(path: string, until: number, options: PoolLeases
     const row = db.prepare("SELECT value FROM settings WHERE name = 'memoryReserveMb'").get();
     const stored = row === undefined ? Number.NaN : Number(row["value"]);
     return { history: poolHistory(db, 0, until, options), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * This function reads the git starts of the hours in a window from a store file, the most starts first. It opens the
+ * file read-only. It gives `null` for a store with no such table, from before the trace read the command lines.
+ */
+export function readGitStarts(path: string, from: number, to: number): GitCounts | null {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'git_starts'").get() === undefined) return null;
+    // The counts are in whole hours, so the hour that holds `from` is in the window.
+    const first = Math.floor(from / GIT_HOUR_MS) * GIT_HOUR_MS;
+    const time = db.prepare("SELECT sum(ms) AS ms FROM git_hours WHERE hour >= ? AND hour < ?").get(first, to);
+    const rows = db
+      .prepare("SELECT hour, owner, caller, nested, command, starts FROM git_starts WHERE hour >= ? AND hour < ? ORDER BY starts DESC, hour, owner, caller, command")
+      .all(first, to)
+      .map((row) => ({ hour: Number(row["hour"]), owner: String(row["owner"]), caller: String(row["caller"]), nested: Number(row["nested"]) === 1, command: String(row["command"]), starts: Number(row["starts"]) }));
+    return { minutes: Number(time?.["ms"] ?? 0) / 60_000, rows };
   } finally {
     db.close();
   }
