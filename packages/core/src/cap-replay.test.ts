@@ -13,6 +13,7 @@ import {
   poolLevelGate,
   rateErrors,
   realCapWaits,
+  recentOtherStarts,
   replayStartCap,
   StartFlow,
   waitPart,
@@ -27,6 +28,7 @@ import { HOLDS_POLICY } from "./pool.ts";
 import { poolReplay, type PoolLease, type PoolMemorySample, type PoolReplayRun } from "./pool-replay.ts";
 import type { SpawnClass } from "./spawn.ts";
 import { START_CAP_WAIT_START, type StartCapHold } from "./start-cap.ts";
+import { RECENT_STARTS_SAMPLE } from "./starts.ts";
 import { Store, readCapHistory } from "./store.ts";
 
 // The histories of this file are synthetic. A seeded generator makes them, and no value comes from a computer.
@@ -208,6 +210,103 @@ describe("the model of the starts", () => {
     expect(otherStarts([{ id: "a", grantedAt: 0, endedAt: WINDOW }], { ...cap, samples: [sample(WINDOW, 150)] })).toEqual([0]);
   });
 
+  it.each([
+    ["burst-a", 3000],
+    ["burst-b", 3000],
+    ["burst-a", 9000],
+    ["burst-b", 9000],
+  ] as const)("waits for a burst of starts as long as the real cap, with the rate of 2 minutes (seed %s, burst of %i)", (seed, burst) => {
+    // Outside the jobs, the computer starts 400 a minute, with a burst in one minute each 12 minutes.
+    const startsTo = (at: number): number => {
+      const minute = (at - START) / MINUTE + 24;
+      const cycle = Math.floor(minute / 12);
+      return 400 * minute + burst * (cycle + Math.min(1, minute - cycle * 12));
+    };
+    const rateOver = (at: number, windowMs: number): number => ((startsTo(at) - startsTo(at - windowMs)) * MINUTE) / windowMs;
+    const samplesEach = (stepMs: number, recent: boolean): StartSample[] =>
+      Array.from({ length: (HOURS * HOUR) / stepMs }, (_, index) => START + index * stepMs).map((at) => ({ at, perMinute: rateOver(at, WINDOW), ...(recent ? { recent: rateOver(at, 2 * MINUTE) } : {}), poolsMb: 4000, cost: null, prior: null }));
+    // The jobs of this test start no process, so the bursts are the only cause of a wait for the cap.
+    const jobs = jobsOf(seed).map((job) => ({ ...job, processes: 0 }));
+    const free = recorded(jobs, new Map(), seed);
+    const starts = new Map(jobs.map((job) => [job.id, { processes: 0, spawn: learned(100) }]));
+    const holdMinutes = (samples: readonly StartSample[]): number => replay(free, { ...free.cap, samples, starts }).waits.reduce((sum, wait) => sum + wait.capHoldMs, 0) / MINUTE;
+    // The daemon reads the starts each 10 seconds, and it keeps one sample each minute.
+    const real = holdMinutes(samplesEach(10_000, true));
+    expect(real).toBeGreaterThan(10);
+    expect(Math.abs(holdMinutes(samplesEach(MINUTE, true)) - real)).toBeLessThanOrEqual(0.1 * real);
+    // The flip: the average of 10 minutes does not show the small burst, and it makes the large burst too long.
+    const average = holdMinutes(samplesEach(MINUTE, false));
+    if (burst === 3000) expect(average).toBe(0);
+    else expect(average).toBeGreaterThan(1.5 * real);
+  });
+
+  /** The time of the hold of one job in a replay. The computer starts the given rates a minute, one sample each minute. */
+  const holdOfOne = (requestedAfterMs: number, processes: number, perMinute: number, rates: (minute: number) => number): number => {
+    const job: Job = { id: "one", requestedAt: START + requestedAfterMs, runMs: 10 * MINUTE, processes };
+    const free = recorded([job], new Map(), "one");
+    const samples = free.cap.samples.map((sample, minute): StartSample => ({ ...sample, recent: rates(minute) }));
+    const { waits } = replay(free, { ...free.cap, samples, starts: new Map([["one", { processes, spawn: learned(perMinute) }]]) });
+    expect(waits).toHaveLength(1);
+    return waits[0]?.capHoldMs ?? Number.NaN;
+  };
+
+  it("ends the hold of a burst at the time that the rule of the cap gives, within one sample", () => {
+    // 400 starts a minute, and 3,000 more in minute 30. Over 2 minutes, the rate is 1,900 up to minute 32, and it falls to
+    // 400 at minute 33. A job of 100 a minute starts when the rate is 900: 2/3 of a minute after minute 32.
+    const rates = (minute: number): number => (minute === 31 || minute === 32 ? 1900 : 400);
+    const expected = (1 + 2 / 3) * MINUTE;
+    expect(Math.abs(holdOfOne(31 * MINUTE, 0, 100, rates) - expected)).toBeLessThanOrEqual(MINUTE);
+  });
+
+  it("does not hold a job for its own starts after its grant", () => {
+    // The job has 1,000 starts in its first minute, and the model spreads them over its 10 minutes. The sample after the
+    // grant has 250 of them a minute. The real cap granted the job: 400 and 500 are under 1,000.
+    expect(holdOfOne(30.5 * MINUTE, 1000, 500, (minute) => (minute === 31 ? 650 : minute === 32 ? 900 : 400))).toBe(0);
+    // A rise that the starts of the job cannot explain comes from outside, and it holds the job.
+    expect(holdOfOne(30.5 * MINUTE, 1000, 500, (minute) => (minute === 31 || minute === 32 ? 2400 : 400))).toBeGreaterThan(MINUTE);
+  });
+
+  it.each(["jobs-a", "jobs-b", "jobs-c"])("gives the hold minutes back when the jobs and the bursts start processes (seed %s)", (seed) => {
+    // The jobs start a tenth of the processes of the other tests, next to a burst of 3,000 in one minute each 12 minutes.
+    const jobs = jobsOf(seed).map((job) => ({ ...job, processes: Math.round(job.processes / 10) }));
+    const burst = (at: number): number => {
+      const minute = (at - START) / MINUTE + 24;
+      const cycle = Math.floor(minute / 12);
+      return 400 * minute + 3000 * (cycle + Math.min(1, minute - cycle * 12));
+    };
+    const historyOf = (waits: ReadonlyMap<string, number>): ReturnType<typeof recorded> => {
+      const history = recorded(jobs, waits, seed);
+      const flow = new StartFlow();
+      for (const lease of history.leases) flow.add(lease.grantedAt, lease.endedAt, history.cap.starts.get(lease.id)?.processes ?? 0);
+      const rate = (at: number, windowMs: number): number => ((burst(at) - burst(at - windowMs) + flow.between(at - windowMs, at)) * MINUTE) / windowMs;
+      return { ...history, cap: { ...history.cap, samples: history.cap.samples.map((sample) => ({ ...sample, perMinute: rate(sample.at, WINDOW), recent: rate(sample.at, 2 * MINUTE) })) } };
+    };
+    const free = historyOf(new Map());
+    const real = replay(free, free.cap);
+    // The records of a computer whose jobs waited: each grant, and the starts of the jobs, are at a later time.
+    const waited = historyOf(new Map(real.waits.map((wait) => [wait.id, wait.waitMs])));
+    const minutes = (run: PoolReplayRun): number => run.waits.reduce((sum, wait) => sum + wait.capHoldMs, 0) / MINUTE;
+    expect(minutes(real)).toBeGreaterThan(10);
+    expect(Math.abs(minutes(replay(waited, waited.cap)) - minutes(real))).toBeLessThanOrEqual(0.1 * minutes(real));
+  });
+
+  it("takes the starts of the jobs off the rate of 2 minutes, and gives no value for a sample without it", () => {
+    const cap: ReplayStartCap = {
+      cap: [{ afterMs: 0, perMinute: 1000 }],
+      levelMb: 0,
+      heavyLimit: 600,
+      samples: [
+        { at: START + 2 * MINUTE, perMinute: 900, recent: 500, poolsMb: 0, cost: null, prior: null },
+        { at: START + 3 * MINUTE, perMinute: 900, recent: 100, poolsMb: 0, cost: null, prior: null },
+        { at: START + 4 * MINUTE, perMinute: 900, recent: null, poolsMb: 0, cost: null, prior: null },
+        { at: START + 5 * MINUTE, perMinute: 900, poolsMb: 0, cost: null, prior: null },
+      ],
+      starts: new Map([["a", { processes: 800, spawn: learned(200) }]]),
+    };
+    // 800 starts in 4 minutes are 200 a minute.
+    expect(recentOtherStarts([{ id: "a", grantedAt: START, endedAt: START + 4 * MINUTE }], cap)).toEqual([300, 0, null, null]);
+  });
+
   it("reads the part of a wait from the reason of the broker", () => {
     expect([`${START_CAP_WAIT_START} of 1,000`, "waits for the first request x", "waits for memory: 2 GB", "waits for the inner job y", "waits for browser: 1", null].map(waitPart)).toEqual(["cap", "first", "memory", "memory", "other", "other"]);
   });
@@ -350,8 +449,14 @@ describe("the history of the cap from a store file", () => {
     expect(readCapHistory(path, START + 30 * MINUTE)).toMatchObject({ rateRule: "peak", rateRuleSince: null });
     store.setStartRateRule("window", START);
     store.setStartRateRule("window", START + MINUTE);
+    const memory = { totalMb: 32_000, availableMb: 24_000, commitMb: 20_000, commitLimitMb: 64_000, kernelPagedMb: 2000, kernelNonpagedMb: 1000 };
+    store.saveSample(START, memory, [], undefined, [{ id: "procs", capacity: null, used: 900, free: null }]);
+    store.saveSample(START + MINUTE, memory, [], undefined, [{ id: "procs", capacity: null, used: 900, free: null }, { id: RECENT_STARTS_SAMPLE, capacity: null, used: 2400, free: null }]);
     store.close();
     const history = readCapHistory(path, START + 30 * MINUTE);
+    expect(history.recentRates).toEqual([[START + MINUTE, 2400]]);
+    // A sample from before this rate keeps the average only.
+    expect(replayStartCap(history).samples).toMatchObject([{ perMinute: 900, recent: null }, { perMinute: 900, recent: 2400 }]);
     expect(history.leases).toEqual([{ id: "a", job: "pnpm push", holder: "shop", requestedAt: START, grantedAt: START + 1000, endedAt: START + MINUTE, processes: 80, peakStartsPerMin: 120, spawn: learned(100), startBudget: 90 }]);
     expect(history.holds).toMatchObject([{ leaseId: "a", since: START, until: START + 1000, outcome: "granted" }]);
     expect(history.heavyLimit).toBeGreaterThan(0);

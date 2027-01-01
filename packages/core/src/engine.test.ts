@@ -8,6 +8,7 @@ import { Engine } from "./engine.ts";
 import { DEFAULT_HEALTH, type ServiceHealth } from "./services.ts";
 import type { Sampler } from "./sampler.ts";
 import { START_CAP_DEFAULT } from "./start-cap.ts";
+import { RECENT_STARTS_SAMPLE } from "./starts.ts";
 import { HOLDS_POLICY } from "./pool.ts";
 import { defaultQueueEngine } from "./queue-engine.ts";
 import { Store } from "./store.ts";
@@ -41,6 +42,32 @@ describe("Engine stop alerts", () => {
 });
 
 describe("Engine process starts (H29)", () => {
+  it("keeps the start rate of the last 2 minutes in each sample of the store, next to the average of 10 minutes", () => {
+    let now = 1_000_000;
+    let sequence = 5000;
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+      processes: () => [{ pid: 4, ppid: 0, name: "System", privateMb: 1, workingMb: 1, startedAt: 0 }],
+      processSequence: () => sequence,
+      close: () => undefined,
+    };
+    const store = new Store(":memory:");
+    const engine = new Engine({ sampler, store, now: () => now, sessionsDir: "/nowhere" });
+    engine.tick();
+    // 8 minutes with 120 starts a minute, then 2 minutes with 3,000 a minute.
+    for (let read = 0; read < 60; read += 1) {
+      now += 10_000;
+      sequence += read < 48 ? 20 : 500;
+      engine.tick();
+    }
+    const last = (id: string): number | null | undefined => store.resourceSince(id, 0).at(-1)?.used;
+    expect(last(RECENT_STARTS_SAMPLE)).toBe(3000);
+    expect(last("procs")).toBeCloseTo(696, -1);
+    // The first read of a computer has no rate, so it has no sample.
+    expect(store.resourceSince(RECENT_STARTS_SAMPLE, 0)[0]?.at).toBeGreaterThan(1_000_000);
+    engine.close();
+  });
+
   it("measures the starts, keeps the count of a job from its heartbeat, and gives the instance procs", () => {
     let now = 1_000_000;
     let sequence = 5000;
@@ -757,11 +784,13 @@ describe("Engine resources", () => {
     now += 31_000;
     engine.tick();
     // H29: the process starts get their instance after two reads of the processes.
-    expect(store.resourcesSince(now)).toHaveLength(rows.length + 1);
+    // The store also keeps their rate over the 2 minutes of the start cap.
+    expect(store.resourcesSince(now)).toHaveLength(rows.length + 2);
+    expect(store.resourcesSince(now).filter((row) => row.id === RECENT_STARTS_SAMPLE)).toHaveLength(1);
     expect(store.resourcesSince(now).find((row) => row.id === "procs")).toEqual({ at: now, id: "procs", capacity: null, used: 0, free: null });
     // The history gives the points of each instance by id. The fields of before stay.
     const history = engine.history(0);
-    expect(Object.keys(history.resources).sort()).toEqual([...status.resources.map((each) => each.id), "procs"].sort());
+    expect(Object.keys(history.resources).sort()).toEqual([...status.resources.map((each) => each.id), "procs", RECENT_STARTS_SAMPLE].sort());
     expect(history.resources["disk:D:"]).toEqual([
       [now - 61_000, 75_000, 125_000],
       [now, 75_000, 125_000],

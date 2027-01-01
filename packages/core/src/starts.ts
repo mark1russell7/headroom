@@ -110,6 +110,12 @@ const MINUTE_MS = 60_000;
 export const STARTS_WINDOW_MS: number = 10 * MINUTE_MS;
 /** The window of the rate of the condition `starts<N` (H31): a short window, so a waiting lease starts soon after a burst ends. */
 export const RECENT_STARTS_MS: number = 2 * MINUTE_MS;
+
+/**
+ * The id of the sample of the start rate over `RECENT_STARTS_MS`. The sample `procs` is an average over
+ * `STARTS_WINDOW_MS`. The start cap reads the short window, so its replay needs the same window.
+ */
+export const RECENT_STARTS_SAMPLE = "procs:recent";
 /** A process that the previous read did not have, and that started this long before it, is not new. The previous read missed it. */
 const MISSED_MS = 5000;
 /** The count of owners in `ProcessStarts.owners`. */

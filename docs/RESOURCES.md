@@ -1738,6 +1738,24 @@ A later report of the same day read a store with 7 days of counts. It gives the 
 
 The two gates must pass before a change, and one fails. Thus the default stays `peak`.
 
+On 2027-01-01, the report read 7 days of a Linux computer with 15.6 GB. These days have the counts of the starts for 13,013 of 13,028 leases:
+
+| Measure | Real | Replay, `peak` | Replay, `window` |
+| --- | --- | --- | --- |
+| waits | 984.0 min | 3,937.4 min | 2,178.1 min |
+| under a hold of the cap | 944.6 min | 3,861.7 min | 2,120.0 min |
+| largest use of memory | 8.3 GB | 15.1 GB | 12.6 GB |
+
+- The gate of the cap share passes: 96.0 % real, and 98.1 % in the replay. The gate of the kernel pools passes too: 0 of 169 hours pass the level of 6 GB.
+- The minutes of the replay are 4 times the real minutes. The share does not show this, because nearly each wait on this computer is a wait for the cap.
+- A comparison by hand read the reasons of 927 real holds. No command gives it. The expected rate of the job and the cap of the replay agreed with them: the middle difference was 0.
+- The start rate of the computer did not agree. The cap reads the last 2 minutes, and the store had only the average of 10 minutes. At the start of a real hold, the middle error of that average was 50 %.
+- An average of 10 minutes does not show a small burst of starts, and it holds the replay for too long after a large one.
+
+The store also keeps the rate of the last 2 minutes at each minute, and the replay uses it. It is not known how many of the 3,937 minutes come from the average. The samples from before this change have only the average, and no replay of a real store used the new rate. The report gives the count of the samples that have it.
+
+Thus start the report again when all the samples of 7 days have the new rate. That read tells if the minutes agree. Do not change the rule `startRateRule` before it. This read is not a pass for the computer of 2026-12-29: its share did not pass, and it needs its own read.
+
 **The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--fewer-starts <per minute>] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
 
 - **The split.** Each wait has four parts: the memory, the first request, the cap and other reasons. `--kind` counts only the jobs of one kind. The replay always has all the jobs.
@@ -1749,6 +1767,9 @@ The two gates must pass before a change, and one fails. Thus the default stays `
   - A shell that becomes git with no fork counts as one git process, for the program that started the shell. The rate uses only the minutes in which the trace counted.
   - The commands of that evening are not known. The store of that computer has only the names of the programs, and the new counts start with this release.
   - On 2027-01-01, a count of 12 minutes on a different Linux computer had 1,676 git starts. Git itself started 129 of them: `git fetch` 76, `git push` 36 and `git commit` 17. No command got missing objects in that time.
+  - A longer count on a Linux computer, up to 2027-01-01 12:53 UTC, has 109,043 git starts in 502 minutes. Git itself started 13,306 of them, 26.5 a minute.
+  - The largest callers were `git fetch` with 4,598 starts, `git commit` with 2,315, `git-receive-pack` with 1,822 and `git push` with 1,529. Only 30 fetches got missing objects.
+  - `git maintenance` was 3,791 of the 13,306 starts, and `git commit` started 2,269 of these. With `git -c maintenance.auto=false commit`, a commit starts no other git process. Thus a test that makes many commits can use this setting.
   - A partial clone (`--filter=blob:none`) gives this ratio of four git processes for each web transport. A command that reads the files of a revision starts one fetch for each missing file.
   - In a partial clone with 191 missing files, one `git grep` with a revision started 191 fetches, 191 `git index-pack` and 191 `git maintenance`.
   - `headroom git fill [<folder>] [--rev <revision>]` asks git for the list of the missing files, and gets them all with one fetch. Then the same `git grep` starts no fetch.
@@ -1780,7 +1801,7 @@ The two gates must pass before a change, and one fails. Thus the default stays `
 
 A gate with no data gives `no read`, not a pass. The store keeps its samples for 7 days, so start the report in that time.
 
-**The limits of the replay.** The store has the starts of each run, not the time of each start. The replay spreads them evenly over the run. The start rate of the computer is an average over 10 minutes, so a short peak does not show.
+**The limits of the replay.** The store has the starts of each run, not the time of each start. The replay spreads them evenly over the run. The start rate of the computer is the rate of the last 2 minutes, one sample each minute (`procs:recent`). Between two samples, the replay uses a straight line. A rise that the starts of a new lease can explain does not count, because the lease did not have them before its grant. An older sample has only the average over 10 minutes (`procs`), so a short peak does not show there.
 
 **The metrics.** `headroom.start_cap.hold.duration` also has the largest source of the starts at the end of the hold. The attribute `headroom.start_cap.source` is `jobs` or the kind of an owner. The attribute `headroom.start_cap.source.programs` is a pair of programs, for example `bash.exe > git.exe`. Two histograms give the errors of the forecast:
 
