@@ -569,6 +569,7 @@ headroom config alerts --clear                   # all the defaults again
 ```sh
 headroom disk report                     # the known places, 30 seconds
 headroom disk report --drive C: --deep   # also the largest folders to depth 3, 3 minutes
+headroom disk report --full              # each worktree and each other folder, with its owner, 20 minutes at most
 headroom disk clean                      # a dry run: what the cleanup deletes
 headroom disk clean --apply              # delete it, and log each delete
 headroom disk speed                      # how busy each drive is, and the use of its write life
@@ -582,14 +583,17 @@ headroom disk speed                      # how busy each drive is, and the use o
 - The walk does not follow a symbolic link, a junction or another reparse point. A file with two hard links counts one time.
 - The size of a place counts only its files with one link, because a delete gives back only these. A place with more links gets the mark `hard links` with the rest of its size.
 - The report compares itself with the saved report before it. It gives the loss of each drive, the places that grew, and the loss that no place explains.
+- `--full` adds a place for each git worktree, each main checkout and each other folder of the drive, so the places cover the drive. It gives the space on the drive, with the blocks of small files, folders and links.
+- The owner of a worktree is the holder of its last job. With no job, its repository is the owner. Each other place is its own owner.
+- `--full` keeps the size of each `node_modules/.pnpm` folder until the next install. So the first run is long and the next runs are short. Windows has no `--full`.
 - On Windows, the report also names the folders with new files since the report before it, to depth 3. It reads the change journal of the drive (USN), so it walks no folder.
 - The journal has no sizes. A new file counts at its full size. An older file that grew counts apart, because its growth is not known.
 - Each drive has the part of its growth that the places name (H72). The target is 90 %. The gauge `headroom.disk.report.named_ratio` has the same value.
 - The gauges `headroom.disk.place.size`, `headroom.disk.report.change` and `headroom.disk.report.written` give the same numbers from the saved report.
 - The quick report has 30 seconds, and `--deep` has 3 minutes. A place whose time runs out gets a lower limit, marked `partial`.
-- The daemon starts the quick report 24 hours after the last one, in a child process with `--guard`. The guard waits for the end of a memory hold and takes the slot `files`. The log of the daemon then has the growth of each drive.
+- The daemon starts a report 24 hours after the last one, on Linux and macOS with `--full`. It runs in a child process with `--guard`. The guard waits for the end of a memory hold and takes the slot `files`. The log of the daemon then has the growth of each drive.
 - When a drive lost 1 GB or more and its places name less than 90 % of the growth, the status has the note `disk:unnamed:<drive>`.
-- The report saves itself to `~/.headroom/disk-report.json`. With `--drive D:` it goes to `disk-report-d.json`, so the next daily report still gives the growth of a day. The dashboard shows its time and its largest places. `--json` gives the full report.
+- The report saves itself to `~/.headroom/disk-report.json`. With `--drive D:` it goes to `disk-report-d.json` and with `--full` to `disk-report-full.json`, so the next daily report still gives the growth of a day. The dashboard shows its time and its largest places. `--json` gives the full report.
 
 `headroom disk clean` is a dry run. With `--apply`, it deletes only 3 kinds of data:
 
@@ -657,7 +661,7 @@ With no daemon, the command takes no lease, but it still waits for the end of a 
 - The owner is the holder of the last lease whose job ran in the tree (`resources.folderHolders`).
 - A branch with no upstream that is not merged is only in a count, because git does not know if it ended.
 
-`headroom worktree list --owners` gives each tree with its owner and the size of its files (H72). The owner with the most bytes comes first. A file that pnpm links from its store counts in each tree, so a removal can give back less.
+`headroom worktree list --owners` gives each tree with its owner and the size of its files (H72). The owner with the most bytes comes first. A tree where no job ran has its repository as its owner. The sizes come from the full disk report of the last 36 hours, and only a tree that is not in it gets a walk. In such a walk, a file that pnpm links from its store counts in each tree, so a removal can give back less.
 
 Each linked worktree has one state:
 

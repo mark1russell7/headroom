@@ -92,10 +92,11 @@ export function resumePlanPath(): string {
 
 /**
  * The last disk report (H21). `headroom disk report` writes it, and the dashboard shows its summary. A report of one drive
- * (`--drive D:`) has a file of its own. Thus the next daily report keeps the report that it compares with.
+ * (`--drive D:`) and a full report (`--full`) have a file of their own. Thus the next daily report keeps the report that it
+ * compares with.
  */
-export function diskReportPath(drive: string | null = null): string {
-  return join(headroomHome(), drive === null ? "disk-report.json" : `disk-report-${drive.charAt(0).toLowerCase()}.json`);
+export function diskReportPath(drive: string | null = null, full = false): string {
+  return join(headroomHome(), `disk-report${full ? "-full" : ""}${drive === null ? "" : `-${drive.charAt(0).toLowerCase()}`}.json`);
 }
 
 /** The log of the cleanup (H21): one line for each delete of `headroom disk clean --apply`. */

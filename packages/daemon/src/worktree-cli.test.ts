@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { endedRemovals, nodeRunner, type FolderHolder } from "@headroom/core";
 import type { Connection } from "./client.ts";
+import type { DiskReport } from "./disk-report.ts";
 import { worktreeLogPath, worktreeRemovalsPath } from "./paths.ts";
-import { cleanLines, readWorktreePlan, readWorktreeRecord, systemRunner, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
+import { cleanLines, readWorktreePlan, readWorktreeRecord, savedSizes, systemRunner, worktreeCommand, type WorktreeOutput } from "./worktree-cli.ts";
 
 const hasGit = ((): boolean => {
   try {
@@ -340,6 +341,27 @@ describe("headroom worktree remove of a folder that git does not list", () => {
   });
 });
 
+describe("the sizes of the last full disk report (H72)", () => {
+  const now = Date.parse("2027-01-01T12:00:00.000Z");
+  const item = (path: string, diskMb: number, partial = false) => ({ id: path, label: path, paths: [path], drive: null, class: "ask" as const, mb: 1, diskMb, files: 1, partial, missing: false, links: 0, errors: 0 });
+  const report = (hours: number): DiskReport => {
+    const at = new Date(now - hours * 3_600_000).toISOString();
+    return { version: 1, at, mode: "full", drive: null, ms: 1, budgetMs: 1, drives: [], items: [item("/a", 7), item("/b", 9, true)], deep: [], notes: [], summary: { at, mode: "full", ms: 1, drives: [], top: [], partial: 1 } };
+  };
+
+  it("walks only a tree with no full size in the report, and uses no report of more than 36 hours", async () => {
+    const walked: string[] = [];
+    const runner = { measure: (path: string) => (walked.push(path), Promise.resolve({ bytes: 5, newestMs: 1, partial: false })) };
+    const saved = savedSizes(report(35), runner, now);
+    expect(saved?.at).toBe(report(35).at);
+    expect(await Promise.all(["/a", "/b", "/c"].map(async (path) => (await saved?.measure(path))?.bytes))).toEqual([7 * 1024 * 1024, 5, 5]);
+    expect(walked).toEqual(["/b", "/c"]);
+    expect(await savedSizes(report(1), {}, now)?.measure("/c")).toMatchObject({ partial: true });
+    expect(savedSizes(report(37), runner, now)).toBeNull();
+    expect(savedSizes(null, runner, now)).toBeNull();
+  });
+});
+
 describe("headroom worktree list --merged (H72)", () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "headroom-merged-")));
   afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
@@ -391,6 +413,8 @@ describe("headroom worktree list --merged (H72)", () => {
     expect(known.lines[2]).toContain(`${slashes(done)}  3 MB (done, active, last change `);
     const alone = await list(["--owners", "--json"], null);
     expect(JSON.parse(alone.lines.join("\n"))).toMatchObject({ holders: false, owners: [{ holder: null, trees: [{ branch: "done", partial: false }] }] });
+    const text = await list(["--owners"], null);
+    expect(text.lines[1]).toMatch(/^repository .+ \(no job ran in these trees\): 1, 3 MB$/);
     expect((await list(["--owners", "--merged"], [])).code).toBe(2);
   });
 });

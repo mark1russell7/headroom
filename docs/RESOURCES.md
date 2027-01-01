@@ -584,7 +584,7 @@ The write counters have limits. headroom tells them in the dashboard and in the 
 
 H21 shipped in one change. These parts are as built.
 
-**The report.** `headroom disk report [--drive C:] [--deep] [--json]` runs in the process of the command. The daemon starts it one time each day, in a child process (`disk-schedule.ts`). It sizes a fixed list of places, the cheap ones first:
+**The report.** `headroom disk report [--drive C:] [--deep | --full] [--json]` runs in the process of the command. The daemon starts it one time each day, in a child process (`disk-schedule.ts`). It sizes a fixed list of places, the cheap ones first:
 
 - The free space of each fixed drive, from `statfs`.
 - The disk images of Docker Desktop (each `.vhdx` under `%LOCALAPPDATA%\Docker\wsl`, and under its custom folder) and of WSL (`BasePath` of each key under `HKCU\...\Lxss`). The report reads only their size.
@@ -606,6 +606,25 @@ The walk uses `fs.promises.opendir` and `lstat`, 4 folders at the same time:
 
 - The size of a line is `oneLinkMb`: the files with one link. A delete of the place gives back this size. `mb` is the size of all the files, and the difference is the mark `hard links`.
 - `disk-change.ts` compares a new report with the saved one. For each drive it gives the lost free space, the growth of each place (from `mb`) and the rest that no place explains.
+
+**The full report (H72).** On a computer with 930 worktrees, six daily quick reports named 2 % to 39 % of the growth. There were two causes, and `disk-places.ts` removes them:
+
+- The list had no place for a worktree, and the temp folder had no time for its end. `--full` has a place for each worktree, each main checkout and each other folder of the drive. It reads the worktrees of a checkout from its `.git` folder, so it also finds a tree at another place. The walk of a place leaves out the places inside it.
+- The report used the length of the files. Small files and folders took 35 % to 45 % more space than their length in three sample worktrees. `diskMb` is the space that the file system gives, and the growth uses it.
+
+A full walk of 16 million entries is too slow for each day. In a sample tree with an install, 97 % of the entries are in `node_modules/.pnpm`, and only an install changes that folder. The report keeps its size with a key from `.pnpm/lock.yaml`, and the next report walks it again only when the key changed. The walk uses calls that wait, because the report has a process of its own. For 42,000 entries in the cache, they took 0.14 s and not 1.1 s. The guard of the walks holds the run before each place while a memory hold is on.
+
+Three reports on that computer on 2027-01-01 gave this result:
+
+| Report | Time of the walk | Named part of the growth |
+| --- | --- | --- |
+| the first, with no saved sizes | 439 s | no earlier report |
+| the second, 8 minutes later | 164 s | 46 %, and a test file of 300 MB had its size and its owner |
+| the third, 5 minutes later | 139 s | 100 % |
+
+The report reads the free space before the walk. Programs write during the walk, and the free space moved by 400 MB during the third one. So a short time between two reports gives an unsure part. The daily report has a day between two walks of some minutes.
+
+On Windows, a walk of a full drive costs kernel memory, so `--full` is refused there. The change journal names the folders with new files outside the places. They explain the loss only when their files are not larger than it. On a drive with ReFS, a file can share its blocks with another one, and then its length tells nothing about the space.
 
 **The daily report (H72).** A growth has a name only against an earlier report, so the daemon makes one each day:
 

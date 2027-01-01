@@ -29,8 +29,8 @@ import { CertificateReader, expiryMetrics } from "./expiry.ts";
 import { dockerGet, serviceChecks } from "./health.ts";
 import { DAEMON_TITLE, restartFromDaemon, serviceCommand } from "./service.ts";
 import { diskReportMetrics } from "./disk-change.ts";
-import { readReport, readSummary } from "./disk-report.ts";
-import { DiskReportSchedule, launchReport } from "./disk-schedule.ts";
+import { readNewestReport, readReport } from "./disk-report.ts";
+import { dailyReportIsFull, DiskReportSchedule, launchReport } from "./disk-schedule.ts";
 import { announceDaemon, removeDiscovery } from "./discovery.ts";
 import { databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, parentPath, readDiscovery, readPlannedStop, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
@@ -274,7 +274,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       setTimeout(() => stopSelf(reason), CLEAN_STOP_DELAY_MS);
       return deferred.size;
     }),
-    ...diskProcedures(() => readSummary(diskReportPath()), () => engine.driveSpeeds().speeds(), () => engine.config().driveRatings),
+    ...diskProcedures(() => readNewestReport()?.summary ?? null, () => engine.driveSpeeds().speeds(), () => engine.config().driveRatings),
     ...githubProcedures(github, (from) => ghStartsOf(startLogPath(), from)),
     ...outsideProcedures(outside, outsideSettings),
     // The readings for the other hosts: the procedure of the face of the tailnet, with the same values as the metrics.
@@ -432,7 +432,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   // H333: the room from the parent, and the memory of each box of this host.
   const roomGauges = roomMetrics(engine, undefined, undefined, gaugeReadFailed);
   // H72: the largest places of the last disk report, and what each drive lost since the report before it.
-  const diskGauges = diskReportMetrics(() => readSummary(diskReportPath()), undefined, gaugeReadFailed);
+  const diskGauges = diskReportMetrics(() => readNewestReport()?.summary ?? null, undefined, gaugeReadFailed);
   // H40: the calls that each budget of GitHub has left, from the last read.
   const githubGauge = githubMetrics(() => github.last);
   // H10: the use and the room of each budget outside the computer, from the last read.
@@ -609,9 +609,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     { name: "worktree-cleanup", everyMs: WORKTREE_CHECK_MS, onError: (error) => log(`The check of the worktree cleanup failed: ${error instanceof Error ? error.message : String(error)}`) },
     () => void worktrees.tick(),
   );
-  // H72: the quick disk report runs in a child process each day, so the growth of a drive has the names of its writers.
+  // H72: the daily disk report runs in a child process, so the growth of a drive has the names of its writers.
   const diskReports = new DiskReportSchedule({
-    report: () => readReport(diskReportPath()),
+    report: () => readReport(diskReportPath(null, dailyReportIsFull())),
     launch: launchReport(service.node, service.cli),
     note: (alert, forMs) => engine.note(alert, forMs),
     endNote: (id) => engine.endNote(id),

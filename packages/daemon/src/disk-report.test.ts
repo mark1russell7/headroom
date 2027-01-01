@@ -11,7 +11,6 @@ import {
   knownPlaces,
   parseWslImages,
   readReport,
-  readSummary,
   reportLines,
   runReport,
   saveReport,
@@ -163,9 +162,9 @@ describe("the disk report (H21)", () => {
     const path = join(base, "home", "disk-report.json");
     await saveReport(path, report);
     expect(readReport(path)?.at).toBe(report.at);
-    expect(readSummary(path)).toEqual(report.summary);
-    expect(readSummary(join(base, "absent.json"))).toBeNull();
+    expect(readReport(path)).toEqual(report);
+    expect(readReport(join(base, "absent.json"))).toBeNull();
     writeFileSync(join(base, "bad.json"), "{");
-    expect(readSummary(join(base, "bad.json"))).toBeNull();
+    expect(readReport(join(base, "bad.json"))).toBeNull();
   });
 });
