@@ -138,6 +138,9 @@ describe.skipIf(process.platform !== "win32" && process.env["HEADROOM_CGROUP_TES
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "headroom-end-limit-"));
     daemon = (await startTestDaemon({ cli, home, env: { ...process.env, HEADROOM_HOME: home }, args: ["--reserve", "0m"] })).child;
+    // The start cap counts the process starts of the whole computer. The other test files start many, and a job here then waits for minutes.
+    const cap = await headroom(home, ["config", "start-cap", "off"]);
+    expect(cap.code, cap.err).toBe(0);
   }, 60_000);
 
   afterAll(async () => {
