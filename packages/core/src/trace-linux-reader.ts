@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { getSystemErrorName } from "node:util";
 import { parentPort, receiveMessageOnPort, workerData, type MessagePort } from "node:worker_threads";
 import koffi from "koffi";
+import { commandLabel } from "./git-callers.ts";
 import { readBootTime, ticksToMs } from "./linux-clock.ts";
 import { parseProcEvent, ProcTree, procRequest, type ProcFacts } from "./linux-proc-events.ts";
 import { isEnded, parseStat } from "./linux-stat.ts";
@@ -121,7 +122,15 @@ function run(): void {
   };
   let events: TraceEvent[] = [];
   let losses = 0;
-  const tree = new ProcTree(facts, (event) => events.push(event));
+  /** The label holds the subcommand or the script only, so no argument of a command leaves this function. */
+  const command = (pid: number, name: string): string | null => {
+    try {
+      return commandLabel(name, readFileSync(`${root}/${pid}/cmdline`, "utf8").split("\0").slice(0, -1));
+    } catch {
+      return null;
+    }
+  };
+  const tree = new ProcTree(facts, (event) => events.push(event), command);
   const post = (failure?: string): void => {
     port.postMessage({ events, cpuMs: cpuMs(), starts: tree.starts, losses, ...(failure === undefined ? {} : { failure }) } satisfies LinuxBatch);
     events = [];

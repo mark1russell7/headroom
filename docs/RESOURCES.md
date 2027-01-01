@@ -1719,10 +1719,18 @@ A later report of the same day read a store with 7 days of counts. It gives the 
 
 The two gates must pass before a change, and one fails. Thus the default stays `peak`.
 
-**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
+**The report.** `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--fewer-starts <per minute>] [--json]` opens the store read-only. It replays the leases on the real broker, with the real rule of the cap and the real passes. The procedure `report.cap` gives the same answer in the process of the command. The daemon does not host it, because a long replay stops the hook and the leases.
 
 - **The split.** Each wait has four parts: the memory, the first request, the cap and other reasons. `--kind` counts only the jobs of one kind. The replay always has all the jobs.
+- **Fewer starts.** With `--fewer-starts 90`, the report has one more replay. In it, the computer starts 90 processes a minute less outside the leases. Thus the report shows what the repair of a tool gives.
 - **The memory.** The report gives the largest use of memory of the computer and of each replay in the window. This value counts the jobs of all the kinds, also with `--kind`.
+- **The callers of git (H337).** On one evening, git started 169 to 182 git processes a minute on a Linux computer, and its web transport 41 to 44 more.
+  - The trace kept only the names of the programs, so no record told which git command it was. The trace of Linux also reads the command line of each `git` and each `node`.
+  - It keeps a label with the subcommand or the name of the script, and no other argument. The store keeps the counts of each hour for 14 days. `headroom report git` gives them.
+  - A partial clone (`--filter=blob:none`) gives this ratio of four git processes for each web transport. A command that reads the files of a revision starts one fetch for each missing file.
+  - In a partial clone with 191 missing files, one `git grep` with a revision started 191 fetches, 191 `git index-pack` and 191 `git maintenance`.
+  - `headroom git fill [<folder>] [--rev <revision>]` asks git for the list of the missing files, and gets them all with one fetch. Then the same `git grep` starts no fetch.
+  - A test with 20 files holds the count: at most 8 git processes for the fill and the search together.
 - **The gate of the cap share.** The share is the part of the waits under a hold of the cap. The share of the replay must be within 10 % of the real share. When each wait is a wait for the cap, the share is 1 for each cap. Thus compare the minutes of the report too. The gate uses the replay with the rule of the setting `startRateRule`. The store keeps the time of the last change of that rule. When the change is in the window, the gate gives `no read`.
 - **The counts of the starts.** The report gives the count of the leases that have a count of their process starts. A computer with no job object gives no count, for example a Linux computer whose user manager has no message bus. Then the replay has no starts of the jobs, and the gate of the cap share gives `no read`.
 - **The start of the counts.** An hour has the counts when 90 % of its leases or more have one. When the first such hour comes after the start of the window, the report gives its time. With `--counted`, the window starts at that hour. The limit of 10 % does not change.

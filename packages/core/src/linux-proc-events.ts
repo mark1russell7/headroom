@@ -8,6 +8,7 @@
  *   start until the exec, the exit, or `EXEC_WAIT_MS`.
  */
 
+import { hasCommandLabel } from "./git-callers.ts";
 import type { TraceEvent } from "./trace.ts";
 
 /** One event of the kernel. The names are the ones of `linux/cn_proc.h`. An ID of a process is a `tgid`. */
@@ -98,6 +99,7 @@ interface Node {
 export class ProcTree {
   readonly #facts: (pid: number) => ProcFacts | null;
   readonly #emit: (event: TraceEvent) => void;
+  readonly #command: (pid: number, name: string) => string | null;
   readonly #nodes = new Map<number, Node>();
   /** The live processes of each key. The last exit of a key gives the event `empty`. */
   readonly #counts = new Map<number, number>();
@@ -105,9 +107,11 @@ export class ProcTree {
   readonly #waiting = new Set<number>();
   #starts = 0;
 
-  constructor(facts: (pid: number) => ProcFacts | null, emit: (event: TraceEvent) => void) {
+  /** `command` gives the label of the command line of a live process with a name that `hasCommandLabel` takes. */
+  constructor(facts: (pid: number) => ProcFacts | null, emit: (event: TraceEvent) => void, command: (pid: number, name: string) => string | null = () => null) {
     this.#facts = facts;
     this.#emit = emit;
+    this.#command = command;
   }
 
   /** The process starts of the computer that the tree saw, also outside the roots. A thread is no start. */
@@ -135,7 +139,10 @@ export class ProcTree {
       if (parent === undefined) return;
       this.#join(event.pid, { key: parent.key, name: null, created: null, waits: { ppid: event.ppid, at } });
       this.#waiting.add(event.pid);
-    } else if (event.type === "exec") this.#start(event.pid, true);
+    } else if (event.type === "exec") {
+      if (this.#nodes.get(event.pid)?.waits === null) this.#exec(event.pid, at);
+      else this.#start(event.pid, true);
+    }
     else if (event.type === "exit" && event.task === event.pid) this.#remove(event.pid, exitCodeOf(event.status), at);
   }
 
@@ -170,7 +177,22 @@ export class ProcTree {
     const facts = this.#facts(pid);
     node.name = facts?.name ?? (exec ? null : (this.#nodes.get(ppid)?.name ?? null));
     node.created = facts?.created ?? null;
-    this.#emit({ type: "start", key: node.key, pid, ppid, name: node.name, at, created: node.created });
+    const command = exec ? this.#labelOf(pid, node.name) : null;
+    this.#emit({ type: "start", key: node.key, pid, ppid, name: node.name, at, created: node.created, ...(command === null ? {} : { command }) });
+  }
+
+  /**
+   * This function gives the event of a second exec, for a program with a label. A script with `#!/usr/bin/env node` and a
+   * shell with `exec node` become a Node program in this way. The start keeps its name, so the counts of the sources stay.
+   */
+  #exec(pid: number, at: number): void {
+    const node = this.#nodes.get(pid);
+    const command = this.#labelOf(pid, this.#facts(pid)?.name ?? null);
+    if (node !== undefined && command !== null) this.#emit({ type: "exec", key: node.key, pid, command, at });
+  }
+
+  #labelOf(pid: number, name: string | null): string | null {
+    return name !== null && hasCommandLabel(name) ? this.#command(pid, name) : null;
   }
 
   #remove(pid: number, exitCode: number | null, at: number, moved = false): void {

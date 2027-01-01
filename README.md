@@ -250,6 +250,8 @@ The command `headroom starts` reads the file, so it needs no daemon:
 - `headroom starts --slow --hours 24` gives the spread of the lag and of the commit time over the span (H199). It also lists each slow step of the writer with its cause. With `--gate`, the exit code is 0 only when the p99 lag of the span is 250 ms or less.
 - `headroom starts --daily --days 7` gives the starts of each UTC day, by the program of the parent and the program. The log keeps its rows 24 hours, but the counts of each day stay 400 days.
 - `headroom starts --match <text>` counts the starts of the last 24 hours whose command line holds the text, and the node starts among them. `--hours <n>` gives a shorter span.
+- `headroom report git [--hours 24]` names who starts git on Linux, with a count for each. It has the git commands that start other git processes, and the programs that start git.
+- `headroom git fill [<folder>] [--rev <revision>]` gets all the missing files of a partial clone with one fetch. Without it, `git grep <revision>` starts three or more processes for each file.
 - `headroom starts --daily --by holder` gives the starts of each UTC day by the owner of `headroom status`, for example `session:<name>`, with its kind.
 - `--json` gives the rows as data.
 

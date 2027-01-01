@@ -94,6 +94,8 @@ export function windowsStartTrace(options: StartTraceOptions = {}): StartTrace {
     cpu = batch.cpuMs;
     if (batch.log !== undefined) log = batch.log;
     for (const event of batch.events) {
+      // Only the reader of Linux sends a second exec.
+      if (event.type === "exec") continue;
       // The count of an ended job reads its handle, so it comes before the close of the handle.
       missed.add(event, totalOf);
       if (event.type !== "empty") continue;

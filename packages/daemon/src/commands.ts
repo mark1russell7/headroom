@@ -45,6 +45,8 @@
  * - `headroom report picks [--days 7] [--json]`: the real picks of the queue beside the picks of a replay of the same leases.
  * - `headroom report head [--days 7] [--json]`: the replay of each hour with head waits of 0, 1, 2, 5 and 10 minutes, and the gate of the wait in force.
  * - `headroom report cap [--days 7 | --from <time> --to <time>] [--kind push] [--counted] [--derive] [--json]`: the replay of the start cap, the parts of each wait and the errors of the forecast. With `--derive`, also the cap that the window gives (H200).
+ * - `headroom report git [--hours 24 | --from <time> --to <time>] [--json]`: the git processes of a window by the command or the program that started them.
+ * - `headroom git fill [<folder>] [--rev HEAD] [--json]`: get the missing files of a partial clone with one fetch.
  * - `headroom deploy [<ref>] | --rollback | --status`: install a commit beside the release that runs, check it, then switch one link (H234).
  * - `headroom memory [--since <time>] [--until <time>] [--json]`: the 1-minute memory samples of a window (H201).
  * - `headroom history`, `headroom pool <name> <capacity>`, `headroom release <name|id>`, `headroom resume-plan`.
@@ -244,6 +246,8 @@ import { PICK_REPORT_USAGE, pickReportCommand } from "./pick-report.ts";
 import { HEAD_REPORT_USAGE, headReportLines } from "./head-report.ts";
 import { POOL_REPORT_USAGE, poolReportLines } from "./pool-report.ts";
 import { CAP_REPORT_USAGE, capReportCommand } from "./cap-report.ts";
+import { GIT_REPORT_USAGE, gitReportCommand } from "./git-report.ts";
+import { GIT_FILL_USAGE, gitFillCommand } from "./git-fill.ts";
 import { printer } from "./print.ts";
 import { PACE_REPORT_USAGE, paceReportLines } from "./pace-report.ts";
 import { callHeadReport, callPaceReport, callPoolReport } from "./reports.ts";
@@ -436,6 +440,8 @@ const HELP = `headroom: the memory and job broker of this computer
   ${SERVICES_USAGE}                 (Docker, the MCP servers and the URLs: ok, slow, down, idle)
   headroom dashboard                         (open the dashboard in the browser)
   headroom alerts [--watch] [--json]
+  ${GIT_REPORT_USAGE}   (who starts the git processes)
+  ${GIT_FILL_USAGE}   (the missing files of a partial clone in one fetch)
   headroom forecast [--json]                (the time of each resource to its nearest limit, from its history)
   headroom thermal [--json]                 (the speed limits, the speed and the heat of the CPU, and the throttle)
   headroom reboot-plan [--json]             (the reboot budget: the kernel pools, a waiting update, the uptime)
@@ -2682,6 +2688,8 @@ async function main(argv: string[]): Promise<number> {
         canaryMs: values.canary === undefined ? undefined : values.canary === "off" ? 0 : parseTime(values.canary),
       });
     }
+    case "git":
+      return gitFillCommand(rest, printer);
     case "deploy":
       if (rest.includes("--help")) return (printer.line(DEPLOY_USAGE), 0);
       return deployCommand(rest);
@@ -2795,6 +2803,7 @@ async function main(argv: string[]): Promise<number> {
     }
     case "report": {
       if (rest[0] === "cap") return capReportCommand(rest.slice(1), printer, databasePath());
+      if (rest[0] === "git") return gitReportCommand(rest.slice(1), printer, databasePath());
       if (rest[0] === "picks") return pickReportCommand(rest.slice(1), printer, databasePath());
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { days: { type: "string" }, level: { type: "string" }, zone: { type: "string" }, crash: { type: "string", multiple: true }, db: { type: "string" }, json: { type: "boolean" } } });
       const days = Number(values.days ?? 7);
@@ -2830,7 +2839,7 @@ async function main(argv: string[]): Promise<number> {
         printer.line(values.json === true ? JSON.stringify(head, null, 2) : headReportLines(head).join("\n"));
         return 0;
       }
-      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (printer.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${PACE_REPORT_USAGE}\n       ${HEAD_REPORT_USAGE}\n       ${PICK_REPORT_USAGE}\n       ${CAP_REPORT_USAGE}\n       ${CRASH_REPORT_USAGE}`), 2);
+      if (positionals[0] !== "leases" || positionals.length !== 1 || !(days > 0) || values.level !== undefined || values.zone !== undefined || values.crash !== undefined || values.db !== undefined) return (printer.error(`Usage: ${REPORT_USAGE}\n       ${POOL_REPORT_USAGE}\n       ${PACE_REPORT_USAGE}\n       ${HEAD_REPORT_USAGE}\n       ${PICK_REPORT_USAGE}\n       ${CAP_REPORT_USAGE}\n       ${GIT_REPORT_USAGE}\n       ${CRASH_REPORT_USAGE}`), 2);
       const report = readLeaseReport(databasePath(), days, Date.now());
       printer.line(values.json === true ? JSON.stringify(report, null, 2) : leaseReportLines(report).join("\n"));
       return 0;

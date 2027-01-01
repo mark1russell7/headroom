@@ -149,6 +149,26 @@ describe("headroom report cap", () => {
     expect(derivedLines({ ...report.derived, cap: null, tries: [] }, true)).toEqual([expect.stringContaining("no read")]);
   });
 
+  it("replays the waits with fewer starts outside the leases (--fewer-starts)", async () => {
+    const path = lateCounts();
+    const window = ["--from", "2026-01-05T09:00Z", "--to", "2026-01-05T10:00Z"];
+    // The computer starts 900 a minute of a cap of 1,000, and the job adds 100 or more. So the job waits for the cap.
+    const report = readCapReport(path, { from: START + HOUR, to: START + 2 * HOUR, fewerStarts: 400 });
+    const [peak] = report.waits;
+    expect(peak?.cap).toBeGreaterThan(0);
+    expect(report.fewer).toMatchObject({ perMinute: 400, waits: { rule: "peak", leases: 1, cap: 0, capHold: 0 } });
+    // The option changes no other number of the report.
+    expect({ ...report, fewer: null }).toEqual(readCapReport(path, { from: START + HOUR, to: START + 2 * HOUR }));
+    const out: string[] = [];
+    const err: string[] = [];
+    const printer = createPrinter({ out: { write: (text) => out.push(text) }, err: { write: (text) => err.push(text) } });
+    expect(await capReportCommand([...window, "--fewer-starts", "400"], printer, path)).toBe(0);
+    expect(out.join("")).toContain("Replay, rule peak, with 400 fewer starts a minute outside the leases: 0.0 min.");
+    expect(await capReportCommand([...window, "--fewer-starts", "-5"], printer, path)).toBe(2);
+    expect(await capReportCommand([...window, "--fewer-starts=0"], printer, path)).toBe(2);
+    expect(err.join("")).toContain("--fewer-starts takes a number above 0");
+  });
+
   it("gives no read for a window with no lease", () => {
     const report = readCapReport(storeFile(), { from: START + 50 * MINUTE, to: START + HOUR });
     expect(report).toMatchObject({ real: { leases: 0 }, share: { passed: null }, rates: { all: [], firsts: [] }, forecast: null });

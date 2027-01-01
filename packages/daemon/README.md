@@ -31,6 +31,8 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.drive.loss` | gauge | `MBy/h` | `system.filesystem.mountpoint`, `headroom.trend.bound` | The free space that a drive loses in one hour |
 | `headroom.engine.faults` | counter | `{fault}` | `headroom.engine.operation` | The errors that the engine caught, by operation |
 | `headroom.expiry.time_left` | gauge | `s` | `headroom.expiry.name`, `headroom.expiry.source` | The time that is left before the end of a certificate, a trust, a token or a key |
+| `headroom.git.fill.objects` | counter | `{object}` | none | The missing objects that the fills got |
+| `headroom.git.fills` | counter | `{fill}` | `headroom.git.fill.outcome` | The fills of partial clones by outcome |
 | `headroom.github.quota.left` | gauge | `{call}` | `headroom.github.budget` | The calls that each budget of the GitHub API has left |
 | `headroom.grant.dips` | gauge | `MB` | `headroom.grant.policy` | The parts of the peaks so far that the granted leases do not use |
 | `headroom.grant.epoch` | gauge | `{epoch}` | none | The epoch of this start of the broker |
@@ -123,6 +125,7 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.remote.jobs.open` | gauge | `{job}` | none | The jobs that the worker holds |
 | `headroom.remote.pack.size` | histogram | `By` | none | The size of each pack |
 | `headroom.remote.prepare.duration` | histogram | `s` | none | The time to make the files of a job ready |
+| `headroom.report.git.reads` | counter | `{read}` | `headroom.report.outcome` | The reads of the report of the git starts |
 | `headroom.report.head.duration` | histogram | `s` | `headroom.report.outcome` | The duration of the replays of the head wait of the queue |
 | `headroom.report.head.runs` | counter | `{report}` | `headroom.report.outcome` | The runs of the replays of the head wait of the queue |
 | `headroom.report.pace.duration` | histogram | `s` | `headroom.report.outcome` | The duration of the reports of the pace rule of the starts |

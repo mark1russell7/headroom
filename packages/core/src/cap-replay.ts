@@ -65,6 +65,8 @@ export interface ReplayStartCap {
   readonly starts: ReadonlyMap<string, LeaseStarts>;
   /** The starts of the computer (boots) in the history, the oldest first. The default is none: the last step of the cap applies. */
   readonly boots?: readonly number[] | undefined;
+  /** The starts in one minute that a repair takes away outside the leases. The default is 0: the replay has the real rate. */
+  readonly fewerPerMinute?: number | undefined;
 }
 
 /** The parts of the wait of one lease, in ms. Their sum is the wait. */
@@ -150,7 +152,7 @@ const SAMPLE_LEAD_MS = (STARTS_WINDOW_MS - RECENT_STARTS_MS) / 2;
 
 /**
  * This function gives the starts in one minute outside the leases of the replay at each sample. It is the measured rate
- * less the model starts of the real leases in the same window, and at least 0.
+ * less the model starts of the real leases in the same window, and at least 0. The starts of a repair go off too.
  */
 export function otherStarts(leases: readonly RealRun[], cap: ReplayStartCap): (number | null)[] {
   const byGrant = [...leases].sort((a, b) => a.grantedAt - b.grantedAt);
@@ -160,7 +162,7 @@ export function otherStarts(leases: readonly RealRun[], cap: ReplayStartCap): (n
     for (let lease = byGrant[next]; lease !== undefined && lease.grantedAt < sample.at; lease = byGrant[++next]) flow.add(lease.grantedAt, lease.endedAt, cap.starts.get(lease.id)?.processes ?? 0);
     const from = sample.at - STARTS_WINDOW_MS;
     flow.prune(from);
-    return sample.perMinute === null ? null : Math.max(0, sample.perMinute - (flow.between(from, sample.at) * MINUTE_MS) / STARTS_WINDOW_MS);
+    return sample.perMinute === null ? null : Math.max(0, sample.perMinute - (flow.between(from, sample.at) * MINUTE_MS) / STARTS_WINDOW_MS - (cap.fewerPerMinute ?? 0));
   });
 }
 

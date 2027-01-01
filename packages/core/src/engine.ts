@@ -233,7 +233,7 @@ import { checkExpiry, expiries, type CertificateRead, type Expiry, type ExpiryRe
 import { checkHealth, type ServiceHealth } from "./services.ts";
 import { learnSpawn, leaseRate, percentile90, promote, settle, spawnConflict, startsSumConflict, windowRate, type SpawnClass } from "./spawn.ts";
 import { PEAK_RULE, PEAK_RUNS, predictMemory, predictRunLeftMs, predictRunMs, type JobKey, type MemoryPrediction, type PeakInterval, type PeakReads, type Rung, type RunEstimate, type RunLeftEstimate, type RunReads } from "./predict.ts";
-import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreIdentity, type StoreSyncs, type LeaseFloor, type LeaseKeyRow, type LeaseUseQuery } from "./store.ts";
+import { AUTO_DRAIN_MAX_MB, AUTO_DRAIN_MIN_MB, AWAY_AFTER_MIN_MS, GIT_STARTS_KEEP_MS, isAutoDrainLevel, PRESENCE_TIME_MAX_MS, type Config, type MemoryRow, type NativeCheckCount, type NativeCheckInput, type NativeRefusalCount, type NativeRefusalEntry, type NativeRefusalInput, type OwnerRow, type PoolTagSnapshot, type Sleep, type Store, type StoreIdentity, type StoreSyncs, type LeaseFloor, type LeaseKeyRow, type LeaseUseQuery } from "./store.ts";
 import { checkJobTemp, sweepJobTemp } from "./temp.ts";
 import { leaseTreeOrder, liveTempIds } from "@mark1russell7/scheduler/lease-tree";
 import { readLeaseEnd, sweepLeaseEnds } from "./ends.ts";
@@ -1698,11 +1698,13 @@ export class Engine {
       const levels = [...this.#measurements, ...driveSamples(this.#driveSpeeds.speeds())];
       this.#store.saveSample(now, this.#memory, this.#owners, this.#load, levels, minute.written, minute.read, this.#readers);
       this.#store.saveLeaseUse(now, this.#leaseUseNow());
+      this.#store.addGitStarts(this.#book.takeGitStarts());
       this.#store.saveMemoryPeaks(now, this.#peaks.close());
       this.#recordTrends(now);
     }
     if (now - this.#prunedAt >= 3_600_000) {
       this.#prunedAt = now;
+      this.#store.pruneGitStarts(now - GIT_STARTS_KEEP_MS);
       this.#store.prune(now - this.#retentionMs, now - Math.max(this.#retentionMs, LEASE_KEEP_MS), now - Math.max(this.#retentionMs, REAP_KEEP_MS));
       this.#broker.forget(now - 3_600_000);
     }

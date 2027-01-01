@@ -36,6 +36,7 @@ import { KIND_PEAKS_KEPT, KIND_RUN_MIN_MS, runKind } from "./young-hold.ts";
 import type { MeasuredRun } from "./peak-floor.ts";
 import type { CapHistory } from "./cap-replay.ts";
 import { ioWindow, type IoWindow } from "./io-owners.ts";
+import type { GitStarts } from "./git-callers.ts";
 import { bytesOfTable, LEASE_USE_ROW_BYTES, type LeaseUseRow, type LeaseUseTable } from "./lease-use.ts";
 import type { OpenFilesRow } from "./open-files.ts";
 import type { PoolLease, PoolMemorySample, UsePoint } from "./pool-replay.ts";
@@ -303,7 +304,22 @@ const MIGRATIONS: readonly Migration[] = [
     addMissingColumns(db, "leases", { chain_mb: "TEXT" });
     addMissingColumns(db, "grant_gate", { store: "TEXT", past_stores: "TEXT" });
   },
+  // The git processes of each caller in each hour, from the start trace of Linux.
+  (db) => {
+    db.exec(GIT_STARTS_SCHEMA);
+  },
 ];
+
+/** The time that the store keeps the git starts of each hour: 14 days. */
+export const GIT_STARTS_KEEP_MS: number = 14 * 86_400_000;
+
+/** The table of the git processes of each caller in each hour. The labels have no argument of a command (`git-callers.ts`). */
+const GIT_STARTS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS git_starts (
+  hour INTEGER NOT NULL, owner TEXT NOT NULL, caller TEXT NOT NULL, nested INTEGER NOT NULL, command TEXT NOT NULL, starts INTEGER NOT NULL,
+  PRIMARY KEY (hour, owner, caller, nested, command)
+) WITHOUT ROWID;
+`;
 
 /** The table of the refusals of the floor of a command (H218), with the signature of the command. */
 const FLOOR_REFUSALS_SCHEMA = `
@@ -2228,6 +2244,23 @@ export class Store {
       .map(reapEntry);
   }
 
+  /** This function adds the git starts of the last minute to the counts of their hours. */
+  addGitStarts(rows: readonly GitStarts[]): void {
+    if (rows.length === 0) return;
+    const add = this.#db.prepare(
+      `INSERT INTO git_starts (hour, owner, caller, nested, command, starts) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (hour, owner, caller, nested, command) DO UPDATE SET starts = starts + excluded.starts`,
+    );
+    transaction(this.#db, () => {
+      for (const row of rows) add.run(row.hour, row.owner, row.caller, row.nested ? 1 : 0, row.command, row.starts);
+    });
+  }
+
+  /** This function removes the git starts of the hours before `before`. */
+  pruneGitStarts(before: number): void {
+    this.#db.prepare("DELETE FROM git_starts WHERE hour < ?").run(before);
+  }
+
   /** This function writes the measured use of each granted lease at one memory sample, in MB. */
   saveLeaseUse(at: number, uses: ReadonlyMap<string, number>): void {
     if (uses.size === 0) return;
@@ -2749,6 +2782,23 @@ export function readPoolHistory(path: string, until: number, options: PoolLeases
     const row = db.prepare("SELECT value FROM settings WHERE name = 'memoryReserveMb'").get();
     const stored = row === undefined ? Number.NaN : Number(row["value"]);
     return { history: poolHistory(db, 0, until, options), reserveMb: Number.isFinite(stored) && stored >= 0 ? stored : null };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * This function reads the git starts of the hours in a window from a store file, the most starts first. It opens the
+ * file read-only. It gives `null` for a store with no such table, from before the trace read the command lines.
+ */
+export function readGitStarts(path: string, from: number, to: number): GitStarts[] | null {
+  const db = openDatabase(path, { readOnly: true, busyTimeoutMs: 2000 });
+  try {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'git_starts'").get() === undefined) return null;
+    return db
+      .prepare("SELECT hour, owner, caller, nested, command, starts FROM git_starts WHERE hour >= ? AND hour < ? ORDER BY starts DESC, hour, owner, caller, command")
+      .all(from, to)
+      .map((row) => ({ hour: Number(row["hour"]), owner: String(row["owner"]), caller: String(row["caller"]), nested: Number(row["nested"]) === 1, command: String(row["command"]), starts: Number(row["starts"]) }));
   } finally {
     db.close();
   }

@@ -22,6 +22,7 @@
  * 1,500 starts, and the pool tag "Icp " of the packets did not grow.
  */
 
+import { gitCaller, GitStartCounter, isGitProgram, type GitStarts } from "./git-callers.ts";
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import type { Lease, ProgramStarts } from "./broker.ts";
 import type { LeaseRoot } from "./lease-roots.ts";
@@ -55,7 +56,11 @@ export type TraceEvent =
       readonly parentCreated?: number | null | undefined;
       /** The reason when the reader has no program or no command line of the process. */
       readonly miss?: MissReason | null | undefined;
+      /** The label of the command line of a `git` or a `node` (`commandLabel`). Only the trace of Linux gives it. */
+      readonly command?: string | null | undefined;
     }
+  /** A known process changed its program with no fork, for example a shell script with `exec node`. Only the trace of Linux gives it. */
+  | { readonly type: "exec"; readonly key: number; readonly pid: number; readonly command: string; readonly at: number }
   /** A process of the job `key` ended. The exit code is `null` when the reader did not hold a handle to the process. */
   | { readonly type: "exit"; readonly key: number; readonly pid: number; readonly exitCode: number | null; readonly at: number }
   /** The last process of the job `key` ended. The job gets no more processes. */
@@ -264,6 +269,10 @@ interface Traced {
   readonly at: number;
   /** The start of the process in ms since the epoch, or `null` when no read gave it. */
   readonly created: number | null;
+  /** The label of its command line, or `null`. */
+  readonly command: string | null;
+  /** The label of the outermost git command above the process, or `null` for a program that is not git. */
+  readonly git: string | null;
 }
 
 /** The counts of one source in one bucket. */
@@ -369,6 +378,8 @@ export class TraceBook {
   readonly #kinds = new Map<string, OwnerKind>();
   /** The starts of each leased job by program, until the lease ends. */
   readonly #programs = new Map<string, Map<string, number>>();
+  /** The git starts by caller, until the engine writes them to the store. */
+  readonly #git = new GitStartCounter();
   #since: number | null = null;
   #cpu: (readonly [at: number, ms: number])[] = [];
 
@@ -402,7 +413,7 @@ export class TraceBook {
    */
   root(key: number, root: TraceRoot, at: number, startedAt?: number): void {
     this.#roots.set(key, root);
-    this.#live.set(root.pid, { owner: root.owner, kind: root.kind, lease: root.lease, name: root.name, source: null, at, created: startedAt ?? null });
+    this.#live.set(root.pid, { owner: root.owner, kind: root.kind, lease: root.lease, name: root.name, source: null, at, created: startedAt ?? null, command: null, git: isGitProgram(root.name) ? root.name : null });
     this.#kinds.set(root.owner, root.kind);
     this.#since ??= at;
   }
@@ -441,6 +452,11 @@ export class TraceBook {
         if (traced?.source != null && event.exitCode === DLL_INIT_FAILED) this.#count(traced.source, event.at, "failed");
         continue;
       }
+      if (event.type === "exec") {
+        const traced = this.#live.get(event.pid);
+        if (traced !== undefined) this.#live.set(event.pid, { ...traced, command: event.command });
+        continue;
+      }
       // A nested job sends a second message for the same start, and the job of a root sends one for the root. A known
       // process with a different start is an ended process whose exit message did not come: the new process replaces it.
       const created = event.created ?? null;
@@ -461,7 +477,14 @@ export class TraceBook {
       const name = event.name ?? "?";
       const source = [owner, nameOf(event.ppid), name].join(SEPARATOR);
       this.#kinds.set(owner, kind);
-      this.#live.set(event.pid, { owner, kind, lease, name, source, at: event.at, created });
+      const command = event.command ?? null;
+      let git: string | null = null;
+      if (isGitProgram(name)) {
+        const caller = gitCaller(parent ?? null);
+        git = caller.nested ? caller.caller : (command ?? name);
+        this.#git.add(event.at, owner, caller, command ?? name);
+      }
+      this.#live.set(event.pid, { owner, kind, lease, name, source, at: event.at, created, command, git });
       this.#count(source, event.at, "starts");
       if (lease !== null) this.#countProgram(lease, name);
       owners.push({ key: event.key, pid: event.pid, at: event.at, owner, kind });
@@ -489,6 +512,11 @@ export class TraceBook {
     this.#programs.delete(lease);
     if (counts === undefined) return [];
     return [...counts].map(([program, starts]) => ({ program, starts })).sort((a, b) => b.starts - a.starts || (a.program < b.program ? -1 : 1));
+  }
+
+  /** This function gives the git starts by caller since the last call, and forgets them. */
+  takeGitStarts(): GitStarts[] {
+    return this.#git.take();
   }
 
   /** This function forgets the program counts of the leases that this test does not keep. It bounds the memory of the book. */

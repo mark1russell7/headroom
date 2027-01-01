@@ -428,7 +428,10 @@ export { afterLimitStop, LIMIT_STOP_FACTOR, limitStopOf, type LimitedEnd } from 
 export type { AmountRule, JobKey, JobKind, MemoryPrediction, PackagesFit, PeakInterval, PeakReads, Rung, RunEstimate, RunLeftEstimate, RunReads, RunSource, SizedPeak, StopRung } from "./predict.ts";
 export { noteOwnStart, OWN_STARTS_BUDGET, OwnStartCounter, ownStartPath, ownStartsLine, overOwnBudget, type HelperStarts, type OwnPathStarts, type OwnStartPath, type OwnStarts } from "./own-starts.ts";
 export { certificateAddress, checkExpiry, EXPIRY_MAX, expiries, expiryText, leftText, type CertificateRead, type Expiry, type ExpiryRecords } from "./expiry.ts";
-export { floorRefusals, keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readCapHistory, readPoolHistory, readResourceSamples, readRolesFile } from "./store.ts";
+export { floorRefusals, keyedLeases, leaseWaitCauses, NO_FLOOR, poolHistory, poolLeases, readCapHistory, readPoolHistory, readGitStarts, readResourceSamples, readRolesFile } from "./store.ts";
+export { commandLabel, MISSING_FETCH } from "./git-callers.ts";
+export { fillMissingObjects, type GitFill } from "./git-fill.ts";
+export type { GitStarts } from "./git-callers.ts";
 export type { KeyedLease, KeyScope, LeaseFloor, LeaseKeyRow, LeaseUseQuery, PoolHistory } from "./store.ts";
 export { BELOW_PEAK_REASON_MAX, belowPeakReason, decideFloor, floorRefusalText, PEAK_FLOOR_CODE, PEAK_FLOOR_FACTOR, peakFloor, PeakFloorError, signatureOf, signatureText } from "./peak-floor.ts";
 export type { CommandSignature, FloorDecision, MeasuredRun, PeakFloor } from "./peak-floor.ts";
