@@ -32,7 +32,7 @@ import { diskReportMetrics } from "./disk-change.ts";
 import { readNewestReport, readReport } from "./disk-report.ts";
 import { dailyReportIsFull, DiskReportSchedule, launchReport } from "./disk-schedule.ts";
 import { announceDaemon, removeDiscovery } from "./discovery.ts";
-import { databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, parentPath, readDiscovery, readPlannedStop, startLogPath, tailnetSettingsPath } from "./paths.ts";
+import { arbiterPath, databasePath, deferredStartsDir, diskReportPath, headroomHome, leaseEndsDir, otelEnvPath, parentPath, readDiscovery, readPlannedStop, startLogPath, tailnetSettingsPath } from "./paths.ts";
 import { readingMetrics, readingsOf, readingsProcedure } from "./readings.ts";
 import { readTailnetSettings, tailnetListener, withTailnet } from "./tailnet.ts";
 import { gateCheck, HOOK_MEASURE_BUDGET_MS, longPathRefusal, NativeImages } from "./native-paths.ts";
@@ -45,6 +45,7 @@ import { trendMetrics } from "./trend-metrics.ts";
 import { grantNumberMetrics, recordStoreStart } from "./grant-numbers.ts";
 import { githubMetrics, githubProcedures, githubReader, ghStartsOf } from "./github-quota.ts";
 import { lastStatuses, outsideMetrics, outsideProcedures, outsideReader } from "./outside-budgets.ts";
+import { loadArbiter, rackHop } from "./rack-claim.ts";
 import { loadParent, parentConnection, RoomLink, roomLinkProcedure } from "./room-link.ts";
 import { roomMetrics } from "./rooms.ts";
 import { engineFaults, traceMetrics, unreadMetric } from "./engine-faults.ts";
@@ -530,6 +531,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       // H336: the canary also goes through the level of the host.
       hostHops.push({ name: "host", round: () => started.round() });
     }
+  }
+  // H336: the arbiter above the hosts, from `arbiter.json`. Only the canary calls it: the broker takes no order from it.
+  const arbiter = loadArbiter(arbiterPath());
+  if (arbiter instanceof Error) log(`The canary has no level of an arbiter: ${arbiter.message}.`);
+  else if (arbiter !== null) {
+    hostHops.push(rackHop(arbiter));
+    log(`The canary takes a claim at the arbiter ${arbiter.endpoint} as ${arbiter.holder}`);
   }
   await announceDaemon({ pid: process.pid, endpoint: `http://${host}:${port}/api`, token, startedAt: new Date().toISOString() }, planned);
   log(`headroom runs at http://${host}:${port}/api (process ${process.pid})`);

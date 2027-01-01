@@ -78,10 +78,19 @@ export function jobTraceEnv(lease: AdmittedLease): Record<string, string> {
  * `callerTraceparent(env)`. With an active span of OpenTelemetry in this process, the client sends that span instead.
  */
 export function connectTo(discovery: Discovery, env: NodeJS.ProcessEnv = process.env): Connection {
-  const transport = new HttpTransport({ baseUrl: discovery.endpoint, defaultHeaders: { Authorization: `Bearer ${discovery.token}` } });
-  const client = new Client({ transport });
+  return connectionAt(discovery.endpoint, { Authorization: `Bearer ${discovery.token}` }, env);
+}
+
+/** This function connects to a host of procedures that takes no token. The calls carry the trace, as those of `connectTo`. */
+export function connectOpen(endpoint: string, env: NodeJS.ProcessEnv = process.env): Connection {
+  return connectionAt(endpoint, {}, env);
+}
+
+/** This function makes the connection to an endpoint with the headers of each call. */
+function connectionAt(endpoint: string, defaultHeaders: Readonly<Record<string, string>>, env: NodeJS.ProcessEnv): Connection {
+  const client = new Client({ transport: new HttpTransport({ baseUrl: endpoint, defaultHeaders: { ...defaultHeaders } }) });
   return {
-    endpoint: discovery.endpoint,
+    endpoint,
     async call<T>(path: readonly string[], input: unknown): Promise<T> {
       const method = { service: path.slice(0, -1).join("."), operation: path[path.length - 1] ?? "" };
       let last: { value: unknown } | undefined;

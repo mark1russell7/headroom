@@ -23,12 +23,12 @@ import { BAD_SETTINGS, faultOf, settingsFault, startLoop, type BackgroundLoop, t
 import { logs, metrics, SeverityNumber, trace, type BatchObservableResult, type Counter, type Histogram, type Meter, type Span } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { readFileSync } from "node:fs";
-import { basename } from "node:path";
 import { z } from "zod";
 import { callWithin, isSilence } from "./call-limit.ts";
 import { connectTo, type Connection } from "./client.ts";
 import { applyRoomOrder, BOX_REPORT_PATH, ROOM_BOX_ATTRIBUTE } from "./rooms.ts";
 import { failOutcome, SERVICE_NAME } from "./spans.ts";
+import { loadSettings } from "./settings-file.ts";
 import { isTailnetAddress, TAILNET_TOKEN_MIN } from "./tailnet.ts";
 
 /** The span of a round of the link. */
@@ -94,12 +94,7 @@ export function parseParent(text: string, readText: (path: string) => string = (
 
 /** This function reads the file `path`. It gives `null` when the file does not exist, and an error for a bad file. It does not throw. */
 export function loadParent(path: string, readText: (path: string) => string = (file) => readFileSync(file, "utf8")): ParentSettings | Error | null {
-  try {
-    return parseParent(readText(path), readText);
-  } catch (error) {
-    if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT") return null;
-    return withErrorKind(new Error(`${basename(path)} is not usable: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
-  }
+  return loadSettings(path, (text) => parseParent(text, readText), readText);
 }
 
 /**
