@@ -237,7 +237,7 @@ importers:
         version: 0.11.6(zod@4.6.7)
       '@mark1russell7/files':
         specifier: ^0.1.0
-        version: 0.1.0
+        version: 0.1.1
       '@mark1russell7/optional':
         specifier: ^1.6.0
         version: 1.12.0
@@ -301,7 +301,7 @@ importers:
         version: 0.9.18(zod@4.6.7)
       '@mark1russell7/files':
         specifier: ^0.1.0
-        version: 0.1.0
+        version: 0.1.1
       '@mark1russell7/otel-ts':
         specifier: ^0.21.13
         version: 0.21.13(b0067b7eba78c68966d0eec7de421d14)
@@ -1285,8 +1285,8 @@ packages:
     resolution: {integrity: sha512-Pb978ZnvlAxzcdWtRtqTGb7mZFCvlNrdKnpZqhxQ7gafzeNGf1JqYFuB4RWiLbJzRuFUWjEoAVG5f2TndCIlSg==}
     engines: {node: '>=22'}
 
-  '@mark1russell7/files@0.1.0':
-    resolution: {integrity: sha512-fLusqxHmmj9l5xy/ZTrTUoBp/hoZwP9kRDvElFcD58FQviSw60UFg8/jyPZIXMD7Yvsw0DgvIATVl+kYPtZy0w==}
+  '@mark1russell7/files@0.1.1':
+    resolution: {integrity: sha512-Fhf+HHWNgNcq2hXNsGQ5Lc0z15F8Umoso+zWECcsbLkVokaUCnyWNyAMEj2rJ+HFNYZIWyUvoj24gXzyXZiRsw==}
     engines: {node: '>=22'}
 
   '@mark1russell7/integer@0.1.2':
@@ -4224,7 +4224,7 @@ snapshots:
 
   '@mark1russell7/files@0.0.4': {}
 
-  '@mark1russell7/files@0.1.0': {}
+  '@mark1russell7/files@0.1.1': {}
 
   '@mark1russell7/integer@0.1.2': {}
 
@@ -4514,7 +4514,7 @@ snapshots:
   '@mark1russell7/ste-lint@0.14.0':
     dependencies:
       '@babel/parser': 8.1.9
-      '@mark1russell7/files': 0.1.0
+      '@mark1russell7/files': 0.1.1
       js-tokens: 10.0.3
 
   '@mark1russell7/strategy-space@0.1.3':
