@@ -491,7 +491,7 @@ describe("Broker", () => {
       const lease = broker.request({ holder: "shop", job: "build", amounts: { memory: 1000 }, pid: 10 });
       broker.tick(cap(8000));
       advance(5000);
-      ends.set(lease.id, { id: lease.id, at: 1_003_000, reason: "the job ended with code 5, peak 200 MB", peakMb: 200, usage: { cpuMs: 40 }, exitCode: 5, processes: 3 });
+      ends.set(lease.id, { id: lease.id, at: 1_003_000, reason: "the job ended with code 5, peak 200 MB", peakMb: 200, usage: { cpuMs: 40 }, exitCode: 5, processes: 3, diskCap: { mbPerSecond: 50, error: "no io controller" } });
       alive.delete(10);
       advance(5000);
       broker.tick(cap(8000));
@@ -499,6 +499,7 @@ describe("Broker", () => {
         state: "released",
         endedAt: 1_003_000,
         reason: `the job ended with code 5, peak 200 MB ${RECORDED_END_NOTE}`,
+        diskCap: { mbPerSecond: 50, error: "no io controller" },
         exitCode: 5,
         peakMb: 200,
         usage: { cpuMs: 40 },

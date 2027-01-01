@@ -33,7 +33,7 @@ import { SYSTEM_CALL } from "./error-kinds.ts";
 import { execFileSync } from "node:child_process";
 import { statfsSync } from "node:fs";
 import koffi from "koffi";
-import { DISK_PERFORMANCE_SIZE, parseDiskPerformance, type DriveCounters } from "./disk-speed.ts";
+import { DISK_PERFORMANCE_SIZE, parseDiskPerformance, type DriveReading } from "./disk-speed.ts";
 import { DEFAULT_DYNAMIC_PORTS, parseDynamicPorts, parseIfTable, parseTcpEndpoints, parseTcpTable } from "./network.ts";
 import type { HeldProcess } from "./process-stop.ts";
 import { fileTimeMs, programName, titleOf } from "./owners.ts";
@@ -382,21 +382,27 @@ const FILE_SHARE_READ_WRITE = 0x3;
 const OPEN_EXISTING = 3;
 const INVALID_HANDLE = -1;
 
-/** This function reads the counters of each fixed drive (H37). The open asks for no access, so it needs no administrator. */
-function driveCounters(): DriveCounters[] {
-  const list: DriveCounters[] = [];
+/**
+ * This function reads the counters of each fixed drive (H37). The open asks for no access, so it needs no administrator.
+ * A drive whose driver gives no counters has no read.
+ */
+function driveCounters(): DriveReading[] {
+  const list: DriveReading[] = [];
   const mask = getLogicalDrives();
   for (let bit = 0; bit < 26; bit++) {
     if (((mask >>> bit) & 1) === 0) continue;
     const mount = `${String.fromCharCode(65 + bit)}:`;
     if (getDriveType(`${mount}\\`) !== DRIVE_FIXED) continue;
     const handle = Number(createFile(`\\\\.\\${mount}`, 0, FILE_SHARE_READ_WRITE, null, OPEN_EXISTING, 0, 0));
-    if (handle === INVALID_HANDLE || handle === 0) continue;
+    if (handle === INVALID_HANDLE || handle === 0) {
+      list.push({ mount, device: null });
+      continue;
+    }
     try {
       const buffer = Buffer.alloc(DISK_PERFORMANCE_SIZE);
-      if (deviceIoControl(handle, IOCTL_DISK_PERFORMANCE, null, 0, buffer, buffer.length, [0], null) === 0) continue;
-      const counters = parseDiskPerformance(buffer);
-      if (counters !== null) list.push({ mount, device: mount, ...counters });
+      const answered = deviceIoControl(handle, IOCTL_DISK_PERFORMANCE, null, 0, buffer, buffer.length, [0], null) !== 0;
+      const counters = answered ? parseDiskPerformance(buffer) : null;
+      list.push(counters === null ? { mount, device: null } : { mount, device: mount, ...counters });
     } finally {
       closeHandle(handle);
     }

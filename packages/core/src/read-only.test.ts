@@ -18,6 +18,7 @@ const CHANGES: Readonly<Record<string, (engine: Engine) => unknown>> = {
   cancel: (engine) => engine.cancel({ job: "held", by: "h", holder: "h" }),
   adopt: (engine) => engine.adopt("lease-of-test", 1),
   renew: (engine) => engine.renew("lease-of-test"),
+  noteDiskCap: (engine) => engine.noteDiskCap("lease-of-test", { mbPerSecond: 50, error: null }),
   setPool: (engine) => engine.setPool("browser", 1),
   reap: (engine) => engine.reap(500, SESSION),
   setConfig: (engine) => engine.setConfig({ safeStopImages: ["bad.exe"] }),

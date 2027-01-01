@@ -12,7 +12,7 @@
 
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
-import { changeJournals, driveSize, liveTempIds, type Config, type JobPhase, type JobState } from "@headroom/core";
+import { changeJournals, driveSize, liveTempIds, RATED_YEARS_DEFAULT, type Config, type DriveRatings, type JobPhase, type JobState } from "@headroom/core";
 import type { Connection } from "./client.ts";
 import { cleanLines, listProcesses, pnpmStorePrune, runClean, type DaemonView } from "./disk-clean.ts";
 import {
@@ -168,16 +168,53 @@ async function cleanCommand(argv: readonly string[], connection: Connection | nu
 
 const MIB = 1024 * 1024;
 
+/** The use of the setting `driveRatings` in `headroom config`. */
+export const DRIVE_RATING_USAGE = "headroom config drive-rating <drive> <terabytes written> [<years>]|--clear";
+
+/** This function gives the mount point of a drive as the daemon names it: a drive letter of Windows is a capital with a colon. */
+function mountOf(text: string): string {
+  const letter = /^([a-z]):?[\\/]?$/i.exec(text)?.[1];
+  return letter === undefined ? text : `${letter.toUpperCase()}:`;
+}
+
+/** This function gives the new setting for `headroom config drive-rating <drive> ...`, or `undefined` for a wrong use. The other drives stay. */
+export function driveRatingChange(current: DriveRatings, values: readonly string[], clear: boolean): DriveRatings | null | undefined {
+  const [drive, terabytes, years] = values;
+  if (drive === undefined || drive === "") return undefined;
+  const { [mountOf(drive)]: _old, ...others } = current;
+  if (clear) return values.length > 1 ? undefined : Object.keys(others).length === 0 ? null : others;
+  const rating = { terabytes: Number(terabytes), years: years === undefined ? RATED_YEARS_DEFAULT : Number(years) };
+  if (values.length > 3 || !(rating.terabytes > 0) || !(rating.years > 0)) return undefined;
+  return { ...others, [mountOf(drive)]: rating };
+}
+
+/** This function gives the warning for a rating of a drive that the daemon does not read, or `null`. Such a rating has no effect. */
+export function unreadRatingLine(drive: string, drives: DiskSpeedAnswer["drives"]): string | null {
+  if (drives.length === 0 || drives.some((each) => each.mount === mountOf(drive))) return null;
+  return `headroom: the daemon reads no drive ${mountOf(drive)}, so its rating has no effect. The drives are ${drives.map((each) => each.mount).join(" and ")}.`;
+}
+
+/** This function gives the lines of the setting for `headroom config`. A daemon of an older version gives no line. */
+export function driveRatingLines(config: Partial<Pick<Config, "driveRatings">>): string[] {
+  if (config.driveRatings === undefined) return [];
+  const ratings = Object.entries(config.driveRatings);
+  if (ratings.length === 0) return ["drive-rating: not set. headroom disk speed then gives no write life."];
+  return ratings.map(([mount, { terabytes, years }]) => `drive-rating: ${mount} has ${terabytes} terabytes written in ${years} years.`);
+}
+
 /** This function gives the lines of `headroom disk speed`: the use of the last minute, the written bytes and the write life. */
 export function speedLines(answer: DiskSpeedAnswer): string[] {
   if (answer.drives.length === 0) return ["The daemon has no counters of a drive yet."];
   return answer.drives.flatMap((drive) => {
+    if (drive.since === null || drive.writtenBytes === null) return [`${drive.mount}: no read, because the system gives no counters of this drive`];
     const now =
       drive.busyPercent === null
         ? "no speed yet: the daemon has one reading"
         : `${drive.busyPercent.toFixed(0)}% busy, reads ${((drive.readBytesPerSecond ?? 0) / MIB).toFixed(1)} MiB/s, writes ${((drive.writtenBytesPerSecond ?? 0) / MIB).toFixed(1)} MiB/s`;
     const day = drive.writtenBytesPerDay === null ? "less than one day of readings" : `${driveSize(drive.writtenBytesPerDay / MIB)} a day`;
     const lines = [`${drive.mount} (${drive.device}): ${now}`, `  written ${driveSize(drive.writtenBytes / MIB)} since ${new Date(drive.since).toISOString().slice(0, 16)}Z, ${day}`];
+    if (!drive.rating) lines.push(`  write life: no read, because the drive has no rating. Set it with ${DRIVE_RATING_USAGE}`);
+    else if (drive.life === null) lines.push("  write life: no read yet, because the readings cover less than one day");
     if (drive.life !== null) {
       const years = drive.life.years === null ? "" : `, and the rated bytes last ${drive.life.years.toFixed(1)} years`;
       lines.push(`  write life: one week uses ${(drive.life.yearPartPerWeek * 100).toFixed(1)}% of a rated year (${drive.life.pace.toFixed(2)} times the rated pace${years})`);

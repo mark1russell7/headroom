@@ -5,7 +5,7 @@
  * is queued, running or exited, with its exit code and its log.
  */
 
-import type { Lease, ProgramStarts } from "./broker.ts";
+import type { Lease, LeaseDiskCap, ProgramStarts } from "./broker.ts";
 import type { LeaseConditions, UnmetCondition } from "./conditions.ts";
 import { redactCommand } from "./redact.ts";
 import { averageRate, type SpawnClass } from "./spawn.ts";
@@ -66,6 +66,8 @@ export interface JobState {
   readonly peakGpuMb: number | null;
   /** The hard cap of the job in cores (H23), or `null` for a job with no cap. */
   readonly cpuCap: number | null;
+  /** The cap of the disk rate of the job (H37), with the reason when it is not active. It is `null` for a job with no cap. */
+  readonly diskCap: LeaseDiskCap | null;
 }
 
 /** A query for jobs. */
@@ -117,6 +119,7 @@ export function jobState(lease: Lease, now: number): JobState {
     peakCores: lease.peakCores ?? null,
     peakGpuMb: lease.peakGpuMb ?? null,
     cpuCap: lease.cpuCap ?? null,
+    diskCap: lease.diskCap ?? null,
   };
 }
 

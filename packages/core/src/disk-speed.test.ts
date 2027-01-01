@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { random } from "@mark1russell7/rigor-generators";
 import { describe, expect, it } from "vitest";
-import { DISK_PERFORMANCE_SIZE, DriveSpeeds, deviceNumbers, parseBlockStat, parseDiskPerformance, parseDriveWrites, writeLife, type DriveCounters } from "./disk-speed.ts";
+import { DISK_PERFORMANCE_SIZE, DriveSpeeds, checkDriveRatings, deviceNumbers, driveRatingsOf, parseBlockStat, parseDiskPerformance, parseDriveWrites, writeLife, type DriveCounters, type DriveReading } from "./disk-speed.ts";
 import { Engine } from "./engine.ts";
 import { linuxDriveCounters } from "./linux.ts";
 import type { Sampler } from "./sampler.ts";
@@ -46,7 +46,12 @@ describe("the counters of a drive", () => {
       writeFileSync(join(root, "sda", "8:1", "stat"), "0 0 1 0 0 0 2 0 0 3 0");
       const read = (dev: bigint) => linuxDriveCounters(["/"], join(root, "sda"), () => dev);
       expect(read(0x801n)).toEqual([{ mount: "/", device: "sda", readBytes: 5120, writtenBytes: 10_240, busyMs: 30 }]);
-      expect(read(0x2dn)).toEqual([]);
+      expect(read(0x2dn)).toEqual([{ mount: "/", device: null }]);
+      // A folder that is not there is no drive.
+      const gone = (): bigint => {
+        throw new Error("ENOENT");
+      };
+      expect(linuxDriveCounters(["/gone"], join(root, "sda"), gone)).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -56,13 +61,24 @@ describe("the counters of a drive", () => {
     const { windowsSampler } = await import("./windows.ts");
     const sampler = windowsSampler();
     const system = sampler.driveCounters?.().find((each) => each.mount === (process.env["SystemDrive"] ?? "C:").toUpperCase());
-    expect(system?.readBytes).toBeGreaterThan(0);
-    expect(system?.writtenBytes).toBeGreaterThan(0);
+    expect(system?.device).toEqual(expect.any(String));
+    expect((system as DriveCounters).readBytes).toBeGreaterThan(0);
+    expect((system as DriveCounters).writtenBytes).toBeGreaterThan(0);
     sampler.close();
   });
 });
 
 describe("DriveSpeeds", () => {
+  it("gives no number for a drive with no counters, and keeps the drives in their order", () => {
+    const speeds = new DriveSpeeds();
+    const unread: DriveReading = { mount: "/net", device: null };
+    speeds.add(START, [unread, drive(0)]);
+    speeds.add(START + 60_000, [unread, drive(600)]);
+    const [first, second] = speeds.speeds();
+    expect(first).toEqual({ mount: "/net", device: null, busyPercent: null, readBytesPerSecond: null, writtenBytesPerSecond: null, since: null, writtenBytes: null, writtenBytesPerDay: null });
+    expect(second).toMatchObject({ mount: "/", writtenBytesPerSecond: 10 });
+  });
+
   it("gives the busy part and the rates of the last minute", () => {
     const speeds = new DriveSpeeds();
     speeds.add(START, [drive(0)]);
@@ -157,5 +173,18 @@ describe("the engine", () => {
     const next = start();
     next.tick();
     expect(next.driveSpeeds().speeds()[0]?.writtenBytes).toBe(12_000);
+  });
+});
+
+describe("the rated write life of a drive", () => {
+  it("checks each rating, and reads no rating from a bad text", () => {
+    const ratings = { "C:": { terabytes: 600, years: 5 } };
+    expect(driveRatingsOf(JSON.stringify(ratings))).toEqual(ratings);
+    expect(() => checkDriveRatings(ratings)).not.toThrow();
+    for (const bad of [{ "": ratings["C:"] }, { "C:": { terabytes: 0, years: 5 } }, { "C:": { terabytes: 600, years: 101 } }, { "C:": { terabytes: Number.NaN, years: 5 } }]) {
+      expect(() => checkDriveRatings(bad)).toThrow();
+      expect(driveRatingsOf(JSON.stringify(bad))).toEqual({});
+    }
+    expect([driveRatingsOf(undefined), driveRatingsOf("{"), driveRatingsOf("null")]).toEqual([{}, {}, {}]);
   });
 });

@@ -569,7 +569,7 @@ headroom disk report                     # the known places, 30 seconds
 headroom disk report --drive C: --deep   # also the largest folders to depth 3, 3 minutes
 headroom disk clean                      # a dry run: what the cleanup deletes
 headroom disk clean --apply              # delete it, and log each delete
-headroom disk speed --rated-tb 600       # how busy each drive is, and the use of its write life
+headroom disk speed                      # how busy each drive is, and the use of its write life
 ```
 
 - The report runs in the process of the command, not in the daemon. It sizes a fixed list of places: the free space of each drive and the temp folders.
@@ -605,14 +605,17 @@ headroom disk speed --rated-tb 600       # how busy each drive is, and the use o
 
 `headroom disk speed` gives for each drive the busy time, the read rate and the write rate of the last minute. It also gives the written bytes of at most 30 days.
 
-- The maker of an SSD gives a rating in terabytes written, and the years of the warranty. `--rated-tb 600 --rated-years 5` compares the written bytes with it.
+- The maker of an SSD gives a rating in terabytes written, and the years of the warranty. `headroom config drive-rating C: 600 5` keeps the rating of a drive.
+- `headroom config drive-rating C: --clear` removes the rating. For one call, `--rated-tb 600 --rated-years 5` gives another rating. A rating of a drive that the daemon does not read has no effect, and a warning tells it.
 - The answer gives the part of one rated year that one week uses, and the years until the rated bytes are written. It needs one day of readings.
 - Linux gives the counters of the whole device of a partition. Windows gives the counters of each volume, so add the volumes of one SSD.
 - The daemon reads the counters with the processes, with no program start. It saves the bytes of each day, so a restart loses no byte.
 - A sleep of the computer gives no rate. After a start of the computer, the counters begin at 0, and the daemon adds the new bytes.
-- The same answer is the procedure `disk.speed`. The metrics are `system.disk.io` and `system.disk.io_time`, by `system.device`.
-- A job has no limit of its disk rate. Windows does not support the disk rate control of a job object from version 1607 of Windows 10.
-- On Linux, the limit needs the `io` controller, which systemd does not give to the services of a user by default.
+- A drive with no counters shows `no read`, not 0. A write life with no rating, or with less than one day of readings, also shows `no read`.
+- The same answer is the procedure `disk.speed`. The metrics are `system.disk.io` and `system.disk.io_time`, by `system.device`. A drive with no counters gives no point.
+- The card "Drive speed and write life" of the dashboard shows the busy time, the written bytes of a day and the write life of each drive.
+- `headroom run --disk-rate 50m` caps the disk rate of a job on Linux. The cap needs the `io` controller, which systemd does not give to the services of a user by default.
+- Windows has no such cap: it does not support the disk rate control of a job object from version 1607 of Windows 10.
 
 ### The git worktrees of the sessions (H175)
 
@@ -1050,7 +1053,7 @@ On Windows, `headroom run` puts the job into a job object:
 - `--limit` makes the memory of the lease a hard limit: the job cannot commit more. An allocation above the limit fails, and the job stops.
 - A job that its limit stopped writes one line, for example `headroom: lease 3f2a9c1e stopped at its memory limit of 1000 MB (peak 995 MB)`. The line goes to stderr and to the file of `--log`. The run exits with code 137. The reason of the lease starts with the same words, so `headroom job` and `resources.job` name the stop. The run then writes `the lease limit of 832 MB stopped the job` with a larger `--mem`. The record of the lease keeps the limit as the peak.
 - With `headroom config learned-limit on`, `--mem auto` with a measured run of the job also gives the memory limit (H177). The default is off. See [The learned limit](#the-learned-limit-h177). `--no-limit` turns it off for one run.
-- `--disk-rate 50m` caps the reads and the writes of the job at 50 MB a second each, on the drive of the current folder (H37). It needs no `--limit`. Only Linux has this cap, and the systemd user manager needs the `io` controller. Without the controller, one line tells the reason, and the job runs with no cap.
+- `--disk-rate 50m` caps the reads and the writes of the job at 50 MB a second each, on the drive of the current folder (H37). It needs no `--limit`. Only Linux has this cap, and the systemd user manager needs the `io` controller. Without the controller, one line tells the reason, and the job runs with no cap. The record of the job keeps the cap and the reason: see `diskCap` in `headroom job <id> --json`.
   To give the controller, add `Delegate=cpu cpuset io memory pids` in a drop-in of `user@.service`, then log in again.
 - With `--cpu N`, `--limit` also puts a hard cap of N cores on the job (H23). Without `--limit`, the job object gets the default weight. The run writes the average cores of the job.
 - The run writes the peak memory of the job, for example `the job used at most 248 MB of its lease of 300 MB`. The ended lease keeps the peak.
@@ -1831,6 +1834,7 @@ The daemon serves a dashboard at `http://127.0.0.1:4730/`. `headroom dashboard` 
 - A panel also shows the active alert of its resource and the leases that hold an amount of it. When the status gives the top users of the resource, the panel shows them. A disk lease shows the temp folder of its job.
 - The write counters do not name the drive. Thus the drive panels show no users, and one panel "Writes to all drives" follows them with the top writers.
 - The panel "Docker containers" follows the panel of the Docker engine (H38). It gives the running containers with their owners, the VM, the disk use and the Docker alerts.
+- The panel "Drive speed and write life" shows how busy each drive is, its written bytes of a day and the use of its write life (H37).
 - The panel "What uses the space" follows it. It shows the time of the last `headroom disk report` and its largest places (H21).
 - Select a panel to open it to the full width. It then shows a chart of its history in the window, a table of the data and all its users.
 - The section "Jobs" shows the leases of the window on a timeline, one line for each holder. A bar is amber while its job waits for room, and blue from its start to its end. A dot at its end gives the exit code.

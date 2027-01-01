@@ -1,0 +1,27 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 397945e..5f51dac 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -113,7 +113,13 @@ jobs:
+       - name: The user manager of systemd
+         run: |
+           uid="$(id -u)"
++          # The cap of the disk rate of a job (H37) needs the io controller. systemd does not give it to a user by default.
++          sudo mkdir -p /etc/systemd/system/user@.service.d
++          printf '[Service]\nDelegate=cpu memory pids io\n' | sudo tee /etc/systemd/system/user@.service.d/io.conf
++          sudo systemctl daemon-reload
+           sudo loginctl enable-linger "$(id -un)"
++          # A manager that operates already has the old controllers.
++          sudo systemctl restart "user@$uid.service"
+           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+           for _ in $(seq 1 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+           XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user is-system-running || true
+@@ -124,6 +130,8 @@ jobs:
+         working-directory: packages/core
+         env:
+           HEADROOM_CGROUP_TEST: "1"
++          # The user manager has the io controller, so a cap of the disk rate that is not active fails the test.
++          HEADROOM_IO_TEST: "1"
+         run: pnpm exec vitest run src/cgroup.linux.test.ts src/trace-linux.test.ts --reporter=default
+       - name: The processes that a job leaves, in real cgroups
+         working-directory: packages/daemon

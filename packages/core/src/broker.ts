@@ -328,6 +328,14 @@ export interface LeaseTreeView {
   readonly keptLoans: number;
 }
 
+/** The cap of the disk rate of a job (H37), as its lease keeps it. */
+export interface LeaseDiskCap {
+  /** The MB in each second that the client asked for, for the reads and for the writes. */
+  readonly mbPerSecond: number;
+  /** `null`: the cap is active. A text: the cap is not active, and the text tells why. */
+  readonly error: string | null;
+}
+
 /** A lease and its history. */
 export interface Lease {
   readonly id: string;
@@ -379,6 +387,8 @@ export interface Lease {
   readonly unmet?: UnmetCondition | undefined;
   /** The hard cap of the job in cores (H23). `headroom status` names the capped jobs. A job with no cap has none. */
   readonly cpuCap?: number | undefined;
+  /** The cap of the disk rate of the job (H37), from its client. A job with no cap has none. */
+  readonly diskCap?: LeaseDiskCap | undefined;
   /**
    * The highest cores of the job (H23): the cores of its processes over one minute, or its processor time over its run
    * time at the release. `--cpu auto` learns from it.
@@ -447,6 +457,7 @@ export interface ProgramStarts {
 
 /** The fields of a lease that the engine measures while its job runs (H47, H23, H36), and the record of a condition that stops (H31). */
 export interface LeaseMeasures {
+  readonly diskCap?: LeaseDiskCap | undefined;
   readonly programs?: readonly ProgramStarts[] | undefined;
   readonly peakCores?: number | undefined;
   readonly peakGpuMb?: number | undefined;
@@ -923,6 +934,7 @@ function endedLease(lease: Lease, end: LeaseEnd, now: number): Lease {
     ...(end.usage === undefined ? {} : { usage: end.usage }),
     ...(end.exitCode === undefined ? {} : { exitCode: end.exitCode }),
     ...(end.signal === undefined ? {} : { signal: end.signal }),
+    ...(end.diskCap === undefined ? {} : { diskCap: end.diskCap }),
     ...processesOf(lease, end.processes),
   };
 }

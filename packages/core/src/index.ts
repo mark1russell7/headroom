@@ -196,7 +196,7 @@ export {
 } from "./no-run.ts";
 export type { EndFacts, NoRunCause } from "./no-run.ts";
 export { leaseEndPath, readLeaseEnd, removeLeaseEnd, sweepLeaseEnds, writeLeaseEnd, type LeaseEnd } from "./ends.ts";
-export type { BrokerOptions, Capacity, CycleBreak, EngineDifference, EngineDifferenceEvent, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, KindBreak, KindPeak, Lease, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PickFault, PickOperation, PoolView, ProgramStarts, QueueEngineView } from "./broker.ts";
+export type { BrokerOptions, Capacity, CycleBreak, EngineDifference, EngineDifferenceEvent, Fits, GivenBack, GrantNumberView, GroupConflict, HeadView, HoldGrowth, HoldView, InnerWaits, JobExit, KindBreak, KindPeak, Lease, LeaseDiskCap, LeaseDraw, LeaseMeasures, LeasePeak, LeaseRequest, LeaseState, LeaseTreeView, Loan, PeakChanges, PeakRecord, PickFault, PickOperation, PoolView, ProgramStarts, QueueEngineView } from "./broker.ts";
 export { compareGrantNumbers, GrantGate, grantNumberText, grantVerdict, isGrantNumber, newerGrantNumber, nextGrantNumber } from "./grant-number.ts";
 export type { GrantAdmission, GrantGateEntry, GrantNumber, GrantVerdict } from "./grant-number.ts";
 export type { RoomAnswer, RoomOrder, RoomReport, RoomState, RoomVerdict } from "./room-grant.ts";
@@ -455,8 +455,8 @@ export type { TreeStop, TreeStopMiss, TreeStopParts } from "./stop-tree.ts";
 export { driveSize, gb } from "./units.ts";
 export { DISK_TREND_MIN_SPAN_MS, DISK_TREND_WINDOW_MS, diskBursts, diskTrend, driveLoss, driveNotes } from "./disk-trend.ts";
 export type { DiskBursts, DiskTrend, DriveLoss, FreeReading } from "./disk-trend.ts";
-export { DISK_PERFORMANCE_SIZE, DRIVE_SAMPLE_PREFIX, DRIVE_WRITE_DAYS, DriveSpeeds, deviceNumbers, driveSamples, parseBlockStat, parseDiskPerformance, parseDriveWrites, writeLife } from "./disk-speed.ts";
-export type { DriveCounters, DriveSpeed, DriveWrites, WriteLife, WriteRating } from "./disk-speed.ts";
+export { checkDriveRatings, DISK_PERFORMANCE_SIZE, DRIVE_SAMPLE_PREFIX, DRIVE_WRITE_DAYS, DriveSpeeds, deviceNumbers, driveRatingsOf, driveSamples, RATED_TERABYTES_MAX, RATED_YEARS_DEFAULT, RATED_YEARS_MAX, parseBlockStat, parseDiskPerformance, parseDriveWrites, writeLife } from "./disk-speed.ts";
+export type { DriveCounters, DriveRatings, DriveReading, DriveSpeed, DriveWrites, UnreadDrive, WriteLife, WriteRating } from "./disk-speed.ts";
 export { findStep, stepText, withoutStep, type Step, type StepValue } from "./step.ts";
 export type {
   Alerts,

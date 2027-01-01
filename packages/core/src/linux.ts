@@ -10,7 +10,7 @@ import { leaseOfMark, linuxMark } from "./job-mark.ts";
 import { holdLinuxProcess } from "./linux-pidfd.ts";
 import { linuxReboot, linuxServices, systemdUnit } from "./linux-system.ts";
 import { CLOCK_TICKS, parseBootTime, readBootTime, ticksToMs } from "./linux-clock.ts";
-import { deviceNumbers, parseBlockStat, type DriveCounters } from "./disk-speed.ts";
+import { deviceNumbers, parseBlockStat, type DriveReading } from "./disk-speed.ts";
 import { peakMbOf } from "./process-peak.ts";
 import { parseNetDev, parsePortRange, parseProcTcp, parseProcTcpEndpoints, type ProcTcpEndpoints } from "./network.ts";
 import { stdoutKindOf, type StdoutKind } from "./reap.ts";
@@ -571,23 +571,30 @@ export function linuxDisks(mounts: readonly string[] = ["/", homedir()]): DiskSp
 /**
  * This function reads the counters of the drives of "/" and of the home folder from `/sys/dev/block` (H37). A partition
  * gives the counters of its whole device, because the write life is a fact of the device. A file system with no block
- * device (for example `tmpfs`, `overlay` or `btrfs`) has no counters.
+ * device (for example `tmpfs`, `overlay` or `btrfs`) has no counters, so its drive has no read.
  */
-export function linuxDriveCounters(mounts: readonly string[] = ["/", homedir()], blocks: string = "/sys/dev/block", deviceOf: (mount: string) => bigint = (mount) => statSync(mount, { bigint: true }).dev): DriveCounters[] {
+export function linuxDriveCounters(mounts: readonly string[] = ["/", homedir()], blocks: string = "/sys/dev/block", deviceOf: (mount: string) => bigint = (mount) => statSync(mount, { bigint: true }).dev): DriveReading[] {
   const seen = new Set<bigint>();
-  const list: DriveCounters[] = [];
+  const list: DriveReading[] = [];
   for (const mount of mounts) {
+    let dev: bigint;
     try {
-      const dev = deviceOf(mount);
-      if (seen.has(dev)) continue;
-      seen.add(dev);
+      dev = deviceOf(mount);
+    } catch {
+      // The folder is not readable or is not there, so it is no drive.
+      continue;
+    }
+    if (seen.has(dev)) continue;
+    seen.add(dev);
+    try {
       const { major, minor } = deviceNumbers(dev);
       const link = realpathSync(`${blocks}/${major}:${minor}`);
       const folder = existsSync(`${link}/partition`) ? dirname(link) : link;
       const counters = parseBlockStat(readFileSync(`${folder}/stat`, "utf8"));
-      if (counters !== null) list.push({ mount, device: basename(folder), ...counters });
+      list.push(counters === null ? { mount, device: null } : { mount, device: basename(folder), ...counters });
     } catch {
-      // The file system has no block device, or the folder is not readable.
+      // The file system has no block device.
+      list.push({ mount, device: null });
     }
   }
   return list;

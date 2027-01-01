@@ -55,7 +55,7 @@ describe("headroom job", () => {
     const state = JSON.parse(lines.join("\n")) as Record<string, unknown>;
     expect(Object.keys(state)).toEqual([
       "id", "job", "holder", "state", "exitCode", "signal", "reason", "queuedAt", "startedAt", "endedAt", "waitedMs", "ranMs", "peakMb", "processes",
-      "peakStartsPerMin", "averageStartsPerMin", "programs", "spawn", "log", "conditions", "unmet", "peakCores", "peakGpuMb", "cpuCap",
+      "peakStartsPerMin", "averageStartsPerMin", "programs", "spawn", "log", "conditions", "unmet", "peakCores", "peakGpuMb", "cpuCap", "diskCap",
     ]);
     // H29: a lease of a job with no count of processes gives null. H47: so do its rates and a class of an older version.
     expect(state["processes"]).toBeNull();
@@ -104,8 +104,16 @@ describe("jobLine", () => {
   const state = {
     id: "3f2a9c1e-0000", job: "e2e", holder: "shop", exitCode: null, signal: null, log: null, peakMb: null, processes: null,
     queuedAt: new Date(NOW - 20 * MINUTE).toISOString(), startedAt: null, endedAt: null, peakStartsPerMin: null, averageStartsPerMin: null, programs: null, spawn: null,
-    conditions: null, unmet: null, peakCores: null, peakGpuMb: null, cpuCap: null,
+    conditions: null, unmet: null, peakCores: null, peakGpuMb: null, cpuCap: null, diskCap: null,
   } as const;
+
+  it("tells the cap of the disk rate, and that a cap is not active with its reason (H37)", () => {
+    const startedAt = new Date(NOW - 5 * MINUTE).toISOString();
+    const running = { ...state, state: "running", reason: null, waitedMs: 0, ranMs: 5 * MINUTE, startedAt } as const;
+    expect(jobLine({ ...running, diskCap: { mbPerSecond: 50, error: null } }, NOW)).toContain("disk rate at most 50 MB a second");
+    expect(jobLine({ ...running, diskCap: { mbPerSecond: 50, error: "no io controller" } }, NOW)).toContain("the disk cap of 50 MB a second is not active (no io controller)");
+    expect(jobLine(running, NOW)).not.toContain("disk");
+  });
 
   it("names the conditions of a job, and a time when it ran without one of them (H31)", () => {
     const startedAt = new Date(NOW - 5 * MINUTE).toISOString();
