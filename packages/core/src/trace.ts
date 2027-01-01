@@ -26,7 +26,7 @@ import { gitCaller, GitStartCounter, isGitProgram, outermostGit, type GitCallerO
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import type { Lease, ProgramStarts } from "./broker.ts";
 import type { LeaseRoot } from "./lease-roots.ts";
-import { sameStart } from "./owners.ts";
+import { parentOf, sameStart } from "./owners.ts";
 import type { RemovalStart } from "./removal-command.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
 import type { MissReason, StartMisses } from "./start-misses.ts";
@@ -299,6 +299,8 @@ export interface TraceContext {
   /**
    * The roots of the granted leases (`LeaseRoots.observe`), by lease id. With them, only a lease with a root decides the
    * owner of a start. The start of its root must be the start of the parent. Without them, the process ID decides.
+   * A root of an ended lease lets the starts from before its end count for it. The trace gives its starts in batches, so
+   * the last batch of a job comes after the end of the lease.
    */
   readonly roots?: ReadonlyMap<string, LeaseRoot> | undefined;
 }
@@ -329,22 +331,25 @@ export interface CoverInput {
   /** The ID of the daemon. The daemon does not trace itself. */
   readonly self: number;
   readonly now: number;
+  /** The roots of the granted leases at the read of `processes`, as for `leasesOf`. Without them, the process ID decides. */
+  readonly roots?: ReadonlyMap<string, LeaseRoot> | undefined;
 }
 
 /**
  * This function gives the processes that a read puts in new jobs. Each is a live process of a traced kind or under a
  * granted lease. It is not in the trace, and Windows did not refuse it. A process must be older than `COVER_AFTER_MS`, because
  * the message of its start in the job of its parent can still come. The leased processes come first, then the oldest, at
- * most `COVERS_PER_READ`.
+ * most `COVERS_PER_READ`. A process of an inner job gets the inner lease, so its starts go to the record of that job.
  */
 export function traceCovers(book: TraceBook, input: CoverInput): TraceCover[] {
   if (input.kinds.length === 0) return [];
   const byId = new Map(input.leases.map((lease) => [lease.id, lease]));
+  const nearest = nearestLease(input);
   const covers: (TraceCover & { readonly leased: boolean })[] = [];
   for (const info of input.processes) {
     if (info.pid <= 4 || info.pid === input.self || book.covers(info.pid) || book.refused(info.pid, info.startedAt)) continue;
     if (info.startedAt !== undefined && input.now - info.startedAt < COVER_AFTER_MS) continue;
-    const leaseId = input.owners.leaseOf.get(info.pid);
+    const leaseId = nearest(info);
     const lease = leaseId === undefined ? undefined : byId.get(leaseId);
     const tree = input.owners.ownerOf.get(info.pid) ?? "other";
     const treeKind = input.owners.kindOf.get(tree) ?? "other";
@@ -359,6 +364,31 @@ export function traceCovers(book: TraceBook, input: CoverInput): TraceCover[] {
 }
 
 /**
+ * This function gives a function that finds the lease of a process: the lease of the nearest client above it. `leaseOf` gives
+ * the outer lease for each process of an inner job, because the memory of the inner job is in the outer lease. A process with
+ * the ID of an ended client is not a client, and a process that started after its child is not its parent.
+ */
+function nearestLease({ leases, owners: { leaseOf }, processes, roots }: CoverInput): (info: ProcessInfo) => string | undefined {
+  const byPid = new Map(processes.map((info) => [info.pid, info]));
+  const clients = new Map<number, string>();
+  for (const lease of leases) {
+    if (lease.state !== "granted" || lease.pid === null || !leaseOf.has(lease.pid)) continue;
+    if (roots === undefined || roots.get(lease.id)?.pid === lease.pid) clients.set(lease.pid, lease.id);
+  }
+  return (info) => {
+    const outer = leaseOf.get(info.pid);
+    let each: ProcessInfo | undefined = info;
+    // A set of IDs that are in use again can make a circle, so the count of the processes is the limit.
+    for (let steps = 0; outer !== undefined && each !== undefined && leaseOf.has(each.pid) && steps < processes.length; steps++) {
+      const lease = clients.get(each.pid);
+      if (lease !== undefined) return lease;
+      each = parentOf(each, byPid);
+    }
+    return outer;
+  };
+}
+
+/**
  * This function tells if a known process with the start `parentStart` is the parent of a start event. The process with
  * the ID of the parent must have the start that the reader read for that ID. Without that read, the parent must start at
  * or before the child. A start that no read gave decides nothing.
@@ -369,6 +399,26 @@ function isParentOf(parentStart: number | null, event: { readonly created?: numb
   if (parentCreated !== null) return sameStart(parentStart, parentCreated);
   const created = event.created ?? null;
   return created === null || parentStart <= created;
+}
+
+/** A lease with the start of its root, or `null` when no read gave the start. */
+interface LeaseOfRoot {
+  readonly lease: Lease;
+  readonly startedAt: number | null;
+}
+
+/** This function tells if a lease ended before the time `at`. */
+function endedBefore(lease: Lease | undefined, at: number): boolean {
+  return lease !== undefined && lease.endedAt !== null && lease.endedAt < at;
+}
+
+/**
+ * This function gives the lease of a root at the time `at`. One process can have more than one lease. The last lease that
+ * the process got before that time has the start. An ended lease gets no start from after its end.
+ */
+function leaseAt(leases: readonly LeaseOfRoot[] | undefined, at: number): LeaseOfRoot | undefined {
+  const open = leases?.filter(({ lease }) => !endedBefore(lease, at)).sort((a, b) => (a.lease.grantedAt ?? 0) - (b.lease.grantedAt ?? 0));
+  return open?.findLast(({ lease }) => (lease.grantedAt ?? 0) <= at) ?? open?.at(-1);
 }
 
 /**
@@ -432,13 +482,13 @@ export class TraceBook {
   add(events: readonly TraceEvent[], context: TraceContext): StartOwner[] {
     const owners: StartOwner[] = [];
     if (events.length === 0) return owners;
-    const leases = new Map<number, { readonly lease: Lease; readonly startedAt: number | null }>();
+    const leases = new Map<number, LeaseOfRoot[]>();
     const byId = new Map<string, Lease>();
     for (const lease of context.leases) {
       byId.set(lease.id, lease);
-      if (lease.state !== "granted" || lease.pid === null) continue;
+      if (lease.pid === null || (lease.state !== "granted" && context.roots?.has(lease.id) !== true)) continue;
       const root = context.roots === undefined ? { pid: lease.pid, startedAt: undefined } : context.roots.get(lease.id);
-      if (root?.pid === lease.pid) leases.set(lease.pid, { lease, startedAt: root.startedAt ?? null });
+      if (root?.pid === lease.pid) leases.set(lease.pid, [...(leases.get(lease.pid) ?? []), { lease, startedAt: root.startedAt ?? null }]);
     }
     let names: Map<number, string> | null = null;
     const nameOf = (pid: number | null): string => {
@@ -477,7 +527,7 @@ export class TraceBook {
       const parent = candidate !== undefined && isParentOf(candidate.created, event) ? candidate : undefined;
       const root = this.#roots.get(event.key);
       // The process of `headroom run` is the parent of the job, so a start with that parent is in the lease.
-      const rooted = event.ppid === null ? undefined : leases.get(event.ppid);
+      const rooted = event.ppid === null ? undefined : leaseAt(leases.get(event.ppid), event.at);
       const leased = rooted !== undefined && isParentOf(rooted.startedAt, event) ? rooted.lease : undefined;
       const lease = leased?.id ?? parent?.lease ?? root?.lease ?? null;
       const holder = leased ?? (lease === null ? undefined : byId.get(lease));
@@ -494,7 +544,7 @@ export class TraceBook {
       if (git !== null) this.#git.add(event.at, owner, caller, command ?? name);
       this.#live.set(event.pid, { owner, kind, lease, name, source, at: event.at, created, command, git, caller });
       this.#count(source, event.at, "starts");
-      if (lease !== null) this.#countProgram(lease, name);
+      if (lease !== null && !endedBefore(byId.get(lease), event.at)) this.#countProgram(lease, name);
       owners.push({ key: event.key, pid: event.pid, at: event.at, owner, kind });
     }
     return owners;
@@ -511,13 +561,19 @@ export class TraceBook {
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
 
-  /**
-   * This function gives the starts of a leased job by program and forgets them. The program with the most starts
-   * comes first, and equal counts come in the order of the names. A lease with no traced start gives an empty list.
-   */
+  /** This function gives the starts of a leased job by program, as `programsOf`, and forgets them. */
   takePrograms(lease: string): ProgramStarts[] {
-    const counts = this.#programs.get(lease);
+    const programs = this.programsOf(lease);
     this.#programs.delete(lease);
+    return programs;
+  }
+
+  /**
+   * This function gives the starts of a leased job by program. The program with the most starts comes first, and equal
+   * counts come in the order of the names. A lease with no traced start gives an empty list.
+   */
+  programsOf(lease: string): ProgramStarts[] {
+    const counts = this.#programs.get(lease);
     if (counts === undefined) return [];
     return [...counts].map(([program, starts]) => ({ program, starts })).sort((a, b) => b.starts - a.starts || (a.program < b.program ? -1 : 1));
   }

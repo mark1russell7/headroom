@@ -173,6 +173,7 @@ An id of a lease, a command or a repository is not an attribute of a metric. It 
 | `headroom.trace.cpu.time` | counter | `s` | none | The processor time of the reader of the start trace |
 | `headroom.trace.losses` | counter | `{loss}` | none | The times that the system dropped messages of the start trace |
 | `headroom.trace.missed_starts` | counter | `{start}` | `headroom.trace.miss.reason` | The process starts that the trace missed |
+| `headroom.trace.job_starts` | counter | `{start}` | `headroom.trace.named` | The process starts of the ended jobs. `headroom.trace.named` tells if the job record gives them by program |
 | `headroom.use.readings` | counter | `{reading}` | `headroom.use.reading`, `headroom.use.result` | The readings of the real use, by name and result |
 | `headroom.wait_cycles` | counter | `{cycle}` | `headroom.wait_cycle.action` | The cycles of waits between leases that the broker ended |
 | `headroom.worktree_removal.look.duration` | histogram | `s` | `headroom.worktree_removal.outcome` | The time of the look for links in the tree of a removal |

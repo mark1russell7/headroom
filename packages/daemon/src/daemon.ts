@@ -56,7 +56,7 @@ import { kernelJumpMetrics } from "./kernel-jump-metrics.ts";
 import { readerMetrics } from "./reader-metrics.ts";
 import { innerMetrics } from "./inner-metrics.ts";
 import { ioMetrics } from "./io-metrics.ts";
-import { missedStartMetrics } from "./trace-metrics.ts";
+import { jobStartMetrics, missedStartMetrics } from "./trace-metrics.ts";
 import { cycleTelemetry } from "./cycle-telemetry.ts";
 import { restoreLine, restoreMetrics } from "./restore-metrics.ts";
 import { waitCauseMetrics } from "./wait-cause-metrics.ts";
@@ -420,6 +420,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   const unownedMetrics = ioMetrics(() => engine.unownedIo());
   // The starts that the trace of the process starts missed, by the reason.
   const missedMetrics = missedStartMetrics(() => engine.startMisses());
+  // The starts of the ended jobs, with and without a program in the job record.
+  const jobStartsMetrics = jobStartMetrics(() => engine.jobStarts());
   // The processes that the daemon started itself, by its path.
   const ownMetrics = ownStartMetrics(() => ownStarts.read());
   // The jumps of the kernel memory in RAM, and the size of the last one.
@@ -669,6 +671,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     queueHeadMetrics.stop();
     unownedMetrics.stop();
     missedMetrics.stop();
+    jobStartsMetrics.stop();
     jumpMetrics.stop();
     driveMetrics.stop();
     speedMetrics.stop();

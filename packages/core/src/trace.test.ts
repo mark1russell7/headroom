@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Broker, type Lease } from "./broker.ts";
 import { Engine } from "./engine.ts";
-import { RESOURCES, tracedSourcesText, type Owners, type Readings } from "./resources.ts";
+import { leasesOf, RESOURCES, tracedSourcesText, type Owners, type Readings } from "./resources.ts";
 import type { Sampler } from "./sampler.ts";
 import { dailyStarts, openStartLog, startsOfPid, type StartOwner } from "./start-log.ts";
 import { NO_STARTS, type ProcessStarts } from "./starts.ts";
@@ -828,5 +828,194 @@ describe("the starts of a job by program", () => {
     // The store keeps them: a new engine on the same store reads them back.
     expect(store.lease(lease.id)?.programs).toEqual(ended?.programs);
     engine.close();
+  });
+
+  it("covers a process of an inner job with the inner lease, and a process of the outer job with the outer lease", () => {
+    const broker = new Broker({ now: () => 0, isAlive: () => true });
+    const grant = (job: string, pid: number): Lease => {
+      const { id } = broker.request({ holder: "client", job, amounts: {}, pid });
+      broker.tick({ totalMb: 1000, availableMb: 1000, pools: {} });
+      return broker.get(id) as Lease;
+    };
+    const [outer, inner] = [grant("outer", 30), grant("inner", 32)];
+    const processes = [p(30, 1, "node", 0), p(31, 30, "bash", 0), p(32, 31, "node", 0), p(33, 32, "bash", 0), p(34, 33, "git", 0), p(35, 31, "git", 0)];
+    const owners = { ownerOf: new Map(), kindOf: kinds, leaseOf: leasesOf(processes, [outer, inner]) };
+    // The memory of the inner job stays in the outer lease.
+    expect(owners.leaseOf.get(34)).toBe(outer.id);
+    const covers = traceCovers(new TraceBook(), { processes, owners, leases: [outer, inner], kinds: TRACED_KINDS, self: 1, now: MIN });
+    expect(covers.map(({ root }) => [root.pid, root.lease === inner.id ? "inner" : "outer"])).toEqual([[30, "outer"], [31, "outer"], [32, "inner"], [33, "inner"], [34, "inner"], [35, "outer"]]);
+  });
+
+  /** An engine with a false trace, and two live clients. `emit` gives a start to the next read of the trace. */
+  function tracedEngine() {
+    const clock = { now: 1_000_000 };
+    let pending: TraceEvent[] = [];
+    const fake: StartTrace = {
+      cover: () => 1,
+      drain: () => pending.splice(0),
+      cpuMs: () => 0,
+      jobs: () => 1,
+      failure: () => null,
+      close: () => undefined,
+    };
+    const [job, other] = [process.pid, process.ppid];
+    const list: ProcessInfo[] = [p(4, 0, "System", 0), p(job, 1, "node", clock.now - MIN), p(other, 1, "node", clock.now - MIN)];
+    const sampler: Sampler = {
+      memory: () => ({ totalMb: 28_000, availableMb: 9000, commitMb: 30_000, commitLimitMb: 80_000, kernelPagedMb: 900, kernelNonpagedMb: 1000 }),
+      processes: () => list,
+      startTrace: () => fake,
+      close: () => undefined,
+    };
+    const store = new Store(":memory:");
+    const engine = new Engine({ sampler, store, now: () => clock.now, sessionsDir: "/nowhere" });
+    const grant = (name: string, pid: number, parent?: string): string => {
+      const { id } = engine.request({ holder: "client", job: name, amounts: {}, pid, ttlMs: 600_000, parent });
+      engine.tick();
+      expect(engine.get(id)?.state).toBe("granted");
+      return id;
+    };
+    const end = (id: string, processes: number): void => void engine.release(id, "the job ended", 100, undefined, { code: 0, signal: null }, processes);
+    return { clock, engine, store, list, job, other, grant, end, emit: (...events: TraceEvent[]) => void pending.push(...events) };
+  }
+
+  it("counts the first start of a new job when a different lease ends before the next read of the processes", () => {
+    const { clock, engine, job, other, grant, end, emit } = tracedEngine();
+    const first = grant("other", other);
+    clock.now += S;
+    // The daemon read the processes one second ago, so no read has the new lease.
+    const lease = grant("new", job);
+    clock.now += S;
+    emit(start(1, 700_001, job, "bash", clock.now));
+    end(first, 0);
+    // The children of the first start count for the job too.
+    clock.now += 20 * S;
+    emit(start(1, 700_002, 700_001, "git", clock.now));
+    end(lease, 2);
+    expect(engine.get(lease)?.programs).toEqual([
+      { program: "bash", starts: 1 },
+      { program: "git", starts: 1 },
+    ]);
+    engine.close();
+  });
+
+  it("adds the last starts of a job that the trace gives after its end, and no start from after the end", () => {
+    const { clock, engine, store, job, grant, end, emit } = tracedEngine();
+    const lease = grant("short", job);
+    clock.now += S;
+    emit(start(1, 700_001, job, "bash", clock.now));
+    end(lease, 3);
+    const endedAt = clock.now;
+    // The same client gets a new lease, and then the last batch of the first job comes.
+    clock.now += S;
+    const next = grant("next", job);
+    clock.now += S;
+    emit(start(1, 700_002, 700_001, "git", endedAt), start(1, 700_003, job, "git", endedAt), start(1, 700_004, 700_001, "late", endedAt + 1), start(1, 700_005, job, "node", clock.now));
+    clock.now += 10 * S;
+    engine.tick();
+    const programs = [
+      { program: "git", starts: 2 },
+      { program: "bash", starts: 1 },
+    ];
+    expect(engine.get(lease)?.programs).toEqual(programs);
+    expect(store.lease(lease)?.programs).toEqual(programs);
+    expect(engine.jobStarts()).toEqual({ named: 3, unnamed: 0 });
+    // The record is complete now, and the new lease has only its own start.
+    end(next, 4);
+    expect(engine.get(next)?.programs).toEqual([{ program: "node", starts: 1 }]);
+    clock.now += 11 * S;
+    engine.tick();
+    expect(engine.jobStarts()).toEqual({ named: 4, unnamed: 3 });
+    engine.close();
+  });
+
+  /** A live process that is the client of a job. The engine can stop it, and the test stops it at its end. */
+  const client = (): { pid: number; stop(): Promise<void> } => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    const exited = new Promise<void>((done) => child.once("exit", () => done()));
+    return {
+      pid: child.pid as number,
+      stop: () => {
+        child.kill("SIGKILL");
+        return exited;
+      },
+    };
+  };
+
+  it("keeps the programs of a job whose client ended with no release", async () => {
+    const { clock, engine, store, list, grant, emit } = tracedEngine();
+    const child = client();
+    list.push(p(child.pid, 1, "node", clock.now - S));
+    const lease = grant("cut", child.pid);
+    emit(start(1, 700_001, child.pid, "bash", clock.now));
+    clock.now += 10 * S;
+    engine.tick();
+    emit(start(1, 700_002, 700_001, "git", clock.now));
+    await child.stop();
+    clock.now += S;
+    engine.tick();
+    expect(engine.get(lease)?.state).toBe("expired");
+    clock.now += 10 * S;
+    engine.tick();
+    const programs = [
+      { program: "bash", starts: 1 },
+      { program: "git", starts: 1 },
+    ];
+    expect(engine.get(lease)?.programs).toEqual(programs);
+    expect(store.lease(lease)?.programs).toEqual(programs);
+    engine.close();
+  });
+
+  it("keeps the programs of an inner job that ends with its outer job, and counts its starts one time", async () => {
+    const { clock, engine, list, job, other, grant, end, emit } = tracedEngine();
+    const child = client();
+    try {
+      list.push(p(child.pid, other, "node", clock.now - S));
+      const outer = grant("outer", other);
+      // The first inner job ends long before the outer job. The trace names 2 of its 3 starts.
+      const first = grant("first", job, outer);
+      emit(start(1, 700_001, job, "git", clock.now), start(1, 700_002, job, "git", clock.now));
+      clock.now += S;
+      end(first, 3);
+      clock.now += 10 * S;
+      engine.tick();
+      expect(engine.jobStarts()).toEqual({ named: 2, unnamed: 1 });
+      // The second inner job runs at the end of the outer job.
+      const second = grant("second", child.pid, outer);
+      emit(start(1, 700_003, child.pid, "bash", clock.now), start(1, 700_004, other, "node", clock.now));
+      clock.now += S;
+      // The client of the outer job counts its own 2 starts, 3 of the first inner job and 1 of the second one.
+      end(outer, 6);
+      expect(engine.get(second)?.state).toBe("cancelled");
+      clock.now += 10 * S;
+      engine.tick();
+      expect(engine.get(second)?.programs).toEqual([{ program: "bash", starts: 1 }]);
+      expect(engine.get(outer)?.programs).toEqual([{ program: "node", starts: 1 }]);
+      // One start of the first inner job and one of the outer job have no program.
+      expect(engine.jobStarts()).toEqual({ named: 4, unnamed: 2 });
+    } finally {
+      await child.stop();
+      engine.close();
+    }
+  });
+
+  it("does not cover a process with the ID of an ended client with the lease of that client", () => {
+    const broker = new Broker({ now: () => 0, isAlive: () => true });
+    const grant = (job: string, pid: number): Lease => {
+      const { id } = broker.request({ holder: "client", job, amounts: {}, pid });
+      broker.tick({ totalMb: 1000, availableMb: 1000, pools: {} });
+      return broker.get(id) as Lease;
+    };
+    // The client of the ended job had the ID 50. A process of the live job has it now, so the ended job has no root.
+    const [ended, live] = [grant("ended", 50), grant("live", 30)];
+    const roots = new Map([[live.id, { pid: 30, startedAt: 0 }]]);
+    // The client of the third job started after the process 61, so it is not the parent of 61.
+    const young = grant("young", 60);
+    roots.set(young.id, { pid: 60, startedAt: 5 });
+    const processes = [p(30, 1, "node", 0), p(50, 30, "bash", 1), p(51, 50, "git", 2), p(60, 30, "node", 5), p(61, 60, "git", 3)];
+    const leases = [ended, live, young];
+    const owners = { ownerOf: new Map(), kindOf: kinds, leaseOf: new Map(processes.map((info) => [info.pid, live.id])) };
+    const covers = traceCovers(new TraceBook(), { processes, owners, leases, kinds: TRACED_KINDS, self: 1, now: MIN, roots });
+    const names = new Map([[ended.id, "ended"], [live.id, "live"], [young.id, "young"]]);
+    expect(new Map(covers.map(({ root }) => [root.pid, names.get(root.lease ?? "")]))).toEqual(new Map([[30, "live"], [50, "live"], [51, "live"], [61, "live"], [60, "young"]]));
   });
 });

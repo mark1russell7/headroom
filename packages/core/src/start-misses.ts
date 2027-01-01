@@ -47,6 +47,14 @@ export interface StartMisses {
   readonly failed: number;
 }
 
+/** The starts of the jobs that ended since the start of the daemon. */
+export interface RecordedStarts {
+  /** The starts that a job record gives by program. */
+  readonly named: number;
+  /** The starts that the client of a job counted and that no row of its record has. */
+  readonly unnamed: number;
+}
+
 /** The messages of one open job. */
 interface JobCount {
   /** The start messages. */
