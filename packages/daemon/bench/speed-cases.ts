@@ -7,15 +7,21 @@
  *
  * `readCommand` runs in the client of each `headroom run` and in the hook of each command. The long case shows a cost that grows
  * as the square of the count of words.
+ *
+ * `leaseMiddleware` runs around each call of a procedure with a resource model. Its case has a stub for the command, so its time is
+ * the time that the middleware adds to a call.
  */
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 import type { Lease } from "@headroom/core";
 import { canonicalJson, sha256Hex } from "@mark1russell7/rigor-generators";
 import type { SpeedArm, SpeedCase } from "@mark1russell7/rigor-bench/speed-gate";
 import type { readCommand } from "../src/command-call.ts";
 import type { readingsOf } from "../src/readings.ts";
+import type { MiddlewareWork } from "./middleware-worker.ts";
 
 /** The part of the module of the readings that a case loads. A base commit from before the function does not have it. */
 interface ReadingsModule {
@@ -96,10 +102,40 @@ function commandCase(files: number, times: number): SpeedCase {
   };
 }
 
+/** The longest wait for one request of the worker. */
+const WORKER_WAIT_MS = 60_000;
+
+/** This function gives the case of the middleware: `times` calls through it, one after the other, with a stub for the command. */
+function middlewareCase(times: number): SpeedCase {
+  return async (root: string): Promise<SpeedArm | undefined> => {
+    if (!existsSync(join(root, "packages/leased/src/middleware.ts"))) return undefined;
+    const shared = new SharedArrayBuffer(8);
+    const state = new Int32Array(shared);
+    const workerData: MiddlewareWork = { root, times, shared };
+    const worker = new Worker(new URL("middleware-worker.ts", import.meta.url), { workerData });
+    await once(worker, "message");
+    // The child of the gate ends after its last sample, and the worker must not hold it.
+    worker.unref();
+    const run = (): number => {
+      Atomics.store(state, 0, 0);
+      worker.postMessage("run");
+      Atomics.wait(state, 0, 0, WORKER_WAIT_MS);
+      const leased = Atomics.load(state, 1);
+      if (Atomics.load(state, 0) !== 1 || leased !== times) throw new Error(`${leased} of ${times} calls of the middleware had a lease`);
+      return leased;
+    };
+    return { run, hash: sha256Hex(canonicalJson(run())) };
+  };
+}
+
+/** The id of the case of the middleware. The child of the gate holds this case to one core. */
+export const MIDDLEWARE_CASE = "50 calls through the lease middleware";
+
 /** The cases by id. */
 export const CASES: Readonly<Record<string, SpeedCase>> = {
   "readings of 10 leases": readingsCase(10),
   "readings of 1000 leases": readingsCase(1000),
   "100 reads of a command with 3 files": commandCase(3, 100),
   "a read of a command with 1000 files": commandCase(1000, 1),
+  [MIDDLEWARE_CASE]: middlewareCase(50),
 };

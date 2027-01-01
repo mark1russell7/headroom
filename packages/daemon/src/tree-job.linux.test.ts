@@ -30,6 +30,12 @@ child.once("message", () => process.send(child.pid));
 setTimeout(() => {}, 60000);
 `;
 
+/**
+ * The lease of each job. The three processes used 316 MB at their peak in CI. The peak of one job gives the floor of the next job
+ * with the same command, so a lease near the peak is refused.
+ */
+const LEASE = "700m";
+
 /** The script of the command: it holds memory, starts the fake browser, writes the process IDs, and then operates `after`. */
 const command = (after: string): string => `
 globalThis.held = Buffer.alloc(${HELD_MB} * 1024 * 1024, 1);
@@ -81,7 +87,7 @@ describe.runIf(process.platform === "linux" && treeJobIo() !== null)("a job with
 
   /** This function starts a job, and gives its client and the processes that its command names. */
   async function start(job: string, script: string, ...options: string[]) {
-    const client = spawn(process.execPath, [cli, "run", "--mem", "300m", "--wait", "30s", "--job", job, ...options, "--", process.execPath, "-e", script], { cwd: home, env, stdio: ["ignore", "pipe", "pipe"] });
+    const client = spawn(process.execPath, [cli, "run", "--mem", LEASE, "--wait", "30s", "--job", job, ...options, "--", process.execPath, "-e", script], { cwd: home, env, stdio: ["ignore", "pipe", "pipe"] });
     clients.push(client);
     let err = "";
     client.stderr.on("data", (chunk: Buffer) => (err += chunk.toString("utf8")));
