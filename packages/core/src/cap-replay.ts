@@ -10,6 +10,8 @@
  * - The store keeps one start rate of the computer each minute, an average over 10 minutes. The starts outside the jobs
  *   are that rate less the model starts of the real leases in the same 10 minutes. The cap reads a window of 2 minutes.
  *   Thus the replay reads the sample whose window has the same middle, 4 minutes later.
+ * - An average over 10 minutes does not show a small burst of starts, and it makes a large burst too long. Thus the store
+ *   also keeps the rate over the 2 minutes of the cap. The replay uses that rate at each minute that has it.
  * - The kernel pools of the replay are the real pools, plus the cost of the starts that the replay made at other times.
  *   The forecast of the cap reads these pools, as the engine reads the real ones.
  * - The replay does not model the automatic drain. An hour with the pools at the level of the drain is no test of the cap.
@@ -42,6 +44,8 @@ export interface StartSample {
   readonly at: number;
   /** The starts of the computer in one minute, an average over the last 10 minutes. `null` without a read. */
   readonly perMinute: number | null;
+  /** The starts of the computer in one minute over the last 2 minutes, the window of the cap. No field or `null`: no read. */
+  readonly recent?: number | null | undefined;
   /** The two kernel pools together, in MB. */
   readonly poolsMb: number;
   /** The cost of one start in the last hour, or `null` with no cost. */
@@ -155,21 +159,36 @@ const SAMPLE_LEAD_MS = (STARTS_WINDOW_MS - RECENT_STARTS_MS) / 2;
  * less the model starts of the real leases in the same window, and at least 0. The starts of a repair go off too.
  */
 export function otherStarts(leases: readonly RealRun[], cap: ReplayStartCap): (number | null)[] {
+  return othersOver(leases, cap, STARTS_WINDOW_MS, (sample) => sample.perMinute);
+}
+
+/** This function gives the starts outside the leases at each sample, from a rate over the window before the sample. */
+function othersOver(leases: readonly RealRun[], cap: ReplayStartCap, windowMs: number, rateOf: (sample: StartSample) => number | null): (number | null)[] {
   const byGrant = [...leases].sort((a, b) => a.grantedAt - b.grantedAt);
   const flow = new StartFlow();
   let next = 0;
   return cap.samples.map((sample) => {
     for (let lease = byGrant[next]; lease !== undefined && lease.grantedAt < sample.at; lease = byGrant[++next]) flow.add(lease.grantedAt, lease.endedAt, cap.starts.get(lease.id)?.processes ?? 0);
-    const from = sample.at - STARTS_WINDOW_MS;
+    const from = sample.at - windowMs;
     flow.prune(from);
-    return sample.perMinute === null ? null : Math.max(0, sample.perMinute - (flow.between(from, sample.at) * MINUTE_MS) / STARTS_WINDOW_MS - (cap.fewerPerMinute ?? 0));
+    const rate = rateOf(sample);
+    return rate === null ? null : Math.max(0, rate - (flow.between(from, sample.at) * MINUTE_MS) / windowMs - (cap.fewerPerMinute ?? 0));
   });
+}
+
+/**
+ * This function gives the starts in one minute outside the leases at each sample, over the 2 minutes of the cap. A sample
+ * with no such rate gives `null`. It takes off the same starts as `otherStarts`.
+ */
+export function recentOtherStarts(leases: readonly RealRun[], cap: ReplayStartCap): (number | null)[] {
+  return othersOver(leases, cap, RECENT_STARTS_MS, (sample) => sample.recent ?? null);
 }
 
 /** The start cap of a replay over time. The replay moves it to each tick, and the broker asks it for each waiting lease. */
 export class ReplayCap {
   readonly #options: ReplayStartCap;
   readonly #others: readonly (number | null)[];
+  readonly #recentOthers: readonly (number | null)[];
   readonly #real: readonly RealRun[];
   readonly #realFlow = new StartFlow();
   readonly #flow = new StartFlow();
@@ -189,6 +208,7 @@ export class ReplayCap {
     this.#options = options;
     this.#real = [...leases].sort((a, b) => a.grantedAt - b.grantedAt);
     this.#others = otherStarts(leases, options);
+    this.#recentOthers = recentOtherStarts(leases, options);
   }
 
   /** This function gives the spawn class of a lease at its request. */
@@ -229,12 +249,30 @@ export class ReplayCap {
     return sample === undefined ? null : { at: this.#now, realMb: sample.poolsMb, modelMb: Math.max(0, sample.poolsMb + this.#shiftMb) };
   }
 
+  /**
+   * This function gives the starts outside the leases at this time, or `null` with no read. The rate over the window of the
+   * cap comes first. Between two samples, it is on the straight line from one to the next. A time with no such sample
+   * gets the average over 10 minutes with the same middle.
+   */
+  #other(): number | null {
+    const { samples } = this.#options;
+    const sample = samples[this.#sample];
+    const recent = this.#recentOthers[this.#sample] ?? null;
+    if (sample !== undefined && recent !== null && this.#now - sample.at <= RATE_STEP_MAX_MS) {
+      const next = samples[this.#sample + 1];
+      const nextRecent = this.#recentOthers[this.#sample + 1] ?? null;
+      if (next === undefined || nextRecent === null || next.at - sample.at > RATE_STEP_MAX_MS) return recent;
+      return recent + ((nextRecent - recent) * (this.#now - sample.at)) / (next.at - sample.at);
+    }
+    const middle = samples[this.#middle];
+    return middle === undefined || Math.abs(middle.at - this.#now - SAMPLE_LEAD_MS) > RATE_STEP_MAX_MS ? null : (this.#others[this.#middle] ?? null);
+  }
+
   /** This function gives the facts of the cap at this time, as the engine gives them. */
   facts(): StartCapFacts {
     const { cap, levelMb, heavyLimit, rateRule = "peak", samples, boots = [] } = this.#options;
     const sample = samples[this.#sample];
-    const middle = samples[this.#middle];
-    const other = middle === undefined || Math.abs(middle.at - this.#now - SAMPLE_LEAD_MS) > RATE_STEP_MAX_MS ? null : (this.#others[this.#middle] ?? null);
+    const other = this.#other();
     const pools = this.pools();
     const forecast = sample === undefined || pools === null ? null : (machineStartRate({ levelMb, poolsMb: pools.modelMb }, sample.cost)?.perMinute ?? null);
     const waits = [...this.#holds].map(([id, hold]) => ({ id, ...hold }));
@@ -313,6 +351,8 @@ export interface CapHistory {
   readonly pools: readonly PoolsSample[];
   /** The start rate of the computer, one sample each minute. */
   readonly rates: readonly RatePoint[];
+  /** The start rate over the 2 minutes of the cap, at the times of `pools`. A store from before this sample has none. */
+  readonly recentRates?: readonly RatePoint[] | undefined;
   readonly holds: readonly StartCapHold[];
   readonly cap: StartCap;
   /** The rule of the expected start rate of the computer (the setting `startRateRule`). */
@@ -388,6 +428,8 @@ export function replayStartCap(history: CapHistory, rateRule: StartRateRule = "p
     starts.set(row.id, { processes: row.processes ?? 0, spawn, ...(row.startBudget === undefined ? {} : { startBudget: row.startBudget }) });
   }
   const boots = bootsOf(history.pools);
+  // One write saves the sample of the pools and the sample of the rate, so the two have the same time.
+  const recents = new Map(history.recentRates ?? []);
   const firsts = counted.filter(isFirstRun);
   const seen: RunStarts[] = [];
   let prior: RunStarts | null = null;
@@ -408,7 +450,7 @@ export function replayStartCap(history: CapHistory, rateRule: StartRateRule = "p
     const read = history.rates[rate];
     while ((boots[boot + 1] ?? Number.POSITIVE_INFINITY) <= sample.at) boot += 1;
     const perMinute = read === undefined || read[0] > sample.at || sample.at - read[0] > RATE_STEP_MAX_MS ? null : read[1];
-    return { at: sample.at, perMinute, poolsMb: sample.pagedMb + sample.nonpagedMb, cost: costAt(history, index, boots[boot] ?? Number.NEGATIVE_INFINITY), prior };
+    return { at: sample.at, perMinute, recent: recents.get(sample.at) ?? null, poolsMb: sample.pagedMb + sample.nonpagedMb, cost: costAt(history, index, boots[boot] ?? Number.NEGATIVE_INFINITY), prior };
   });
   return { cap: history.cap, levelMb: history.levelMb, heavyLimit: history.heavyLimit, rateRule, samples, starts, boots };
 }
