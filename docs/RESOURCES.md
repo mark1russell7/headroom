@@ -2232,6 +2232,30 @@ A search program can run after its parent ends, and no session knows that the pr
 - The leases of before H78 have no key. Thus the replay tests only the rungs `job` and `kind`. The target of 90% measured or fitted has no read until the leases with a key fill the rungs `key`, `repo` and `fit`.
 - The wait of the install leases of a replay is no read, because the replay does not run the queue. As the leases ran, its 90th percentile was 2.95 minutes.
 
+### Early failures and the memory prediction
+
+**The problem.** A job that fails in its first seconds has a low peak. The next lease of the same job then got too little memory. A type check got 256 MB and used 308 MB, and test jobs used up to 1.1 GB of a lease of 704 MB.
+
+**The rules.** `packages/core/src/past-runs.ts` chooses the runs that count. The engine and the replay read the same functions, so the report measures the rule that runs.
+
+- A run does not count when it failed in less than a tenth of the usual time. The usual time is the median of the good runs of the rung. When the rung has no good run, it comes from the rungs `key` and `repo`.
+- Such a run counts when the lease limit stopped it, or when its peak is at or above the 90th percentile of the other runs.
+- The rungs `key` and `repo` read the runs of the same command first. A push does not use this rule, because its text does not tell its memory.
+
+**The replay.** `headroom report leases` has the side `previous`: the same ladder, where each past run counts. This is the replay of 7 days on one Linux computer, with 10,958 leases:
+
+| Measure | Each run counts | Early failures do not count |
+|---|---|---|
+| Leases above their amount | 432 (3.94%) | 414 (3.78%) |
+| Upper end of the 95% interval | 4.3% | 4.1% |
+| Memory reserved and not used | 4,407 GB | 4,395 GB |
+| The same over the time of each lease | 40.5 GB h | 37.3 GB h |
+
+- The first rule alone repaired no lease of that week, and added 0.6% to the memory not used. The usual time of the wider rungs repaired 23 leases.
+- The second rule lowers the amount of small commands, and pays for the memory that the first rule adds.
+
+**The gate.** `past-runs.test.ts` holds the amount after an early failure, in the engine and in the replay. Four of its tests fail when the first rule is off.
+
 ### H79: a typed command and its procedure
 
 **The problem.** A person types `pnpm exec vitest run a.test.ts`, and a program calls the procedure `vitest.run`. The two do the same work, so they need one key. The first mapper read 58 of 3604 typed commands (1.6%). It did not know `--maxWorkers`, and most commands have that option.

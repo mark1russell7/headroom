@@ -247,7 +247,7 @@ describe("Engine suggest", () => {
     engine.setConfig({ cpuReserve: 3 });
     engine.close();
     const reopened = new Store(path);
-    expect(reopened.peaksOf("tsc")).toEqual([300, 640]);
+    expect(reopened.jobRuns("tsc").map((run) => run.peakMb)).toEqual([300, 640]);
     expect(reopened.corePeaksOf("tsc")).toEqual([1.5]);
     expect(reopened.lease(capped.id)).toMatchObject({ cpuCap: 2, peakCores: 1.5 });
     expect(reopened.config().cpuReserve).toBe(3);

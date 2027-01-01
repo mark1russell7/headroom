@@ -10,7 +10,8 @@
  */
 
 import { mean, quantile, wilson } from "@mark1russell7/rigor-statistics";
-import { autoDefaultMb, FIT_RUNS, KIND_RUNS, PEAK_INTERVAL_LEVEL, PEAK_RULE, PEAK_RUNS, predictMemory, type AmountRule, type JobKey, type JobKind, type PeakInterval, type Rung, type SizedPeak } from "./predict.ts";
+import { peakReads, plainPeakReads, type PastRun, type RunReader } from "./past-runs.ts";
+import { autoDefaultMb, PEAK_INTERVAL_LEVEL, PEAK_RULE, predictMemory, type AmountRule, type JobKey, type JobKind, type PeakInterval, type Rung } from "./predict.ts";
 import { PEAK_FLOOR_FACTOR, peakFloor, signatureText, type MeasuredRun } from "./peak-floor.ts";
 import { hasHead, nearAmount, type NearAmount, type NearSource } from "./near-amount.ts";
 import type { KeyedLease } from "./store.ts";
@@ -26,6 +27,8 @@ export interface ReplayOptions {
   readonly rule: AmountRule;
   /** True: the ladder of H78 with the key of each lease. False: the rule before H78, with the rung `job` only. */
   readonly ladder: boolean;
+  /** True: each past run counts, also an early failure (`past-runs.ts`). The report uses it to compare the two. */
+  readonly plain?: boolean | undefined;
   /** The amount of a lease at the rung `none`, in MB. */
   readonly defaultMb: number;
   /** The start of the window: the replay gives a row for each lease with a peak that a request started at or after it. */
@@ -43,6 +46,8 @@ export interface ReplayRow {
   readonly runs: number;
   readonly requestMb: number;
   readonly peakMb: number;
+  /** The time from the grant to the end in ms, or no field when the lease has no such time. */
+  readonly ranMs?: number | undefined;
   /** The interval of the prediction, or no field at the rung `none`. */
   readonly interval?: PeakInterval | undefined;
 }
@@ -76,10 +81,8 @@ export function intervalCover(rows: readonly ReplayRow[]): IntervalCover | null 
   };
 }
 
-/** A past run in an index of the replay: its peak and the repo of its key. `stopMb` is the lease limit that stopped it (H266), or 0. */
-interface Run {
-  readonly peakMb: number;
-  readonly stopMb: number;
+/** A past run in an index of the replay, with the repo of its key. */
+interface Run extends PastRun {
   readonly repo: string | null;
 }
 
@@ -117,21 +120,27 @@ export function replayLeases(leases: readonly KeyedLease[], options: ReplayOptio
   const byHolder = new Map<string, Run[]>();
   const byKey = new Map<string, Run[]>();
   const byRepo = new Map<string, Run[]>();
-  const byKind = new Map<string, number[]>();
-  const bySize = new Map<string, SizedPeak[]>();
+  const byCommand = new Map<string, Run[]>();
+  const byKind = new Map<string, Run[]>();
+  const bySize = new Map<string, Run[]>();
+  const withCommand = (key: JobKey, scope: "key" | "repo"): string => `${scopeText(key, scope)} ${scope} ${key.command}`;
   const add = (lease: KeyedLease): void => {
     const peakMb = lease.peakMb ?? 0;
     const key = keyOf(lease);
-    const run = { peakMb, stopMb: lease.limitStopMb ?? 0, repo: key?.repo ?? null };
+    const ranMs = lease.grantedAt === null || lease.endedAt === null ? null : lease.endedAt - lease.grantedAt;
+    const failed = (lease.exitCode ?? 0) !== 0 || lease.stopped === true;
+    const run: Run = { peakMb, stopMb: lease.limitStopMb ?? 0, ranMs, failed, repo: key?.repo ?? null, packages: key?.packages ?? undefined };
     push(byJob, lease.job, run);
     push(byHolder, JSON.stringify([lease.job, lease.holder]), run);
     if (key === null) return;
-    push(byKind, key.kind, peakMb);
+    push(byKind, key.kind, run);
     if (key.repo !== null) {
       push(byKey, scopeText(key, "key"), run);
       push(byRepo, scopeText(key, "repo"), run);
+      push(byCommand, withCommand(key, "key"), run);
+      push(byCommand, withCommand(key, "repo"), run);
     }
-    if (key.packages !== null && key.packages > 0) push(bySize, JSON.stringify([key.kind, key.warm]), { packages: key.packages, peakMb });
+    if (key.packages !== null && key.packages > 0) push(bySize, JSON.stringify([key.kind, key.warm]), run);
   };
   const rows: ReplayRow[] = [];
   let next = 0;
@@ -140,27 +149,15 @@ export function replayLeases(leases: readonly KeyedLease[], options: ReplayOptio
     while (next < ended.length && (ended[next]?.endedAt ?? 0) < lease.requestedAt) add(ended[next++] as KeyedLease);
     const key = options.ladder ? keyOf(lease) : null;
     const repo = key?.repo ?? null;
-    const ofRepo = (runs: readonly Run[] | undefined): Run[] => newest((runs ?? []).filter((run) => repo === null || run.repo === null || run.repo === repo), PEAK_RUNS);
-    const ofRung = {
-      own: () => ofRepo(byHolder.get(JSON.stringify([lease.job, lease.holder]))),
-      job: () => ofRepo(byJob.get(lease.job)),
-      key: () => (key === null ? [] : newest(byKey.get(scopeText(key, "key")), PEAK_RUNS)),
-      repo: () => (key === null ? [] : newest(byRepo.get(scopeText(key, "repo")), PEAK_RUNS)),
+    const ofRepo = (runs: readonly Run[] | undefined, limit: number): Run[] => newest((runs ?? []).filter((run) => repo === null || run.repo === null || run.repo === repo), limit);
+    const reader: RunReader = {
+      own: (limit) => ofRepo(byHolder.get(JSON.stringify([lease.job, lease.holder])), limit),
+      job: (limit) => ofRepo(byJob.get(lease.job), limit),
+      keyed: (scope, limit, sameCommand) => (key === null ? [] : newest(sameCommand ? byCommand.get(withCommand(key, scope)) : (scope === "key" ? byKey : byRepo).get(scopeText(key, scope)), limit)),
+      sized: (limit) => (key === null ? [] : newest(bySize.get(JSON.stringify([key.kind, key.warm])), limit)),
+      kind: (limit) => (key === null ? [] : newest(byKind.get(key.kind), limit)),
     };
-    const peaks = (runs: readonly Run[]): number[] => runs.map((run) => run.peakMb);
-    const prediction = predictMemory(
-      {
-        own: () => peaks(ofRung.own()),
-        job: () => peaks(ofRung.job()),
-        key: () => peaks(ofRung.key()),
-        repo: () => peaks(ofRung.repo()),
-        stops: (rung) => ofRung[rung]().map((run) => run.stopMb).filter((mb) => mb > 0),
-        sized: () => (key === null ? [] : newest(bySize.get(JSON.stringify([key.kind, key.warm])), FIT_RUNS)),
-        kind: () => (key === null ? [] : newest(byKind.get(key.kind), KIND_RUNS)),
-      },
-      key,
-      options.rule,
-    );
+    const prediction = predictMemory((options.plain === true ? plainPeakReads : peakReads)(reader, key), key, options.rule);
     rows.push({
       id: lease.id,
       kind: keyOf(lease)?.kind ?? null,
@@ -168,6 +165,7 @@ export function replayLeases(leases: readonly KeyedLease[], options: ReplayOptio
       runs: prediction.runs,
       requestMb: prediction.mb ?? autoDefaultMb(keyOf(lease)?.kind, options.defaultMb),
       peakMb: lease.peakMb,
+      ...(lease.grantedAt === null || lease.endedAt === null ? {} : { ranMs: lease.endedAt - lease.grantedAt }),
       ...(prediction.interval === undefined ? {} : { interval: prediction.interval }),
     });
   }
@@ -192,6 +190,10 @@ export interface AmountMeasures {
   readonly overHigh: number;
   /** The 90th percentile of the request over the peak of each lease. */
   readonly ratioP90: number;
+  /** The sum of the memory that the leases reserved and did not use, in GB. */
+  readonly unusedGb: number;
+  /** The same memory times the run time of each lease, in GB hours. */
+  readonly unusedGbHours: number;
 }
 
 /** The rungs of a measured or fitted amount. */
@@ -203,6 +205,7 @@ export function measureRows(rows: readonly ReplayRow[]): AmountMeasures | null {
   const share = (test: (row: ReplayRow) => boolean): number => rows.filter(test).length / rows.length;
   const peaks = rows.reduce((sum, row) => sum + row.peakMb, 0);
   const requests = rows.reduce((sum, row) => sum + row.requestMb, 0);
+  const unusedGb = (row: ReplayRow): number => Math.max(0, row.requestMb - row.peakMb) / 1024;
   return {
     leases: rows.length,
     defaultShare: share((row) => row.rung === "none"),
@@ -216,6 +219,8 @@ export function measureRows(rows: readonly ReplayRow[]): AmountMeasures | null {
       0.9,
       "higher",
     ),
+    unusedGb: rows.reduce((sum, row) => sum + unusedGb(row), 0),
+    unusedGbHours: rows.reduce((sum, row) => sum + (unusedGb(row) * (row.ranMs ?? 0)) / 3_600_000, 0),
   };
 }
 

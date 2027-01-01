@@ -67,6 +67,8 @@ describe("measureRows and chooseRule (H78)", () => {
       overShare,
       overHigh,
       ratioP90: ratio,
+      unusedGb: 0,
+      unusedGbHours: 0,
     });
     const both = { name: "both", rule: LEGACY_RULE, measures: measures(1.4, 0.03, 0.04) };
     const tight = { name: "tight", rule: LEGACY_RULE, measures: measures(1.2, 0.045, 0.058) };

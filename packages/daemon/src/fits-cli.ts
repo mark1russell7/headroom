@@ -6,7 +6,7 @@
  * A merge gate uses the exit code: 0 when the lease fits, 1 when it waits, 3 when the read failed.
  *
  * The amounts take the flags of `headroom run`. Thus `--mem auto` and `--cpu auto` give the amounts of the last runs of
- * the job. The command after `--` gives the key of the job (H78), as for a run. So the gate asks what the run asks.
+ * the job. With no `--mem` and no `--cpu`, the command uses `--mem auto`. The command after `--` gives the key of the job (H78), as for a run. So the gate asks what the run asks.
  */
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
@@ -19,7 +19,7 @@ import { AUTO_DEFAULT_MB } from "./lease-report.ts";
 import { printerOutput } from "./print.ts";
 import { claimOption, ITEM_ENV, itemOption, memOption } from "./run-options.ts";
 
-export const FITS_USAGE = "headroom fits --mem <amount|auto> [--cpu <n|auto>] [--priority <n>] [--job <name>] [--holder <h>] [--loan 60s] [--claim 3g] [--item <group>/<id>] [--force] [--json] [-- <command>]";
+export const FITS_USAGE = "headroom fits [--mem <amount|auto>] [--cpu <n|auto>] [--priority <n>] [--job <name>] [--holder <h>] [--loan 60s] [--claim 3g] [--item <group>/<id>] [--force] [--json] [-- <command>]";
 
 /** The exit code of `headroom fits` when the lease waits at the next tick, or cannot start at any time. */
 export const DOES_NOT_FIT = 1;
@@ -123,7 +123,8 @@ function parse(argv: readonly string[], envItem: string | undefined): Parsed {
   });
   if (positionals.length > 0) throw withErrorKind(new Error(`put the command after --: ${positionals.join(" ")}`), "invalid");
   const amounts: Record<string, number> = {};
-  const memAuto = values.mem === "auto";
+  // With no amount, the question is the one of a run with `--mem auto`.
+  const memAuto = values.mem === "auto" || (values.mem === undefined && values.cpu === undefined);
   const cpuAuto = values.cpu === "auto";
   if (values.mem !== undefined && !memAuto) amounts["memory"] = memOption(values.mem);
   if (values.cpu !== undefined && !cpuAuto) {
@@ -131,9 +132,8 @@ function parse(argv: readonly string[], envItem: string | undefined): Parsed {
     if (!Number.isFinite(cores) || cores <= 0) throw withErrorKind(new Error(`Not a count of cores: ${values.cpu}`), "invalid");
     amounts["cpu"] = cores;
   }
-  if (values.mem === undefined && values.cpu === undefined) throw withErrorKind(new Error("give --mem, --cpu or both"), "invalid");
   // H219: a job that asks for a loan can borrow the unused hold of a long lease. The dry tick counts the loan too.
-  const loan = loanOption(values.loan, { mem: values.mem, keep: false });
+  const loan = loanOption(values.loan, { mem: memAuto ? "auto" : values.mem, keep: false });
   if (loan !== null && typeof loan === "object") throw withErrorKind(new Error(loan.error), "invalid");
   // h305: the dry tick tests the claim of the lease, as the grant does.
   const claim = claimOption(values.claim);

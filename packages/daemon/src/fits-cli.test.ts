@@ -79,6 +79,15 @@ describe("headroom fits (H220)", () => {
     expect(lines).toEqual([`A lease of memory ${AUTO_DEFAULT_MB} MB, cpu ${CPU_AUTO_DEFAULT} at priority 31 starts at the next tick.`]);
   });
 
+  it("asks for the amount of --mem auto when the caller states no amount", async () => {
+    expect(await fitsCommand([], connection, io())).toBe(0);
+    expect(await fitsCommand(["--job", "site install", "--loan", "60s", "--", "node", "install.ts"], connection, io())).toBe(0);
+    expect(calls.map((call) => call.path[1])).toEqual(["suggest", "fits", "suggest", "fits"]);
+    expect(calls[1]?.input).toEqual({ amounts: { memory: AUTO_DEFAULT_MB }, priority: 0 });
+    expect(calls[3]?.input).toEqual({ amounts: { memory: AUTO_DEFAULT_MB }, priority: 0, job: "site install", loanMs: 60_000 });
+    expect(errors).toEqual([]);
+  });
+
   it("exits 3 with no read when the daemon does not run or has no dry tick", async () => {
     expect(await fitsCommand(["--mem", "1g"], null, io())).toBe(NO_READ);
     expect(errors[0]).toMatch(/^headroom does not run/);
@@ -93,10 +102,10 @@ describe("headroom fits (H220)", () => {
   });
 
   it("exits 2 for a wrong use, and calls nothing", async () => {
-    for (const argv of [[], ["--cpu", "0"], ["--mem", "1g", "--priority", "1.5"], ["--mem", "1g", "extra"], ["--mem", "lots"], ["--mem", "2"], ["--cpu", "1", "--loan", "60s"], ["--mem", "1g", "--loan", "0s"]]) {
+    for (const argv of [["--cpu", "0"], ["--mem", "1g", "--priority", "1.5"], ["--mem", "1g", "extra"], ["--mem", "lots"], ["--mem", "2"], ["--cpu", "1", "--loan", "60s"], ["--mem", "1g", "--loan", "0s"]]) {
       expect(await fitsCommand(argv, connection, io())).toBe(2);
     }
     expect(calls).toEqual([]);
-    expect(errors.filter((line) => line.startsWith("Usage: headroom fits"))).toHaveLength(8);
+    expect(errors.filter((line) => line.startsWith("Usage: headroom fits"))).toHaveLength(7);
   });
 });

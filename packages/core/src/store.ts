@@ -53,7 +53,8 @@ import { FIRST_RUNS, startCapOf, startRateRuleOf, type StartCap, type StartCapHo
 import { isWaitCause, type LeaseWait, type WaitCause } from "./wait-causes.ts";
 import type { RatePoint } from "./starts.ts";
 import { TRACE_HOLD_KINDS, traceKindsOf } from "./trace.ts";
-import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource, type SizedPeak } from "./predict.ts";
+import type { PastRun } from "./past-runs.ts";
+import { FIT_RUNS, isJobKind, KIND_RUNS, PEAK_RUNS, type JobKey, type MemoryPrediction, type Rung, type RunEstimate, type RunSource } from "./predict.ts";
 import { MEMORY, type Amounts, type McpServerSpec, type OwnerKind, type OwnerUsage, type PoolTag, type SessionLoad, type SystemMemory } from "./types.ts";
 import type { FolderHolder } from "./worktree-finished.ts";
 
@@ -691,6 +692,8 @@ export interface KeyedLease {
   readonly grantedAt: number | null;
   readonly endedAt: number | null;
   readonly exitCode: number | null;
+  /** This value is true when a signal stopped the run. */
+  readonly stopped?: boolean | undefined;
   /** The last reason of the lease, for example why its wait ended. */
   readonly reason?: string | null | undefined;
   /** This value is true when the run has a log file. A detached run always has one. */
@@ -701,6 +704,14 @@ export interface KeyedLease {
 
 /** The column of the lease limit that stopped a run (H266), or 0. The release writes it in the usage. */
 const LIMIT_STOP = "COALESCE(json_extract(l.usage, '$.limitStopMb'), 0)";
+
+/** The columns of a past run for the memory prediction. */
+const PAST_RUN = `l.peak_mb, ${LIMIT_STOP} AS stop_mb, l.ended_at - l.granted_at AS ran_ms, (COALESCE(l.exit_code, 0) <> 0 OR l.signal IS NOT NULL) AS failed`;
+
+/** This function reads a row with the columns of `PAST_RUN`. */
+function toPastRun(row: Record<string, unknown>): PastRun {
+  return { peakMb: Number(row["peak_mb"]), stopMb: Number(row["stop_mb"]), ranMs: row["ran_ms"] === null ? null : Number(row["ran_ms"]), failed: Number(row["failed"]) === 1 };
+}
 
 /** This function reads a row with the columns of a run with a measured peak (H215). */
 function toMeasuredRun(row: Record<string, unknown>): MeasuredRun {
@@ -747,7 +758,7 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
   const rows = db
     .prepare(
       `SELECT l.id, l.holder, l.job, l.state, json_extract(l.amounts, '$.memory') AS memory_mb, l.peak_mb, ${LIMIT_STOP} AS limit_stop_mb, l.requested_at, l.granted_at,
-         l.ended_at, l.exit_code, l.reason AS end_reason, l.log IS NOT NULL AS logged, ${keys} FROM leases l ${join} WHERE l.requested_at >= ? ORDER BY l.requested_at, l.id`,
+         l.ended_at, l.exit_code, l.signal IS NOT NULL AS stopped, l.reason AS end_reason, l.log IS NOT NULL AS logged, ${keys} FROM leases l ${join} WHERE l.requested_at >= ? ORDER BY l.requested_at, l.id`,
     )
     .all(since);
   const number = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
@@ -763,6 +774,7 @@ export function keyedLeases(db: DatabaseSync, since: number): KeyedLease[] {
     grantedAt: number(row["granted_at"]),
     endedAt: number(row["ended_at"]),
     exitCode: number(row["exit_code"]),
+    stopped: Number(row["stopped"]) === 1,
     reason: row["end_reason"] === null || row["end_reason"] === undefined ? null : String(row["end_reason"]),
     logged: Number(row["logged"]) === 1,
     keyed: row["kind"] === null || row["kind"] === undefined ? null : toKeyRow(row),
@@ -1631,16 +1643,11 @@ export class Store {
   }
 
   /**
-   * This function reads the peak memory of the last runs of a job, the newest first. With a holder, only the runs of that holder.
-   * With a repo (H78), it leaves out the runs with a key of another repo. A run with no key stays.
+   * This function reads the last runs of a job with a measured peak, the newest first. With a holder, only the runs of that
+   * holder. With a repo (H78), it leaves out the runs with a key of another repo. A run with no key stays.
    */
-  peaksOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
-    return this.#ofJob("l.peak_mb", "l.peak_mb IS NOT NULL", job, holder, limit, repo);
-  }
-
-  /** This function reads the lease limits in MB that stopped the runs of `peaksOf` (H266). A run with no limit stop gives nothing. */
-  limitStopsOf(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): number[] {
-    return this.#ofJob(LIMIT_STOP, "l.peak_mb IS NOT NULL", job, holder, limit, repo).filter((mb) => mb > 0);
+  jobRuns(job: string, holder?: string, limit: number = PEAK_RUNS, repo: string | null = null): PastRun[] {
+    return this.#rowsOfJob(PAST_RUN, "l.peak_mb IS NOT NULL", job, holder, limit, repo).map(toPastRun);
   }
 
   /**
@@ -1652,16 +1659,20 @@ export class Store {
     return this.#ofJob("l.processes", COUNTED_STARTS, job, holder, limit, repo, testSet);
   }
 
-  /** This function reads one column of the last runs of a job, the newest first, for `peaksOf` and `runTimesOf`. */
+  /** This function reads one column of the last runs of a job, the newest first, for `startTotalsOf` and `runTimesOf`. */
   #ofJob(column: string, ran: string, job: string, holder: string | undefined, limit: number, repo: string | null, testSet: string | null = null): number[] {
+    return this.#rowsOfJob(`${column} AS value`, ran, job, holder, limit, repo, testSet).map((row) => Number(row["value"]));
+  }
+
+  /** This function reads columns of the last runs of a job, the newest first. */
+  #rowsOfJob(columns: string, ran: string, job: string, holder: string | undefined, limit: number, repo: string | null, testSet: string | null = null): Record<string, unknown>[] {
     const join = repo === null && testSet === null ? "" : "LEFT JOIN lease_keys k ON k.lease_id = l.id";
     const where = [
       `l.job = ?`, ran, ...(holder === undefined ? [] : ["l.holder = ?"]), ...(repo === null ? [] : ["(k.repo IS NULL OR k.repo = ?)"]),
       ...(testSet === null ? [] : ["k.test_set = ?"]),
     ];
     const values = [job, ...(holder === undefined ? [] : [holder]), ...(repo === null ? [] : [repo]), ...(testSet === null ? [] : [testSet]), limit];
-    const rows = this.#db.prepare(`SELECT ${column} AS value FROM leases l ${join} WHERE ${where.join(" AND ")} ORDER BY l.ended_at DESC LIMIT ?`).all(...values);
-    return rows.map((row) => Number(row["value"]));
+    return this.#db.prepare(`SELECT ${columns} FROM leases l ${join} WHERE ${where.join(" AND ")} ORDER BY l.ended_at DESC LIMIT ?`).all(...values);
   }
 
   /**
@@ -1731,16 +1742,15 @@ export class Store {
   }
 
   /**
-   * This function reads the peak memory of the last runs of a scope of a key, the newest first (H78). The rungs `key` and
-   * `repo` read 20 runs, and the rung `kind` reads 50.
+   * This function reads the last runs of a scope of a key with a measured peak, the newest first (H78). The rungs `key` and
+   * `repo` read 20 runs, and the rung `kind` reads 50. With `sameCommand`, it reads only the runs of the same command.
    */
-  keyedPeaks(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS): number[] {
-    return this.#keyed("l.peak_mb", "l.peak_mb IS NOT NULL", key, scope, limit);
-  }
-
-  /** This function reads the lease limits in MB that stopped the runs of `keyedPeaks` (H266). A run with no limit stop gives nothing. */
-  keyedLimitStops(key: JobKey, scope: KeyScope, limit: number = PEAK_RUNS): number[] {
-    return this.#keyed(LIMIT_STOP, "l.peak_mb IS NOT NULL", key, scope, limit).filter((mb) => mb > 0);
+  keyedRuns(key: JobKey, scope: KeyScope, limit: number = scope === "kind" ? KIND_RUNS : PEAK_RUNS, sameCommand = false): PastRun[] {
+    const scoped = keyWhere(key, scope);
+    return this.#db
+      .prepare(`SELECT ${PAST_RUN} FROM lease_keys k JOIN leases l ON l.id = k.lease_id WHERE ${scoped.where}${sameCommand ? " AND k.command = ?" : ""} AND l.peak_mb IS NOT NULL ORDER BY l.ended_at DESC LIMIT ?`)
+      .all(...scoped.values, ...(sameCommand ? [key.command] : []), limit)
+      .map(toPastRun);
   }
 
   /**
@@ -1767,15 +1777,15 @@ export class Store {
       .map((row) => Number(row["value"]));
   }
 
-  /** This function reads the count of packages and the peak of the last runs of a kind and a warm state over each repo. The fit of H78 uses them. */
-  sizedPeaks(kind: JobKey["kind"], warm: boolean | null, limit: number = FIT_RUNS): SizedPeak[] {
+  /** This function reads the last runs of a kind and a warm state with a count of packages, over each repo. The fit of H78 uses them. */
+  sizedRuns(kind: JobKey["kind"], warm: boolean | null, limit: number = FIT_RUNS): PastRun[] {
     return this.#db
       .prepare(
-        `SELECT k.packages, l.peak_mb FROM lease_keys k JOIN leases l ON l.id = k.lease_id
+        `SELECT ${PAST_RUN}, k.packages FROM lease_keys k JOIN leases l ON l.id = k.lease_id
          WHERE k.kind = ? AND k.warm IS ? AND k.packages > 0 AND l.peak_mb IS NOT NULL ORDER BY l.ended_at DESC LIMIT ?`,
       )
       .all(kind, warm === null ? null : warm ? 1 : 0, limit)
-      .map((row) => ({ packages: Number(row["packages"]), peakMb: Number(row["peak_mb"]) }));
+      .map((row) => ({ ...toPastRun(row), packages: Number(row["packages"]) }));
   }
 
   /**

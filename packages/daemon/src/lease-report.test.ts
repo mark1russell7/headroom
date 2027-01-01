@@ -67,6 +67,23 @@ describe("leaseReport (H78)", () => {
     expect(report.chosen).toBeNull();
   });
 
+  it("compares the rule with the one where each past run counts, and gives the memory that no job used", () => {
+    const failed = (id: string, at: number): KeyedLease => ({ ...lease(id, "pnpm typecheck", at, 1024, 60), exitCode: 2, endedAt: at + 30_000 + 1000 });
+    const leases = [
+      ...Array.from({ length: 2 }, (_, at) => lease(`g${at}`, "pnpm typecheck", START + at * 10 * MINUTE, 1024, 500)),
+      ...Array.from({ length: 20 }, (_, at) => failed(`f${at}`, START + (30 + at) * MINUTE)),
+      lease("last", "pnpm typecheck", START + 100 * MINUTE, 1024, 500),
+    ];
+    const report = leaseReport(leases, 7, START + DAY);
+    expect(report.previous?.measures).toMatchObject({ leases: 23, overShare: 1 / 23 });
+    expect(report.current.measures).toMatchObject({ leases: 23, overShare: 0 });
+    expect(report.current.measures?.unusedGb).toBeGreaterThan(0);
+    expect(report.current.measures?.unusedGbHours).toBeGreaterThan(0);
+    const lines = leaseReportLines(report);
+    expect(lines.some((line) => line.startsWith("  ladder, p90×1.1+128MB, each past run counts"))).toBe(true);
+    expect(lines.some((line) => line.includes("unused GB  unused GB h"))).toBe(true);
+  });
+
   it("gives the text of the report, with no read for the empty measures", () => {
     const lines = leaseReportLines(leaseReport([lease("a", "pnpm install", START, 1024, 600)], 1, START + DAY));
     expect(lines[0]).toBe("headroom report leases: the 1 day from 2026-11-10 00:00 to 2026-11-11 00:00 UTC, 1 lease, 1 with a memory request and a peak, 0.0% with a key.");

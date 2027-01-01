@@ -442,6 +442,8 @@ export type { NearAmount, NearReads, NearRequest, NearSource } from "./near-amou
 export { checkPersonHolders, FORCE_REFUSED_CODE, ForceRefusedError, isPersonHolder, PERSON_HOLDERS_MAX } from "./person.ts";
 export { chooseRule, holdsGates, holdsOver, intervalCover, measureRows, OVER_GATE, RATIO_GATE, replayLeases } from "./replay.ts";
 export { replayFloor, replayNear } from "./replay.ts";
+export { countedRuns, EARLY_DIVISOR, peakReads, plainPeakReads, usualRunMs } from "./past-runs.ts";
+export type { PastRun, RunReader } from "./past-runs.ts";
 export { redactCommand } from "./redact.ts";
 export type { AmountMeasures, ChosenRule, FloorReplay, FloorRow, IntervalCover, NearReplay, NearRow, ReplayOptions, ReplayRow, RuleResult } from "./replay.ts";
 export { FALSE_PAUSE_GATE, holdsPaceGate, PACE_FACTORS, paceMeasures, pauseMinutes, readStartRuns, replayPace, startRuns } from "./pace-replay.ts";

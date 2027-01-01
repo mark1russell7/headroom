@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { Lease } from "./broker.ts";
+import type { PastRun } from "./past-runs.ts";
 import type { JobKey, MemoryPrediction, RunEstimate } from "./predict.ts";
 import { keyedLeases, Store } from "./store.ts";
 
@@ -19,6 +20,8 @@ const key = (fields: Partial<JobKey> = {}): JobKey => ({
 });
 const MEMORY: MemoryPrediction = { mb: 512, rung: "kind", runs: 3, peakMb: 400 };
 const RUN: RunEstimate = { ms: 30_000, from: "all", runs: 2 };
+
+const peaks = (runs: readonly PastRun[]): number[] => runs.map((run) => run.peakMb);
 
 /** This function writes a lease that ended at `endedAt` after a run of 900 ms, with an exit code. */
 function ended(store: Store, id: string, job: string, peakMb: number, endedAt: number): void {
@@ -56,7 +59,7 @@ describe("Store lease keys (H78)", () => {
     old.close();
     const store = new Store(path);
     expect(store.leaseKey("old-1")).toBeNull();
-    expect(store.peaksOf("pnpm test")).toEqual([300]);
+    expect(peaks(store.jobRuns("pnpm test"))).toEqual([300]);
     store.saveLeaseKey("old-1", key(), MEMORY, RUN);
     expect(store.leaseKey("old-1")).toEqual(key());
     store.close();
@@ -81,25 +84,25 @@ describe("Store lease keys (H78)", () => {
     });
     expect(store.leaseKeyRow("a")).toEqual({ key: key(), predictedMb: 512, rung: "kind", runs: 3, predictedMs: 30_000, runFrom: "all", floorMb: null, belowPeak: null });
     expect(store.leaseKey("e")).toBeNull();
-    expect(store.keyedPeaks(key(), "key")).toEqual([400]);
-    expect(store.keyedPeaks(key(), "repo")).toEqual([600, 400]);
-    expect(store.keyedPeaks(key(), "kind")).toEqual([50, 900, 600, 400]);
+    expect(peaks(store.keyedRuns(key(), "key"))).toEqual([400]);
+    expect(peaks(store.keyedRuns(key(), "repo"))).toEqual([600, 400]);
+    expect(peaks(store.keyedRuns(key(), "kind"))).toEqual([50, 900, 600, 400]);
     // `IS` matches a null field to a null field only.
-    expect(store.keyedPeaks(key({ warm: null }), "repo")).toEqual([50]);
+    expect(peaks(store.keyedRuns(key({ warm: null }), "repo"))).toEqual([50]);
     expect(store.keyedRunTimes(key(), "repo")).toEqual([900, 900]);
-    expect(store.sizedPeaks("test", true)).toEqual([
+    expect(store.sizedRuns("test", true)).toMatchObject([
       { packages: 800, peakMb: 900 },
       { packages: 800, peakMb: 600 },
       { packages: 800, peakMb: 400 },
     ]);
     // The rung job leaves out the runs of another repo, and keeps the runs with no key.
-    expect(store.peaksOf("pnpm test")).toEqual([700, 900, 600, 400]);
-    expect(store.peaksOf("pnpm test", undefined, 20, "shop")).toEqual([700, 600, 400]);
+    expect(peaks(store.jobRuns("pnpm test"))).toEqual([700, 900, 600, 400]);
+    expect(peaks(store.jobRuns("pnpm test", undefined, 20, "shop"))).toEqual([700, 600, 400]);
     expect(store.runTimesOf("pnpm test", "shop", 20, "vex")).toEqual([900, 900]);
     // Prune removes the keys of the leases that it removes.
     store.prune(10_000, 2500);
     expect(store.leaseKeyRow("a")).toBeNull();
-    expect(store.keyedPeaks(key(), "kind")).toEqual([50, 900]);
+    expect(peaks(store.keyedRuns(key(), "kind"))).toEqual([50, 900]);
     store.close();
   });
 
