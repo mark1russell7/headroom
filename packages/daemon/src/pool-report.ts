@@ -15,6 +15,9 @@
  *   ticks. A rise under the margin of practical effect (`RISK_MARGIN`) is no result.
  * - The flip replays the pooled policy with each peak ratio of the tables at half its value: a margin that is too small.
  *   It shows that the gate can fail.
+ * - A wait of 0 cannot go down. So a gate that fails only for this reason gives no verdict on the policy (`poolVerdict`).
+ *   A policy that makes the wait longer still fails.
+ *   The flip has the same rule.
  */
 
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
@@ -67,10 +70,32 @@ export interface PoolReport {
   readonly gates: readonly PoolGate[];
   /** The gate of the flip at each model of the use: the ratios of the tables at `FLIP_SCALE` of their value. */
   readonly flips: readonly PoolGate[];
-  /** True when each gate that decides passes. */
-  readonly passed: boolean;
-  /** True when one gate of the flip that decides fails, or more. */
-  readonly flipFailed: boolean;
+  /** True when each gate that decides passes, or `null` with no verdict (`poolVerdict`). */
+  readonly passed: boolean | null;
+  /** True when one gate of the flip that decides fails, or more. With no verdict of the flip, it is `null`. */
+  readonly flipFailed: boolean | null;
+}
+
+/**
+ * This function gives the verdict of the gates that decide: true when each one passes. It is `null` when each gate that
+ * fails has nothing to gain. Such a gate has a p90 of 0 for the waits in both runs. It also holds the risk, and it has no
+ * sign of longer waits (`waitsLonger`).
+ */
+export function poolVerdict(gates: readonly PoolGate[]): boolean | null {
+  const failed = gates.filter((gate) => !gate.passed);
+  if (failed.length === 0) return true;
+  return failed.every((gate) => gate.holds.waitP90Min === 0 && gate.riskHeld && !waitsLonger(gate)) ? null : false;
+}
+
+/** This function tells if the policy of a gate can make the waits longer. It reads the p90, its interval and the jobs that do not start. */
+function waitsLonger({ holds, policy, waitChange }: PoolGate): boolean {
+  return policy.waitP90Min > holds.waitP90Min || waitChange.high > 0 || policy.notStarted > holds.notStarted;
+}
+
+/** This function gives the verdict of the gates and of their flips. Each one has its own verdict: the flip can see a risk in a window with no wait. */
+export function poolVerdicts(gates: readonly PoolGate[], flips: readonly PoolGate[]): Pick<PoolReport, "passed" | "flipFailed"> {
+  const flip = poolVerdict(flips);
+  return { passed: poolVerdict(gates), flipFailed: flip === null ? null : !flip };
 }
 
 /**
@@ -147,8 +172,7 @@ export function poolReport(history: PoolHistory, options: PoolReportOptions): Po
     measured,
     gates,
     flips,
-    passed: gates.filter(decides).every((gate) => gate.passed),
-    flipFailed: flips.filter(decides).some((gate) => !gate.passed),
+    ...poolVerdicts(gates.filter(decides), flips.filter(decides)),
   };
 }
 
@@ -172,13 +196,17 @@ function points(value: number): string {
 function gateLines(gate: PoolGate, name: string): string[] {
   const wait = gate.waitChange;
   const risk = gate.riskChange;
+  const verdict = poolVerdict([gate]);
   return [
-    `${name}, ${gate.measured ? "the measured use" : `ramp ${gate.ramp} (${gate.ramp === 0 ? "the peak from the grant" : "a straight line to the peak at the end"})`}: ${gate.passed ? "pass" : "fail"}`,
+    `${name}, ${gate.measured ? "the measured use" : `ramp ${gate.ramp} (${gate.ramp === 0 ? "the peak from the grant" : "a straight line to the peak at the end"})`}: ${verdict === null ? "no verdict" : verdict ? "pass" : "fail"}`,
     `  wait p90: holds ${gate.holds.waitP90Min.toFixed(2)} min, policy ${gate.policy.waitP90Min.toFixed(2)} min, change ${signed(wait.estimate, 2)} min (${Math.round(wait.level * 100)}%: ${signed(wait.low, 2)} to ${signed(wait.high, 2)})${gate.waitDown ? "" : ": not down"}`,
     `  risk: holds ${points(gate.holds.risk)}%, policy ${points(gate.policy.risk)}%, change ${signed(risk.estimate * 100, 2)} points (${signed(risk.low * 100, 2)} to ${signed(risk.high * 100, 2)}), noise floor ${points(gate.riskFloor)} points (A/A)${gate.riskHeld ? "" : ": over the floor"}`,
     `  no reserve left: holds ${points(gate.holds.riskNoReserve)}%, policy ${points(gate.policy.riskNoReserve)}%. Not started in the drain: holds ${points(gate.holds.notStarted)}%, policy ${points(gate.policy.notStarted)}%.`,
   ];
 }
+
+/** The text of a gate that fails only because the waits are 0. */
+const NO_VERDICT = "no verdict, because the p90 of the waits is 0 in both runs of each gate that does not pass, and cannot go down";
 
 /** This function gives the lines of the report. */
 export function poolReportLines(report: PoolReport): string[] {
@@ -189,6 +217,6 @@ export function poolReportLines(report: PoolReport): string[] {
     ...report.gates.flatMap((gate) => gateLines(gate, "Pooled")),
     ...report.flips.flatMap((gate) => gateLines(gate, `Flip (ratios x ${FLIP_SCALE})`)),
     `The measured use covers ${Math.round(report.measuredShare * 100)}% of the run time of the leases, so ${report.measured ? "its gate decides" : "the gates of the two models decide"}.`,
-    `Gate: ${report.passed ? (report.measured ? "pass" : "pass at each model") : "fail"}. Flip: ${report.flipFailed ? "the gate fails, as it must" : "the gate passes: it cannot see a margin that is too small"}.`,
+    `Gate: ${report.passed === null ? NO_VERDICT : report.passed ? (report.measured ? "pass" : "pass at each model") : "fail"}. Flip: ${report.flipFailed === null ? NO_VERDICT : report.flipFailed ? "the gate fails, as it must" : "the gate passes: it cannot see a margin that is too small"}.`,
   ];
 }
