@@ -30,7 +30,7 @@
     "@mark1russell7/scheduler": "^0.3.0",
     "@mark1russell7/service": "^0.15.1",
     "@mark1russell7/sqlite": "^0.9.0",
-    "@mark1russell7/text": "^0.0.52",
+    "@mark1russell7/text": "^0.2.0",
     "@opentelemetry/api": "^1.10.0",
     "@procedures/git": "^0.75.1",
     "koffi": "^3.3.3"
