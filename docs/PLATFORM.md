@@ -41,7 +41,7 @@ The client gives its counts to the daemon in the field `left` of `resources.rele
 
 ## The job with no scope
 
-A user with no user manager of systemd gets no scope, and a job with `--keep` has none either. The client then reads the tree of its command itself, each 250 ms, the same time as the count of a scope. This is the tree job (`tree-job.ts`). It gives the same facts as a job object:
+A user with no user manager of systemd gets no scope, and a job with `--keep` has none either. The client then reads the tree of its command itself, each 250 ms, the same time as the count of a scope. In the first 250 ms it reads each 25 ms, so a short job has a peak. This is the tree job (`tree-job.ts`). It gives the same facts as a job object:
 
 - **The count.** The processes that the client saw. A process that starts and ends between two reads does not count.
 - **The peak.** The highest sum of `RssAnon` and `VmSwap` of the processes. The pages of files do not count.

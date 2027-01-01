@@ -49,6 +49,9 @@ export interface TestHost {
 /**
  * This function starts a daemon with its own folder, database and port, and makes a project with false tools. The
  * environment of this process then names that folder. The test can run in a lease of the computer, and that lease goes away.
+ *
+ * The daemon has no start cap. The cap adds the starts of the whole computer to 600 starts a minute for each job with no
+ * past runs. On a busy computer, a new job then waits for the cap, for 5 minutes at most, and its test has 60 seconds.
  */
 export async function startTestHost(): Promise<TestHost> {
   const home = mkdtempSync(join(tmpdir(), "headroom-leased-home-"));
@@ -58,11 +61,13 @@ export async function startTestHost(): Promise<TestHost> {
   vi.stubEnv("HEADROOM_HOME", home);
   vi.stubEnv("HEADROOM_HOLDER", "tests");
   const daemon = await startTestDaemon({ cli, home, env: { ...process.env }, args: ["--reserve", "0m", "--canary", "off"] });
+  const connection = connectTo(daemon.discovery);
+  await connection.call(["config", "set"], { startCap: [] });
   for (const [name, value] of Object.entries(project.env)) vi.stubEnv(name, value);
   return {
     home,
     project,
-    daemon: connectTo(daemon.discovery),
+    daemon: connection,
     stop: async () => {
       vi.unstubAllEnvs();
       await daemon.stop();

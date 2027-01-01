@@ -1,7 +1,8 @@
 /**
  * The job of a lease with no job object. On Linux, a scope of the user manager of systemd holds the processes of a job. A
  * user with no such manager gets no scope, for example a service account or a small VM. A job with `--keep` has no scope
- * either. Then the client holds the tree of its command itself, with a read of `/proc` each 250 ms.
+ * either. Then the client holds the tree of its command itself, with a read of `/proc` each 250 ms. In the first 250 ms, it
+ * reads each 25 ms. Without these reads, a job that ended sooner had only the read at its start, with a peak of 0 MB.
  *
  * The tree gives the readings of a scope:
  *
@@ -26,6 +27,9 @@ import { linuxChildren } from "./proc-children.ts";
 
 /** The time between two reads of the processes of a job. A scope and a tree use the same time. */
 export const COUNT_STEP_MS = 250;
+
+/** The time between two reads of a tree before its first step of `COUNT_STEP_MS`. */
+export const EARLY_STEP_MS = 25;
 
 /** One read of a process of the tree. */
 export interface TreeRead {
@@ -210,7 +214,17 @@ export function treeJob(options: TreeJobOptions, io: TreeJobIo): TreeJob {
       baseCpuMs = io.childrenCpuMs();
       live = new Map([[root, { start: io.read(root)?.start ?? 0, cpuMs: 0, outside: false, ended: false }]]);
       seen.add(`${root}:${io.read(root)?.start ?? 0}`);
-      stopReads = io.every(COUNT_STEP_MS, read);
+      let early = COUNT_STEP_MS / EARLY_STEP_MS - 1;
+      const stopEarly = io.every(EARLY_STEP_MS, () => {
+        read();
+        early -= 1;
+        if (early <= 0) stopEarly();
+      });
+      const stopSteps = io.every(COUNT_STEP_MS, read);
+      stopReads = () => {
+        stopEarly();
+        stopSteps();
+      };
       read();
     },
     rest: () => stopReads(),

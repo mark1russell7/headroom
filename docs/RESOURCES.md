@@ -2256,6 +2256,17 @@ A search program can run after its parent ends, and no session knows that the pr
 
 **The gate.** `past-runs.test.ts` holds the amount after an early failure, in the engine and in the replay. Four of its tests fail when the first rule is off.
 
+### The tests of a lease on a busy computer
+
+**The problem.** One test of `lease-run.test.ts` runs the real vitest under a lease. It failed at times on a busy computer, and it passed alone. There were two causes.
+
+- **The start cap.** The daemon of the test read the starts of the whole computer. A job with no past runs adds 600 starts a minute. When the sum was above the cap, the lease waited, for 5 minutes at most. The test has 60 seconds. Alone, the test ended before the first read of the starts.
+- **The peak of a short job.** With no scope, the client read the tree of the job at its start and then each 250 ms. A job that ended sooner had a peak of 0 MB, and the next prediction read that value.
+
+**The repair.** `startTestHost` turns the start cap of its daemon off, because these tests do not test the cap. A tree job reads each 25 ms in its first 250 ms (`EARLY_STEP_MS`).
+
+**The gate.** One test holds that the daemon of the tests has no cap, and `tree-job.test.ts` holds the peak of a short job. `scripts/busy-runs.ts` runs a command 50 times next to two busy processes on each processor. Its workflow input is a patch, `notes/repeat-test-busy.patch`.
+
 ### H79: a typed command and its procedure
 
 **The problem.** A person types `pnpm exec vitest run a.test.ts`, and a program calls the procedure `vitest.run`. The two do the same work, so they need one key. The first mapper read 58 of 3604 typed commands (1.6%). It did not know `--maxWorkers`, and most commands have that option.
