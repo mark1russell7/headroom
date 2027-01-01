@@ -1055,6 +1055,10 @@ export class Engine {
   #leaseRootsNow: ReadonlyMap<string, LeaseRoot> = new Map();
   /** The leases that ended a moment ago, with their roots. The trace can still give starts from before their end. */
   readonly #endedLately = new Map<string, LeaseRoot>();
+  /** The roots of the granted leases at the last read of the trace, and its time. A lease that ends later keeps its root. */
+  #traceRoots: { readonly at: number; readonly roots: ReadonlyMap<string, LeaseRoot> } | null = null;
+  /** The starts in the ended inner jobs of each outer lease that did not end yet. The client of the outer job counts them too. */
+  readonly #innerStarts = new Map<string, number>();
   /** The starts of the ended jobs, and the part of them that the job records give by program. */
   #jobStarts: RecordedStarts = { named: 0, unnamed: 0 };
   #load: SessionLoad = { processes: 0, userObjects: null, gdiObjects: null };
@@ -4257,9 +4261,48 @@ export class Engine {
         if (next !== undefined) this.#store.saveLease(next);
       }
       if (lease !== undefined && now - (lease.endedAt ?? 0) <= LATE_STARTS_MS) continue;
-      this.#endedLately.delete(id);
       // The count of the client and the count of the trace are two reads, so the trace can have more starts.
-      this.#jobStarts = { named: this.#jobStarts.named + named, unnamed: this.#jobStarts.unnamed + Math.max(0, (lease?.processes ?? 0) - named) };
+      const unnamed = Math.max(0, (lease?.processes ?? 0) - named - this.#innerStartsOf(id));
+      this.#jobStarts = { named: this.#jobStarts.named + named, unnamed: this.#jobStarts.unnamed + unnamed };
+      const outer = lease?.detached === true ? undefined : lease?.parent;
+      if (outer !== undefined && (this.#endedLately.has(outer) || this.#broker.get(outer)?.state === "granted")) {
+        this.#innerStarts.set(outer, (this.#innerStarts.get(outer) ?? 0) + this.#startsIn(id));
+      }
+      this.#endedLately.delete(id);
+      this.#innerStarts.delete(id);
+    }
+  }
+
+  /**
+   * This function gives the starts in the ended inner jobs of a lease. The client of the outer job counts them too, and the
+   * record of the inner job has them. A detached job runs outside the outer job.
+   */
+  #innerStartsOf(id: string): number {
+    let starts = this.#innerStarts.get(id) ?? 0;
+    for (const each of this.#endedLately.keys()) {
+      const lease = this.#broker.get(each);
+      if (lease?.parent === id && lease.detached !== true) starts += this.#startsIn(each);
+    }
+    return starts;
+  }
+
+  /** This function gives all starts in an ended job, with its inner jobs: the count of its client, or the trace when it has more. */
+  #startsIn(id: string): number {
+    return Math.max(this.#broker.get(id)?.processes ?? 0, startsOf(this.#book.programsOf(id)) + this.#innerStartsOf(id));
+  }
+
+  /**
+   * This function keeps the root of each lease that ended after the last read of the trace. `release` does it for its own
+   * lease. A lease also ends when its client ends, when `headroom cancel` stops it, or with its outer lease.
+   */
+  #keepEndedRoots(leases: readonly Lease[]): void {
+    if (this.#traceRoots === null) return;
+    const { at, roots } = this.#traceRoots;
+    for (const lease of leases) {
+      if (lease.pid === null || lease.grantedAt === null || lease.endedAt === null || lease.endedAt < at || this.#endedLately.has(lease.id)) continue;
+      // A lease from after the last read has no root yet. A lease from before it with no root lost its process ID.
+      const root = roots.get(lease.id) ?? (lease.grantedAt >= at ? { pid: lease.pid, startedAt: undefined } : undefined);
+      if (root !== undefined) this.#endedLately.set(lease.id, root);
     }
   }
 
@@ -5233,7 +5276,10 @@ export class Engine {
     const leases = this.#broker.leases();
     // The book decides the owner of each start. The start log stores it on the row of the start.
     // A lease that came after the last read of the processes has a root too, and a lease that ended a moment ago keeps its root.
-    const roots = new Map([...this.#leaseRoots.current(this.#leaseRootsNow, leases), ...this.#endedLately]);
+    this.#keepEndedRoots(leases);
+    const granted = this.#leaseRoots.current(this.#leaseRootsNow, leases);
+    this.#traceRoots = { at: now, roots: granted };
+    const roots = new Map([...granted, ...this.#endedLately]);
     const owners = this.#book.add(trace.drain(), { leases, kindOf: this.#ownership.kindOf, processes: this.#processes, roots });
     this.#addLateStarts(now);
     if (owners.length > 0) trace.own?.(owners);
@@ -5243,7 +5289,7 @@ export class Engine {
     // A cover before the reader runs loses the names of the processes that end before it reads them (H193).
     if (trace.failure() !== null || trace.ready?.() === false) return;
     if (trace.commands === true) this.#gitCountedFrom ??= now;
-    for (const cover of traceCovers(this.#book, { processes: this.#processes, owners: this.#ownership, leases, kinds: this.#traceKinds, self: process.pid, now })) {
+    for (const cover of traceCovers(this.#book, { processes: this.#processes, owners: this.#ownership, leases, kinds: this.#traceKinds, self: process.pid, now, roots: this.#leaseRootsNow })) {
       const key = trace.cover(cover.root.pid, { hold: this.#traceHold.includes(cover.root.kind) });
       if (key === null) this.#book.refuse(cover.root.pid, cover.startedAt);
       else this.#book.root(key, cover.root, now, cover.startedAt);

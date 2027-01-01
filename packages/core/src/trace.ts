@@ -26,7 +26,7 @@ import { gitCaller, GitStartCounter, isGitProgram, outermostGit, type GitCallerO
 import { withErrorKind } from "@mark1russell7/otel-ts/error-kind";
 import type { Lease, ProgramStarts } from "./broker.ts";
 import type { LeaseRoot } from "./lease-roots.ts";
-import { sameStart } from "./owners.ts";
+import { parentOf, sameStart } from "./owners.ts";
 import type { RemovalStart } from "./removal-command.ts";
 import { START_LOG_SLOW_MS } from "./start-log-limits.ts";
 import type { MissReason, StartMisses } from "./start-misses.ts";
@@ -331,6 +331,8 @@ export interface CoverInput {
   /** The ID of the daemon. The daemon does not trace itself. */
   readonly self: number;
   readonly now: number;
+  /** The roots of the granted leases at the read of `processes`, as for `leasesOf`. Without them, the process ID decides. */
+  readonly roots?: ReadonlyMap<string, LeaseRoot> | undefined;
 }
 
 /**
@@ -363,12 +365,16 @@ export function traceCovers(book: TraceBook, input: CoverInput): TraceCover[] {
 
 /**
  * This function gives a function that finds the lease of a process: the lease of the nearest client above it. `leaseOf` gives
- * the outer lease for each process of an inner job, because the memory of the inner job is in the outer lease.
+ * the outer lease for each process of an inner job, because the memory of the inner job is in the outer lease. A process with
+ * the ID of an ended client is not a client, and a process that started after its child is not its parent.
  */
-function nearestLease({ leases, owners: { leaseOf }, processes }: CoverInput): (info: ProcessInfo) => string | undefined {
+function nearestLease({ leases, owners: { leaseOf }, processes, roots }: CoverInput): (info: ProcessInfo) => string | undefined {
   const byPid = new Map(processes.map((info) => [info.pid, info]));
   const clients = new Map<number, string>();
-  for (const lease of leases) if (lease.state === "granted" && lease.pid !== null && leaseOf.has(lease.pid)) clients.set(lease.pid, lease.id);
+  for (const lease of leases) {
+    if (lease.state !== "granted" || lease.pid === null || !leaseOf.has(lease.pid)) continue;
+    if (roots === undefined || roots.get(lease.id)?.pid === lease.pid) clients.set(lease.pid, lease.id);
+  }
   return (info) => {
     const outer = leaseOf.get(info.pid);
     let each: ProcessInfo | undefined = info;
@@ -376,7 +382,7 @@ function nearestLease({ leases, owners: { leaseOf }, processes }: CoverInput): (
     for (let steps = 0; outer !== undefined && each !== undefined && leaseOf.has(each.pid) && steps < processes.length; steps++) {
       const lease = clients.get(each.pid);
       if (lease !== undefined) return lease;
-      each = byPid.get(each.ppid);
+      each = parentOf(each, byPid);
     }
     return outer;
   };
