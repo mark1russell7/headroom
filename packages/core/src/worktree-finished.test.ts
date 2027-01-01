@@ -119,6 +119,15 @@ describe("the owner and the size of each worktree (H72)", () => {
     expect(steps).toEqual(["gate", "/srv/a", "gate", "/srv/b", "gate", "/srv/c", "gate", "/srv/d"]);
   });
 
+  it("gives the trees with no job to their own repository", async () => {
+    const other = { ...tree("/srv/e"), repo: "lib", main: "/srv/lib" };
+    const owners = await ownedTrees({ trees: [tree("/srv/a"), other, tree("/srv/b")] }, [], {});
+    expect(owners.map((owner) => [owner.holder, owner.repo, owner.trees.map((each) => each.path)])).toEqual([
+      [null, "app", ["/srv/a", "/srv/b"]],
+      [null, "lib", ["/srv/e"]],
+    ]);
+  });
+
   it("gives no size with no measure", async () => {
     expect(await ownedTrees({ trees: [tree("/srv/a")] }, [], {})).toMatchObject([{ holder: null, bytes: 0, trees: [{ bytes: null }] }]);
   });

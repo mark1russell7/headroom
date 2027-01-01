@@ -40,6 +40,7 @@ import { diskCleanLogPath, diskReportPath } from "./paths.ts";
 import { printer } from "./print.ts";
 import type { DaemonStatus, DiskSpeedAnswer } from "./procedures.ts";
 import { guarded, systemDeps, type GuardDeps } from "./worktree-cli.ts";
+import { registeredRepositories, repositoryRoots } from "./worktree-roots.ts";
 
 export const DISK_USAGE = "headroom disk report [--drive C:] [--deep | --full] [--guard [--holder <name>] [--wait 30m] [--min-free-mem 2g]] [--json] | headroom disk clean [--apply] [--json] | headroom disk speed [--rated-tb 600] [--rated-years 5] [--json]";
 
@@ -89,7 +90,7 @@ export function parseDrive(value: string | undefined): string | null | undefined
 }
 
 /** This function makes a disk report of this computer, and saves it. It gives the report and the path of the saved file. */
-export async function makeReport(mode: ReportMode, drive: string | null, connection: Connection | null): Promise<{ report: DiskReport; saved: string | null }> {
+export async function makeReport(mode: ReportMode, drive: string | null, connection: Connection | null, gate?: () => Promise<void>): Promise<{ report: DiskReport; saved: string | null }> {
   const platform = process.platform;
   const home = homedir();
   const env = process.env;
@@ -101,7 +102,7 @@ export async function makeReport(mode: ReportMode, drive: string | null, connect
   const known = knownPlaces({ platform, env, home, drives, daemon: facts, pnpmStore: store, wslImages: wsl });
   // With no daemon, the report still has its places, and the repository is the owner of a worktree.
   const holders = (await connection?.call<FolderHolder[]>(["resources", "folderHolders"], {}).catch(() => null)) ?? [];
-  const places = full ? fullPlaces({ known, home, gitRoot: gitRootOf(home), mounts: ["/"], holders }) : known;
+  const places = full ? fullPlaces({ known, home, gitRoot: gitRootOf(home), checkouts: repositoryRoots(registeredRepositories()).mains, mounts: ["/"], holders }) : known;
   const system = (env["SystemDrive"] ?? "C:").toUpperCase();
   const deepRoots = [home, ...(platform === "win32" ? drives.filter((each) => each.mount.toUpperCase() !== system).map((each) => `${each.mount}\\`) : [])];
   const groups = facts?.tempRoot ? jobTempGroups(facts.tempRoot, facts.live) : null;
@@ -115,7 +116,7 @@ export async function makeReport(mode: ReportMode, drive: string | null, connect
   ];
   const path = diskReportPath(drive, full);
   // H72: the saved report is the one before this run with the same drives, so the new report names what grew since then.
-  const report = await runReport({ mode, drive, places, drives, deepRoots, notes, before: readReport(path), holders, journals: await changeJournals() });
+  const report = await runReport({ mode, drive, places, drives, deepRoots, notes, before: readReport(path), gate, holders, journals: await changeJournals() });
   try {
     await saveReport(path, report);
     return { report, saved: path };
@@ -141,9 +142,9 @@ async function reportCommand(argv: readonly string[], connection: Connection | n
   if (values.full === true && (values.deep === true || drive !== null)) return (output.err("headroom disk report: --full has all the drives and its own depth, so do not add --deep or --drive."), 2);
   // A walk of all the folders raised the kernel pool of Windows, and the change journal names the same folders there.
   if (values.full === true && process.platform === "win32") return (output.err("headroom disk report: Windows has no --full. The report without it reads the change journal of each drive."), 2);
-  const run = async (): Promise<number> => {
+  const run = async (gate?: () => Promise<void>): Promise<number> => {
     if (values.full === true) setPriority(FULL_PRIORITY);
-    const { report, saved } = await makeReport(values.full === true ? "full" : values.deep === true ? "deep" : "quick", drive, connection);
+    const { report, saved } = await makeReport(values.full === true ? "full" : values.deep === true ? "deep" : "quick", drive, connection, gate);
     if (values.json === true) output.out(JSON.stringify(report, null, 2));
     else for (const line of reportLines(report, saved)) output.out(line);
     return 0;

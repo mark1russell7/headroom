@@ -326,8 +326,10 @@ export function ownerLines(owners: readonly TreeOwner[], holdersKnown: boolean, 
     }
   }
   if (!holdersKnown) lines.push("The daemon did not answer, so the list names only repositories as owners.");
-  if (sizesAt !== null) lines.push(`The sizes are the space on the drive from the full disk report of ${sizesAt.slice(0, 16).replace("T", " ")} UTC. A tree that is not in it got a walk.`);
-  lines.push("The size counts each file of the tree. A file that pnpm links from its store uses its space one time, so a removal can give back less.");
+  if (sizesAt !== null) {
+    lines.push(`The sizes are the space on the drive from the full disk report of ${sizesAt.slice(0, 16).replace("T", " ")} UTC. A file that pnpm links from its store counts in the store, and not in the tree.`);
+    lines.push("A tree that is not in the report got a walk, and its size counts each file.");
+  } else lines.push("The size counts each file of the tree. A file that pnpm links from its store uses its space one time, so a removal can give back less.");
   return lines;
 }
 

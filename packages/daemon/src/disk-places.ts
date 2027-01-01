@@ -5,7 +5,8 @@
  * that report named 2 % to 39 % of it. The full report has a place for each folder that a program can fill, so the places
  * together cover the drive:
  *
- * - one place for each git worktree and each main checkout under the folder of the repositories, with its owner,
+ * - one place for each main checkout under the folder of the repositories, each registered one, and each of their git
+ *   worktrees, with its owner,
  * - one place for each other folder of the home folder, and for each folder of the root of the drive.
  *
  * A place leaves out the places inside it, so no file counts two times. Only a system with no change journal uses these
@@ -41,6 +42,8 @@ export interface FullPlacesInput {
   readonly home: string;
   /** The folder of the repositories, or `null`. */
   readonly gitRoot: string | null;
+  /** The main checkouts of the registered repositories. They can be outside the folder of the repositories. */
+  readonly checkouts?: readonly string[] | undefined;
   /** The root folders of the file systems. */
   readonly mounts: readonly string[];
   /** The holder of the last job in each folder. */
@@ -104,6 +107,28 @@ export function gitTrees(root: string, depth: number = TREE_DEPTH): GitTree[] {
   });
 }
 
+/**
+ * This function gives the worktrees of a main checkout that git knows, from the files of its `.git` folder. A worktree can
+ * be inside the checkout, or at a place outside the folder of the repositories. A worktree that is gone gives none.
+ */
+export function linkedTrees(checkout: string): GitTree[] {
+  const records = join(checkout, ".git", "worktrees");
+  return foldersOf(records).flatMap((entry) => {
+    try {
+      const path = realpathSync(dirname(readFileSync(join(records, entry.name, "gitdir"), "utf8").trim()));
+      const tree = treeOf(path);
+      return tree?.kind === "worktree" ? [tree] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** This function gives the store folder of a `node_modules` folder. A folder that is a link gives none, because its files belong to another tree. */
+function storeOf(modules: string): { store?: string } {
+  return realPathOf(modules) === modules ? { store: join(modules, ".pnpm") } : {};
+}
+
 /** This function gives the key of the store folder of a tree. An install changes it. A folder with no record of an install gives `null`. */
 export function storeKey(store: string): string | null {
   const stats = statOf(join(store, "lock.yaml"));
@@ -140,19 +165,24 @@ export function fullPlaces(input: FullPlacesInput): Place[] {
   const { holders } = input;
   const home = realPathOf(input.home);
   const gitRoot = input.gitRoot === null ? null : realPathOf(input.gitRoot);
-  const places: Place[] = input.known.map((place) => {
-    const paths = place.paths.map(realPathOf);
-    if (!place.id.startsWith(MODULES_ID)) return { ...place, paths };
-    return { ...place, paths, owner: `repository ${place.id.slice(MODULES_ID.length)}`, store: join(paths[0] ?? "", ".pnpm") };
+  const taken = new Set<string>();
+  const places: Place[] = input.known.flatMap((place) => {
+    // Two places can have links to one folder. The first place has it.
+    const paths = [...new Set(place.paths.map(realPathOf))].filter((path) => !taken.has(path));
+    for (const path of paths) taken.add(path);
+    if (paths.length === 0) return [];
+    if (!place.id.startsWith(MODULES_ID)) return [{ ...place, paths }];
+    return [{ ...place, paths, owner: `repository ${place.id.slice(MODULES_ID.length)}`, ...storeOf(paths[0] ?? "") }];
   });
-  const taken = new Set(places.flatMap((place) => place.paths));
   const add = (place: Place): void => {
     const path = place.paths[0] ?? "";
     if (path === "" || taken.has(path)) return;
     taken.add(path);
     places.push(place);
   };
-  for (const tree of gitRoot === null ? [] : gitTrees(gitRoot)) {
+  const found = [...(gitRoot === null ? [] : gitTrees(gitRoot)), ...(input.checkouts ?? []).flatMap((path) => treeOf(realPathOf(path)) ?? [])];
+  const linked = found.flatMap((tree) => (tree.kind === "checkout" ? linkedTrees(tree.path) : []));
+  for (const tree of [...found, ...linked]) {
     const holder = tree.kind === "worktree" ? holderOf(tree.path, holders) : null;
     add({
       id: `${tree.kind}:${tree.path}`,
@@ -160,7 +190,8 @@ export function fullPlaces(input: FullPlacesInput): Place[] {
       paths: [tree.path],
       class: "ask",
       owner: holder ?? `repository ${tree.repo}`,
-      store: join(tree.path, "node_modules", ".pnpm"),
+      // The place of a known `node_modules` folder has the store of its checkout.
+      ...(taken.has(join(tree.path, "node_modules")) ? {} : storeOf(join(tree.path, "node_modules"))),
       ...(tree.kind === "worktree" ? { how: "`headroom worktree remove <path>` removes a finished worktree." } : {}),
     });
   }

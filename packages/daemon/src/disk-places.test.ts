@@ -3,7 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fullPlaces, gitTrees, storeKey } from "./disk-places.ts";
+import { fullPlaces, gitTrees, linkedTrees, storeKey } from "./disk-places.ts";
 import { namedRatio, NAMED_TARGET } from "./disk-change.ts";
 import { runReport, type DiskReport, type Place } from "./disk-report.ts";
 
@@ -121,13 +121,73 @@ describe.runIf(linux)("the places of the full report (H72)", () => {
     expect(item(made, `worktree:${tree}`)?.diskMb).toBeLessThan(0.1);
   });
 
+  it("counts the store of a checkout one time, and a file that is a place one time", async () => {
+    mkdirSync(join(base, "git/app/.git"), { recursive: true });
+    write("git/app/node_modules/.pnpm/lock.yaml", 100);
+    write("git/app/node_modules/.pnpm/dep/a.bin", 2 * MB);
+    const trace = write("jobs/trace.bin", 3 * MB);
+    const known: Place[] = [
+      { id: "node_modules:app", label: "modules", paths: [join(base, "git/app/node_modules")], class: "ask" },
+      { id: "job-temp:other", label: "other", paths: [trace], class: "ask" },
+    ];
+    const made = await report(1, 1000, null, places([], known));
+    expect(item(made, "node_modules:app")).toMatchObject({ owner: "repository app" });
+    expect(item(made, "node_modules:app")?.diskMb).toBeCloseTo(2, 1);
+    expect(item(made, `checkout:${join(base, "git/app")}`)?.diskMb).toBeLessThan(0.1);
+    expect(item(made, `folder:${join(base, "jobs")}`)?.diskMb).toBeLessThan(0.1);
+    expect(made.items.reduce((sum, each) => sum + (each.diskMb ?? 0), 0)).toBeCloseTo(5, 0);
+  });
+
+  it("does not count the store of another tree behind a link", async () => {
+    const one = worktree("git/app-wt/one", "app");
+    const two = worktree("git/app-wt/two", "app");
+    write("git/app-wt/one/node_modules/.pnpm/lock.yaml", 100);
+    write("git/app-wt/one/node_modules/.pnpm/a.bin", 2 * MB);
+    symlinkSync(join(one, "node_modules"), join(two, "node_modules"));
+    const made = await report(1, 1000, null, places());
+    expect(item(made, `worktree:${one}`)?.diskMb).toBeCloseTo(2, 1);
+    expect(item(made, `worktree:${two}`)?.diskMb).toBeLessThan(0.1);
+  });
+
+  it("finds a worktree inside a checkout, and the trees of a registered repository outside the folder of the repositories", () => {
+    for (const [main, tree] of [["git/app", "git/app/.claude/worktrees/x"], ["work/lib", "far/lib-x"]] as const) {
+      worktree(tree, "app");
+      write(join(main, ".git/worktrees/x/gitdir"), 0);
+      writeFileSync(join(base, main, ".git/worktrees/x/gitdir"), `${join(base, tree)}/.git\n`);
+      write(join(main, ".git/worktrees/gone/gitdir"), 3);
+    }
+    expect(linkedTrees(join(base, "git/app")).map((each) => each.path)).toEqual([join(base, "git/app/.claude/worktrees/x")]);
+    const inner = join(base, "git/app/.claude/worktrees/x");
+    const list = fullPlaces({ known: [], home: base, gitRoot: join(base, "git"), checkouts: [join(base, "work/lib")], mounts: [], holders: [{ folder: inner, holder: "session:x", at: 1 }] });
+    const owners = new Map(list.map((place) => [place.id, place.owner]));
+    expect(owners.get(`worktree:${inner}`)).toBe("session:x");
+    expect(owners.get(`checkout:${join(base, "work/lib")}`)).toBe("repository lib");
+    expect(owners.has(`worktree:${join(base, "far/lib-x")}`)).toBe(true);
+    expect([...(list.find((place) => place.id === `checkout:${join(base, "git/app")}`)?.skip ?? [])]).toEqual([inner]);
+  });
+
+  it("waits for the gate before each place, and the wait uses no time of the report", async () => {
+    write("a/a.bin", MB);
+    write("b/b.bin", MB);
+    let [clock, waits] = [0, 0];
+    const gate = (): Promise<void> => ((waits += 1), (clock += 1_000_000), Promise.resolve());
+    const made = await runReport({ mode: "full", drive: null, places: places(), drives: [], deepRoots: [], now: () => clock, budgetMs: 10, gate });
+    expect(waits).toBe(made.items.length);
+    expect(made.items.filter((each) => each.partial)).toEqual([]);
+  });
+
   it("sizes each place to its end, so a run with no time left gives true sizes and partial marks", async () => {
     write("a/a.bin", MB);
     write("b/b.bin", MB);
     let clock = 0;
-    const made = await runReport({ mode: "full", drive: null, places: places(), drives: [], deepRoots: [], now: () => (clock += 1), budgetMs: 12 });
+    const run = (budgetMs: number): Promise<DiskReport> => ((clock = 0), runReport({ mode: "full", drive: null, places: places(), drives: [], deepRoots: [], now: () => (clock += 1), budgetMs }));
+    // Each read of the clock adds 1, so the run with enough time tells the budget that stops in the middle.
+    expect((await run(1_000_000)).items.some((each) => each.partial)).toBe(false);
+    const made = await run(Math.floor(clock / 2));
     expect(made.items.some((each) => each.partial)).toBe(true);
-    for (const each of made.items.filter((one) => !one.partial && one.label.startsWith("folder ~/"))) expect(each.diskMb).toBeCloseTo(1, 1);
+    const sized = made.items.filter((one) => !one.partial && one.label.startsWith("folder ~/"));
+    expect(sized.length).toBeGreaterThan(0);
+    for (const each of sized) expect(each.diskMb).toBeCloseTo(1, 1);
   });
 
   const paths = fc.uniqueArray(fc.array(fc.constantFrom("a", "b", "c"), { minLength: 1, maxLength: 4 }).map((parts) => `/${parts.join("/")}`), { minLength: 1, maxLength: 12 });

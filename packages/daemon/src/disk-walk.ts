@@ -11,7 +11,7 @@
  */
 
 import { lstat, opendir } from "node:fs/promises";
-import type { BigIntStats, Dir } from "node:fs";
+import { lstatSync, readdirSync, type BigIntStats, type Dir, type Dirent } from "node:fs";
 import { join } from "node:path";
 
 /** The count of folders that a walk reads at the same time. The thread pool of Node has 4 threads. */
@@ -29,7 +29,7 @@ export interface WalkerOptions {
   readonly parallel?: number | undefined;
   /** The most files that the walk counts. Then it stops, and its result is partial. With no value, only the deadline stops it. */
   readonly maxFiles?: number | undefined;
-  /** The folders that the walk leaves out, because another walk sizes them. */
+  /** The folders and the files that the walk leaves out, because another walk sizes them. */
   readonly skip?: ReadonlySet<string> | undefined;
   /** True for a walk that also counts the space of the folders and of the links in `diskBytes`, and that stays on one file system. */
   readonly allocated?: boolean | undefined;
@@ -90,6 +90,18 @@ async function lstatOf(path: string): Promise<BigIntStats | null> {
   }
 }
 
+/** This function gives the same data as `lstatOf`, with a call that waits. */
+function lstatNow(path: string): BigIntStats | null {
+  try {
+    return lstatSync(path, { bigint: true });
+  } catch {
+    return null;
+  }
+}
+
+/** The longest time that the calls that wait keep the event loop, in ms. One folder can take more time. */
+const TURN_MS = 50;
+
 /** This function closes a folder handle. A handle that is already closed is not an error. */
 async function closeDir(dir: Dir): Promise<void> {
   try {
@@ -127,6 +139,7 @@ export class Walker {
   #newest = 0;
   #oneLink = 0;
   #disk = 0;
+  #turnAt = 0;
   readonly #folderBytes = new Map<string, number>();
 
   constructor(root: string, options: WalkerOptions = {}) {
@@ -255,9 +268,53 @@ export class Walker {
     if (this.#queue.length === 0 && this.#paused.length === 0) this.#done = true;
   }
 
+  /**
+   * This function reads one folder with calls that wait. The full report has a process of its own and millions of files. A
+   * promise for each file used more processor time than the read of the file. The walk gives the event loop its turn often.
+   */
+  async #readNow(item: Item): Promise<void> {
+    if (performance.now() - this.#turnAt > TURN_MS) {
+      await new Promise((resolve) => setImmediate(resolve));
+      this.#turnAt = performance.now();
+    }
+    if (item.depth > 0) {
+      const stats = lstatNow(item.path);
+      if (stats === null) return void this.#errors++;
+      if (stats.isSymbolicLink()) return void this.#links++;
+      if (stats.dev !== this.#device) return;
+      this.#touch(stats);
+      this.#space(stats);
+    }
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(item.path, { withFileTypes: true });
+    } catch {
+      this.#errors++;
+      return;
+    }
+    for (const entry of entries) {
+      const path = join(item.path, entry.name);
+      if (this.#skip.has(path)) continue;
+      if (entry.isDirectory()) {
+        this.#folders++;
+        const depth = item.depth + 1;
+        this.#queue.push({ path, depth, owners: depth <= this.#depth ? [...item.owners, path] : item.owners });
+        continue;
+      }
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      const stats = lstatNow(path);
+      if (stats === null) this.#errors++;
+      else if (stats.isSymbolicLink()) {
+        this.#links++;
+        this.#space(stats);
+      } else if (stats.isFile()) this.#count(stats, item.owners);
+    }
+  }
+
   /** This function reads one folder until its end or the deadline. At the deadline, the folder waits with its open handle. */
   async #read(task: Task, deadline: number): Promise<void> {
     const { item } = task;
+    if (this.#allocated) return this.#readNow(item);
     let dir = task.dir;
     if (dir === null) {
       if (item.depth > 0) {
@@ -271,9 +328,7 @@ export class Walker {
           this.#links++;
           return;
         }
-        if (this.#allocated && stats.dev !== this.#device) return;
         this.#touch(stats);
-        this.#space(stats);
       }
       try {
         dir = await opendir(item.path, { bufferSize: 64 });
@@ -291,17 +346,13 @@ export class Walker {
         const entry = await dir.read();
         if (entry === null) break;
         const path = join(item.path, entry.name);
+        if (this.#skip.has(path)) continue;
         // On Windows, each reparse point is a link here: a symbolic link, a junction or a placeholder of a cloud file.
         if (entry.isSymbolicLink()) {
           this.#links++;
-          if (this.#allocated) {
-            const link = await lstatOf(path);
-            if (link !== null) this.#space(link);
-          }
           continue;
         }
         if (entry.isDirectory()) {
-          if (this.#skip.has(path)) continue;
           this.#folders++;
           const depth = item.depth + 1;
           this.#queue.push({ path, depth, owners: depth <= this.#depth ? [...item.owners, path] : item.owners });

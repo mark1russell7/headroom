@@ -130,7 +130,7 @@ describe("the change of a drive between two reports", () => {
     expect(changeOf(before, of(2, 900, []))).toBeNull();
   });
 
-  it("names the folders of the change journal for the loss that no place explains, and not more than that loss", () => {
+  it("names the folders of the change journal for the loss that no place explains, and nothing when their files are larger than that loss", () => {
     const store = { ...item("store", 10), paths: ["D:\\store"] };
     const modules = { ...item("modules", 10), paths: ["D:\\git\\app\\node_modules"] };
     const folder = (path: string, newMb: number) => ({ path, newMb, newFiles: 1, grownMb: 0, grownFiles: 0 });
@@ -143,7 +143,10 @@ describe("the change of a drive between two reports", () => {
     expect(drive).toMatchObject({ foldersMb: 100, unexplainedMb: 0 });
     expect(drive?.owners?.[0]).toEqual({ owner: "session:one", mb: 60 });
     expect(namedRatio(drive ?? { places: [], unexplainedMb: 1 })).toBe(1);
-    expect(change(110)).toMatchObject({ foldersMb: 50, unexplainedMb: 0 });
+    // 100 MB of files for a loss of 50 MB: some files share their blocks, so no folder is the owner of the loss.
+    const shared = change(110);
+    expect(shared).toMatchObject({ foldersMb: 0, unexplainedMb: 50, owners: [{ owner: "store", mb: 50 }, { owner: "modules", mb: 10 }] });
+    expect(changeLines({ since: at(1), drives: shared === undefined ? [] : [shared] })[0]).toContain("They are larger than the loss");
     expect(change(260)).toMatchObject({ foldersMb: 100, unexplainedMb: 100 });
     // A journal with another start, or with a fault, explains nothing.
     expect(change(160, at(0))).toMatchObject({ unexplainedMb: 100 });

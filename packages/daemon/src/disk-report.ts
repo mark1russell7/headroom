@@ -493,6 +493,8 @@ export interface ReportOptions {
   readonly before?: DiskReport | null | undefined;
   /** The reader of the change journals of the drives, or `null` for a platform with none. */
   readonly journals?: OpenJournal | null | undefined;
+  /** This function waits while a memory hold is on. The full report calls it before each place, and the wait uses no time of the report. */
+  readonly gate?: (() => Promise<void>) | undefined;
   /** The holder of the last job in each folder. It names the owner of a folder of the journal. */
   readonly holders?: readonly FolderHolder[] | undefined;
 }
@@ -642,7 +644,7 @@ export async function runReport(options: ReportOptions): Promise<DiskReport> {
   const start = now();
   const budget = options.budgetMs ?? BUDGETS[options.mode];
   const full = options.mode === "full";
-  const quickEnd = start + (full ? budget : Math.min(budget, QUICK_BUDGET_MS));
+  let quickEnd = start + (full ? budget : Math.min(budget, QUICK_BUDGET_MS));
   const stores = new Map((options.before?.items ?? []).flatMap((item) => (item.store === undefined ? [] : [[item.id, item.store] as const])));
   const context: SizingContext = { drive: options.drive, platform, seen: new Set<string>(), now, allocated: full, stores };
   const sizings: Sizing[] = [];
@@ -652,6 +654,11 @@ export async function runReport(options: ReportOptions): Promise<DiskReport> {
   }
   const firstEnd = start + (quickEnd - start) / 2;
   for (const [index, sizing] of sizings.entries()) {
+    if (full && options.gate !== undefined) {
+      const asked = now();
+      await options.gate();
+      quickEnd += now() - asked;
+    }
     await runSizing(sizing, full ? quickEnd : now() + Math.max(0, firstEnd - now()) / (sizings.length - index));
   }
   for (let pass = 0; pass < PASSES && now() < quickEnd; pass++) {

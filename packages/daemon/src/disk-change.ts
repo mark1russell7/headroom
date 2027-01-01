@@ -65,7 +65,7 @@ export interface DriveChange {
   readonly places: readonly PlaceChange[];
   /** The folders outside the places with new data, the largest first. Absent with no change journal. */
   readonly folders?: readonly FolderGrowth[] | undefined;
-  /** The part of the loss that the new data in these folders explains. */
+  /** The part of the loss that the new data in these folders explains. It is 0 when the data is larger than the loss. */
   readonly foldersMb?: number | undefined;
   /** The owners whose places grew, the largest growth first. Absent in a report of an older version. */
   readonly owners?: readonly OwnerGrowth[] | undefined;
@@ -185,10 +185,10 @@ export function changeOf(before: ComparedReport | null, after: ComparedReport, h
     // Only a read of the journal from the time of the earlier report covers the same time.
     const written = after.writes?.find((each) => each.mount === drive.mount && each.problem === null && each.since === before.at);
     const folders = written === undefined ? [] : foldersOutside(written.folders, places);
-    const foldersMb = Math.min(
-      folders.reduce((sum, folder) => sum + folder.mb, 0),
-      Math.max(0, lostMb - grown),
-    );
+    // The journal has the length of a file. A file that shares its blocks with another one uses almost no space, so files
+    // that are larger than the loss do not tell which of them used it. They then explain nothing.
+    const writtenMb = folders.reduce((sum, folder) => sum + folder.mb, 0);
+    const foldersMb = writtenMb <= lostMb - grown ? writtenMb : 0;
     drives.push({
       mount: drive.mount,
       lostMb,
@@ -226,7 +226,7 @@ export function changeLines(change: ReportChange): string[] {
     const more = drive.places.length - named.length;
     const places = named.length === 0 ? " No place changed." : ` The places: ${named.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
     const folders = (drive.folders ?? []).slice(0, PLACES_NAMED).map((folder) => `${folder.path} ${diskSize(folder.mb)}`);
-    const outside = folders.length === 0 ? "" : ` New files outside the places: ${folders.join(", ")}.`;
+    const outside = folders.length === 0 ? "" : ` New files outside the places: ${folders.join(", ")}.${drive.foldersMb === 0 ? " They are larger than the loss, so they do not tell what used the space." : ""}`;
     const owners = (drive.owners ?? []).slice(0, PLACES_NAMED).map((each) => `${each.owner} ${signed(each.mb)}`);
     const owned = owners.length === 0 ? "" : ` The owners: ${owners.join(", ")}.`;
     const unread = drive.unread === 0 ? "" : ` ${drive.unread} places have no full size in one of the reports.`;
