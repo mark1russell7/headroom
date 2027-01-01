@@ -22,11 +22,13 @@ function argv(text: string): string[] {
 describe("the workflow of the room model in a virtual machine", () => {
   const text = workflow();
 
-  it("starts the model test and the test of the link, from the folder of each package", () => {
+  it("starts the model test, the test of the link and the lab of the canary, from the folder of each package", () => {
     const [shell, flag, script = ""] = argv(text);
     expect([shell, flag]).toEqual(["sh", "-c"]);
     const runs = [...script.matchAll(/--filter @headroom\/(\w+) exec vitest run (\S+)/g)].map((match) => `packages/${match[1]}/${match[2]}`);
-    expect(runs).toEqual(["packages/core/src/room-model.test.ts", "packages/daemon/src/room-link.test.ts"]);
+    expect(runs).toEqual(["packages/core/src/room-model.test.ts", "packages/daemon/src/room-link.test.ts", "packages/daemon/src/canary-lab.test.ts"]);
+    // Without the variable, the lab of the canary has no test to run, and its command is green with no read.
+    expect(script).toContain("&& HEADROOM_CANARY_LAB=1 pnpm --filter @headroom/daemon exec vitest run src/canary-lab.test.ts ");
     // With `&&`, a red first file ends the command with its code. With `;`, the second file would hide it.
     expect(script).not.toMatch(/;|\|/);
   });

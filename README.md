@@ -1596,6 +1596,11 @@ Each minute, the daemon sends a small lease through the broker, as a job does. T
 - **The leases with no holder.** After each round, the canary compares the book with the computer. It names a lease whose process ended, and a lease with no process and no heartbeat for 5 minutes. It finds each one in 7 minutes. It does not end the lease: the broker does that at the heartbeat limit.
 - **The readings.** The procedure `resources.canary` gives the last round. The metrics are `headroom.canary.step.duration`, `headroom.canary.rounds`, `headroom.canary.held` and `headroom.canary.unheld`. Each round has a trace. The dashboard shows an alert for a held level and for a lease with no holder.
 - **The host of a box.** A broker with a parent has a second level, `host`. The canary makes one round of the link there. The first answer is the claim, and the last order is the grant. A host that gives no answer or refuses the box makes the level `held`.
+- **The arbiter above the hosts.** With the file `arbiter.json` in the settings folder, the canary has one more level, `rack`. The canary takes a claim there with `claims.take`, the procedure of [runner-dispatch](https://github.com/mark1russell7/runner-dispatch). An arbiter grants no memory, so the claim is the only step. Its target is 1 second.
+  - The file is `{ "endpoint": "http://192.0.2.7:9470/api", "holder": "canary-a" }`. Give each computer its own holder, and tell the arbiter each holder. The calls have no token.
+  - A claim has a term of 90 seconds, because the procedure has no release. No answer, a refusal or a claim of another holder makes the level `held`, with 0 MB. A bad file also makes it `held`, with the cause.
+  - Each round writes one term in the log of the arbiter: 1,440 rows a day for each computer. Use a longer interval when that log has no prune.
+- **The lab.** `canary-lab.test.ts` starts a real daemon and stops the holder of a lease with no release. The canary must find that lease in 7 minutes. The test runs with `HEADROOM_CANARY_LAB=1`.
 - **The settings.** `headroom serve --canary 5m` changes the interval, and `--canary off` stops the canary. The reports of the history leave out its leases.
 
 ### The read-only daemon of a hypervisor node
@@ -1730,7 +1735,7 @@ headroom hosts --minutes 60 --json
 
 The guest names are in the answer. The reader of the tailnet needs the token, and the site that reads them applies its own team cut before it shows a name. The listener has no other limit on the names.
 
-The settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json`, `parent.json`, `worker.json` and `workers.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
+The settings files `otel.env`, `tailnet.json`, `book.json`, `rooms.json`, `parent.json`, `arbiter.json`, `worker.json` and `workers.json` are in the folder of headroom. `HEADROOM_SETTINGS` gives a different folder. Thus a service can get its settings from a folder that the daemon cannot write.
 
 ### A run on another computer
 

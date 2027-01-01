@@ -7,6 +7,9 @@
  * The level of the host above a box is a link hop. A box has no lease at its host: its room is the grant. Thus the canary
  * makes one round of the link (`room-link.ts`). The report is the claim, and the last order is the grant.
  *
+ * The level of an arbiter above the hosts is a claim hop. An arbiter grants no memory, so its only step is the claim
+ * (`rack-claim.ts`). The claim ends by its term.
+ *
  * - A hop with no answer counts as held: its 16 MB are not free until the book of the hop shows no canary lease.
  * - Each round has a span, with one span for each hop. The calls carry the trace to the daemon of the hop. A round of the
  *   link has a trace of its own.
@@ -36,8 +39,9 @@ import { errorMessage } from "@mark1russell7/text";
 import { logs, metrics, SeverityNumber, trace, type Attributes, type BatchObservableResult, type Histogram, type Counter, type Meter } from "@opentelemetry/api";
 import { createProcedure, zodAdapter, type AnyProcedure } from "@procedures/client";
 import { z } from "zod";
-import { callWithin } from "./call-limit.ts";
+import { callWithin, isSilence } from "./call-limit.ts";
 import { isNetworkError, type Connection } from "./client.ts";
+import type { ClaimAnswer } from "./rack-claim.ts";
 import type { LinkReading } from "./room-link.ts";
 import { failOutcome, SERVICE_NAME } from "./spans.ts";
 
@@ -74,8 +78,17 @@ export interface CanaryLinkHop {
   readonly round: () => Promise<LinkReading>;
 }
 
+/** The level of an arbiter above the hosts. It gives a claim of a job id to one holder, for a term. */
+export interface CanaryClaimHop {
+  readonly name: string;
+  /** The name of this canary at the arbiter. */
+  readonly holder: string;
+  /** This function takes the claim of the canary, or makes its term longer. It throws when no answer comes. */
+  readonly take: () => Promise<ClaimAnswer>;
+}
+
 /** One level of the path. */
-export type CanaryHop = CanaryDaemonHop | CanaryLinkHop;
+export type CanaryHop = CanaryDaemonHop | CanaryLinkHop | CanaryClaimHop;
 
 /** The level of a daemon that grants leases. */
 export interface CanaryDaemonHop {
@@ -142,6 +155,29 @@ async function passLink(hop: CanaryLinkHop, steps: Partial<Record<CanaryStep, nu
   if (reading.outcome !== "settled") return { outcome: "waiting", problem: null, fault: null, book: null };
   steps.grant = reading.roundMs;
   return { outcome: "ok", problem: null, fault: null, book: null };
+}
+
+/** This function gives the memory that a held canary has at a hop, in MB. An arbiter grants no memory, so a claim holds none. */
+const heldMbOf = (hop: CanaryHop): number => ("take" in hop ? 0 : CANARY_MB);
+
+/** This function gives the held pass of a call that failed: its kind tells no answer from a refusal. */
+function heldBy(error: unknown): CanaryPass {
+  const message = errorMessage(error);
+  return { outcome: "held", problem: isNetworkError(error) ? `no answer: ${message}` : message, fault: faultOf(error) ?? (isSilence(error) ? "unavailable" : "refused"), book: null };
+}
+
+/** This function takes the canary through the level of an arbiter: the time until the arbiter gave the claim. */
+async function passClaim(hop: CanaryClaimHop, steps: Partial<Record<CanaryStep, number>>, now: () => number): Promise<CanaryPass> {
+  const from = now();
+  try {
+    const answer = await hop.take();
+    steps.claim = now() - from;
+    // The canary of another computer has another id. Thus a different holder is a fault of the settings or of the arbiter.
+    if (!answer.granted || answer.holder !== hop.holder) return { outcome: "held", problem: `${answer.holder} has the claim of the canary for ${Math.ceil(answer.seconds)} s`, fault: "conflict", book: null };
+    return { outcome: "ok", problem: null, fault: null, book: null };
+  } catch (error) {
+    return heldBy(error);
+  }
 }
 
 /** The state of a hop between two rounds. */
@@ -224,7 +260,7 @@ export class Canary {
       try {
         const state = this.#stateOf(hop);
         const steps: Partial<Record<CanaryStep, number>> = {};
-        const result = "round" in hop ? await passLink(hop, steps) : await this.#pass(hop, steps);
+        const result = "round" in hop ? await passLink(hop, steps) : "take" in hop ? await passClaim(hop, steps, this.#now) : await this.#pass(hop, steps);
         const slow = slowSteps(steps, this.#targets);
         const outcome: CanaryOutcome = result.outcome === "ok" && slow.length > 0 ? "slow" : result.outcome;
         for (const [step, ms] of Object.entries(steps)) this.#durations.record(ms / 1000, { [CANARY_HOP_ATTRIBUTE]: hop.name, [CANARY_STEP_ATTRIBUTE]: step });
@@ -232,14 +268,14 @@ export class Canary {
         span.setAttribute(CANARY_OUTCOME_ATTRIBUTE, outcome);
         if (result.problem !== null && result.fault !== null) failOutcome(span, result.fault, result.problem);
         this.#seeHeld(hop, state, result.problem);
-        if (result.book !== null && !("round" in hop)) this.#seeUnheld(hop, state, result.book);
+        if (result.book !== null && "connect" in hop) this.#seeUnheld(hop, state, result.book);
         const reading: CanaryReading = {
           hop: hop.name,
           at: this.#now(),
           outcome,
           steps,
           slow,
-          heldMb: state.heldSince === null ? 0 : CANARY_MB,
+          heldMb: state.heldSince === null ? 0 : heldMbOf(hop),
           heldSince: state.heldSince,
           unheld: [...state.unheld.values()],
           problem: result.problem,
@@ -287,8 +323,7 @@ export class Canary {
     } catch (error) {
       // The release has its own try: the hop can answer again. If not, the heartbeat limit of the lease ends it.
       if (id !== null) await this.#call<Lease>(connection, "release", { id, reason: "The canary got no answer" }).catch(() => undefined);
-      const silent = isNetworkError(error);
-      return held(silent ? `no answer: ${errorMessage(error)}` : errorMessage(error), faultOf(error) ?? (silent ? "unavailable" : "refused"));
+      return heldBy(error);
     }
   }
 
@@ -313,8 +348,9 @@ export class Canary {
       this.#tell(CANARY_FREED_EVENT, false, `The canary went through the hop ${hop.name} again.`, { [CANARY_HOP_ATTRIBUTE]: hop.name });
       return;
     }
-    const message = `The canary did not go through the hop ${hop.name}: ${problem}. Its ${CANARY_MB} MB count as held.`;
-    this.#options.note({ id, kind: "canary", subject: hop.name, pid: null, mb: CANARY_MB, message }, ALERT_MS);
+    const mb = heldMbOf(hop);
+    const message = `The canary did not go through the hop ${hop.name}: ${problem}. ${mb === 0 ? "Its claim counts" : `Its ${mb} MB count`} as held.`;
+    this.#options.note({ id, kind: "canary", subject: hop.name, pid: null, mb, message }, ALERT_MS);
     if (state.heldSince !== null) return;
     state.heldSince = this.#now();
     this.#tell(CANARY_HELD_EVENT, true, message, { [CANARY_HOP_ATTRIBUTE]: hop.name });

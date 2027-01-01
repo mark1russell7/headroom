@@ -3,10 +3,13 @@ new file mode 100644
 index 0000000..6c352ee
 --- /dev/null
 +++ b/.github/workflows/vm-model.yml
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,95 @@
 +# The model test of the rooms (H333) in a virtual machine (H334). The test operates a parent and three brokers over a network
 +# that loses, doubles, delays and reorders the messages. The second file sends the same calls over HTTP between real servers.
 +# Each limit must fit in the memory of the host after each step.
++#
++# The third file is the lab of the canary (H336): a real daemon, and a holder that the lab kills. The canary must find the
++# lease of that holder in 7 minutes.
 +#
 +# The guest has its own pinned kernel. The labs of metrograph-labs/systems make it, and their workflow vm-run.yml copies this
 +# checkout into it, installs the packages from the lockfile and starts the argv.
@@ -52,6 +55,10 @@ index 0000000..6c352ee
 +            packages/core/src/room-model.test.ts
 +            packages/daemon/src/room-link.ts
 +            packages/daemon/src/room-link.test.ts
++            packages/core/src/canary.ts
++            packages/daemon/src/canary.ts
++            packages/daemon/src/canary-lab.test.ts
++            packages/daemon/src/fixtures/lease-holder.ts
 +            .github/workflows/vm-model.yml
 +            pnpm-lock.yaml
 +
@@ -64,8 +71,8 @@ index 0000000..6c352ee
 +      id-token: write
 +    uses: metrograph-labs/systems/.github/workflows/vm-run.yml@b9acc2066fa1bc9e51c124c2b0927dea98dc886f # main
 +    with:
-+      argv: '["sh", "-c", "uname -r > \"$VM_OUT/kernel\" && pnpm --filter @headroom/core exec vitest run src/room-model.test.ts --reporter=default --reporter=json --outputFile.json=\"$VM_OUT/room-model.json\" && pnpm --filter @headroom/daemon exec vitest run src/room-link.test.ts --reporter=default --reporter=json --outputFile.json=\"$VM_OUT/room-link.json\""]'
-+      limit: 20
++      argv: '["sh", "-c", "uname -r > \"$VM_OUT/kernel\" && pnpm --filter @headroom/core exec vitest run src/room-model.test.ts --reporter=default --reporter=json --outputFile.json=\"$VM_OUT/room-model.json\" && pnpm --filter @headroom/daemon exec vitest run src/room-link.test.ts --reporter=default --reporter=json --outputFile.json=\"$VM_OUT/room-link.json\" && HEADROOM_CANARY_LAB=1 pnpm --filter @headroom/daemon exec vitest run src/canary-lab.test.ts --reporter=default --reporter=json --outputFile.json=\"$VM_OUT/canary-lab.json\""]'
++      limit: 30
 +      artifact: vm-model
 +
 +  vm-model-ok:

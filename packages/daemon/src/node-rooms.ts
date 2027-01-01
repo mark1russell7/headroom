@@ -13,9 +13,9 @@ import { BAD_SETTINGS, settingsFault } from "@headroom/core";
 import { errorMessage } from "@mark1russell7/text";
 import type { Engine } from "@headroom/core";
 import { readFileSync } from "node:fs";
-import { basename } from "node:path";
 import { z } from "zod";
 import { changeShares } from "./rooms.ts";
+import { loadSettings } from "./settings-file.ts";
 import { TAILNET_TOKEN_MIN, type BoxToken } from "./tailnet.ts";
 
 /** The value of `format` in a rooms file. A change that an old daemon cannot read gets a new number. */
@@ -82,12 +82,7 @@ export function parseRooms(text: string, readers: RoomsReaders = {}): NodeRooms 
 
 /** This function reads the rooms file `path`. It gives `null` when the file does not exist, and an error for a bad file. It does not throw. */
 export function loadRooms(path: string, readers: RoomsReaders = {}): NodeRooms | Error | null {
-  try {
-    return parseRooms((readers.readText ?? ((file: string) => readFileSync(file, "utf8")))(path), readers);
-  } catch (error) {
-    if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT") return null;
-    return withErrorKind(new Error(`${basename(path)} is not usable: ${errorMessage(error)}`, { cause: error }), settingsFault(error));
-  }
+  return loadSettings(path, (text) => parseRooms(text, readers), readers.readText);
 }
 
 /** This function gives the tokens of the boxes that report over the tailnet. */
