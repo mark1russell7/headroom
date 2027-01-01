@@ -1512,6 +1512,8 @@ The store keeps the measured use of each granted lease at each minute, for 7 day
 
 An older history has only the peak of each lease. For it, the replay has two models of the use. Ramp 0 is the peak from the grant. Ramp 1 is a straight line to the peak at the end. The gate passes when the p90 of the waits goes down and the risk does not go up beyond its noise floor. The risk is the share of the minutes with a use above the memory less the reserve. The floor is the noise of an A/A run (the holds again, on a second grid of ticks), and at least 0.1 points. The flip replays the pooled policy with each peak ratio at half its value. The risk goes up, so the gate fails.
 
+A p90 of 0 cannot go down. When the p90 of the waits is 0 in both runs and the risk holds, the gate gives no verdict. The gate still fails when the interval of the change goes above 0, or when more jobs do not start. With `--json`, `passed` is then `null`, and the outcome in the telemetry is `none`. The flip has the same rule, and its field `flipFailed` is then `null`.
+
 ### The number of each decision
 
 Each decision of the broker gets a number with two parts: an epoch and a sequence. A decision is a new lease, a change of its state, or a change of its loan. A heartbeat or a measure is not a decision.

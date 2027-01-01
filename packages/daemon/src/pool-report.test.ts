@@ -1,7 +1,7 @@
 import { random } from "@mark1russell7/rigor-generators";
-import type { PoolHistory, PoolLease, PoolMemorySample } from "@headroom/core";
+import type { PoolGate, PoolHistory, PoolLease, PoolMemorySample } from "@headroom/core";
 import { describe, expect, it } from "vitest";
-import { dayFolds, poolReport, poolReportLines } from "./pool-report.ts";
+import { dayFolds, poolReport, poolReportLines, poolVerdict, poolVerdicts } from "./pool-report.ts";
 
 // The gate of the grant policy on the measured use. The jobs of this history reach their peak early and hold it, as a
 // test run does. A share of the leases has a measured curve.
@@ -12,8 +12,8 @@ const FOLDS = 3;
 const START = 1_800_000_000_000;
 const folds = Array.from({ length: FOLDS + 1 }, (_, index) => START + index * FOLD_MS);
 
-/** A seeded history in which each lease with `draw < measured` has the curve of its use. */
-function history(seed: string, measured: number): PoolHistory {
+/** A seeded history in which each lease with `draw < measured` has the curve of its use. The computer has `totalMb` of memory. */
+function history(seed: string, measured: number, totalMb = 32_000): PoolHistory {
   const draw = random(seed);
   const leases: PoolLease[] = [];
   for (let at = START, index = 0; at < START + FOLDS * FOLD_MS; at += draw.range(0.5, 2.5) * MINUTE, index += 1) {
@@ -28,7 +28,7 @@ function history(seed: string, measured: number): PoolHistory {
   for (let at = START; at < START + FOLDS * FOLD_MS; at += MINUTE) {
     let used = 0;
     for (const lease of leases) if (lease.grantedAt <= at && at < lease.endedAt) used += lease.peakMb ?? 0;
-    memory.push({ at, totalMb: 32_000, availableMb: 26_000 - used });
+    memory.push({ at, totalMb, availableMb: totalMb - 6000 - used });
   }
   return { leases, memory };
 }
@@ -42,9 +42,50 @@ describe("the report of the grant policy with the measured use", () => {
     // The verdict and the flip are those of the measured gate alone.
     expect(report.passed).toBe(report.gates[2]?.passed);
     expect(report.flipFailed).toBe(report.flips[2]?.passed === false);
+    // The jobs of this history wait, so the gate has something to compare.
+    expect(report.gates[2]?.holds.waitP90Min).toBeGreaterThan(0);
+    expect(report.passed).not.toBeNull();
     const lines = poolReportLines(report).join("\n");
+    expect(lines).not.toContain("no verdict");
     expect(lines).toContain("Pooled, the measured use: ");
     expect(lines).toContain("The measured use covers 100% of the run time of the leases, so its gate decides.");
+  }, 60_000);
+
+  it("gives no verdict on the policy for a window with no wait, because its gate and its flip cannot tell anything", () => {
+    const report = poolReport(history("report-idle", 1, 400_000), { folds, reserveMb: 2048, runs: 50 });
+    expect(report.gates[2]?.holds).toMatchObject({ waitP90Min: 0, risk: 0 });
+    // The gate of each policy fails, because a wait of 0 cannot go down. The flip fails for the same reason.
+    expect(report.gates[2]?.passed).toBe(false);
+    expect(report).toMatchObject({ measured: true, passed: null, flipFailed: null });
+    const last = poolReportLines(report).at(-1);
+    expect(last).toContain("no verdict");
+    expect(last).not.toContain("as it must");
+    // The line of each gate agrees with the last line.
+    expect(poolReportLines(report).filter((line) => line.includes(", the measured use: ")).map((line) => line.split(": ")[1])).toEqual(["no verdict", "no verdict"]);
+
+    // Another gate with the facts that decide: its p90 of the waits under the holds, and its risk.
+    const gate = (waitP90Min: number, riskHeld: boolean, passed = false): PoolGate => {
+      const base = report.gates[2] as PoolGate;
+      return { ...base, holds: { ...base.holds, waitP90Min }, riskHeld, passed };
+    };
+    // Only a gate that failed decides, so one model with no wait is enough for no verdict.
+    expect(poolVerdict([gate(0, true), gate(3, true, true)])).toBeNull();
+    expect(poolVerdict([gate(3, true, true)])).toBe(true);
+    // A risk that goes up, and a wait that stays, are a verdict.
+    expect(poolVerdict([gate(0, false)])).toBe(false);
+    expect(poolVerdict([gate(0, true), gate(3, true)])).toBe(false);
+    // A policy that makes a wait from no wait is worse, and not a case with no verdict.
+    const idle = gate(0, true);
+    expect(poolVerdict([{ ...idle, policy: { ...idle.policy, waitP90Min: 5 } }])).toBe(false);
+    // It is also worse when the longer waits are below the 10 % tail, or when more jobs do not start.
+    expect(poolVerdict([{ ...idle, waitChange: { ...idle.waitChange, high: 2 } }])).toBe(false);
+    expect(poolVerdict([{ ...idle, policy: { ...idle.policy, notStarted: idle.holds.notStarted + 0.01 } }])).toBe(false);
+    // The flip has its own verdict: with no wait, a flip that raises the risk still shows that the gate sees it.
+    expect(poolVerdicts([gate(0, true)], [gate(0, false)])).toEqual({ passed: null, flipFailed: true });
+    expect(poolVerdicts([gate(3, true, true)], [gate(0, true)])).toEqual({ passed: true, flipFailed: null });
+    const seen = poolReportLines({ ...report, flipFailed: true }).at(-1);
+    expect(seen).toContain("Gate: no verdict");
+    expect(seen).toContain("as it must");
   }, 60_000);
 
   it("lets the two models decide when the measures cover only a part of the run time", () => {
