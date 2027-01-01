@@ -238,8 +238,14 @@ function countQuery(result: string): void {
     .add(1, { [SINK_READINGS_RESULT_ATTRIBUTE]: result });
 }
 
-/** This function sends the requests of the query, one for each metric. It gives the points or the error of each one, in the order of `HOST_METRICS`. */
-async function pointsOfSink(since: number, options: SinkReadingsOptions): Promise<PromiseSettledResult<HostPoint[]>[]> {
+/** The window of the points of a query, in milliseconds since the epoch. With no `until`, the window ends at the time of the query. */
+export interface PointsWindow {
+  readonly since: number;
+  readonly until?: number | undefined;
+}
+
+/** This function sends one request for each metric to the sink. It gives the newest points of the window or the error of each one, in the order of `names`. */
+export async function pointsOfSink(names: readonly string[], window: PointsWindow, options: Omit<SinkReadingsOptions, "minutes" | "now">): Promise<PromiseSettledResult<HostPoint[]>[]> {
   // The daemon loads the two packages at the first query, so they do not use its memory before that.
   const [{ DEFAULT_SINK_URL, readSinkAnswer, sendToSink, SINK_ROUTES, sinkRequest }, { createHostFetch }] = await Promise.all([import("@procedures/sink"), import("@procedures/http")]);
   const baseUrl = options.baseUrl ?? DEFAULT_SINK_URL;
@@ -247,8 +253,8 @@ async function pointsOfSink(since: number, options: SinkReadingsOptions): Promis
   const port = url.port !== "" ? url.port : url.protocol === "https:" ? "443" : "80";
   const fetch = createHostFetch({ allow: [`${url.hostname}:${port}`], publicHosts: false });
   return Promise.allSettled(
-    HOST_METRICS.map(async (name) => {
-      const request = sinkRequest({ route: "points", name, window: { since, limit: HOST_POINTS_MAX, service: SERVICE_NAME } }, baseUrl);
+    names.map(async (name) => {
+      const request = sinkRequest({ route: "points", name, window: { ...window, limit: HOST_POINTS_MAX, service: SERVICE_NAME } }, baseUrl);
       const answer = await sendToSink(
         fetch,
         { method: "GET", url: request.url, template: SINK_ROUTES.points, headers: request.headers },
@@ -277,7 +283,7 @@ function recordFailure(error: unknown, failed: readonly string[]): void {
 export async function sinkReadings(options: SinkReadingsOptions = {}): Promise<HostReadingsAnswer> {
   const since = (options.now ?? Date.now)() - (options.minutes ?? HOST_WINDOW_MINUTES) * 60_000;
   return inChildSpanAsync(SINK_READINGS_SPAN, {}, async (span) => {
-    const answers = await pointsOfSink(since, options);
+    const answers = await pointsOfSink(HOST_METRICS, { since }, options);
     const failed = HOST_METRICS.filter((_, index) => answers[index]?.status === "rejected");
     const error: unknown = answers.find((answer) => answer.status === "rejected")?.reason;
     if (failed.length > 0) recordFailure(error, failed);

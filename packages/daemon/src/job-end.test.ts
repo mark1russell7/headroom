@@ -138,6 +138,9 @@ describe.skipIf(process.platform !== "win32" && process.env["HEADROOM_CGROUP_TES
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "headroom-end-limit-"));
     daemon = (await startTestDaemon({ cli, home, env: { ...process.env, HEADROOM_HOME: home }, args: ["--reserve", "0m"] })).child;
+    // The start cap counts the process starts of the whole computer. The other test files start many, and a job here then waits for minutes.
+    const cap = await headroom(home, ["config", "start-cap", "off"]);
+    expect(cap.code, cap.err).toBe(0);
   }, 60_000);
 
   afterAll(async () => {
@@ -180,13 +183,13 @@ describe.skipIf(process.platform !== "win32" && process.env["HEADROOM_CGROUP_TES
 
   it("stops a job that goes over the lease that --mem auto learned, and not its first run (H177)", { timeout: 120_000 }, async () => {
     const run = (name: string, script: string): Promise<Ended> =>
-      headroom(home, ["run", "--mem", "auto", "--wait", "30s", "--job", "learned", "--log", join(home, `${name}.log`), "--", process.execPath, "-e", script]);
+      headroom(home, ["run", "--mem", "auto", "--wait", "90s", "--job", "learned", "--log", join(home, `${name}.log`), "--", process.execPath, "-e", script]);
     const first = await run("first", "setTimeout(() => {}, 200)");
-    expect(first.code).toBe(0);
+    expect(first.code, first.err).toBe(0);
     expect(first.err).not.toContain("the job cannot use more than");
     // The setting is off by default, so a job with a measured run gets no limit.
     const off = await run("off", "setTimeout(() => {}, 200)");
-    expect(off.code).toBe(0);
+    expect(off.code, off.err).toBe(0);
     expect(off.err).toContain("at the rung job");
     expect(off.err).not.toContain("the job cannot use more than");
     expect((await headroom(home, ["config", "learned-limit", "on"])).code).toBe(0);
