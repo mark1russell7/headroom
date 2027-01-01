@@ -23,7 +23,7 @@ import { workerResult } from "./worker-result.ts";
 
 /** The name of the span of one replay of the grant policy. */
 export const POOL_REPORT_SPAN = "pool report";
-/** The replays of the grant policy, with the attribute `headroom.report.outcome`: `pass`, `fail` or `error`. */
+/** The replays of the grant policy, with the attribute `headroom.report.outcome`: `pass`, `fail`, `none` or `error`. */
 export const POOL_REPORT_RUNS_METRIC = "headroom.report.pool.runs";
 /** The duration of the replays of the grant policy in seconds, with the same attribute. */
 export const POOL_REPORT_DURATION_METRIC = "headroom.report.pool.duration";
@@ -147,7 +147,7 @@ export function reportProcedures(options: ReportOptions): AnyProcedure[] {
       { "headroom.report.days": input.days, "headroom.report.level": input.level },
       options.meter,
       () => run({ path: options.path(), days: input.days, level: input.level, zone: input.zone ?? computerZone(), until: now() }),
-      (report) => ({ outcome: report.passed ? "pass" : "fail", attributes: { "headroom.report.leases": report.leases, "headroom.report.samples": report.samples } }),
+      (report) => ({ outcome: report.passed === null ? "none" : report.passed ? "pass" : "fail", attributes: { "headroom.report.leases": report.leases, "headroom.report.samples": report.samples } }),
     );
 
   const pool = createProcedure()

@@ -9,6 +9,7 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomicSync } from "@mark1russell7/files/atomic";
+import type { LeaseDiskCap } from "./broker.ts";
 import type { JobUsage } from "./resources.ts";
 
 /** The end of a job, as its client gave it. The fields are the fields of the release call. */
@@ -26,6 +27,8 @@ export interface LeaseEnd {
   readonly signal?: string | undefined;
   /** The count of processes that the job started. */
   readonly processes?: number | undefined;
+  /** The cap of the disk rate of the job (H37), and why it is not active. A job with no cap has none. */
+  readonly diskCap?: LeaseDiskCap | undefined;
 }
 
 /** A lease ID is letters, digits and hyphens. Thus an ID cannot name a file outside the folder. */
@@ -63,6 +66,13 @@ function usageOf(value: unknown): JobUsage | undefined {
   return entries.every(([, amount]) => finite(amount)) ? (Object.fromEntries(entries) as JobUsage) : undefined;
 }
 
+/** This function gives the cap of the disk rate of a record when its two fields are correct, or `undefined`. */
+function diskCapOf(value: unknown): LeaseDiskCap | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const { mbPerSecond, error } = value as Record<string, unknown>;
+  return finite(mbPerSecond) && mbPerSecond > 0 && (error === null || typeof error === "string") ? { mbPerSecond, error } : undefined;
+}
+
 /** This function reads the end of a lease. It gives `null` when no file exists, or when the file is not a valid end of that lease. */
 export function readLeaseEnd(dir: string, id: string): LeaseEnd | null {
   const path = leaseEndPath(dir, id);
@@ -75,6 +85,7 @@ export function readLeaseEnd(dir: string, id: string): LeaseEnd | null {
   }
   if (value === null || typeof value !== "object" || value["id"] !== id || !finite(value["at"]) || typeof value["reason"] !== "string") return null;
   const usage = usageOf(value["usage"]);
+  const diskCap = diskCapOf(value["diskCap"]);
   return {
     id,
     at: value["at"],
@@ -84,6 +95,7 @@ export function readLeaseEnd(dir: string, id: string): LeaseEnd | null {
     ...(Number.isInteger(value["exitCode"]) ? { exitCode: value["exitCode"] as number } : {}),
     ...(typeof value["signal"] === "string" ? { signal: value["signal"] } : {}),
     ...(Number.isInteger(value["processes"]) && (value["processes"] as number) >= 0 ? { processes: value["processes"] as number } : {}),
+    ...(diskCap === undefined ? {} : { diskCap }),
   };
 }
 

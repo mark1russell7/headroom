@@ -103,6 +103,22 @@ describe("the procedure report.pool", () => {
     }
   }, 30_000);
 
+  it("gives the outcome none to a replay with no verdict, and not a failed gate", async () => {
+    const capture = captured();
+    const meters = captureTelemetry();
+    stops.push(() => meters.shutdown());
+    const connection = await host(
+      reportProcedures({ path: () => "store", now: () => NOW, meter: meters.meterProvider.getMeter("test"), run: async () => ({ ...REPORT, passed: null }) }),
+    );
+    await connection.call(["report", "pool"], {});
+    const replays = (await capture.spans()).filter((span) => span.name === POOL_REPORT_SPAN);
+    expect(replays.map((span) => span.attributes[REPORT_OUTCOME_ATTRIBUTE])).toEqual(["none"]);
+    const points = await meters.metricPoints();
+    for (const name of [POOL_REPORT_RUNS_METRIC, POOL_REPORT_DURATION_METRIC]) {
+      expect(points.filter((point) => point.name === name).map((point) => point.attributes[REPORT_OUTCOME_ATTRIBUTE])).toEqual(["none"]);
+    }
+  }, 30_000);
+
   it("runs one replay at a time, and joins two calls with the same input", async () => {
     const works: PoolReportWork[] = [];
     let running = 0;

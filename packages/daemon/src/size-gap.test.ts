@@ -7,12 +7,16 @@ import { context, metrics, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import fc from "fast-check";
+import { readSinkAnswer, sinkRequest, type SinkLogsOutput } from "@procedures/sink";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdmittedLease } from "./client.ts";
 import { DeferredStarts } from "./deferred.ts";
+import { startRealSink } from "./fixtures/real-sink.ts";
 import { keyOfRun } from "./job-key.ts";
 import { resourceProcedures } from "./procedures.ts";
 import { PEAK_RATIO_METRIC, recordPeakRatio, SIZE_GAP_EVENT, SIZE_GAP_FACTOR, SIZE_GAPS_METRIC, sizeGapLine, sizeGapOf } from "./size-gap.ts";
+import { LEASE_DECISION_SPAN, SERVICE_NAME } from "./spans.ts";
+import { exportProcessors, startTelemetry } from "./telemetry.ts";
 
 const undo: (() => void)[] = [];
 afterEach(() => {
@@ -101,7 +105,40 @@ describe("a typed size that is far from the prediction", () => {
     expect((await pointsOf(capture, SIZE_GAPS_METRIC)).map((each) => each.attributes)).toEqual([point]);
     const records = (await capture.logRecords()).filter((each) => each.eventName === SIZE_GAP_EVENT);
     expect(records.map((each) => each.attributes)).toEqual([expect.objectContaining({ ...point, "headroom.lease.id": lease.id, "headroom.lease.stated_mb": 4000, "headroom.memory.suggested_mb": 704 })]);
-    expect((await capture.spans()).some((span) => span.attributes["headroom.lease.size.gap"] === "over")).toBe(true);
+    const spans = await capture.spans();
+    expect(spans.some((span) => span.attributes["headroom.lease.size.gap"] === "over")).toBe(true);
+    // The record is of the span of the lease decision, in the trace of the caller.
+    const ids = (name: string) => spans.find((span) => span.name === name)?.spanContext();
+    expect(records[0]?.spanContext).toMatchObject({ traceId: ids("caller")?.traceId, spanId: ids(LEASE_DECISION_SPAN)?.spanId });
+  });
+
+  it("comes back from a real sink as a log record with the trace of its lease decision", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "headroom-sink-logs-"));
+    undo.push(() => rmSync(folder, { recursive: true, force: true }));
+    // The sink in this process starts no telemetry of its own when a context operates.
+    const first = startTelemetry({ version: "0.0.0-test", spanProcessors: [], env: {} });
+    const sink = await startRealSink(join(folder, "sink.db"));
+    try {
+      await first.shutdown();
+      // The export is the one of the daemon. Its exporters read the address from the environment of the process.
+      vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", sink.endpoint);
+      undo.push(() => vi.unstubAllEnvs());
+      const { spanProcessors, meterProvider, loggerProvider } = await exportProcessors(join(folder, "no-settings.env"));
+      const telemetry = startTelemetry({ version: "0.0.0-test", spanProcessors, ...(meterProvider && { meterProvider }), ...(loggerProvider && { loggerProvider }) });
+      const traceId = await trace.getTracer("test").startActiveSpan("caller", async (span) => {
+        await host().ask(4000);
+        span.end();
+        return span.spanContext().traceId;
+      });
+      // The shutdown sends the records that wait.
+      await telemetry.shutdown();
+      const request = sinkRequest({ route: "logs", window: { since: Date.now() - 600_000, limit: 50, service: SERVICE_NAME } }, sink.endpoint);
+      const answer = await fetch(request.url, { headers: { ...request.headers } });
+      const { logs } = readSinkAnswer("logs", answer.status, await answer.text()) as SinkLogsOutput;
+      expect(logs.filter((each) => each.eventName === SIZE_GAP_EVENT)).toEqual([expect.objectContaining({ service: SERVICE_NAME, traceId, spanId: expect.stringMatching(/^[0-9a-f]{16}$/) })]);
+    } finally {
+      await sink.stop();
+    }
   });
 
   it("gives no note for a size near the prediction, for a job with no run, for a request with no key and for an amount of --mem auto", async () => {
