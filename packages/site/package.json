@@ -20,7 +20,7 @@
     "@mark1russell7/text": "^0.0.52"
   },
   "devDependencies": {
-    "@mark1russell7/cue": "^9.0.0",
+    "@mark1russell7/cue": "^10.0.0",
     "@mark1russell7/site-pages": "^0.14.2",
     "@types/node": "^26.6.4",
     "typescript": "^7.0.2",
