@@ -1003,7 +1003,7 @@ On 2026-11-18 at 15:16 UTC, the gate went live. The hook and `headroom run` then
 | vitest main processes with a path over 260 characters | 478 of 1,088 (43.9%), in 15 hours of the start log | no value |
 
 - **The bugchecks.** The first two claims held. But a new display driver came on 2026-11-19 at 14:31 UTC, 23 hours after the gate. So the read does not tell which of the two stopped the bugchecks.
-- **The share of long paths.** The third claim has no score, and no read can give one now. The start log keeps 24 hours, so the rows of those 7 days are gone. The daily count of the checks started later, in December.
+- **The share of long paths.** The third claim has no score, and no read can give one. The start log keeps 24 hours, so the rows of those 7 days are gone. The daily count of the checks started later, in December.
 - **A later day.** The command lines of the start log give the share of its last 24 hours, as before the gate. The procedure `resources.refusals` gives the checks, the refusals and the rate for each session. A refused command does not start, so that rate is the share of the tries. This document has no such read yet.
 - **The dumps.** 5 of the 7 dumps were read, and each holds a path of 280 to 283 characters. The dumps of 2026-11-18 06:09 and 13:08 UTC have no read in this record. They can be cases with no long path.
 - **The open case.** The claim about the dump of 06:09 UTC is open. Its read needs administrator rights on the Windows computer. If the file is gone, the claim ends with no score.
