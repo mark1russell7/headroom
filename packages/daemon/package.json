@@ -12,7 +12,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"
   },
   "devDependencies": {
-    "@mark1russell7/cue": "^9.0.0",
+    "@mark1russell7/cue": "^10.0.0",
     "@mark1russell7/rigor-bench": "^0.5.6",
     "@mark1russell7/rigor-chaos": "^0.5.1",
     "@mark1russell7/rigor-proxy": "^0.5.3",
