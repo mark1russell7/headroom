@@ -993,6 +993,21 @@ On 2026-11-15 and 2026-11-16, 4 bugchecks stopped this computer, each with the c
 
 **The gates after the deploy.** At least 90 % of the start rows have a command line. The longest time from the creation of a new process to its commit stays under 251 ms.
 
+### The score of the gate of long native paths
+
+On 2026-11-18 at 15:16 UTC, the gate went live. The hook and `headroom run` then refuse a node command whose longest native image has a path over 240 characters. Three claims came before the result. No bugcheck comes in 72 hours. No bugcheck with a long path comes in 7 days. No test run with a long path starts in 7 days.
+
+| Measure | Before the gate | After the gate |
+|---|---|---|
+| Bugchecks | 7, from 2026-11-15 07:10 to 2026-11-18 13:08 UTC | none to 2026-11-29, in the system log |
+| vitest main processes with a path over 260 characters | 478 of 1,088 (43.9%), in 15 hours of the start log | no value |
+
+- **The bugchecks.** The first two claims held. But a new display driver came on 2026-11-19 at 14:31 UTC, 23 hours after the gate. So the read does not tell which of the two stopped the bugchecks.
+- **The share of long paths.** The third claim has no score, and no read can give one. The start log keeps 24 hours, so the rows of those 7 days are gone. The daily count of the checks started later, in December.
+- **A later day.** The command lines of the start log give the share of its last 24 hours, as before the gate. The procedure `resources.refusals` gives the checks, the refusals and the rate for each session. A refused command does not start, so that rate is the share of the tries. This document has no such read yet.
+- **The dumps.** 5 of the 7 dumps were read, and each holds a path of 280 to 283 characters. The dumps of 2026-11-18 06:09 and 13:08 UTC have no read in this record. They can be cases with no long path.
+- **The open case.** The claim about the dump of 06:09 UTC is open. Its read needs administrator rights on the Windows computer. If the file is gone, the claim ends with no score.
+
 ### H199: the spread of the lag of the start log
 
 The longest lag of the live log of H193 was 2,327 ms, and its longest commit took 1,564 ms. Four bugchecks came 251 ms to 525 ms after the creation of the process. Thus a bugcheck during a slow commit can lose the row of the process. The longest lag is one value, so it cannot tell a rare stall from a slow log.
