@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@headroom/core": "workspace:*",
-    "@mark1russell7/text": "^0.0.52"
+    "@mark1russell7/text": "^0.3.0"
   },
   "devDependencies": {
     "@mark1russell7/cue": "^10.0.0",
