@@ -30,7 +30,7 @@
     "@mark1russell7/optional": "^1.6.0",
     "@mark1russell7/otel-ts": "^0.21.13",
     "@mark1russell7/service": "^0.15.1",
-    "@mark1russell7/text": "^0.0.52",
+    "@mark1russell7/text": "^0.3.0",
     "@opentelemetry/api": "^1.10.0",
     "@procedures/cli-kit": "^0.75.1",
     "@procedures/client": "^0.75.1",
