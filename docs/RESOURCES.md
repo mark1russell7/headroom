@@ -993,6 +993,20 @@ On 2026-11-15 and 2026-11-16, 4 bugchecks stopped this computer, each with the c
 
 **The gates after the deploy.** At least 90 % of the start rows have a command line. The longest time from the creation of a new process to its commit stays under 251 ms.
 
+### The score of the gate of long native paths
+
+On 2026-11-18 at 15:16 UTC, the gate went live. The hook and `headroom run` then refuse a node command whose longest native image has a path over 240 characters. Three claims came before the result. No bugcheck comes in 72 hours. No bugcheck with a long path comes in 7 days. No test run with a long path starts in 7 days.
+
+| Measure | Before the gate | After the gate |
+|---|---|---|
+| Bugchecks | 7, from 2026-11-15 07:10 to 2026-11-18 13:08 UTC | none to 2026-11-29, in the system log |
+| vitest main processes with a path over 260 characters | 478 of 1,088 (43.9%), in 15 hours of the start log | no value |
+
+- **The bugchecks.** The first two claims held. But a new display driver came on 2026-11-19 at 14:31 UTC, 23 hours after the gate. So the read does not tell which of the two stopped the bugchecks.
+- **The share of long paths.** No source can give it for those 7 days. The start log keeps 24 hours and has no column for the folder of a start. The count of the checks started later, in December.
+- **A later range.** The procedure `resources.refusals` gives the checks, the refusals and the rate for each session. A refused command does not start, so the rate is the share of the tries and not of the starts.
+- **The dump of 2026-11-18 06:09 UTC.** It had no read on 2027-01-01, because a copy needs administrator rights. The 5 other dumps of that time each hold a path of 280 to 283 characters. This dump stays a case with no read.
+
 ### H199: the spread of the lag of the start log
 
 The longest lag of the live log of H193 was 2,327 ms, and its longest commit took 1,564 ms. Four bugchecks came 251 ms to 525 ms after the creation of the process. Thus a bugcheck during a slow commit can lose the row of the process. The longest lag is one value, so it cannot tell a rare stall from a slow log.
