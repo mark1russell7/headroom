@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: mark1russell7/template/.github/actions/setup-pnpm@ca945514a1cbabebc74d5382ae0dcc376ce54aee # main
+      - uses: mark1russell7/template/.github/actions/setup-pnpm@7a8e9470b1db32c76773fb594dd023c3927456cf # main
         with:
           package-json-file: package.json
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -59,7 +59,7 @@ jobs:
           node-version: "26"
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - uses: mark1russell7/template/.github/actions/pnpm-install@ca945514a1cbabebc74d5382ae0dcc376ce54aee # main
+      - uses: mark1russell7/template/.github/actions/pnpm-install@7a8e9470b1db32c76773fb594dd023c3927456cf # main
       - name: The test file
         working-directory: packages/${{ inputs.package }}
         env:
@@ -76,7 +76,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: mark1russell7/template/.github/actions/setup-pnpm@ca945514a1cbabebc74d5382ae0dcc376ce54aee # main
+      - uses: mark1russell7/template/.github/actions/setup-pnpm@7a8e9470b1db32c76773fb594dd023c3927456cf # main
         with:
           package-json-file: package.json
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -84,7 +84,7 @@ jobs:
           node-version: "26"
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - uses: mark1russell7/template/.github/actions/pnpm-install@ca945514a1cbabebc74d5382ae0dcc376ce54aee # main
+      - uses: mark1russell7/template/.github/actions/pnpm-install@7a8e9470b1db32c76773fb594dd023c3927456cf # main
       - name: The fifty runs
         working-directory: packages/${{ inputs.package }}
         env:
